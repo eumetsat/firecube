@@ -1,5 +1,31 @@
 # Done
 
+## 2026-11-08 — Zarr layout migration: decisions L1 to L16
+
+**Decision.** The maintainer decided on 2026-11-08 how Firecube changes the layout of an existing Zarr cube. The base is commit 67129a9. The work adds `zarr upgrade`, `zarr rechunk`, `zarr compare --strict` and a layout record. The IDs below are the decisions of the plan `2026-11-08-zarr-layout-migration`.
+
+- L1 (2026-11-08). A v2 export gives integer arrays the `.zarray` fill value `null` and writes every chunk, or the export refuses. A time-valued int64 array with a NaT fill keeps its fill.
+- L2 (2026-11-08). No store holds v2 and v3 metadata once a Firecube command completes. A v2 export is a rechunk into a new target with v2 documents only. `zarr upgrade` writes the v3 documents, verifies them, then deletes every v2 document. The result is an ordinary writable v3 cube.
+- L2 (2026-11-08), writers. The data writers refuse a v2 store and a store that holds both formats, before any write. The writers are `ingest`, `zarr preallocate`, `zarr slots`, `zarr multires` and `zarr consolidate-time-coord`. The commands that the workflow needs on a v2 store keep working: `migrate adopt`, `release create` and `snapshot`. A dual store exists only mid-upgrade, and the upgrade journal resumes it.
+- L3 (2026-11-08). `zarr upgrade` and `zarr rechunk` take no `--write-mode` and build no `ExecutionParams`. A library caller that passes a write mode is refused.
+- L4 (2026-11-08). A rechunk is one run in one process, under the exclusive maintenance claim of the source. `--workers N` runs threads, and each thread owns a disjoint set of target shards. The default is 4, because 16 threads gained nothing in the measurement. Multi-pod rechunk is deferred to `plans/TODO.md`, because one exclusive claim cannot span pods.
+- L5 (2026-11-08). `--replace` is out of the first version. `plans/TODO.md` records it as deferred with the reason.
+- L6 (2026-11-08). `zarr upgrade` and `zarr rechunk` refuse a source with no recorded label. The refusal names `migrate adopt`.
+- L7 (2026-11-08). A rechunk source must have a current release. The release carries S3 version ids (`--retain-versions`) or a digest inventory. With version ids, the copy reads by version id. With an inventory, the copy is checked against it after the payload, at the cost of one extra source read. A new `release create --inventory` writes the inventory without a zip archive. A backup (`--archive`) stays optional. The workflow is adopt if needed, release, rechunk.
+- L8 (2026-11-08). `zarr compare` keeps `--strict`. It is bit-exact, and differences exit 1. The exit-code table says that only `advise compliance --strict` uses code 3.
+- L9 (2026-11-08). A layout admits hours as time units only on a regular, described time axis. Step counts are always admitted. Any other unit is refused at plan time.
+- L10 (2026-11-08). The first version covers local and S3 storage, with the fsspec and obstore drivers and parity tests. It covers root and nested groups, numeric and datetime dtypes, and the codecs bytes, zstd, blosc, crc32c and sharding. The v2 readers are zarr-python 2.18 and xarray. Anything else is refused at plan time with a structured `Message`.
+- L11 (2026-11-08). No relink and no default compromise layout. The source stays canonical. The target records its source URI, source release version and snapshot id in its run. One plugin step does not bundle a relayout phase with an attribute phase.
+- L12 (2026-11-08). The plugin repositories own the acceptance against real cubes. The core tests use the fixture plugin in `tests/fixtures/firecube_test_plugins`.
+- L13 (2026-11-08). A cube records its resolved layout once, create-only, in `.firecube/layout.json`. A fresh cube records the resolved profile of the plugin, or the `ingest --profile` value. A cube with no record records its stored layout at its first ingest, with no new refusal. The existing drift checks stay. A later ingest that resolves to another layout refuses and names `zarr rechunk`. The key encoding is recorded and not compared.
+- L14 (2026-11-08). Release-derived layouts are dropped from this work. `plans/TODO.md` records the missing link from a release record to its copies.
+- L15 (2026-11-08). A rechunk target inherits the label of the source. `--product-name` sets another label.
+- L16 (2026-11-08). `zarr compare --strict` checks semantic equality. It also checks each declared v2 crosswalk row against its rule.
+- Revision (2026-11-08). The maintainer revised L4 (2026-11-08) after the first plan review, because one exclusive claim cannot be shared across pods.
+- Deferred. `plans/TODO.md` holds L4 (2026-11-08), L5 (2026-11-08) and L14 (2026-11-08), the ETag `If-Match` source reads with the obstore `info` ETag fix, and version-pinned reads on the obstore driver.
+
+---
+
 ## 2026-11-08 — Migration contract lives in `core/zarr` and is exported from `firecube.sdk`
 
 **Decision.** The maintainer decided on 2026-11-08 that the Zarr metadata-migration contract moves to `src/firecube/core/zarr/migration.py`. Behaviour does not change, and `firecube.sdk` keeps exporting the seven names. The base is commit 2cc589b. This supersedes the row "`firecube.migrations`" of the 2026-11-05 zarr-layout-migration handoff, which made the contract internal.

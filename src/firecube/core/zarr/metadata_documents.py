@@ -214,7 +214,7 @@ def _v3_kind(raw: bytes) -> MetadataDocumentKind:
 
 
 def _read_image(fs: StorageFilesystem, node_uri: StorageUri, node: str) -> list[MetadataDocument]:
-    """Read a group's ``.zmetadata`` as bytes; its content never decides membership."""
+    """Read a node's ``.zmetadata`` as bytes; its content never decides membership."""
     image_raw = _read_optional(fs, node_uri.join(_V2_CONSOLIDATED))
     if image_raw is None:
         return []
@@ -227,24 +227,25 @@ def _read_node(
 ) -> tuple[list[MetadataDocument], bool]:
     """Read the documents of the node at *node* by name.
 
+    A node with a ``zarr.json`` and v2 documents beside it (a dual node) yields all of
+    them. The ``zarr.json`` decides whether the node is a group. Every found node lists its
+    ``.zmetadata``, array or group, because zarr-python 2.18 writes one into an array directory.
+
     Returns:
         The documents found, and whether the node is a group whose children may be listed.
     """
+    found: list[MetadataDocument] = []
     raw = _read_optional(fs, node_uri.join(_V3_NODE))
+    v3_kind: MetadataDocumentKind | None = None
     if raw is not None:
-        kind = _v3_kind(raw)
-        is_group = kind == MetadataDocumentKind.V3_GROUP
-        found = [_document(posixpath.join(node, _V3_NODE), kind, raw)]
-        if is_group:
-            found.extend(_read_image(fs, node_uri, node))
-        return found, is_group
+        v3_kind = _v3_kind(raw)
+        found.append(_document(posixpath.join(node, _V3_NODE), v3_kind, raw))
 
     group_raw = _read_optional(fs, node_uri.join(_V2_GROUP))
     array_raw = _read_optional(fs, node_uri.join(_V2_ARRAY))
-    if group_raw is None and array_raw is None:
+    if raw is None and group_raw is None and array_raw is None:
         return [], False
 
-    found: list[MetadataDocument] = []
     if group_raw is not None:
         found.append(
             _document(posixpath.join(node, _V2_GROUP), MetadataDocumentKind.V2_GROUP, group_raw)
@@ -259,11 +260,13 @@ def _read_node(
             _document(posixpath.join(node, _V2_ATTRS), MetadataDocumentKind.V2_ATTRS, attrs_raw)
         )
 
-    # A directory holding both .zgroup and .zarray counts as an array: its listing
-    # would return chunk keys.
-    is_group = array_raw is None
-    if is_group:
-        found.extend(_read_image(fs, node_uri, node))
+    if v3_kind is not None:
+        is_group = v3_kind == MetadataDocumentKind.V3_GROUP
+    else:
+        # A directory holding both .zgroup and .zarray counts as an array: its listing
+        # would return chunk keys.
+        is_group = array_raw is None
+    found.extend(_read_image(fs, node_uri, node))
     return found, is_group
 
 

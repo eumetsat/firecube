@@ -15,9 +15,9 @@
 """Create and verify named releases of a product as recorded maintenance runs.
 
 `create_release_for_product` stamps the release on the root group, takes a coherent
-snapshot, optionally retains the product's objects in a local zip archive or as bucket
-version ids, writes the release record and makes it current, under the product's
-exclusive maintenance claim.
+snapshot, optionally retains the product's objects in a local zip archive, as bucket
+version ids or as a digest inventory, writes the release record and makes it current,
+under the product's exclusive maintenance claim.
 `release_in_run` does the same inside a migration's claim and run, without an archive.
 `verify_release_for_product` compares the live metadata with a release, checks what the
 release retains and returns both with the joined verdict.
@@ -29,6 +29,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast, overload
 
@@ -242,33 +243,40 @@ def _checkpoints(
     retain: Callable[[str], Mapping[str, Any]] | None = None,
     archive: StorageUri | None = None,
     retain_versions: bool = False,
+    inventory: bool = False,
+    resume: Callable[[], tuple[str, Mapping[str, Any]] | None] | None = None,
 ) -> tuple[StoredRelease, ReleaseOutcome]:
     """Finish a release from its first missing checkpoint: stamp, snapshot, retention, record, ref.
 
     It keeps an existing record whose snapshot matches the live documents and that
-    retains `archive` or, with `retain_versions`, object versions, and then
-    publishes only a pending ref.
+    retains `archive`, object versions with `retain_versions`, or a digest inventory
+    with `inventory`, and then publishes only a pending ref.
     `take_snapshot` and `retain` run only when no record exists; `retain` takes the
-    snapshot id and returns the record's retention object.
+    snapshot id and returns the record's retention object. `resume`, when no record
+    exists, returns the snapshot id and retention an interrupted run bound, and then
+    neither the stamp, `take_snapshot` nor `retain` runs.
     """
     existing = manager.find_release(product, version)
     if existing is not None:
         _require_match(manager, product, existing)
-        if archive is not None:
-            # Another run may have recorded the version between admission and the claim.
-            _require_recorded_archive(existing, archive)
-        if retain_versions:
-            _require_recorded_versions(existing)
+        # Another run may have recorded the version between admission and the claim.
+        _require_recorded_retention(
+            existing, archive=archive, retain_versions=retain_versions, inventory=inventory
+        )
         current = manager.current_release(product)
         if current is not None and current.version == version:
             return existing, OUTCOME_ALREADY_CURRENT
         manager.publish_current_release(product, version, run_id=run_id)
         report(f"release {version!r} recorded before; made it current")
         return existing, OUTCOME_RESUMED
-    if stamp is not None:
-        stamp()
-    snapshot_id = take_snapshot()
-    retention = None if retain is None else retain(snapshot_id)
+    bound = None if resume is None else resume()
+    if bound is not None:
+        snapshot_id, retention = bound
+    else:
+        if stamp is not None:
+            stamp()
+        snapshot_id = take_snapshot()
+        retention = None if retain is None else retain(snapshot_id)
     stored = manager.create_release(
         product,
         version=version,
@@ -439,11 +447,31 @@ def _admit_archive(version: str, archive: StorageUri | None, archive_full: bool)
     return require_local_archive(archive, version=version)
 
 
+def _recorded_retention(existing: StoredRelease) -> str:
+    """Name what the existing record of a version retains, for a refusal."""
+    from firecube.ingestor.runtime.release_retention import (
+        RETENTION_KIND_INVENTORY,
+        RETENTION_KIND_ZIP,
+    )
+
+    retention = existing.retention
+    if retention is None:
+        return "nothing"
+    kind = retention.get("kind")
+    if kind == RETENTION_KIND_ZIP:
+        return f"the archive {retention.get('uri')}"
+    if kind == INVENTORY_KIND_S3_VERSIONS:
+        return "object versions"
+    if kind == RETENTION_KIND_INVENTORY:
+        return "a digest inventory"
+    return f"retention of kind {kind!r}"
+
+
 def _require_recorded_archive(existing: StoredRelease, archive: StorageUri) -> None:
     """Refuse an archive that the existing record of the version does not retain.
 
     Raises:
-        ReleaseRefusedError: The record retains nothing, or another archive.
+        ReleaseRefusedError: The record retains nothing, another archive, or by other means.
     """
     recorded = None if existing.retention is None else existing.retention.get("uri")
     if recorded == archive.to_str():
@@ -453,7 +481,7 @@ def _require_recorded_archive(existing: StoredRelease, archive: StorageUri) -> N
             "Release {version!r} exists and retains {recorded}, not the archive {archive_uri} "
             "given as {archive}. A record is never rewritten, so choose another version.",
             version=existing.version,
-            recorded="no archive" if recorded is None else recorded,
+            recorded=_recorded_retention(existing),
             archive_uri=archive.to_str(),
             archive=Param("archive"),
         ),
@@ -461,11 +489,13 @@ def _require_recorded_archive(existing: StoredRelease, archive: StorageUri) -> N
     )
 
 
-def _admit_retain_versions(version: str, archive: StorageUri | None, retain_versions: bool) -> None:
-    """Refuse `retain_versions` together with `archive`.
+def _admit_retention(
+    version: str, archive: StorageUri | None, retain_versions: bool, inventory: bool
+) -> None:
+    """Refuse more than one of `archive`, `retain_versions` and `inventory`.
 
     Raises:
-        ReleaseRefusedError: Both are set; a release retains by one means.
+        ReleaseRefusedError: Two are set; a release retains by one means.
     """
     if retain_versions and archive is not None:
         raise ReleaseRefusedError(
@@ -477,27 +507,66 @@ def _admit_retain_versions(version: str, archive: StorageUri | None, retain_vers
             ),
             version=version,
         )
+    if inventory and (archive is not None or retain_versions):
+        raise ReleaseRefusedError(
+            Message(
+                "{inventory} and {other} cannot be combined: a release retains its objects "
+                "as a zip archive, as bucket versions or as a digest inventory, one of them.",
+                inventory=Param("inventory"),
+                other=Param("archive" if archive is not None else "retain_versions"),
+            ),
+            version=version,
+        )
 
 
-def _require_recorded_versions(existing: StoredRelease) -> None:
-    """Refuse `retain_versions` for an existing record that retains no object versions.
+def _require_recorded_kind(existing: StoredRelease, kind: str, *, asked: str, param: str) -> None:
+    """Refuse a retention option for an existing record that retains another kind.
 
     Raises:
-        ReleaseRefusedError: The record retains nothing, or something else.
+        ReleaseRefusedError: The record retains nothing, or something else than `kind`.
     """
-    kind = None if existing.retention is None else existing.retention.get("kind")
-    if kind == INVENTORY_KIND_S3_VERSIONS:
+    if existing.retention is not None and existing.retention.get("kind") == kind:
         return
     raise ReleaseRefusedError(
         Message(
-            "Release {version!r} exists and retains {recorded}, not object versions as asked by "
-            "{retain_versions}. A record is never rewritten, so choose another version.",
+            "Release {version!r} exists and retains {recorded}, not {asked} as asked by "
+            "{option}. A record is never rewritten, so choose another version.",
             version=existing.version,
-            recorded="nothing" if kind is None else f"a {kind} archive",
-            retain_versions=Param("retain_versions"),
+            recorded=_recorded_retention(existing),
+            asked=asked,
+            option=Param(param),
         ),
         version=existing.version,
     )
+
+
+def _require_recorded_retention(
+    existing: StoredRelease,
+    *,
+    archive: StorageUri | None,
+    retain_versions: bool,
+    inventory: bool,
+) -> None:
+    """Refuse a retention option that the existing record of the version does not hold.
+
+    Raises:
+        ReleaseRefusedError: The record retains nothing, or by other means than asked.
+    """
+    from firecube.ingestor.runtime.release_retention import RETENTION_KIND_INVENTORY
+
+    if archive is not None:
+        _require_recorded_archive(existing, archive)
+    if retain_versions:
+        _require_recorded_kind(
+            existing,
+            INVENTORY_KIND_S3_VERSIONS,
+            asked="object versions",
+            param="retain_versions",
+        )
+    if inventory:
+        _require_recorded_kind(
+            existing, RETENTION_KIND_INVENTORY, asked="a digest inventory", param="inventory"
+        )
 
 
 def _refuse_held_maintenance(manager: ChunkManager, product: str) -> None:
@@ -554,13 +623,16 @@ def _new_plan(
     note: str | None,
     archive: StorageUri | None,
     archive_full: bool,
+    inventory: bool,
     retention: Mapping[str, Any] | None,
     report: Callable[[str], None],
 ) -> ReleasePlan:
     """Plan a new release from live reads: the stamp, the retention and the previous release.
 
     Raises:
-        ReleaseRefusedError: The stamp or the zip retention would refuse the run.
+        ReleaseRefusedError: The stamp, the zip retention or a bound inventory would
+            refuse the run.
+        ManifestError: The digest inventory of a zip or inventory retention would refuse a key.
     """
     documents = _planned_stamp(
         manager=manager,
@@ -578,6 +650,12 @@ def _new_plan(
             version=version,
             archive=archive,
             archive_full=archive_full,
+        )
+    elif inventory:
+        from firecube.ingestor.runtime.release_retention import plan_inventory_retention
+
+        retention = plan_inventory_retention(
+            manager=manager, product=product, version=version, run_prefix=_RUN_PREFIX
         )
     current = manager.current_release(product)
     report(f"would record release {version!r} and make it current; nothing is written")
@@ -602,6 +680,7 @@ def create_release_for_product(
     archive: StorageUri | None = ...,
     archive_full: bool = ...,
     retain_versions: bool = ...,
+    inventory: bool = ...,
     dry_run: Literal[False] = ...,
 ) -> ReleaseCreateResult: ...
 
@@ -617,6 +696,7 @@ def create_release_for_product(
     archive: StorageUri | None = ...,
     archive_full: bool = ...,
     retain_versions: bool = ...,
+    inventory: bool = ...,
     dry_run: Literal[True],
 ) -> ReleasePlan: ...
 
@@ -631,6 +711,7 @@ def create_release_for_product(
     archive: StorageUri | None = None,
     archive_full: bool = False,
     retain_versions: bool = False,
+    inventory: bool = False,
     dry_run: bool = False,
 ) -> ReleaseCreateResult | ReleasePlan:
     """Create release `version` of an open product as one recorded maintenance run.
@@ -639,9 +720,9 @@ def create_release_for_product(
     `firecube_last_modifier` on the root group, the root consolidated image last. It
     then takes a coherent snapshot. With `archive`, it writes the digest inventory and
     a zip archive of the product's objects. With `retain_versions`, it writes an
-    inventory of the version id of every current object instead. It then writes the
-    release record and publishes `refs/current.json`. A rerun resumes after the last
-    checkpoint reached.
+    inventory of the version id of every current object instead. With `inventory`, it
+    writes the digest inventory alone. It then writes the release record and
+    publishes `refs/current.json`. A rerun resumes after the last checkpoint reached.
     A version names one state: an existing record whose snapshot differs from the
     live metadata is refused.
 
@@ -661,9 +742,17 @@ def create_release_for_product(
             must be on s3 with the fsspec driver and a bucket with versioning enabled,
             and every current object needs a version id. Exclusive with `archive`. The
             listing is coherent only while the operator keeps every other writer stopped.
+        inventory: Record the size and sha256 digest of every object of the product in
+            a digest inventory, and copy no bytes. A product in Zarr v2 is admitted.
+            Exclusive with `archive` and `retain_versions`. The listing is coherent
+            only while the operator keeps every other writer stopped. Each object is
+            read whole, so memory use follows the largest object. A rerun after an
+            interrupted run reuses that run's snapshot and inventory, and never takes
+            a second inventory of `version`.
         dry_run: Make every refusal the run would make before its first write, from
             reads only, and return the plan. The call writes no claim, run, stamp,
-            snapshot, inventory, archive or record. A zip plan hashes every object.
+            snapshot, inventory, archive or record. A zip or inventory plan hashes
+            every object.
 
     Returns:
         The outcome, the run and the release record; with `dry_run`, the plan.
@@ -675,22 +764,28 @@ def create_release_for_product(
             record of `version`. Nothing is written.
         ReleaseRefusedError: The store has no control plane, a migration that did not
             complete stamped `version`, `archive` is not local, something exists at it,
-            `archive_full` comes without it, an existing record of `version` retains
+            `archive_full` comes without it, the product is stored in Zarr v2 and `archive`
+            is set, an existing record of `version` retains
             another archive, or the archived bytes differ from the inventory. Also
             `retain_versions` comes with `archive`, the driver lists no object
             versions, the bucket's versioning is not enabled, or a current object has no
-            version id.
+            version id. Also `inventory` comes with `archive` or `retain_versions`, or
+            an existing record of `version` retains other than the option asks. Also
+            an interrupted run bound an inventory to `version`, and the live objects
+            differ from it or it was never written.
+        ManifestError: The digest inventory refuses a listed key or a missing object.
         ReleaseConflictError: A record of `version` exists, and the live metadata differs
             from its snapshot.
         ClaimConflictError: Another owner holds the exclusive maintenance claim.
         ProductUnderMaintenanceError: With `dry_run`, another owner holds the exclusive
-            maintenance claim.
+            maintenance claim. Without it, the run lost that claim before a document
+            write, and later documents are not written.
         ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
         MetadataStateError: A document changed while the run wrote.
         ArchiveConversionError: The archive could not be written; the run is recorded failed.
     """
     _check_version(version, note)
-    _admit_retain_versions(version, archive, retain_versions)
+    _admit_retention(version, archive, retain_versions, inventory)
     archive_path = _admit_archive(version, archive, archive_full)
     # An operation-local manager, closed in `finally`: the handle's own manager lives on.
     session = product.session
@@ -715,10 +810,14 @@ def create_release_for_product(
                 cast("StorageFilesystemFull", session.fs()), session.product.product_uri
             )
         if existing is None and archive_path is not None:
-            from firecube.ingestor.runtime.release_retention import refuse_existing_archive
+            from firecube.ingestor.runtime.release_retention import (
+                refuse_existing_archive,
+                refuse_v2_archive,
+            )
 
-            # Refused before any claim, run or inventory; the step checks again under the claim.
+            # Refused before any claim, run, stamp or inventory; the step checks again under the claim.
             refuse_existing_archive(archive_path, version=version)
+            refuse_v2_archive(manager, label, version=version)
         if existing is None and retain_versions:
             from firecube.ingestor.runtime.release_versions import preflight_version_retention
 
@@ -727,10 +826,9 @@ def create_release_for_product(
         if existing is not None:
             # Read-only refusal or no-op before any claim or run.
             _require_match(manager, label, existing)
-            if archive is not None:
-                _require_recorded_archive(existing, archive)
-            if retain_versions:
-                _require_recorded_versions(existing)
+            _require_recorded_retention(
+                existing, archive=archive, retain_versions=retain_versions, inventory=inventory
+            )
             current = manager.current_release(label)
             if current is not None and current.version == version:
                 report(f"release {version!r} is current already")
@@ -754,6 +852,7 @@ def create_release_for_product(
                 note=note,
                 archive=archive,
                 archive_full=archive_full,
+                inventory=inventory,
                 retention=versions_plan,
                 report=report,
             )
@@ -772,6 +871,7 @@ def create_release_for_product(
                 archive=archive,
                 archive_full=archive_full,
                 retain_versions=retain_versions,
+                inventory=inventory,
             )
         finally:
             try:
@@ -801,6 +901,7 @@ def _run(
     archive: StorageUri | None,
     archive_full: bool,
     retain_versions: bool = False,
+    inventory: bool = False,
 ) -> ReleaseCreateResult:
     """Record the run, finish the release from its checkpoints, and record the outcome."""
     session = opened.session
@@ -810,6 +911,7 @@ def _run(
         "note": note,
     }
     retain: Callable[[str], Mapping[str, Any]] | None = None
+    resume: Callable[[], tuple[str, Mapping[str, Any]] | None] | None = None
     if archive is not None:
         from firecube.ingestor.runtime.release_retention import zip_retention
 
@@ -835,6 +937,24 @@ def _run(
             product=product,
             version=version,
             run_id=run_id,
+            report=report,
+        )
+    elif inventory:
+        from firecube.ingestor.runtime.release_retention import (
+            inventory_retention,
+            resume_inventory_retention,
+        )
+
+        scope_meta.update(inventory=True)
+        retain = inventory_retention(
+            manager=manager, product=product, version=version, run_id=run_id, report=report
+        )
+        resume = partial(
+            resume_inventory_retention,
+            manager=manager,
+            product=product,
+            version=version,
+            run_prefix=_RUN_PREFIX,
             report=report,
         )
     started = False
@@ -876,6 +996,8 @@ def _run(
             retain=retain,
             archive=archive,
             retain_versions=retain_versions,
+            inventory=inventory,
+            resume=resume,
         )
         scope_meta.update(
             outcome=outcome,
@@ -925,7 +1047,9 @@ def verify_release_for_product(
     """Compare a release with the live metadata and check what the release retains.
 
     The metadata comparison detects added, removed and changed documents only. An edit of
-    chunk bytes is not detected. The call writes nothing and takes no claim.
+    chunk bytes is detected only for a release that retains a digest inventory: its
+    check reads and hashes every live object, each read whole, so memory use follows
+    the largest object. The call writes nothing and takes no claim.
 
     Args:
         product: The open product, from `open_product`.
@@ -937,6 +1061,8 @@ def verify_release_for_product(
         ValueError: `sample` is less than 1.
         ReleaseNotFoundError: No such release, or no current release.
         ReleaseRefusedError: The release retains object versions and the driver lists none.
+        ManifestError: The release's digest inventory is missing, or the live listing
+            returns a key an inventory refuses.
         ControlPlaneCorruptionError: The release's retention object is malformed.
     """
     from firecube.ingestor.runtime.release_retention import verify_retention

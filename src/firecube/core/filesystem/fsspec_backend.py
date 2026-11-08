@@ -506,17 +506,31 @@ class FsspecFilesystem:
             self._fs.invalidate_cache(self._to_path(uri))
         return _require_etag(response.get("ETag"), uri)
 
-    def _get_object_with_etag(self, bucket: str, key: str) -> tuple[bytes, str | None]:
-        """Read one ``GetObject`` response whole; return its body and its ``ETag`` header."""
+    def _get_object_with_etag(
+        self, bucket: str, key: str, version_id: str | None = None
+    ) -> tuple[bytes, str | None]:
+        """Read one ``GetObject`` response whole; return its body and its ``ETag`` header.
+
+        With ``version_id`` the request names that version; without it the current one.
+        """
         from botocore.exceptions import BotoCoreError
         from fsspec.asyn import sync
 
+        version_params: dict[str, str] = {} if version_id is None else {"VersionId": version_id}
+
         async def _get() -> tuple[bytes, str | None]:
             response = await self._fs._call_s3(
-                "get_object", Bucket=bucket, Key=key, **self._fs.req_kw
+                "get_object", Bucket=bucket, Key=key, **version_params, **self._fs.req_kw
             )
             body = response["Body"]
             try:
+                if version_id is not None:
+                    answered = response.get("VersionId")
+                    if answered != version_id:
+                        raise OSError(
+                            f"s3://{bucket}/{key}: the store answered for version {answered!r} "
+                            f"when asked for {version_id!r}"
+                        )
                 data = await body.read()
             finally:
                 body.close()
@@ -636,6 +650,21 @@ class FsspecFilesystem:
             size=None if size is None else int(size),
             etag=response.get("ETag"),
         )
+
+    def read_version(self, uri: StorageUri, version_id: str) -> bytes:
+        """Return the bytes of version ``version_id`` of the object at ``uri``.
+
+        Raises:
+            ValueError: The binding or ``uri`` is not s3, or ``uri`` names no object.
+            FileNotFoundError: The store has no such key or version.
+            OSError: The store answers for a version other than ``version_id``, or the request
+                fails, including a read of a delete marker on a store that refuses it.
+        """
+        bucket, key = self._s3_bucket_and_key(uri)
+        if not key:
+            raise ValueError(f"{uri} names a bucket, not an object")
+        data, _etag = self._get_object_with_etag(bucket, key, version_id)
+        return data
 
     def lifecycle(self, uri: StorageUri) -> dict[str, Any] | None:
         """Return ``{"Rules": [...]}`` for the bucket of ``uri``, ``{}`` without rules, None if denied.

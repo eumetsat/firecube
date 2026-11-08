@@ -224,7 +224,15 @@ def test_to_release_step_creates_the_release_inside_the_migration(tmp_path, fmt)
 @FORMATS
 @pytest.mark.parametrize(
     "checkpoint",
-    ["journal", "one-document", "before-image", "before-after-snapshot", "hand-edit", "claim-swap"],
+    [
+        "journal",
+        "one-document",
+        "before-image",
+        "before-after-snapshot",
+        "hand-edit",
+        "claim-swap",
+        "claim-gone",
+    ],
 )
 def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
     tmp_path, monkeypatch, fmt, checkpoint
@@ -243,6 +251,9 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
         if checkpoint == "claim-swap":  # another owner takes the claim after the first document
             (claim,) = _claim_files(store)
             claim.write_text(json.dumps({**json.loads(claim.read_text()), "owner_id": "other"}))
+        if checkpoint == "claim-gone":  # the claim file vanishes after the first document
+            (claim,) = _claim_files(store)
+            claim.unlink()
         return written
 
     def snapshot(self, product, **kwargs):
@@ -260,24 +271,25 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
             crash.setattr(ChunkManager, "take_snapshot", snapshot)
         else:
             crash.setattr(metadata_authority, "publish_raw", publish)
-        # The injected KeyboardInterrupt ends the run with 130; a lost claim (claim-swap) is a refusal, 1.
-        _migrate(store, RETITLE, exit_code=1 if checkpoint == "claim-swap" else 130)
+        # The injected KeyboardInterrupt ends the run with 130; a lost claim is a refusal, 1.
+        lost = checkpoint in {"claim-swap", "claim-gone"}
+        _migrate(store, RETITLE, exit_code=1 if lost else 130)
     ((run_id, meta),) = _runs(store).items()
-    assert meta["status"] == ("failed" if checkpoint == "claim-swap" else "started")
+    assert meta["status"] == ("failed" if lost else "started")
     assert _chunks(store) == chunks
     # The documents written so far; the consolidated image is published after the attribute documents.
     attribute_docs = {2: {".zattrs", "temp/.zattrs"}, 3: {"temp/zarr.json"}}[fmt]
     written = {p for p, data in _tree(store, firecube=False).items() if data != before.get(p)}
     if checkpoint == "journal":
         assert not written
-    elif checkpoint in {"one-document", "hand-edit", "claim-swap"}:
+    elif checkpoint in {"one-document", "hand-edit", "claim-swap", "claim-gone"}:
         assert len(written) == 1 and written <= attribute_docs
     elif checkpoint == "before-image":
         assert written == attribute_docs  # every attribute document, the image still as it was
     else:
         assert written == attribute_docs | {IMAGE[fmt]}
 
-    if checkpoint == "claim-swap":
+    if lost:
         return  # the second document was refused, so the first is the only one written
     if checkpoint == "hand-edit":
         planned = {2: "temp/.zattrs", 3: "zarr.json"}[fmt]
@@ -348,10 +360,141 @@ def test_set_attrs_applies_its_options_once_per_store(tmp_path, fmt, args, node,
     assert not set(absent) & set(attrs)
     _assert_reads_agree(store, fmt)
 
-    before = _tree(store)
+    # The applied-step identity includes the step options: other options are a new application.
     again = _migrate(store, "firecube:set-attrs", "--set", "title=Other")
-    assert "already applied" in again.output  # identity is (step id, distribution, version)
-    assert _tree(store) == before
+    assert "already applied" not in again.output
+    assert _attrs(store)["title"] == "Other"
+
+
+def test_set_attrs_options_digest_decides_applied_across_a_sequence_of_runs(tmp_path, subtests):
+    store = _store(tmp_path, 2)
+    sequence = [("A", "executed"), ("B", "executed"), ("A", "executed"), ("A", "already applied")]
+    for index, (title, reported) in enumerate(sequence):
+        with subtests.test(msg=f"run{index}-title={title}-{reported}"):
+            output = _migrate(store, "firecube:set-attrs", "--set", f"title={title}").output
+            assert reported in output
+            assert _attrs(store)["title"] == title
+    assert len(_runs(store)) == 3  # the fourth run, identical to the third, recorded nothing
+
+
+def _migrate_hurt(store: Path, monkeypatch, crash: str, step: str, *args: str) -> None:
+    """Run a step that dies after its first document: interrupted (130) or failed (claim gone)."""
+    real_publish, writes = metadata_authority.publish_raw, []
+
+    def publish(authority, target, path, *args_, **kwargs):
+        if crash == "interrupted" and writes:
+            raise KeyboardInterrupt
+        writes.append(path)
+        written = real_publish(authority, target, path, *args_, **kwargs)
+        if crash == "failed":  # the claim vanishes after the first document
+            (claim,) = _claim_files(store)
+            claim.unlink()
+        return written
+
+    with monkeypatch.context() as hurt:
+        hurt.setattr(metadata_authority, "publish_raw", publish)
+        _migrate(store, step, *args, exit_code=130 if crash == "interrupted" else 1)
+
+
+@FORMATS
+@pytest.mark.parametrize("crash", ["interrupted", "failed"])
+def test_unfinished_run_with_other_options_is_not_masked_by_an_earlier_completed_run(
+    tmp_path, monkeypatch, fmt, crash
+):
+    store = _store(tmp_path, fmt)
+    title_a = ("firecube:set-attrs", "--set", "title=A")
+    other = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=B")
+    _migrate(store, *title_a)
+    _migrate_hurt(store, monkeypatch, crash, *other)
+    before, runs = _tree(store), _runs(store)
+    assert len(runs) == 2
+
+    assert "options" in _migrate(store, *title_a, exit_code=1).output
+    assert _tree(store) == before  # the refusal writes no document, run or claim
+    assert _runs(store) == runs
+
+    _migrate(store, *other)  # the options of the unfinished run resume it
+    assert _attrs(store, "temp")["long_name"] == "B"
+    assert _attrs(store)["title"] == "A"
+    assert "complete" in {m["status"] for m in _runs(store).values()}
+    _assert_reads_agree(store, fmt)
+
+
+@pytest.mark.parametrize("state", ["completed", "interrupted", "failed"])
+def test_journal_without_options_digest_still_reads_and_matches_any_options(
+    tmp_path, monkeypatch, state, subtests
+):
+    store = _store(tmp_path, 2)
+    title_a = ("firecube:set-attrs", "--set", "title=A")
+    if state == "completed":
+        _migrate(store, *title_a)
+    else:
+        _migrate_hurt(store, monkeypatch, state, *title_a)
+    ((run_id, _),) = _runs(store).items()
+    journal = store / ".firecube" / "runs" / run_id / "plan.json"
+    payload = json.loads(journal.read_bytes())
+    del payload["step"]["options_digest"]  # a journal written before the digest existed
+    journal.write_text(json.dumps(payload))
+
+    if state == "completed":
+        for title in ("A", "B"):
+            with subtests.test(msg=f"title={title}-is-already-applied"):
+                before = _tree(store)
+                assert "already applied" in _migrate(store, *title_a[:2], f"title={title}").output
+                assert _tree(store) == before
+        assert list(_runs(store)) == [run_id]
+    else:
+        assert "executed" in _migrate(store, *title_a).output
+        assert _attrs(store)["title"] == "A"
+        statuses = {k: v["status"] for k, v in _runs(store).items()}
+        assert statuses.get(run_id) == ("complete" if state == "interrupted" else "failed")
+        assert len(statuses) == (1 if state == "interrupted" else 2)
+    with subtests.test("an unrelated step still runs"):
+        assert "executed" in _migrate(store, RETITLE).output
+        assert _attrs(store)["institution"] == "Fixture Institute"
+
+
+@FORMATS
+@pytest.mark.parametrize("crash", ["interrupted", "failed"])
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["run", "dry-run"])
+def test_unfinished_run_refuses_other_step_options_and_resumes_with_its_own(
+    tmp_path, monkeypatch, fmt, crash, dry
+):
+    store = _store(tmp_path, fmt)
+    own = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=Own")
+    _migrate_hurt(store, monkeypatch, crash, *own)
+    ((run_id, meta),) = _runs(store).items()
+    assert meta["status"] == ("started" if crash == "interrupted" else "failed")
+    before = _tree(store)
+
+    other = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=Other", *dry)
+    assert "options" in _migrate(store, *other, exit_code=1).output
+    assert _tree(store) == before  # the refusal writes nothing, no run and no claim either
+
+    _migrate(store, *own)
+    statuses = {k: v["status"] for k, v in _runs(store).items()}
+    resumed = {run_id: "complete"} if crash == "interrupted" else {run_id: "failed"}
+    assert resumed.items() <= statuses.items() and "complete" in statuses.values()
+    assert _attrs(store, "temp")["long_name"] == "Own"
+
+
+def test_release_create_refuses_when_its_claim_vanishes_between_documents(tmp_path, monkeypatch):
+    store = _store(tmp_path, 2)  # v2 writes the root .zattrs, then the .zmetadata image
+    real_publish, writes = metadata_authority.publish_raw, []
+
+    def publish(authority, target, path, *args, **kwargs):
+        writes.append(path)
+        written = real_publish(authority, target, path, *args, **kwargs)
+        (claim,) = _claim_files(store)
+        claim.unlink()
+        return written
+
+    image = (store / IMAGE[2]).read_bytes()
+    monkeypatch.setattr(metadata_authority, "publish_raw", publish)
+    _cli(store, "release", "create", "1.0.0", exit_code=1)
+    assert writes == [".zattrs"]  # the image was refused
+    assert (store / IMAGE[2]).read_bytes() == image
+    assert not list((store / ".firecube" / "releases").glob("1.0.0*"))
 
 
 @pytest.mark.parametrize(

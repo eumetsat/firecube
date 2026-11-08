@@ -85,7 +85,11 @@ V2 = {".zgroup", ".zattrs", ".zmetadata", "a/.zarray", "sub/.zgroup", "sub/b/.za
     ("fmt", "nodes", "images"),
     [
         (3, V3, ()),
-        (3, V3 | {".zmetadata", "sub/.zmetadata"}, (".zmetadata", "sub/.zmetadata")),
+        (
+            3,
+            V3 | {".zmetadata", "sub/.zmetadata", "a/.zmetadata"},
+            (".zmetadata", "sub/.zmetadata"),
+        ),
         (2, V2, ()),
     ],
     ids=["v3", "v3-group-images", "v2"],
@@ -94,7 +98,7 @@ def test_enumeration_returns_node_and_control_documents_with_exact_bytes(
     tmp_path: Path, subtests, fmt: Literal[2, 3], nodes: set[str], images: tuple[str, ...]
 ) -> None:
     root, fs, uri = _build(tmp_path, fmt)
-    for image in (*images, "a/.zmetadata") if images else ():  # "a/" is an array: not captured
+    for image in (*images, "a/.zmetadata") if images else ():  # array-local image is a document
         (root / image).write_text('{"metadata": {}}', encoding="utf-8")
 
     documents = enumerate_metadata_documents(fs, uri)
@@ -107,6 +111,34 @@ def test_enumeration_returns_node_and_control_documents_with_exact_bytes(
             on_disk = (root / document.path).read_bytes()
             assert document.raw == on_disk
             assert document.digest == "sha256:" + hashlib.sha256(on_disk).hexdigest()
+
+
+def test_dual_node_enumeration_lists_v2_documents_beside_zarr_json(tmp_path: Path) -> None:
+    root, fs, uri = _build(tmp_path, 3)
+    (root / "sub" / ".zgroup").write_text('{"zarr_format": 2}', encoding="utf-8")
+    (root / "sub" / ".zattrs").write_text('{"k": 1}', encoding="utf-8")
+
+    paths = {d.path for d in enumerate_metadata_documents(fs, uri)}
+
+    assert {"sub/zarr.json", "sub/.zgroup", "sub/.zattrs"} <= paths
+
+
+def test_v2_documents_inside_a_v3_array_and_at_the_root_are_enumerated_with_exact_bytes(
+    tmp_path: Path, subtests
+) -> None:
+    root, fs, uri = _build(tmp_path, 3)
+    names = (".zgroup", ".zarray", ".zattrs", ".zmetadata")
+    for directory in ("a", "."):
+        for name in names:
+            (root / directory / name).write_text(f'{{"from": "{directory}/{name}"}}', "utf-8")
+
+    documents = {d.path: d for d in enumerate_metadata_documents(fs, uri)}
+
+    expected = {f"a/{n}" for n in names} | set(names) | {"zarr.json", "a/zarr.json"}
+    assert expected <= set(documents)
+    for path in sorted(expected):
+        with subtests.test(msg=path):
+            assert documents[path].raw == (root / path).read_bytes()
 
 
 def test_walk_never_lists_array_directories(tmp_path: Path) -> None:

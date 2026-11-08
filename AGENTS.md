@@ -65,9 +65,7 @@ product URI (`file://`→local, `s3://`→s3; driver defaults to `fsspec`). Pass
 
 A store records its product label once, in `.firecube/product.json`. A command that takes a target reads the label back, and most refuse a store that records none. The CLI never infers it from the URI path. `--product-name` is optional on write commands. Exit codes, the label record and `ExecutionParams` are in `plans/DESIGN.md`.
 
-Write-tier commands require `--write-mode`, except `zarr multires` (which
-derives pyramid levels in place) and `zarr consolidate-time-coord` (which
-mutates a single existing array in place and has no staging path).
+Only `ingest`, `zarr preallocate` and `zarr slots` take `--write-mode`, and each requires it. No other command takes it, `zarr upgrade` and `zarr rechunk` included.
 
 **Product name precedence** (used once, to record the label): CLI `--product-name` > config `default_product_name` > plugin `PRODUCT_NAME` > hard fail.
 

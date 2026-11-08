@@ -429,6 +429,18 @@ class ChunkManager:
         """
         check_exclusive_maintenance(repo=self.repo, product=product, owner_id=owner_id)
 
+    def require_exclusive_maintenance(self, *, product: str, owner_id: str) -> None:
+        """Refuse `owner_id` unless it holds the product's exclusive maintenance claim.
+
+        Reads the one claim file by name. An absent claim, another owner's claim and an
+        unreadable claim each refuse. Call it before each write that needs the claim held.
+
+        Raises:
+            ProductUnderMaintenanceError: `owner_id` does not hold the claim, or it cannot be read.
+            ProductLabelMismatchError: The store records another product label.
+        """
+        require_exclusive_maintenance(repo=self.repo, product=product, owner_id=owner_id)
+
     def acquire_exclusive_maintenance(self, *, product: str, run_id: str) -> ClaimHandle:
         """Acquire the product's exclusive maintenance claim for `run_id`, then verify it is alone.
 
@@ -2878,9 +2890,65 @@ def check_exclusive_maintenance(*, repo: ManifestRepository, product: str, owner
         ProductLabelMismatchError: The store records another product label.
         ProductLabelConflictError: The records of an unstamped store name several labels.
     """
+    claim = _read_exclusive_claim(repo=repo, product=product, writer=owner_id)
+    if claim is None or claim.owner_id == owner_id:
+        return
+    raise ProductUnderMaintenanceError(
+        under_maintenance_message(repo=repo, product=product, writer=owner_id, claim=claim),
+        product=product,
+        owner_id=claim.owner_id,
+        stale=claim.stale,
+    )
+
+
+def require_exclusive_maintenance(*, repo: ManifestRepository, product: str, owner_id: str) -> None:
+    """Refuse `owner_id` unless it holds the product's exclusive maintenance claim.
+
+    Reads the one claim file by name. An absent claim, a claim of another domain, another
+    owner's claim and an unreadable claim each refuse.
+
+    Raises:
+        ProductUnderMaintenanceError: `owner_id` does not hold the claim, or it cannot be read.
+        ProductLabelMismatchError: The store records another product label.
+        ProductLabelConflictError: The records of an unstamped store name several labels.
+    """
+    claim = _read_exclusive_claim(repo=repo, product=product, writer=owner_id)
+    if is_exclusive_maintenance_holder(claim, product=product, holder_run_id=owner_id):
+        return
+    if claim is None:
+        raise ProductUnderMaintenanceError(
+            Message(
+                "Product {product} has no exclusive maintenance claim {claim_domain}, so "
+                "{writer}, which must hold it, is refused.",
+                product=product,
+                claim_domain=exclusive_maintenance_domain(product).identifier,
+                writer=owner_id,
+            ),
+            product=product,
+            owner_id=None,
+            stale=None,
+        )
+    raise ProductUnderMaintenanceError(
+        under_maintenance_message(repo=repo, product=product, writer=owner_id, claim=claim),
+        product=product,
+        owner_id=claim.owner_id,
+        stale=claim.stale,
+    )
+
+
+def _read_exclusive_claim(
+    *, repo: ManifestRepository, product: str, writer: str
+) -> ClaimInfo | None:
+    """Read the product's exclusive maintenance claim by name; refuse `writer` when it is unreadable.
+
+    Raises:
+        ProductUnderMaintenanceError: The claim cannot be read.
+        ProductLabelMismatchError: The store records another product label.
+        ProductLabelConflictError: The records of an unstamped store name several labels.
+    """
     domain = exclusive_maintenance_domain(product)
     try:
-        claim = repo.read_claim_by_domain(product=product, domain=domain.identifier)
+        return repo.read_claim_by_domain(product=product, domain=domain.identifier)
     except (ProductLabelMismatchError, ProductLabelConflictError):
         raise
     except Exception as exc:
@@ -2890,21 +2958,13 @@ def check_exclusive_maintenance(*, repo: ManifestRepository, product: str, owner
                 "not be read, so {writer} is refused: {error}",
                 claim_domain=domain.identifier,
                 product=product,
-                writer=owner_id,
+                writer=writer,
                 error=str(exc),
             ),
             product=product,
             owner_id=None,
             stale=None,
         ) from exc
-    if claim is None or claim.owner_id == owner_id:
-        return
-    raise ProductUnderMaintenanceError(
-        under_maintenance_message(repo=repo, product=product, writer=owner_id, claim=claim),
-        product=product,
-        owner_id=claim.owner_id,
-        stale=claim.stale,
-    )
 
 
 def is_exclusive_maintenance_holder(

@@ -278,6 +278,15 @@ class ObjectVersions(Protocol):
         """
         ...
 
+    def read_version(self, uri: StorageUri, version_id: str) -> bytes:
+        """Return the bytes of version ``version_id`` of the object at ``uri``.
+
+        Raises:
+            FileNotFoundError: The store has no such key or version.
+            OSError: The store answers for a version other than ``version_id``.
+        """
+        ...
+
     def lifecycle(self, uri: StorageUri) -> Mapping[str, Any] | None:
         """Return the lifecycle configuration of the bucket of ``uri`` as JSON-ready values.
 

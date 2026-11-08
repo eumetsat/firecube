@@ -158,8 +158,10 @@ def retention_check_payload(check: RetentionVerification) -> dict[str, Any]:
         value = getattr(check, name)
         if value is not None:
             payload[name] = value
-    if check.lost_keys:
-        payload["lost_keys"] = list(check.lost_keys)
+    for name in ("lost_keys", "changed_keys", "added_keys"):
+        keys = getattr(check, name)
+        if keys:
+            payload[name] = list(keys)
     return payload
 
 
@@ -246,7 +248,7 @@ def echo_verification(verification: ReleaseVerification, check: RetentionVerific
 
 
 def _echo_retention_check(check: RetentionVerification) -> None:
-    """Print the archive and backup chain lines of a zip release, or the version lines of s3."""
+    """Print the archive lines of a zip release, the inventory lines, or the version lines of s3."""
     if check.kind is None:
         return
     if check.archive is not None:
@@ -255,6 +257,17 @@ def _echo_retention_check(check: RetentionVerification) -> None:
             click.echo(f"backup chain: broken at {check.broken_at}")
         else:
             click.echo(f"backup chain: {check.backup_chain}")
+        return
+    if check.kind == "inventory":
+        click.echo(f"inventory: {check.inventory}")
+        for label, keys in (
+            ("changed", check.changed_keys),
+            ("added", check.added_keys),
+            ("lost", check.lost_keys),
+        ):
+            for key in keys:
+                click.echo(f"  {label}: {key}")
+        click.echo(f"checked: {check.checked_count} objects")
         return
     click.echo(f"retention: {check.retention}")
     click.echo(f"lifecycle: {check.lifecycle}")

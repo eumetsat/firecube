@@ -23,6 +23,7 @@ shared with the release executor.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import posixpath
 import uuid
@@ -435,6 +436,8 @@ class _Journal:
     step_id: str
     distribution: str
     version: str
+    # None marks a legacy journal, written before runs recorded their options.
+    options_digest: str | None
     outcome: str
     before_snapshot: str
     to_release: str | None
@@ -451,6 +454,7 @@ class _Journal:
                 "id": self.step_id,
                 "distribution": self.distribution,
                 "version": self.version,
+                "options_digest": self.options_digest,
             },
             "outcome": self.outcome,
             "before_snapshot": self.before_snapshot,
@@ -470,11 +474,13 @@ def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
         if content.get("schema_version") != JOURNAL_SCHEMA_VERSION or content["run_id"] != run_id:
             raise ValueError("schema version or run id does not match")
         step = content["step"]
+        digest = step.get("options_digest")
         return _Journal(
             run_id=run_id,
             step_id=str(step["id"]),
             distribution=str(step["distribution"]),
             version=str(step["version"]),
+            options_digest=None if digest is None else str(digest),
             outcome=str(content["outcome"]),
             before_snapshot=str(content["before_snapshot"]),
             to_release=content["to_release"],
@@ -855,8 +861,8 @@ def apply_metadata_plan(
 
     Each document is classified first: still in its before state, already in its
     after state, or neither. A document already after is skipped, so a rerun
-    resumes. Each write follows a check of the exclusive claim and replaces the
-    document only while it holds its before bytes.
+    resumes. Each write follows a check that `owner_id` holds the exclusive claim, and
+    replaces the document only while it holds its before bytes.
 
     Args:
         target: The product and the store the documents are written to.
@@ -871,8 +877,8 @@ def apply_metadata_plan(
     Raises:
         MetadataStateError: A planned document is in neither state, an unplanned one
             differs from the baseline, or the store does not verify after the writes.
-        ProductUnderMaintenanceError: `owner_id` no longer holds the claim; later
-            documents are not written.
+        ProductUnderMaintenanceError: The claim is absent, unreadable or another
+            owner's; later documents are not written.
     """
     from firecube.core.zarr.guard import metadata_authority
 
@@ -893,7 +899,7 @@ def apply_metadata_plan(
                 continue
             if item.data is None:
                 raise ValueError(f"planned document {item.path} has no bytes to write")
-            manager.check_exclusive_maintenance(product=product, owner_id=owner_id)
+            manager.require_exclusive_maintenance(product=product, owner_id=owner_id)
             try:
                 metadata_authority.publish_raw(
                     authority,
@@ -1221,6 +1227,21 @@ def _built_step(installed: InstalledStep, options: Mapping[str, Any]) -> Migrati
     return step
 
 
+def _options_digest(step_id: str, options: Mapping[str, Any]) -> str:
+    """Return the sha256 digest of the step options as canonical JSON.
+
+    Raises:
+        MigrationPlanError: JSON cannot encode the options.
+    """
+    try:
+        encoded = canonical_json_bytes(dict(options))
+    except (TypeError, ValueError) as exc:
+        raise MigrationPlanError(
+            f"the options of migration step {step_id!r} are not JSON: {exc}", step_id=step_id
+        ) from exc
+    return f"{_DIGEST_PREFIX}{hashlib.sha256(encoded).hexdigest()}"
+
+
 def _step_plan(step: MigrationStep, view: StoreView) -> MetadataPlan:
     try:
         plan = tuple(step.plan(view))
@@ -1420,24 +1441,52 @@ def _resume_refusal(
     )
 
 
+def _options_refusal(journal: _Journal, run: Any, product_uri: str) -> MigrationRefusedError:
+    """Return the refusal of a run whose options differ from those of an unfinished or failed run."""
+    return MigrationRefusedError(
+        Message(
+            "Run {run_id} of step {step_id} ({status}) stopped part way with other step "
+            "options. Run the step with the options of that run to resume it, or abandon "
+            "it:\n  {abandon}",
+            run_id=journal.run_id,
+            step_id=journal.step_id,
+            status=run.status,
+            abandon=Operation(
+                "abandon_run",
+                target=product_uri,
+                run_id=journal.run_id,
+                reason=Placeholder('"<reason>"'),
+            ),
+        ),
+        step_id=journal.step_id,
+    )
+
+
 def _prior_runs(
     history: Sequence[tuple[Any, _Journal]],
     live: Mapping[str, str],
     step_id: str,
     identity: tuple[str, str],
+    options_digest: str,
     product_uri: str,
 ) -> tuple[tuple[Any, _Journal] | None, tuple[Any, _Journal] | None]:
     """Decide from the step's journaled runs: already applied, a run to resume, or neither.
 
-    A completed run whose after state the store still holds means applied. Otherwise
-    the latest unfinished, failed or unrecorded run resumes from its journal. The
-    current digests never decide whether a run wrote.
+    The runs after the latest completed run decide first: a started or failed one with
+    other options refuses. Then the latest completed run, with the same options and its
+    after state still in the store, means applied. Otherwise the latest unfinished,
+    failed or unrecorded run after it with the same options resumes from its journal. An
+    unrecorded run with other options wrote nothing and is passed over. A legacy journal
+    records no options and matches any. The current digests never decide whether a run
+    wrote.
 
     Raises:
         StepIdentityError: A completed, unfinished or failed run used another
             distribution version.
         MetadataStateError: The store left the after state of the completed run, or a
             resumable run's documents hold a third state.
+        MigrationRefusedError: An unfinished or failed run after the latest completed
+            run used other step options.
     """
     own = [(run, journal) for run, journal in history if journal.step_id == step_id]
     for run, journal in own:
@@ -1457,9 +1506,23 @@ def _prior_runs(
         for run, journal in own
         if (journal.distribution, journal.version) == identity and run.status != "abandoned"
     ]
-    completed = [item for item in same if item[0].status == "complete"]
-    if completed:
-        run, journal = completed[-1]
+    last = max((i for i, item in enumerate(same) if item[0].status == "complete"), default=-1)
+    # A run before the latest completed one was carried on or superseded by a later run.
+    pending = [
+        item for item in same[last + 1 :] if not item[0].is_terminal or item[0].status == "failed"
+    ]
+    # A legacy journal records no options digest: it matches any options and is never foreign.
+    matching = (None, options_digest)
+    foreign = [
+        item
+        for item in pending
+        if item[1].options_digest not in matching and item[0].status != _JOURNALED
+    ]
+    if foreign:
+        run, journal = foreign[-1]
+        raise _options_refusal(journal, run, product_uri)
+    if last >= 0 and same[last][1].options_digest in matching:
+        run, journal = same[last]
         states = _classify_journal(live, journal)
         if states[_BEFORE] or states[_THIRD]:
             raise _third_state_error(
@@ -1468,11 +1531,11 @@ def _prior_runs(
                 step_id=step_id,
                 what=f"step {step_id!r} was applied by run {run.run_id}, and since then",
             )
-        return completed[-1], None
-    pending = [item for item in same if not item[0].is_terminal or item[0].status == "failed"]
-    if not pending:
+        return same[last], None
+    mine = [item for item in pending if item[1].options_digest in matching]
+    if not mine:
         return None, None
-    run, journal = pending[-1]
+    run, journal = mine[-1]
     states = _classify_journal(live, journal)
     if states[_THIRD]:
         raise _resume_refusal(journal, run, states[_THIRD], product_uri)
@@ -1497,8 +1560,10 @@ def migrate_product(
     snapshot, plans against it and journals every planned document before the first
     write. It then writes the documents, the root consolidated image last, verifies
     the store and takes a second snapshot. A real run refuses a store without a control
-    plane and writes nothing; `adopt_product` gives it one first. A step that ran before at the same identity is not run again. An
-    interrupted, unrecorded or failed run of the step resumes from its journal.
+    plane and writes nothing; `adopt_product` gives it one first. A step whose latest
+    completed run used the same distribution version and step options, or recorded no
+    options, is not run again. An interrupted, unrecorded or failed run of the step with
+    the same options, or with none recorded, resumes from its journal.
 
     Args:
         product: The open product, from `open_product`.
@@ -1529,12 +1594,15 @@ def migrate_product(
             metadata differs from its snapshot.
         AttributeClassError: The plan changes an attribute its class refuses.
         MetadataStateError: Planned documents hold a third state.
-        MigrationPlanError: The step refuses its options, fails to plan, or plans a
-            change the store cannot take.
+        MigrationPlanError: The step refuses its options, JSON cannot encode them, the
+            step fails to plan, or it plans a change the store cannot take.
         ClaimConflictError: Another owner holds the exclusive maintenance claim.
         ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
+        ProductUnderMaintenanceError: The run lost its exclusive maintenance claim before
+            a document write; later documents are not written.
         MigrationRefusedError: A real run finds the store without a control plane, and
-            nothing is written; or the step's runs changed while the run waited for its claim.
+            nothing is written; the step's runs changed while the run waited for its claim;
+            or an unfinished or failed run of the step used other step options.
     """
     unknown = sorted(set(allow) - ALLOWABLE_CLASSES)
     if unknown:
@@ -1542,6 +1610,7 @@ def migrate_product(
     allowed = frozenset(allow)
     installed, distribution, version = _installed_step(load_steps, step_id)
     step = _built_step(installed, step_options or {})
+    options_digest = _options_digest(step_id, step_options or {})
     if create_release is None:
         # Function-scope import: the release module imports this one.
         from firecube.ingestor.runtime.release import release_in_run
@@ -1576,7 +1645,7 @@ def migrate_product(
         )
     history = _history(manager, label) if is_product else []
     live = _digests(manager.enumerate_metadata_documents(label))
-    applied, resume = _prior_runs(history, live, step_id, identity, product_uri)
+    applied, resume = _prior_runs(history, live, step_id, identity, options_digest, product_uri)
     if applied is not None:
         return _already_applied(applied, step_id=step_id, identity=identity, report=report)
     if dry_run:
@@ -1597,6 +1666,7 @@ def migrate_product(
         product_uri=product_uri,
         step=step,
         identity=identity,
+        options_digest=options_digest,
         resume=resume,
         allow=allowed,
         create_release=create_release,
@@ -1713,6 +1783,7 @@ def _run(
     product_uri: str,
     step: MigrationStep,
     identity: tuple[str, str],
+    options_digest: str,
     resume: tuple[Any, _Journal] | None,
     allow: Collection[str],
     create_release: ReleaseCreator,
@@ -1735,6 +1806,8 @@ def _run(
         "step_id": step.id,
         "distribution": distribution,
         "version": version,
+        # A resumed run records the digest of the plan it carries on, None for a legacy one.
+        "options_digest": options_digest if resume is None else resume[1].options_digest,
         "journal": _journal_path(run_id),
         "allow": sorted(allow),
     }
@@ -1765,7 +1838,9 @@ def _run(
         # Another process may have run the step since the first read: decide again under the claim.
         history = _history(manager, product)
         live = _digests(manager.enumerate_metadata_documents(product))
-        applied, current = _prior_runs(history, live, step.id, identity, product_uri)
+        applied, current = _prior_runs(
+            history, live, step.id, identity, options_digest, product_uri
+        )
         if applied is not None:
             return _already_applied(applied, step_id=step.id, identity=identity, report=report)
         if (None if current is None else current[1].run_id) != resumed_key:
@@ -1810,6 +1885,7 @@ def _run(
                     step_id=step.id,
                     distribution=distribution,
                     version=version,
+                    options_digest=options_digest,
                     outcome=prepared.outcome,
                     before_snapshot=before.snapshot_id,
                     to_release=step.to_release,

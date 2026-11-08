@@ -344,6 +344,30 @@ def test_second_release_archive_is_an_incremental_backup_of_changed_objects_and_
     assert "Previous release:" in _cli(store, "release", "show").output
 
 
+def test_release_archive_refuses_a_v2_product_and_writes_nothing(tmp_path):
+    store = _store(tmp_path, 2)  # a ZIP archive cannot represent a v2 product
+    before, archive = _hashes(store), tmp_path / "v2.zip"
+    assert not (store / ".firecube/metadata").exists()
+    out = CliRunner().invoke(
+        cli,
+        [
+            "release",
+            "create",
+            "1.0",
+            "--target",
+            store.as_uri(),
+            "--archive",
+            archive.as_uri(),
+            "--yes-i-really-mean-it",
+        ],
+    )
+    assert out.exit_code == 1, out.output
+    assert _hashes(store) == before
+    assert not (store / ".firecube/metadata").exists()
+    assert not list((store / ".firecube/releases").glob("*.json"))
+    assert not archive.exists()
+
+
 def _retention_files(store: Path) -> list[str]:
     return sorted(p.name for p in (store / ".firecube/releases").rglob("*.json"))
 
@@ -663,3 +687,77 @@ def test_retain_versions_refusal_leaves_every_version_and_marker_untouched(
     )
     assert text in out.output
     assert _tree(s3_client) == before
+
+
+@pytest.fixture
+def versioned_fs(versioned: Any) -> Any:
+    """The fsspec filesystem on the versioned bucket and the URI of `p.zarr/c/0`."""
+    from firecube.core.config import StorageConfig
+    from firecube.core.filesystem import create_filesystem
+    from firecube.core.product.identity import ProductIdentity
+    from firecube.core.storage.binding import StorageBinding
+    from firecube.core.storage.driver_config import StorageDriverConfig
+    from firecube.core.storage.uri import StorageUri
+
+    uri = StorageUri.parse(f"s3://{_BUCKET}/p.zarr/c/0")
+    config = StorageConfig(
+        storage_type="s3",
+        storage_driver="fsspec",
+        endpoint_url=versioned.meta.endpoint_url,
+        region="us-east-1",
+        access_key="testing",
+        secret_key="testing",
+    )
+    identity = ProductIdentity.from_uri(uri, "zarr", product_name="p.zarr")
+    driver = StorageDriverConfig.from_storage_config(config)
+    return create_filesystem(StorageBinding(identity=identity, driver=driver)), uri
+
+
+@_S3
+def test_read_version_returns_the_bytes_of_the_version_it_is_asked_for(
+    versioned, versioned_fs, subtests
+):
+    fs, uri = versioned_fs
+    ids = {body: _put(versioned, "c/0", body) for body in (b"first", b"second")}
+    for body, version_id in ids.items():
+        with subtests.test(body=body):
+            assert fs.read_version(uri, version_id) == body
+
+
+@_S3
+@pytest.mark.parametrize("case", ["unknown-version", "unknown-key", "bucket-only"])
+def test_read_version_refuses_what_names_no_stored_version(versioned, versioned_fs, case):
+    fs, uri = versioned_fs
+    version_id = _put(versioned, "c/0", b"first")
+    target, version_id, error = {
+        "unknown-version": (uri, "no-such-version", FileNotFoundError),
+        "unknown-key": (uri.join("missing"), version_id, FileNotFoundError),
+        "bucket-only": (uri.parse(f"s3://{_BUCKET}"), version_id, ValueError),
+    }[case]
+    with pytest.raises(error):
+        fs.read_version(target, version_id)
+
+
+@_S3
+@pytest.mark.parametrize("answered", ["newer-version", "no-version"])
+def test_read_version_refuses_a_store_that_answers_for_another_version(
+    versioned, versioned_fs, monkeypatch, answered
+):
+    from aiobotocore.client import AioBaseClient
+
+    fs, uri = versioned_fs
+    asked = _put(versioned, "c/0", b"first")
+    newer = _put(versioned, "c/0", b"second")
+    real = AioBaseClient._make_api_call
+
+    async def misanswer(self: Any, operation: str, params: dict[str, Any]) -> Any:
+        if operation != "GetObject":
+            return await real(self, operation, params)
+        response = await real(self, operation, {**params, "VersionId": newer})
+        if answered == "no-version":
+            response.pop("VersionId")
+        return response
+
+    monkeypatch.setattr(AioBaseClient, "_make_api_call", misanswer)
+    with pytest.raises(OSError, match="answered"):
+        fs.read_version(uri, asked)

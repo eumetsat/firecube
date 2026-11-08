@@ -95,6 +95,14 @@ from firecube.core.zarr.migration import (
     ReleaseRecord,
     StoreView,
 )
+from firecube.core.zarr.strict_compare import (
+    LayoutDifference,
+    StoredLayout,
+    StrictCompareReport,
+    StrictDifference,
+    StrictDifferenceKind,
+    strict_compare_zarr_stores,
+)
 from firecube.core.zarr.time_decode import decode_time_array
 from firecube.core.zarr.validation import (
     ZarrCompareReport,
@@ -180,6 +188,7 @@ __all__ = [
     "IrregularTimeAxis",
     "ItemInfo",
     "ItemManifestEntry",
+    "LayoutDifference",
     "ManifestError",
     "MetadataPlan",
     "MigrationStep",
@@ -210,6 +219,10 @@ __all__ = [
     "StorageError",
     "StorageMetrics",
     "StoreView",
+    "StoredLayout",
+    "StrictCompareReport",
+    "StrictDifference",
+    "StrictDifferenceKind",
     "TemplateConfig",
     "TensogramTemplateConfig",
     "TimeAxis",
@@ -251,6 +264,7 @@ __all__ = [
     "register_ingestor",
     "rename_time_dim",
     "resolve_index_spec",
+    "strict_compare_zarr_stores",
     "verify_dim_compatibility",
 ]
 

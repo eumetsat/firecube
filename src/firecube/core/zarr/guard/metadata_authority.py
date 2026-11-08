@@ -44,6 +44,7 @@ This module is the one place a firecube writer changes a node document:
   merge into it and puts the result, all under the node lock. `publish_raw`
   replaces one document, v3 or v2, only when its stored bytes still have the
   digest its caller planned against, deciding under the node lock.
+  `delete_raw` removes one such document under the same condition.
 
 The node locks exclude threads of this process only. Between processes the
 claim the authority names is the exclusion, and an authority with basis
@@ -94,6 +95,7 @@ __all__ = [
     "MetadataScope",
     "adopt_held_claim",
     "create_or_open_array",
+    "delete_raw",
     "ensure_group",
     "hold_authority",
     "publish_document",
@@ -109,7 +111,7 @@ _V2_ARRAY_NAME = ".zarray"
 _V2_ATTRS_NAME = ".zattrs"
 _V2_CONSOLIDATED_NAME = ".zmetadata"
 _V3_NAMES = frozenset({_DOCUMENT_NAME})
-# The documents `publish_raw` writes: the v3 node document and the four v2 ones.
+# The documents `publish_raw` writes and `delete_raw` removes: the v3 node document and the four v2 ones.
 _RAW_NAMES = frozenset(
     {_DOCUMENT_NAME, _V2_GROUP_NAME, _V2_ARRAY_NAME, _V2_ATTRS_NAME, _V2_CONSOLIDATED_NAME}
 )
@@ -960,3 +962,76 @@ def publish_raw(
             sync(store.set_if_not_exists(canonical, buffer))
         else:
             sync(store.set(canonical, buffer))
+
+
+def _delete_literal(store: Store, key: str) -> None:
+    """Delete exactly the object at *key*; no glob character in it is expanded.
+
+    ``FsspecStore.delete`` goes through fsspec's ``rm``, which expands ``*``, ``?``
+    and ``[``, all legal in a zarr key; the single-object ``rm_file`` does not.
+    ``LocalStore`` unlinks one path and ``ObjectStore`` deletes one key.
+
+    Raises:
+        MetadataAuthorityError: The store offers no single-object delete.
+    """
+    if not isinstance(store, FsspecStore):
+        sync(store.delete(key))
+        return
+    store._check_writable()
+    root = store.path.rstrip("/")
+    target = f"{root}/{key}" if root else key
+    try:
+        sync(store.fs._rm_file(target))
+    except NotImplementedError:
+        raise MetadataAuthorityError(
+            f"refusing to delete {key!r}: {type(store.fs).__name__} has no single-object delete"
+        ) from None
+
+
+def delete_raw(
+    authority: MetadataAuthority | None,
+    store: Store,
+    path: str,
+    *,
+    expect: str | _Absent,
+) -> None:
+    """Remove one v3 or v2 metadata document when the store still holds the expected bytes.
+
+    It checks the key, then the authority, before it touches the store. Under
+    the node's lock it reads the stored bytes and compares their
+    `metadata_document_digest` with *expect*. It deletes that one key in the
+    same lock hold, expanding no glob character. Under ``ABSENT`` it removes
+    nothing: a key that holds no document is left as it is and the call
+    returns, while a key that holds one raises. Between processes, the claim
+    the authority names is the exclusion.
+
+    Args:
+        authority: The authority over the node the document belongs to.
+        store: The store to delete from.
+        path: ``zarr.json``, ``.zattrs``, ``.zgroup``, ``.zarray`` or
+            ``.zmetadata``, at the root or below ``<node path>/``.
+        expect: The ``sha256:<hex>`` digest the stored bytes must have, or
+            ``ABSENT`` when the key must hold no document.
+
+    Raises:
+        DocumentPreconditionError: The stored bytes do not have the expected
+            digest, or exist under ``ABSENT``. Nothing is deleted.
+        MetadataAuthorityError: The authority is missing, released, out of
+            scope, or names another store; or the store offers no
+            single-object delete.
+        ValueError: *path* names no metadata document.
+        TypeError: *expect* is neither a string nor ``ABSENT``.
+    """
+    # Imported here: metadata_documents.py loads the control-plane package, which imports this module.
+    from firecube.core.zarr.metadata_documents import ABSENT, metadata_document_digest
+
+    if expect is not ABSENT and not isinstance(expect, str):
+        raise TypeError(f"expect must be a digest string or ABSENT, got {type(expect).__name__}")
+    canonical, node = _document_node(path, names=_RAW_NAMES)
+    with _authorized(authority, store, node) as auth, _node_lock(auth, node):
+        stored = sync(store.get(canonical, prototype=default_buffer_prototype()))
+        found = ABSENT if stored is None else metadata_document_digest(stored.to_bytes())
+        if found != expect:
+            raise DocumentPreconditionError(canonical, expected=expect, found=found)
+        if stored is not None:
+            _delete_literal(store, canonical)

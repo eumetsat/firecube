@@ -47,6 +47,10 @@ Examples:
   firecube release create 1.2.0 --target file:///data/products/MY_PRODUCT.zarr --archive file:///data/archives/MY_PRODUCT-1.2.0.zip
 
 \b
+  # record the sha256 digest of every object, and copy no bytes
+  firecube release create 1.2.0 --target file:///data/products/MY_PRODUCT.zarr --inventory
+
+\b
   # show what the release and its archive would write, and write nothing
   firecube release create 1.2.0 --target file:///data/products/MY_PRODUCT.zarr --archive file:///data/archives/MY_PRODUCT-1.2.0.zip --dry-run
 
@@ -90,6 +94,18 @@ See also: firecube release list, firecube release verify, firecube snapshot list
         "versioned s3 bucket and the fsspec driver. Exclusive with --archive."
     ),
 )
+@click.option(
+    "--inventory",
+    "inventory",
+    is_flag=True,
+    default=False,
+    help=(
+        "Record the size and sha256 digest of every object instead of copying bytes; "
+        "release verify then checks the live objects against them. Each object is read "
+        "whole, so memory use is the size of the largest object. Admits a Zarr v2 "
+        "product. Exclusive with --archive, --archive-full and --retain-versions."
+    ),
+)
 @dry_run_flag
 @yes_flag
 @click.pass_context
@@ -105,6 +121,7 @@ def create(
     archive: str | None,
     archive_full: bool,
     retain_versions: bool,
+    inventory: bool,
     dry_run: bool,
     yes_i_really_mean_it: bool,
 ) -> None:
@@ -121,13 +138,27 @@ def create(
     archive, a full or an incremental backup; --retain-versions retains them
     as the object versions of a versioned s3 bucket. an interrupted create
     that wrote an archive is
-    refused on rerun until the file is removed.
+    refused on rerun until the file is removed. --inventory records the digest
+    of every object and copies none, on a v2 or a v3 product; it reads each
+    object whole, so memory use is the size of the largest object. a rerun of
+    an interrupted --inventory create reuses its inventory while the live
+    objects still match it, and is refused once they differ. a rerun of a
+    version with another of these options than its record holds is refused.
 
     --dry-run makes the refusals of a run from reads only and prints what it
     would write, archive and retention included, and writes nothing. a create
     asks for confirmation in a terminal and needs --yes-i-really-mean-it
     elsewhere.
     """
+    if inventory:
+        given = (
+            ("--archive", archive is not None),
+            ("--archive-full", archive_full),
+            ("--retain-versions", retain_versions),
+        )
+        clashing = [flag for flag, set_ in given if set_]
+        if clashing:
+            raise click.UsageError(f"--inventory and {clashing[0]} are mutually exclusive.")
     if archive_full and archive is None:
         raise click.UsageError("--archive-full requires --archive.")
     if archive is not None and retain_versions:
@@ -160,6 +191,7 @@ def create(
             archive=archive_uri,
             archive_full=archive_full,
             retain_versions=retain_versions,
+            inventory=inventory,
             dry_run=True,
         )
         if json_out:
@@ -176,6 +208,7 @@ def create(
         archive=archive_uri,
         archive_full=archive_full,
         retain_versions=retain_versions,
+        inventory=inventory,
     )
     if json_out:
         echo_json(create_payload(result))

@@ -21,6 +21,7 @@ import json
 import time
 import zipfile
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -868,6 +869,25 @@ def test_archive_create_and_delete_refuse_when_the_claim_appears_before_their_ac
             held[0].release()
         holder.close()
         manager.close()
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("case", ["absent", "own", "other"])
+def test_require_exclusive_maintenance_passes_only_for_the_holder_of_the_claim(pair, case):
+    holder, checker = pair
+    claim = None
+    if case != "absent":
+        claim = holder.acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
+    owner = "stranger" if case == "other" else MAINT
+    try:
+        with nullcontext() if case == "own" else pytest.raises(ProductUnderMaintenanceError):
+            checker.require_exclusive_maintenance(product=GATED, owner_id=owner)
+        if case == "absent":  # the ordinary writers' check still passes without a claim
+            checker.check_exclusive_maintenance(product=GATED, owner_id=owner)
+        assert len(checker.list_claims(product=GATED)) == (case != "absent")  # reads only
+    finally:
+        if claim:
+            claim.release()
 
 
 @pytest.mark.contract

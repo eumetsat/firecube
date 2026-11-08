@@ -35,7 +35,7 @@ from firecube.cli._uri_policy import (
 )
 from firecube.core.zarr.validation import validate_group_with_fs
 from firecube.operations import StorageDriverConfig, open_product
-from firecube.sdk import compare_zarr_stores
+from firecube.sdk import compare_zarr_stores, strict_compare_zarr_stores
 
 
 @click.command(
@@ -161,10 +161,23 @@ def validate(
 Examples:
   # compare two stores
   firecube zarr compare file:///data/a.zarr file:///data/b.zarr
+  # prove that a copy holds the same bits as its source
+  firecube zarr compare --strict file:///data/source.zarr file:///data/copy.zarr
 """,
 )
 @click.argument("a_uri")
 @click.argument("b_uri")
+@click.option(
+    "--strict",
+    "strict",
+    is_flag=True,
+    default=False,
+    help=(
+        "Compare bit for bit: values, NaN payloads, signed zeros, fill bytes, attributes, "
+        "dimension names and consolidated metadata. Any semantic difference exits 1; "
+        "layout-only differences warn and exit 0."
+    ),
+)
 @click.option(
     "--storage-type",
     "storage_type",
@@ -194,6 +207,7 @@ Examples:
 def compare(
     a_uri: str,
     b_uri: str,
+    strict: bool,
     storage_type: str | None,
     storage_driver: str | None,
     storage_anonymous: bool | None,
@@ -203,6 +217,15 @@ def compare(
     Exits 1 when content mismatches are found (different values, shapes, dtypes,
     attrs, or missing arrays).  Layout-only differences (chunk shape, codecs) emit
     a WARNING to stderr and exit 0 — the stores are value-equivalent.
+
+    With --strict the comparison is bit-exact. NaN payloads and signed zeros
+    count, fill values compare by their bytes, and every attribute counts. Each
+    consolidated metadata image must match the documents it summarises. A v2
+    store compared with a v3 store may differ only where the v2 format requires
+    it; give the source store first. Each difference prints to stderr and the
+    command exits 1. Layout-only
+    differences warn and exit 0. A store that holds both v2 and v3 metadata is
+    refused.
 
     Storage flags are optional: --storage-type is inferred from the URI scheme
     (file:// → local, s3:// → s3) and --storage-driver defaults to fsspec.
@@ -217,6 +240,15 @@ def compare(
     store_b = parse_and_validate_uri(b_uri, param_hint="B_URI")
     validate_uri_storage_coherence(store_b, resolved_storage_type)
     resolved_storage_driver = storage_driver.lower() if storage_driver is not None else "fsspec"
+    if strict:
+        _compare_strict(
+            a_uri,
+            b_uri,
+            storage_type=resolved_storage_type,
+            storage_driver=resolved_storage_driver,
+            anonymous=bool(storage_anonymous),
+        )
+        return
     report = compare_zarr_stores(
         a_uri,
         b_uri,
@@ -237,3 +269,32 @@ def compare(
         f"Use separate encoding options to realign.\n{layout_detail}",
         err=True,
     )
+
+
+def _compare_strict(
+    a_uri: str, b_uri: str, *, storage_type: str, storage_driver: str, anonymous: bool
+) -> None:
+    """Run the bit-exact comparison; print each difference and exit 1 when one is found."""
+    report = strict_compare_zarr_stores(
+        a_uri,
+        b_uri,
+        storage_type=storage_type,
+        storage_driver=storage_driver,
+        anonymous=anonymous,
+    )
+    for difference in report.differences:
+        click.echo(f"{difference.kind}: {difference.detail}", err=True)
+    layout_lines = [
+        f"layout {item.path or '/'}: {item.field} {item.a!r} != {item.b!r}"
+        for item in report.layout_differences
+    ]
+    if not report.equal:
+        for line in layout_lines:
+            click.echo(line, err=True)
+        raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
+    if layout_lines:
+        click.echo(
+            "WARNING: layout differences only (values are bit-identical).\n"
+            + "\n".join(layout_lines),
+            err=True,
+        )

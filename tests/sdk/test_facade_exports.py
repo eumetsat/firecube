@@ -116,8 +116,8 @@ def test_sdk_import_loads_no_cli_module_and_no_click() -> None:
     assert result.stdout.strip() == "[]"
 
 
-# The names the external plugin repositories import from the two old doors
-# (.ultron/evidence/2026-11-08/sdk-split.md); frozen here so a trim of the sdk fails.
+# The names the external plugin repositories import from the two old doors;
+# frozen here so a trim of the sdk fails.
 _EXTERNAL_NAMES_TEXT = """
     BatchResourceRegistry ConfigurationError DirectZarrIngestor EngineConfig
     GenericZarrIngestor IndexSpec IndexedWrite IngestContext ItemInfo PipelineBatch
