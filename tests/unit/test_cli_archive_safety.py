@@ -331,7 +331,7 @@ def _release_backup_chain(base):
     def run(*args):
         assert CliRunner().invoke(cli, [*args, *where, "--yes-i-really-mean-it"]).exit_code == 0
 
-    run("migrate", "adopt", "--product-name", "p.zarr")
+    run("adopt", "--product-name", "p.zarr")
     run("release", "create", "1.0", "--archive", full.as_uri())
     shutil.rmtree(store / "gone")
     (store / "a*b").unlink()

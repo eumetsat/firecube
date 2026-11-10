@@ -65,7 +65,7 @@ def test_multires_unlabelled_store_refuses_with_adopt_recovery_command(tmp_path:
     )
 
     assert result.exit_code == 2, result.output
-    assert "firecube migrate adopt --target" in result.output
+    assert "firecube adopt --target" in result.output
 
 
 def test_multires_invokes_builder(tmp_path: Path) -> None:

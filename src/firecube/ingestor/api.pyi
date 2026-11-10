@@ -42,11 +42,11 @@ from firecube.core.zarr._reserved_attrs import (
 from firecube.core.zarr._reserved_attrs import RESERVED_ARRAY_ATTRS as RESERVED_ARRAY_ATTRS
 from firecube.core.zarr.migration import ABSENT as ABSENT
 from firecube.core.zarr.migration import AttributePatch as AttributePatch
-from firecube.core.zarr.migration import MetadataPlan as MetadataPlan
-from firecube.core.zarr.migration import MigrationStep as MigrationStep
 from firecube.core.zarr.migration import NodeView as NodeView
 from firecube.core.zarr.migration import ReleaseRecord as ReleaseRecord
 from firecube.core.zarr.migration import StoreView as StoreView
+from firecube.core.zarr.migration import ZarrMetadataPlan as ZarrMetadataPlan
+from firecube.core.zarr.migration import ZarrMetadataRevision as ZarrMetadataRevision
 from firecube.ingestor._api_deprecated import assert_attrs_safe as assert_attrs_safe
 from firecube.ingestor._api_deprecated import (
     canonical_coordinate_value as canonical_coordinate_value,
@@ -157,8 +157,6 @@ __all__ = [
     "ItemManifestEntry",
     "LocalSourceFile",
     "ManifestError",
-    "MetadataPlan",
-    "MigrationStep",
     "MissingIrregularCoordinateError",
     "NoDiscoveredItemsError",
     "NodeView",
@@ -200,6 +198,8 @@ __all__ = [
     "WriteIntentRangeError",
     "ZarrArraySpec",
     "ZarrGroupSpec",
+    "ZarrMetadataPlan",
+    "ZarrMetadataRevision",
     "ZarrTemplateConfig",
     "assert_attrs_safe",
     "chunk_align_ranges",

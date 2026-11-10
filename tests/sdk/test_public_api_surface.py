@@ -109,7 +109,7 @@ firecube.ingestor.config.engine EngineConfig config_keys
 firecube.ingestor.contracts.interfaces DatasetProducer Ingestor PipelineHost SourceFile
 firecube.ingestor.contracts.interfaces is_dataset_producer
 firecube.core.zarr.metadata_documents ABSENT NodeView
-firecube.core.zarr.migration AttributePatch MetadataPlan MigrationStep ReleaseRecord StoreView
+firecube.core.zarr.migration AttributePatch ReleaseRecord StoreView ZarrMetadataPlan ZarrMetadataRevision
 firecube.ingestor.errors ConfigurationError IngestorError ManifestError RangeOverlapError
 firecube.ingestor.errors ResumeConflictError SchemaDriftError SchemaSizeMismatchError StorageError
 firecube.ingestor.errors UnboundedAxisError WriteIntentRangeError
@@ -236,7 +236,9 @@ _SDK_MIGRATION_NAMES = [
 ]
 
 
-@pytest.mark.parametrize("name", ["AttributePatch", "MigrationStep", "ReleaseRecord", "StoreView"])
+@pytest.mark.parametrize(
+    "name", ["AttributePatch", "ZarrMetadataRevision", "ReleaseRecord", "StoreView"]
+)
 def test_migration_contract_defining_module(name: str) -> None:
     module = importlib.import_module(_MIGRATION_CONTRACT)
 

@@ -15,7 +15,7 @@
 """Architecture constraint tests: Core Independence.
 
 Enforces:
-1. `firecube.core` must NOT import `firecube.ingestor` or `firecube.plugins`.
+1. `firecube.core` must NOT import `firecube.ingestor`, `firecube.maintenance` or `firecube.plugins`.
 """
 
 import ast
@@ -58,6 +58,9 @@ def test_core_independence():
             if (
                 imp.startswith("firecube.ingestor") or "ingestor" in imp.split(".")
             ) and imp.startswith("firecube.ingestor"):
+                pytest.fail(f"Layer violation in {path.relative_to(PROJECT_ROOT)}: imports {imp}")
+
+            if imp.startswith("firecube.maintenance"):
                 pytest.fail(f"Layer violation in {path.relative_to(PROJECT_ROOT)}: imports {imp}")
 
             if imp.startswith("firecube.plugins"):

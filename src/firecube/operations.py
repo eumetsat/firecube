@@ -16,9 +16,9 @@
 
 Open a product with `open_product`, then pass the `Product` handle to an operation.
 Each name keeps the name of its defining module, with no alias. The module exports the
-archive, migrate, upgrade, rechunk, release, snapshot, index, preallocate, slot-plan,
-multires, Zarr metadata consolidation and time-coordinate consolidation operations,
-with the request and result types their signatures use. It also exports
+archive, adopt, Zarr metadata revision, upgrade, rechunk, release, snapshot, index,
+preallocate, slot-plan, multires, Zarr metadata consolidation and time-coordinate
+consolidation operations, with the request and result types their signatures use. It also exports
 the two marker attribute names that `firecube zarr preallocate` stamps. It does not
 re-export errors. Most are in `firecube.core.errors`; a few live in the runtime module
 that raises them, such as `SlotWindowError` in `firecube.ingestor.runtime.preallocate`.
@@ -56,8 +56,16 @@ from firecube.core.zarr.layout import (
 )
 from firecube.core.zarr.multires import MultiresConfig, ZarrMultiresBuilder
 from firecube.ingestor.contracts.interfaces import PreallocateHost
-from firecube.ingestor.registry.loader import load_migration_steps
-from firecube.ingestor.runtime.archive import (
+from firecube.ingestor.registry.loader import load_zarr_metadata_revisions
+from firecube.ingestor.runtime.index_record import (
+    IndexRebuildResult,
+    IndexVerification,
+    rebuild_index_record,
+    verify_index_record,
+)
+from firecube.ingestor.runtime.preallocate import PreallocateDryRunGroup, preallocate_product
+from firecube.ingestor.runtime.slot_plan import GroupSlotPlan, plan_slots
+from firecube.maintenance.archive import (
     ArchiveCreatePlan,
     ArchiveCreateResult,
     ArchiveRestorePlan,
@@ -68,40 +76,32 @@ from firecube.ingestor.runtime.archive import (
     restore_archive,
     restore_label,
 )
-from firecube.ingestor.runtime.index_record import (
-    IndexRebuildResult,
-    IndexVerification,
-    rebuild_index_record,
-    verify_index_record,
-)
-from firecube.ingestor.runtime.migrate import (
-    AdoptionResult,
-    AttributeVerdict,
-    InstalledStep,
-    MetadataConsolidationResult,
-    MigrationResult,
-    MigrationRunInfo,
-    ReleaseCreator,
-    adopt_product,
-    consolidate_zarr_metadata,
-    list_migrations,
-    migrate_product,
-)
-from firecube.ingestor.runtime.preallocate import PreallocateDryRunGroup, preallocate_product
-from firecube.ingestor.runtime.rechunk import RechunkResult, rechunk_product
-from firecube.ingestor.runtime.release import (
+from firecube.maintenance.release import (
     ReleaseCheck,
     ReleaseCreateResult,
     ReleaseListing,
     ReleasePlan,
+    RetentionVerification,
     create_release_for_product,
     list_releases_for_product,
     read_release_for_product,
     verify_release_for_product,
 )
-from firecube.ingestor.runtime.release_retention import RetentionVerification
-from firecube.ingestor.runtime.slot_plan import GroupSlotPlan, plan_slots
-from firecube.ingestor.runtime.upgrade import UpgradeResult, upgrade_product
+from firecube.maintenance.zarr.metadata import (
+    AdoptionResult,
+    AttributeVerdict,
+    InstalledZarrMetadataRevision,
+    MetadataConsolidationResult,
+    ReleaseCreator,
+    ZarrMetadataRevisionResult,
+    ZarrMetadataRevisionRun,
+    adopt_product,
+    apply_zarr_metadata_revision,
+    consolidate_zarr_metadata,
+    list_applied_zarr_metadata_revisions,
+)
+from firecube.maintenance.zarr.rechunk import RechunkResult, rechunk_product
+from firecube.maintenance.zarr.upgrade import UpgradeResult, upgrade_product
 
 __all__ = [
     "ATTR_COORD_MANAGED",
@@ -124,13 +124,11 @@ __all__ = [
     "Hours",
     "IndexRebuildResult",
     "IndexVerification",
-    "InstalledStep",
+    "InstalledZarrMetadataRevision",
     "KeyEncoding",
     "LayoutProfile",
     "LayoutRule",
     "MetadataConsolidationResult",
-    "MigrationResult",
-    "MigrationRunInfo",
     "MultiresConfig",
     "PreallocateDryRunGroup",
     "PreallocateHost",
@@ -151,16 +149,18 @@ __all__ = [
     "StorageDriverConfig",
     "StorageUri",
     "UpgradeResult",
+    "ZarrMetadataRevisionResult",
+    "ZarrMetadataRevisionRun",
     "ZarrMultiresBuilder",
     "adopt_product",
+    "apply_zarr_metadata_revision",
     "consolidate_time_coords",
     "consolidate_zarr_metadata",
     "create_archive",
     "create_release_for_product",
-    "list_migrations",
+    "list_applied_zarr_metadata_revisions",
     "list_releases_for_product",
-    "load_migration_steps",
-    "migrate_product",
+    "load_zarr_metadata_revisions",
     "open_product",
     "plan_slots",
     "preallocate_product",

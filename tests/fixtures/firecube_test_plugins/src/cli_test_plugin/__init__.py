@@ -22,7 +22,6 @@ from typing import Any, ClassVar
 from firecube.sdk import (
     AttributePatch,
     BaseIngestor,
-    MetadataPlan,
     OutputPaths,
     PipelineBatch,
     PipelineResult,
@@ -31,6 +30,7 @@ from firecube.sdk import (
     PluginContext,
     RuntimeIngestContext,
     StoreView,
+    ZarrMetadataPlan,
     register_ingestor,
 )
 
@@ -61,7 +61,7 @@ class CliTestIngestor(BaseIngestor):
 
 
 class _FixtureStep:
-    """Base of the migration steps that the migrate tests install under `firecube.migrations`."""
+    """Base of the Zarr metadata revisions that the metadata tests install under `firecube.zarr.metadata.revisions`."""
 
     id: str = ""
     depends_on: tuple[str, ...] = ()
@@ -72,7 +72,7 @@ class _FixtureStep:
     def __init__(self, options: Mapping[str, Any]) -> None:
         self.options = options
 
-    def plan(self, view: StoreView) -> MetadataPlan:
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
         raise NotImplementedError
 
 
@@ -84,7 +84,7 @@ class RetitleStep(_FixtureStep):
 
     id = "cli-test:retitle"
 
-    def plan(self, view: StoreView) -> MetadataPlan:
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
         if REPLAN_FORBIDDEN:
             raise AssertionError("plan() was called again after the migration was interrupted")
         return (
@@ -99,7 +99,7 @@ class ReleaseStep(_FixtureStep):
     id = "cli-test:release"
     to_release = "0.1.1"
 
-    def plan(self, view: StoreView) -> MetadataPlan:
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
         return (AttributePatch("", set={"product_version": "0.1.1"}),)
 
 
@@ -109,7 +109,7 @@ class NeedsRetitleStep(_FixtureStep):
     id = "cli-test:needs-retitle"
     depends_on = ("cli-test:retitle",)
 
-    def plan(self, view: StoreView) -> MetadataPlan:
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
         return (AttributePatch("", set={"comment": "after retitle"}),)
 
 
@@ -119,5 +119,5 @@ class FromReleaseStep(_FixtureStep):
     id = "cli-test:from-release"
     from_release = "9.9.9"
 
-    def plan(self, view: StoreView) -> MetadataPlan:
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
         return (AttributePatch("", set={"comment": "from 9.9.9"}),)

@@ -31,12 +31,10 @@ import pkgutil
 from collections.abc import Callable, Mapping
 from importlib.metadata import EntryPoint, entry_points
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import Any, TypeVar
 
+from firecube.core.zarr.migration import InstalledZarrMetadataRevision
 from firecube.ingestor.contracts.interfaces import Ingestor
-
-if TYPE_CHECKING:
-    from firecube.ingestor.runtime.migrate import InstalledStep
 
 AVAILABLE_INGESTORS: dict[str, type[Ingestor]] = {}
 _LOADED: bool = False
@@ -164,29 +162,26 @@ def discover_ingestors() -> dict[str, type[Ingestor]]:
     return AVAILABLE_INGESTORS.copy()
 
 
-def load_migration_steps() -> list[InstalledStep]:
-    """List the migration steps that installed distributions register.
+def load_zarr_metadata_revisions() -> list[InstalledZarrMetadataRevision]:
+    """List the Zarr metadata revisions that installed distributions register.
 
-    Reads the `firecube.migrations` entry-point group without importing any step.
-    The step class loads when its `create` is called and receives the step options
-    as one mapping. An entry point with no distribution gets `None` for the
+    Reads the `firecube.zarr.metadata.revisions` entry-point group and imports no
+    metadata revision. Its class loads when `create` is called and receives the
+    options as one mapping. An entry point with no distribution gets `None` for the
     distribution and the version, and the executor refuses it. Two entry points
     with one name are both listed, and the executor refuses the id.
 
     Returns:
-        One `InstalledStep` per entry point, sorted by id.
+        One `InstalledZarrMetadataRevision` per entry point, sorted by id.
     """
-
-    from firecube.ingestor.runtime.migrate import InstalledStep
-
     steps = [
-        InstalledStep(
+        InstalledZarrMetadataRevision(
             id=ep.name,
             create=_step_factory(ep),
             distribution=ep.dist.name if ep.dist is not None else None,
             version=ep.dist.version if ep.dist is not None else None,
         )
-        for ep in entry_points(group="firecube.migrations")
+        for ep in entry_points(group="firecube.zarr.metadata.revisions")
     ]
     return sorted(steps, key=lambda step: step.id)
 

@@ -35,9 +35,9 @@ A store records its product label once, in `.firecube/product.json`. The first w
 3. the plugin's `PRODUCT_NAME`
 4. fail if no product name is available
 
-Every later command that needs the label reads it back from `product.json`. Firecube never infers the label from the URI path. If the resolved name differs from the recorded label, the command refuses it. In that case, pass `--product-name` with the recorded label. If the store has no label, a command that needs the label exits with code 2 and names `firecube migrate adopt`. Pure storage readers, such as `zarr validate`, `parquet validate`, `catalog intake`, `advise` and `archive create`, do not need the label. A first write records it.
+Every later command that needs the label reads it back from `product.json`. Firecube never infers the label from the URI path. If the resolved name differs from the recorded label, the command refuses it. In that case, pass `--product-name` with the recorded label. If the store has no label, a command that needs the label exits with code 2 and names `firecube adopt`. Pure storage readers, such as `zarr validate`, `parquet validate`, `catalog intake`, `advise` and `archive create`, do not need the label. A first write records it.
 
-`firecube migrate adopt` and `firecube zarr index rebuild` require `--product-name`. `firecube archive restore` needs it only when the archive records no label.
+`firecube adopt` and `firecube zarr index rebuild` require `--product-name`. `firecube archive restore` needs it only when the archive records no label.
 
 ## Runtime Flags Stay Explicit
 

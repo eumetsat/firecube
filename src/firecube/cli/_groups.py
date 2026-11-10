@@ -17,12 +17,12 @@ from __future__ import annotations
 import click
 
 from firecube.cli._formatter import OPTION_GROUPS
+from firecube.cli.adopt import adopt as adopt_cmd
 from firecube.cli.advise import advise as advise_group
 from firecube.cli.archive import archive as archive_group
 from firecube.cli.catalog import catalog as catalog_group
 from firecube.cli.chunks import chunks as chunks_group
 from firecube.cli.completion import completion_cmd
-from firecube.cli.migrate import migrate as migrate_group
 from firecube.cli.parquet import parquet as parquet_group
 from firecube.cli.plugins import plugins as plugins_group
 from firecube.cli.release import release as release_group
@@ -30,13 +30,11 @@ from firecube.cli.snapshot import snapshot as snapshot_group
 from firecube.cli.zarr import zarr as zarr_group
 
 _REQUIRED_OPTIONS: dict[str, list[str]] = {
+    "adopt": ["--target", "--product-name"],
     "snapshot take": ["--target"],
     "snapshot list": ["--target"],
     "snapshot show": ["--target"],
     "snapshot diff": ["--target"],
-    "migrate run": ["--target"],
-    "migrate adopt": ["--target", "--product-name"],
-    "migrate status": ["--target"],
     "release create": ["--target"],
     "release list": ["--target"],
     "release show": ["--target"],
@@ -45,6 +43,10 @@ _REQUIRED_OPTIONS: dict[str, list[str]] = {
     "zarr index verify": ["--target"],
     "zarr index rebuild": ["--target", "--plugin", "--product-name"],
     "zarr consolidate-time-coord": ["--target"],
+    "zarr rechunk": ["--target", "--output"],
+    "zarr metadata set": ["--target"],
+    "zarr metadata apply": ["--target"],
+    "zarr metadata list": ["--target"],
     "zarr metadata consolidate": ["--target"],
 }
 OPTION_GROUPS.update(
@@ -60,8 +62,8 @@ def register_groups(cli: click.Group) -> None:
     cli.add_command(archive_group, name="archive")
     cli.add_command(advise_group, name="advise")
     cli.add_command(chunks_group, name="chunks")
+    cli.add_command(adopt_cmd, name="adopt")
     cli.add_command(snapshot_group, name="snapshot")
-    cli.add_command(migrate_group, name="migrate")
     cli.add_command(release_group, name="release")
     cli.add_command(plugins_group, name="plugins")
     cli.add_command(zarr_group, name="zarr")

@@ -19,13 +19,13 @@ from __future__ import annotations
 import click
 
 from firecube.cli._shared_options import dry_run_flag
-from firecube.cli.migrate._common import (
+from firecube.cli.zarr._common import (
     echo_json,
     echo_progress,
     echo_report,
     echo_warning,
-    migrate_options,
     open_target,
+    product_options,
 )
 from firecube.operations import consolidate_zarr_metadata
 
@@ -48,7 +48,7 @@ Examples:
 See also: firecube zarr upgrade, firecube snapshot list
 """,
 )
-@migrate_options(tier="write")
+@product_options(tier="write")
 @dry_run_flag
 @click.pass_context
 def consolidate(
@@ -72,7 +72,7 @@ def consolidate(
     run; another claim or an unfinished run refuses it (exit 1). A product without a
     consolidated image exits 0 and writes nothing, and so does one whose images are
     current. A product that holds both Zarr formats is refused (exit 1). A store
-    that records no product label is refused: run migrate adopt first. --dry-run
+    that records no product label is refused: run firecube adopt first. --dry-run
     lists the documents a run would write and writes nothing. With --format json
     the progress lines go to stderr.
     """

@@ -4,7 +4,7 @@ The module `firecube.operations` holds the Python functions that do what the `fi
 
 - Archive and restore a product.
 - Take a metadata snapshot.
-- Adopt a store and migrate its metadata.
+- Adopt a store and apply a Zarr metadata revision to it.
 - Create, list, read and verify releases.
 - Rebuild and verify the index record.
 - Preallocate arrays and plan slots.
@@ -61,25 +61,25 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ::: firecube.operations.ChainBackup
 
-## Migrate
-
-::: firecube.operations.migrate_product
+## Adopt And Zarr Metadata Revision
 
 ::: firecube.operations.adopt_product
 
-::: firecube.operations.list_migrations
+::: firecube.operations.apply_zarr_metadata_revision
 
-::: firecube.operations.load_migration_steps
+::: firecube.operations.list_applied_zarr_metadata_revisions
 
-::: firecube.operations.MigrationResult
+::: firecube.operations.load_zarr_metadata_revisions
 
-::: firecube.operations.MigrationRunInfo
+::: firecube.operations.ZarrMetadataRevisionResult
+
+::: firecube.operations.ZarrMetadataRevisionRun
 
 ::: firecube.operations.AdoptionResult
 
 ::: firecube.operations.AttributeVerdict
 
-::: firecube.operations.InstalledStep
+::: firecube.operations.InstalledZarrMetadataRevision
 
 ::: firecube.operations.ReleaseCreator
 

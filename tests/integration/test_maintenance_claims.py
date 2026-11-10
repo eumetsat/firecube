@@ -67,8 +67,8 @@ from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.scrub import run_scrub
 from firecube.ingestor.registry import loader as ingestor_loader
-from firecube.ingestor.runtime.archive import ArchiveClaimError, create_archive, restore_archive
 from firecube.ingestor.runtime.index_record import rebuild_index_record
+from firecube.maintenance.archive import ArchiveClaimError, create_archive, restore_archive
 from tests.helpers.cli_hints import run_hint
 from tests.helpers.storage import make_test_binding, make_test_session, stamp_test_label
 

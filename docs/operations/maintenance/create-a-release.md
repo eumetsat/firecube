@@ -17,7 +17,7 @@ a release later, see [Verify A Release](verify-a-release.md).
 - Stop every writer of the product. See
   [Maintenance Operations](index.md#prerequisites).
 - Make sure that the product records a product label and has a control plane.
-  If it has none, run `firecube migrate adopt` first. See
+  If it has none, run `firecube adopt` first. See
   [Adopt A Foreign Store](adopt-a-foreign-store.md).
 
 ## Preview A Release
@@ -80,7 +80,7 @@ Producer:     unknown
 Note:         first release
 Runs since:   3
   adopt-345bfd72-…
-  migrate-2e97c56b-…
+  zarr-metadata-revision-2e97c56b-…
   release-bb4fa223-…
 Retention:    none
 ```
@@ -119,8 +119,8 @@ firecube release show 1.0.0 \
 ```
 
 Without a version, the command shows the current release. It exits 1 when the
-release does not exist. If a migration step created the release, the list of
-runs includes the migrate run.
+release does not exist. If a Zarr metadata revision created the release, the
+list of runs includes the run of that metadata revision.
 
 ## Retain The Chunk Bytes
 
@@ -410,7 +410,7 @@ refused. Choose another version.
 A release process that is killed outright leaves its run in the status
 `started` and the exclusive claim in place. The next `release create` is
 refused until you retire that run. This differs from an interrupted
-[migration](migrate.md#recover-from-an-interrupted-run), which you resume. A
+[Zarr metadata revision](zarr-metadata.md#recover-from-an-interrupted-run), which you resume. A
 new `release create` always starts a new run, so abandon the old run.
 
 1. Make sure that no process of the run is still running.
@@ -443,11 +443,11 @@ See [Recover Runs And Claims](../chunk-manager/recover.md) for more detail.
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | `Confirmation required: release create changes the store` (exit 2) | The run is off a terminal and has no `--yes-i-really-mean-it`. | Preview with `--dry-run`. Then add `--yes-i-really-mean-it`. |
-| `records no product label. Record one with firecube migrate adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube migrate adopt`. |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. |
 | `release '…' exists and names snapshot …, and the store's metadata no longer matches it` | The version exists, and the metadata changed since. | Choose another version. |
 | `release version '…' cannot be stored` | The version has an ASCII control character, or the record of the release does not fit the storage limits. | Use a shorter version without control characters. See the limits below this table. |
 | `Write-domain claim conflict for …:maintenance:exclusive` | Another run or a crash holds the claim. | Follow [Recover From An Interrupted Create](#recover-from-an-interrupted-create). |
-| `stamped release '…' and did not complete; run that step again` | A migration step that creates a release stopped before it recorded the release. | Run the same `migrate run` command again. |
+| `stamped release '…' and did not complete; run that step again` | A Zarr metadata revision that creates a release stopped before it recorded the release. | Run the same `zarr metadata apply` command again. |
 | `product … has no release '…'` | The version does not exist. | Run `firecube release list`. |
 | `Something exists at …, the path given as --archive` | A file already exists at the archive path. | Delete the file or choose another path. Run the command again. |
 | `Invalid value for '--archive': a release archive is a local file:// URI.` | The archive URI is not a local `file://` URI. | Give a `file://` URI. The product can stay remote. |
@@ -477,5 +477,5 @@ The storage limits on a version string are:
 - **[Verify A Release](verify-a-release.md)** — detect a change of the metadata, or a loss of retained bytes, since the release
 - **[Restore An Incremental Backup Chain](../archive/restore.md#restore-an-incremental-backup-chain)** — rebuild a product from the backups of a release
 - **[Read A Release With Xarray](../archive/read-a-release-with-xarray.md)** — open the data of a release from its archive
-- **[Migrate Metadata](migrate.md)** — change attributes before a new release
+- **[Change Zarr Metadata](zarr-metadata.md)** — change attributes before a new release
 - **[Maintenance Operations](index.md)** — overview of the command groups

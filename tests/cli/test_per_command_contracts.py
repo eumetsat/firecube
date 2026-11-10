@@ -59,7 +59,7 @@ def _write_args_without_storage(path: tuple[str, ...], tmp_path: Path) -> list[s
             return ["cli_test_plugin", "--target", target, "--product-name", "pn"]
         case ("zarr", "preallocate"):
             return ["cli_test_plugin", "--target", target, "--product-name", "pn"]
-        case ("migrate", "adopt"):
+        case ("adopt",):
             return ["--target", target]
         case ("release", "create"):
             return ["v1", "--target", target]
@@ -112,7 +112,7 @@ def _write_args_with_required_storage(path: tuple[str, ...], tmp_path: Path) -> 
                 "--write-mode",
                 "direct",
             ]
-        case ("migrate", "adopt"):
+        case ("adopt",):
             return [*_write_args_without_storage(path, tmp_path), "--product-name", "pn"]
         case _:
             raise AssertionError(f"unexpected write-tier command: {path!r}")
@@ -312,3 +312,11 @@ def test_expected_failure_contracts_are_enforced(
     assert result.exit_code != 0, (entry, result.output)
     assert expected in result.output
     assert "Traceback" not in result.output
+
+
+def test_root_help_lists_adopt_under_maintenance_and_migrate_is_gone() -> None:
+    help_text = CliRunner().invoke(cli, ["--help"], prog_name="firecube").output
+    maintenance = help_text.split("Maintenance:")[1].split("\n\n")[0]
+
+    assert "adopt" in maintenance.split() and "migrate" not in help_text
+    assert CliRunner().invoke(cli, ["migrate", "--help"]).exit_code == 2

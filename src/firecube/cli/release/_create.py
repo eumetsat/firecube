@@ -132,7 +132,7 @@ def create(
     run holds the exclusive maintenance claim, stamps the root group, takes a
     snapshot and makes the new release current. a rerun of an interrupted
     create resumes. a version whose store changed since is refused. a store
-    without a control plane is refused: use migrate adopt first. with --format
+    without a control plane is refused: use firecube adopt first. with --format
     json the progress lines go to stderr.
 
     --archive also retains the chunk bytes of the release in a local zip

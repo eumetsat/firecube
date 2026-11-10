@@ -286,7 +286,7 @@ def test_verify_unlabelled_store_refuses_with_adopt_recovery_command(tmp_path: P
     result = CliRunner().invoke(cli, _verify_args(cube))
 
     assert result.exit_code == 2, f"stdout={result.stdout!r} stderr={result.stderr!r}"
-    assert "firecube migrate adopt --target" in result.stderr
+    assert "firecube adopt --target" in result.stderr
 
 
 def test_verify_library_valid_record_never_calls_plugin_loader(tmp_path: Path) -> None:

@@ -17,7 +17,7 @@
 Templates, hooks, context and result types, array specs, errors, and the storage and time helpers
 a plugin uses to read its inputs. Each name is the object its defining module defines, with that
 module's docstring. The template classes load on first access. Maintenance operations such as
-archive, migrate and release are in `firecube.operations`.
+archive, Zarr metadata revision and release are in `firecube.operations`.
 """
 
 from __future__ import annotations
@@ -90,10 +90,10 @@ from firecube.core.zarr.guard.chunk_geometry import (
 from firecube.core.zarr.metadata_documents import ABSENT, NodeView
 from firecube.core.zarr.migration import (
     AttributePatch,
-    MetadataPlan,
-    MigrationStep,
     ReleaseRecord,
     StoreView,
+    ZarrMetadataPlan,
+    ZarrMetadataRevision,
 )
 from firecube.core.zarr.strict_compare import (
     LayoutDifference,
@@ -190,8 +190,6 @@ __all__ = [
     "ItemManifestEntry",
     "LayoutDifference",
     "ManifestError",
-    "MetadataPlan",
-    "MigrationStep",
     "MissingIrregularCoordinateError",
     "NoDiscoveredItemsError",
     "NodeView",
@@ -232,6 +230,8 @@ __all__ = [
     "ZarrArraySpec",
     "ZarrCompareReport",
     "ZarrGroupSpec",
+    "ZarrMetadataPlan",
+    "ZarrMetadataRevision",
     "ZarrTemplateConfig",
     "assert_attrs_safe",
     "axis_selection_is_chunk_aligned",

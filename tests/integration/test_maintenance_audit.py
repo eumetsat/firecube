@@ -48,7 +48,7 @@ from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.core.product.open import open_product
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
-from firecube.ingestor.runtime import archive as lib
+from firecube.maintenance import archive as lib
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration

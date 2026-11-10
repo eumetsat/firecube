@@ -178,21 +178,22 @@ converges. If a kill stopped the run, follow
 
 | Symptom | Exit | Meaning | Recovery |
 |---|---|---|---|
-| `records no product label. Record one with firecube migrate adopt` | 2 | The product records no label. | Run `firecube migrate adopt`. Run the command again. |
+| `records no product label. Record one with firecube adopt` | 2 | The product records no label. | Run `firecube adopt`. Run the command again. |
 | `holds both Zarr v3 and v2 metadata` | 1 | The product holds both formats. | Finish the interrupted `firecube zarr upgrade`. Run the command again. |
 | `Write-domain claim conflict for …:maintenance:exclusive` | 1 | Another run holds the exclusive maintenance claim, or a kill left it. | Follow [Recover Runs And Claims](chunk-manager/recover.md). |
-| `has no control plane` | 1 | The product records a label but has no control plane. A dry run reports this and writes nothing. | Run `firecube migrate adopt` with the recorded label as `--product-name`. Run the command again. |
+| `has no control plane` | 1 | The product records a label but has no control plane. A dry run reports this and writes nothing. | Run `firecube adopt` with the recorded label as `--product-name`. Run the command again. |
 | `anonymous storage access is not supported` | 2 | The command received `--storage-anonymous`. | Remove the flag and configure credentials. |
 
-If a migrate run failed on the same product, do not run this command before you
-rerun the migration. A refresh that changes an image the migration planned can
-make the resume refuse the documents. Nothing is lost, and the tree stays as it
-is. Rerun the migration first, then refresh the image.
+If a run of a Zarr metadata revision failed on the same product, do not run this
+command before you run that metadata revision again. A refresh that changes an
+image the metadata revision planned can make the resume refuse the documents.
+Nothing is lost, and the tree stays as it is. Run the metadata revision again
+first, then refresh the image.
 
 ## See Also
 
 - [Upgrade A Zarr v2 Store To v3](zarr-upgrade.md)
 - [Rechunk A Zarr Product](zarr-rechunk.md)
-- [Migrate Metadata](maintenance/migrate.md)
+- [Change Zarr Metadata](maintenance/zarr-metadata.md)
 - [Recover Runs And Claims](chunk-manager/recover.md)
 - [Operations reference](../reference/operations.md)

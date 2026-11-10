@@ -52,7 +52,7 @@ w14_counter_success = "w14_single_discovery_plugin:CounterSuccessIngestor"
 w14_lazy_success = "w14_single_discovery_plugin:LazySuccessIngestor"
 w14_override_empty = "w14_single_discovery_plugin:OverrideEmptyIngestor"
 
-[project.entry-points."firecube.migrations"]
+[project.entry-points."firecube.zarr.metadata.revisions"]
 "cli-test:retitle" = "cli_test_plugin:RetitleStep"
 "cli-test:release" = "cli_test_plugin:ReleaseStep"
 "cli-test:needs-retitle" = "cli_test_plugin:NeedsRetitleStep"

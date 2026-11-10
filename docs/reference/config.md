@@ -80,9 +80,9 @@ These rules apply to every command. The [CLI Reference](cli.md) lists the flags 
 
 Every command that takes one product URI uses `-t` or `--target`. `firecube zarr compare` is the exception. It takes two stores as positional arguments.
 
-The store records its product label once, in `.firecube/product.json`. A command that needs the recorded label refuses a store without one and exits with code 2. The message names `firecube migrate adopt`. Pure storage readers and first writes do not refuse such a store. Examples are `zarr validate`, `parquet validate`, `catalog intake`, `advise` and `archive create`.
+The store records its product label once, in `.firecube/product.json`. A command that needs the recorded label refuses a store without one and exits with code 2. The message names `firecube adopt`. Pure storage readers and first writes do not refuse such a store. Examples are `zarr validate`, `parquet validate`, `catalog intake`, `advise` and `archive create`.
 
-`--product-name` is optional on write commands. It records the label of a new store, and the store refuses a different name later. `firecube migrate adopt` and `firecube zarr index rebuild` require it. `firecube archive restore` needs it only when the archive records no label.
+`--product-name` is optional on write commands. It records the label of a new store, and the store refuses a different name later. `firecube adopt` and `firecube zarr index rebuild` require it. `firecube archive restore` needs it only when the archive records no label.
 
 ### Output Format
 
@@ -90,7 +90,7 @@ A command with an output format takes `-f` or `--format`. The values are `table`
 
 ### Dry Run And Confirmation
 
-These commands take `--dry-run`: `ingest`, `snapshot take`, `migrate run`, `migrate adopt`, `release create`, `zarr multires`, `zarr index rebuild` and `zarr preallocate`. A dry run writes nothing. `migrate run`, `migrate adopt` and `release create` ask for confirmation on a terminal. Off a terminal, they need `--yes-i-really-mean-it` and otherwise exit with code 2. `--dry-run` skips the question.
+These commands take `--dry-run`: `ingest`, `snapshot take`, `zarr metadata set`, `zarr metadata apply`, `adopt`, `release create`, `zarr multires`, `zarr index rebuild` and `zarr preallocate`. A dry run writes nothing. `zarr metadata set`, `zarr metadata apply`, `adopt` and `release create` ask for confirmation on a terminal. Off a terminal, they need `--yes-i-really-mean-it` and otherwise exit with code 2. `--dry-run` skips the question.
 
 ### Root Options
 

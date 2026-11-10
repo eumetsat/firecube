@@ -18,7 +18,7 @@ Earlier plugins import from `firecube.ingestor.api` and `firecube.core.api`. Bot
 - [Exceptions](exceptions.md): the error types that Firecube raises and a plugin can raise or catch.
 - [Index Specification](parallelism.md): the types that declare and resolve the index of a direct-Zarr plugin.
 - [Extensions](extensions.md): the optional regridding and DuckDB helpers in `firecube.ingestor.extensions`.
-- [Metadata Migration](migration.md): the types that a plugin uses to declare a metadata-only migration step.
+- [Zarr Metadata Revision](zarr-metadata-revision.md): the types that a plugin uses to declare a metadata-only Zarr metadata revision.
 
 ## Names Without A Reference Entry
 

@@ -14,7 +14,7 @@ restores a snapshot, and no command removes one.
   can make the snapshot mix states. See
   [Maintenance Operations](index.md#prerequisites).
 - Make sure that the store records a product label. A store that Firecube did
-  not write records none. Run `firecube migrate adopt` on it first. See
+  not write records none. Run `firecube adopt` on it first. See
   [Adopt A Foreign Store](adopt-a-foreign-store.md).
 
 ## Take A Snapshot
@@ -77,9 +77,10 @@ The `Consistency` line shows how far you can trust a snapshot:
   claim. The claim refuses the Firecube writers that check it. It does not stop
   the writers listed in [Maintenance Operations](index.md#prerequisites).
 
-`snapshot take` always makes an `observation`. `migrate run` and
-`release create` make `coherent` snapshots. See [Migrate Metadata](migrate.md)
-and [Create A Release](create-a-release.md).
+`snapshot take` always makes an `observation`. `zarr metadata set`,
+`zarr metadata apply` and `release create` make `coherent` snapshots. See
+[Change Zarr Metadata](zarr-metadata.md) and
+[Create A Release](create-a-release.md).
 
 ## List Snapshots
 
@@ -92,8 +93,8 @@ The command prints one line per snapshot, oldest first:
 
 ```text
 a899640037411f64…  2026-11-04T00:31:43+00:00  observation  cli  run=-
-a827266280f251f9…  2026-11-04T00:31:44+00:00  coherent  migrate-before  run=migrate-2e97c56b-…
-efd16ef6fe8ce2438…  2026-11-04T00:31:44+00:00  coherent  migrate-after  run=migrate-2e97c56b-…
+a827266280f251f9…  2026-11-04T00:31:44+00:00  coherent  zarr-metadata-revision-before  run=zarr-metadata-revision-2e97c56b-…
+efd16ef6fe8ce2438…  2026-11-04T00:31:44+00:00  coherent  zarr-metadata-revision-after  run=zarr-metadata-revision-2e97c56b-…
 ```
 
 A product with no snapshot prints `No metadata snapshots` and exits 0.
@@ -115,8 +116,8 @@ Parent:       a827266280f251f9…
 Manifest:     902887b7713a2db4…
 Taken:        2026-11-04T00:31:44+00:00
 Consistency:  coherent
-Trigger:      migrate-after
-Run:          migrate-2e97c56b-…
+Trigger:      zarr-metadata-revision-after
+Run:          zarr-metadata-revision-2e97c56b-…
 Documents:    12
   .firecube/schema.json  firecube_schema  87 B  sha256:881cb8f63416
   .zattrs  v2_attrs  324 B  sha256:260503fd362c
@@ -143,7 +144,7 @@ After:   efd16ef6fe8ce243…
 ~ .zmetadata
 Nodes:
   Node: (root)
-    attribute added: firecube_last_modifier = {"at": "2026-11-04T00:31:44+00:00", "distribution": "firecube", "operation": "migrate", "run_id": "migrate-2e9...
+    attribute added: firecube_last_modifier = {"at": "2026-11-04T00:31:44+00:00", "distribution": "firecube", "operation": "zarr_metadata_revision", "run_id": "zarr-metadata-revision-2e9...
     attribute added: title = "Daily temperature"
 ```
 
@@ -161,14 +162,14 @@ exits 0 whether or not the snapshots differ.
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | `is not a snapshot id: expected 64 lowercase hex digits` | The argument is a prefix or contains capital letters. | Copy the full identifier from `snapshot list`, or pass `latest`. |
-| `records no product label. Record one with firecube migrate adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube migrate adopt`. |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. |
 | `No metadata snapshots` | The product has no snapshot. | Run `snapshot take`. |
 | Exit 1 from `show` or `diff` | The identifier names no snapshot of this product. | Run `snapshot list` and copy an identifier. |
 | A snapshot that mixes old and new values | A writer ran while `snapshot take` read the documents. | Stop the writers. Take the snapshot again. |
 
 ## Next Steps
 
-- **[Migrate Metadata](migrate.md)** — change attributes and get a coherent before and after pair
+- **[Change Zarr Metadata](zarr-metadata.md)** — change attributes and get a coherent before and after pair
 - **[Create A Release](create-a-release.md)** — bind a coherent snapshot to a version name
 - **[Verify A Release](verify-a-release.md)** — compare the live metadata with the snapshot of a release
 - **[Maintenance Operations](index.md)** — overview of the command groups

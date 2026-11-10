@@ -21,13 +21,13 @@ from typing import Any
 import click
 
 from firecube.cli._shared_options import dry_run_flag, require_confirmation, yes_flag
-from firecube.cli.migrate._common import (
+from firecube.cli.zarr._common import (
     echo_json,
     echo_progress,
     echo_report,
     echo_warning,
-    migrate_options,
     open_target,
+    product_options,
 )
 from firecube.operations import UpgradeResult, upgrade_product
 
@@ -59,10 +59,10 @@ Examples:
   # upgrade a product in a bucket and print the result as JSON
   firecube zarr upgrade --target s3://my-bucket/MY_PRODUCT.zarr --yes-i-really-mean-it --format json
 
-See also: firecube migrate adopt, firecube zarr compare, firecube snapshot list
+See also: firecube adopt, firecube zarr compare, firecube snapshot list
 """,
 )
-@migrate_options(tier="write")
+@product_options(tier="write")
 @dry_run_flag
 @yes_flag
 @click.pass_context
@@ -87,7 +87,7 @@ def upgrade(
 
     The run holds the exclusive maintenance claim and takes a snapshot before and
     after. An interrupted upgrade resumes when the command runs again. A store that
-    records no product label is refused: run migrate adopt first. A Zarr v3 store
+    records no product label is refused: run firecube adopt first. A Zarr v3 store
     exits 0 with nothing to do. A store that holds both formats outside an
     unfinished upgrade is refused, and so is a node that has no v3 form (exit 2).
     An array with a null v2 fill must store every chunk. --dry-run prints the plan

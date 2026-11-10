@@ -65,7 +65,7 @@ Example for `firecube ingest` on a store that holds both formats:
 Error: The Zarr store file:///data/products/MY_PRODUCT.zarr holds both Zarr v3 and v2 metadata, for example zarr.json and .zgroup, and this command writes Zarr v3 stores only. Finish or re-run the interrupted firecube zarr upgrade; a store that no upgrade wrote keeps one format only, so remove the documents of the other first.
 ```
 
-The commands `firecube migrate adopt`, `firecube release create` and
+The commands `firecube adopt`, `firecube release create` and
 `firecube snapshot take` still work on a v2 store. A refusal does not stop a
 writer that already runs. Stop every writer of the product before the upgrade
 and until it finishes.
@@ -79,7 +79,7 @@ array has 4 chunks and a consolidated `.zmetadata`.
    label:
 
    ```bash
-   firecube migrate adopt \
+   firecube adopt \
      --target "file:///data/products/MY_PRODUCT.zarr" \
      --product-name MY_PRODUCT \
      --yes-i-really-mean-it
@@ -93,7 +93,7 @@ array has 4 chunks and a consolidated `.zmetadata`.
    ```
 
    See [Adopt A Foreign Store](maintenance/adopt-a-foreign-store.md) for the
-   options of `migrate adopt`.
+   options of `adopt`.
 
 2. Preview the upgrade. A dry run writes nothing and takes no claim:
 
@@ -279,7 +279,7 @@ the status of the run:
 
 2. If the run is `started`, make sure that no process of the run still runs.
    Clear the claim as in
-   [Recover From An Interrupted Run](maintenance/migrate.md#recover-from-an-interrupted-run).
+   [Recover From An Interrupted Run](maintenance/zarr-metadata.md#recover-from-an-interrupted-run).
    Do not abandon the run. Then rerun the upgrade.
 
 3. If the run is `failed`, release its claims with `chunks runs abandon`. The
@@ -311,7 +311,7 @@ Every refusal before the first write leaves the store as it was.
 
 | Symptom | Exit | Meaning | Recovery |
 |---|---|---|---|
-| `records no product label. Record one with firecube migrate adopt` | 2 | The store records no label. | Run `firecube migrate adopt`. Run the upgrade again. |
+| `records no product label. Record one with firecube adopt` | 2 | The store records no label. | Run `firecube adopt`. Run the upgrade again. |
 | `cannot cross v2_to_v3` | 2 | A node has no v3 form. The message lists every such node of the store. | Change each listed array outside Firecube, or rechunk it into a new store. Run the upgrade again. |
 | `holds both v3 and v2 metadata` | 1 | The store holds both formats, and no unfinished upgrade run of this store planned them. | Delete the documents of one format. Keep the format you want. Run the upgrade again. |
 | `has a null v2 fill_value and lacks N of M chunks` | 1 | An integer array has a null fill and a missing chunk. A v3 reader would read the missing chunk as a fill value. The message names the array and the first missing chunk key. | Write every chunk of the array. Run the upgrade again. |
@@ -345,10 +345,11 @@ an array with a null fill. The comparison reads the values of every array throug
 both views. Plan the run time by the size of the store, not by the number of
 documents.
 
-A migrate step that ran before the upgrade stays applied. If you rerun the same
-`migrate run` command with the same options, it reports `already applied` and
-writes nothing. If you edit a document by hand after the upgrade, `migrate run`
-still refuses it. See [Migrate Metadata](maintenance/migrate.md#run-a-step-again).
+A Zarr metadata revision that ran before the upgrade stays applied. If you rerun
+the same `zarr metadata apply` command with the same options, it reports
+`already applied` and writes nothing. If you edit a document by hand after the
+upgrade, `zarr metadata apply` still refuses it. See
+[Change Zarr Metadata](maintenance/zarr-metadata.md#run-a-metadata-revision-again).
 
 Every upgrade run id starts with `upgrade-`. Find the runs in
 `firecube chunks runs list`.
@@ -369,7 +370,7 @@ Every upgrade run id starts with `upgrade-`. Find the runs in
 
 - [Adopt A Foreign Store](maintenance/adopt-a-foreign-store.md)
 - [Refresh The Consolidated Metadata Of A Zarr Product](zarr-metadata-consolidate.md)
-- [Migrate Metadata](maintenance/migrate.md)
+- [Change Zarr Metadata](maintenance/zarr-metadata.md)
 - [Snapshot Metadata](maintenance/snapshot.md)
 - [Compare Zarr Stores](zarr-compare.md)
 - [Recover Runs And Claims](chunk-manager/recover.md)

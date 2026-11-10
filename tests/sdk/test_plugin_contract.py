@@ -28,6 +28,7 @@ FORBIDDEN_PREFIXES = [
     "firecube.ingestor.registry",
     "firecube.ingestor.types",
     "firecube.ingestor.utils",
+    "firecube.maintenance",
 ]
 
 ALLOWED_PREFIXES = [

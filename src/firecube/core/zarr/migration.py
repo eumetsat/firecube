@@ -12,16 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The contract between a Zarr metadata migration step and the executor that runs it.
+"""The contract between a Zarr metadata revision and the executor that applies it.
 
-A step reads a `StoreView` and returns a `MetadataPlan`. The executor owns every
-read and write. A plan changes node attributes only, so a step never moves or
-rewrites a chunk. Plugins import these names from `firecube.sdk`.
+A Zarr metadata revision reads a `StoreView` and returns a `ZarrMetadataPlan`. The
+executor owns every read and write. A plan changes node attributes only, so a metadata
+revision never moves or rewrites a chunk. Plugins import these names from `firecube.sdk`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -32,11 +32,11 @@ from firecube.core.zarr.metadata_documents import ABSENT, NodeView
 __all__ = [
     "ABSENT",
     "AttributePatch",
-    "MetadataPlan",
-    "MigrationStep",
     "NodeView",
     "ReleaseRecord",
     "StoreView",
+    "ZarrMetadataPlan",
+    "ZarrMetadataRevision",
 ]
 
 
@@ -89,8 +89,8 @@ class AttributePatch:
         object.__setattr__(self, "remove", remove)
 
 
-MetadataPlan = tuple[AttributePatch, ...]
-"""The changes a migration step plans, applied in order.
+ZarrMetadataPlan = tuple[AttributePatch, ...]
+"""The changes a Zarr metadata revision plans, applied in order.
 
 An `AttributePatch` is the only change a plan can hold. Two patches of one node
 apply one after the other.
@@ -194,22 +194,23 @@ class StoreView:
         return iter(self._nodes.values())
 
 
-class MigrationStep(Protocol):
-    """A metadata-only migration a plugin declares.
+class ZarrMetadataRevision(Protocol):
+    """A Zarr metadata revision a plugin ships: a recorded change to metadata documents only.
 
-    The executor runs a step once per store under an exclusive claim. It refuses
-    a rerun of the same step at another distribution version.
+    The executor applies a metadata revision once per store under an exclusive claim.
+    It refuses to apply the same metadata revision again at another distribution version.
 
     Attributes:
-        id: The step's name, unique among installed steps, for example `"my-plugin:0.1.0-0.1.1"`.
-        depends_on: The ids of steps the store must have applied first.
+        id: The metadata revision's name, unique among installed ones, for example
+            `"my-plugin:0.1.0-0.1.1"`.
+        depends_on: The ids of metadata revisions the store must have applied first.
         from_release: The release the store must be at, or `None` for any.
-        to_release: The release the executor creates after the step, or `None` for none.
-        descriptive_keys: Attribute names the step declares descriptive, beyond the built-in list.
-            They cannot make a reserved or interpretation attribute descriptive.
+        to_release: The release the executor creates after the metadata revision, or `None`.
+        descriptive_keys: Attribute names the metadata revision declares descriptive, beyond
+            the built-in list. They cannot make a reserved or interpretation attribute descriptive.
 
     Examples:
-        A step that titles the root group:
+        A metadata revision that titles the root group:
 
             class AddTitle:
                 id = "my-plugin:add-title"
@@ -228,15 +229,32 @@ class MigrationStep(Protocol):
     to_release: str | None
     descriptive_keys: Collection[str]
 
-    def plan(self, view: StoreView) -> MetadataPlan:
-        """Return the changes the step makes to the store `view` shows.
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
+        """Return the changes the metadata revision makes to the store `view` shows.
 
         Read only `view`: no I/O, no clock, no randomness. The same view must give the same plan.
 
         Args:
-            view: The store's metadata before the step.
+            view: The store's metadata before the metadata revision.
 
         Returns:
             The attribute patches, applied in order.
         """
         ...
+
+
+@dataclass(frozen=True)
+class InstalledZarrMetadataRevision:
+    """A Zarr metadata revision that an installed distribution offers.
+
+    Attributes:
+        id: The metadata revision id, as its entry point names it.
+        create: Builds the metadata revision from the run's options.
+        distribution: The name of the distribution that installs it, or `None`.
+        version: The version of that distribution, or `None`.
+    """
+
+    id: str
+    create: Callable[[Mapping[str, Any]], ZarrMetadataRevision]
+    distribution: str | None
+    version: str | None

@@ -24,13 +24,13 @@ import click
 
 from firecube.cli._shared_options import dry_run_flag
 from firecube.cli._uri_policy import parse_and_validate_uri
-from firecube.cli.migrate._common import (
+from firecube.cli.zarr._common import (
     echo_json,
     echo_progress,
     echo_report,
     echo_warning,
-    migrate_options,
     open_target,
+    product_options,
 )
 from firecube.operations import (
     FULL_EXTENT,
@@ -63,12 +63,29 @@ _SIZE = re.compile(r"^\s*([0-9]+)\s*([A-Za-z]*)\s*$")
 _FLAT_PROFILE = "options"
 
 
+def _output_named_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    # The CLI names the new store "output"; the persisted plan keeps the library's "target unit".
+    arrays = [
+        {
+            **array,
+            "buffers": [
+                {**buf, "name": buf["name"].replace("target unit", "output unit", 1)}
+                if str(buf.get("name", "")).startswith("target unit")
+                else buf
+                for buf in array.get("buffers", [])
+            ],
+        }
+        for array in plan.get("arrays", [])
+    ]
+    return {**plan, "arrays": arrays}
+
+
 def _payload(result: RechunkResult) -> dict[str, Any]:
     return {
         "outcome": result.outcome,
         "run_id": result.run_id,
         "resumed_from": result.resumed_from,
-        "target": result.target_uri,
+        "output": result.target_uri,
         "product": result.product,
         "source_release": result.source_release,
         "source_snapshot": result.source_snapshot,
@@ -76,7 +93,7 @@ def _payload(result: RechunkResult) -> dict[str, Any]:
         "layout_digest": result.layout_digest,
         "after_snapshot": result.after_snapshot,
         "completeness_record": result.completeness_record,
-        "plan": result.plan.to_json(),
+        "plan": _output_named_plan(result.plan.to_json()),
     }
 
 
@@ -192,27 +209,29 @@ def _profile(
     epilog="""\b
 Examples:
   # show the copy plan, its memory and its scratch, and write nothing
-  firecube zarr rechunk -i file:///data/products/MY_PRODUCT.zarr -t file:///data/products/MY_PRODUCT_SERIES.zarr --chunks time=720,lat=90,lon=90 --dry-run
+  firecube zarr rechunk -t file:///data/products/MY_PRODUCT.zarr --output file:///data/products/MY_PRODUCT_SERIES.zarr --chunks time=720,lat=90,lon=90 --dry-run
 
 \b
   # shard a product by 24 time steps of 1 by 1024 by 1024 chunks
-  firecube zarr rechunk -i s3://my-bucket/old.zarr -t s3://my-bucket/new.zarr --chunks time=1,lat=1024,lon=1024 --shards time=24,lat=1024,lon=1024
+  firecube zarr rechunk -t s3://my-bucket/old.zarr --output s3://my-bucket/new.zarr --chunks time=1,lat=1024,lon=1024 --shards time=24,lat=1024,lon=1024
 
 \b
   # recompress with zstd, unsharded, with four writers in an 8 GiB budget
-  firecube zarr rechunk -i file:///data/a.zarr -t file:///data/b.zarr --shards none --codec zstd:level=3 --workers 4 --memory-budget 8GiB
+  firecube zarr rechunk -t file:///data/a.zarr --output file:///data/b.zarr --shards none --codec zstd:level=3 --workers 4 --memory-budget 8GiB
 
-See also: firecube release create, firecube zarr compare, firecube migrate adopt
+See also: firecube release create, firecube zarr compare, firecube adopt
 """,
 )
+@product_options(tier="write")
 @click.option(
-    "-i",
-    "--input-data",
-    "input_data",
-    multiple=True,
-    help="The source product URI (file:///abs/path or s3://bucket/key). Give it once.",
+    "--output",
+    "output",
+    required=True,
+    help=(
+        "URI of the new product (file:///abs/path or s3://bucket/key), on the storage of "
+        "--target. It must not exist, unless it holds an unfinished rechunk to resume."
+    ),
 )
-@migrate_options(tier="write")
 @click.option(
     "--chunks",
     "chunks",
@@ -258,9 +277,9 @@ See also: firecube release create, firecube zarr compare, firecube migrate adopt
     default="3",
     show_default=True,
     help=(
-        "The target format, 2 or 3. A v2 export has no shards. Its zstd needs level, such "
-        "as zstd:level=3; checksum defaults to false. Its blosc needs cname, clevel, shuffle "
-        "and blocksize; typesize is optional."
+        "The format of the new product, 2 or 3. A v2 export has no shards. Its zstd needs "
+        "level, such as zstd:level=3; checksum defaults to false. Its blosc needs cname, "
+        "clevel, shuffle and blocksize; typesize is optional."
     ),
 )
 @click.option(
@@ -269,8 +288,8 @@ See also: firecube release create, firecube zarr compare, firecube migrate adopt
     default=_DEFAULT_MEMORY_BUDGET,
     show_default=True,
     help=(
-        "Bytes the plan lets all writers hold together, such as 512MiB or 8GiB: target "
-        "encode buffers and one decoded source chunk per writer. A plan figure, not a "
+        "Bytes the plan lets all writers hold together, such as 512MiB or 8GiB: the encode "
+        "buffers of the new product and one decoded source chunk per writer. A plan figure, not a "
         "memory ceiling: source-side read buffers of the store library are not included."
     ),
 )
@@ -280,24 +299,24 @@ See also: firecube release create, firecube zarr compare, firecube migrate adopt
     type=click.IntRange(min=1),
     default=_DEFAULT_WORKERS,
     show_default=True,
-    help="Writer threads; each writes only its own target shards or chunks.",
+    help="Writer threads; each writes only its own shards or chunks of the new product.",
 )
 @click.option(
     "--product-name",
     "product_name",
     default=None,
-    help="The target's product label. Omitted: the target takes the source's label.",
+    help="The new product's label. Omitted: the new product takes the source's label.",
 )
 @dry_run_flag
 @click.pass_context
 def rechunk(
     ctx: click.Context,
-    input_data: tuple[str, ...],
     target: str,
     storage_type: str | None,
     storage_driver: str | None,
     storage_anonymous: bool | None,
     output_format: str,
+    output: str,
     chunks: str | None,
     shards: str | None,
     codecs: tuple[str, ...],
@@ -310,26 +329,24 @@ def rechunk(
 ) -> None:
     """Copy a Zarr product into a new Zarr v2 or v3 product in another layout.
 
-    Rewrites the chunks, shards, codecs or chunk key encoding of every array into a new
-    product at --target, and never writes the source. The source must record its product
-    label (run migrate adopt first) and have a current release that records a digest
-    inventory or object versions (release create --inventory or --retain-versions). With
-    object versions, the payload reads during the copy name the recorded version and the
-    final comparison reads the live source. With an inventory, the source is hashed
-    against it after the copy.
+    Rewrites the chunks, shards, codecs or chunk key encoding of every array of the
+    product at --target into a new product at --output, and never writes the source.
+    The source must record its product label (run firecube adopt first) and have a
+    current release that records a digest inventory or object versions (release create
+    --inventory or --retain-versions). With object versions, the payload reads during
+    the copy name the recorded version and the final comparison reads the live source.
+    With an inventory, the source is hashed against it after the copy.
 
     The copy writes the chunks first, then every array and group document, the root
     last. It then compares the whole new product with the source bit for bit, checks
     the source against its release, and writes a completeness record last. A check that
     fails writes no record and exits 1, and such a product is refused as a source. An
-    interrupted copy resumes when the same command runs again; a target that holds
+    interrupted copy resumes when the same command runs again; an --output that holds
     anything else is refused. --dry-run prints the plan and writes nothing. With
     --format json the progress lines go to stderr.
     """
-    if len(input_data) != 1:
-        raise click.UsageError("give the source product once with -i/--input-data.")
-    source_uri = parse_and_validate_uri(input_data[0], param_hint="--input-data")
-    target_uri = parse_and_validate_uri(target, param_hint="--target")
+    source_uri = parse_and_validate_uri(target, param_hint="--target")
+    output_uri = parse_and_validate_uri(output, param_hint="--output")
     layout = _profile(
         chunks=chunks,
         shards=shards,
@@ -354,7 +371,7 @@ def rechunk(
     report(f"memory budget {budget} bytes, {workers} workers")
     result = rechunk_product(
         source,
-        target=target_uri,
+        target=output_uri,
         profile=layout,
         memory_budget=budget,
         workers=workers,

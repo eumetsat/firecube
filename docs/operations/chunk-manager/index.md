@@ -19,7 +19,7 @@ records, write claims, the compact cache, and cleanup state.
 
 Pass the product URI through `-t/--target` so the command locates the product
 directly. Every ChunkManager command reads the product label back from the store.
-If the store records no label, the command exits 2 and names `firecube migrate adopt`.
+If the store records no label, the command exits 2 and names `firecube adopt`.
 
 ```bash
 firecube chunks list --target "file:///data/products/MY_PRODUCT.zarr"

@@ -1,5 +1,18 @@
 # Done
 
+## 2026-11-10 — Maintenance engines moved to `src/firecube/maintenance/`
+
+**Decision.** The release design canon, section 10 (2026-11-10), moves the maintenance engines out of `src/firecube/ingestor/runtime/`. This supersedes question Q1 of 2026-11-07, which kept the code where it was and put the facade over it. The move is a set of renames. Behaviour does not change.
+
+- Moved: `migrate.py` and `migrations/set_attrs.py` are now `maintenance/zarr/metadata/revision.py` and `set_attrs.py`.
+- Moved: `upgrade.py` is now `maintenance/zarr/upgrade/upgrade.py`. `rechunk.py` and `rechunk_v2.py` are now `maintenance/zarr/rechunk/rechunk.py` and `v2.py`.
+- Moved: `release.py`, `release_retention.py` and `release_versions.py` are now `maintenance/release/release.py`, `retention.py` and `versions.py`. `archive.py` is now `maintenance/archive/archive.py`.
+- Unchanged: `firecube.operations` stays the one door for the CLI and for library callers. No old path keeps an alias.
+- Edited: the lines of `AGENTS.md` that name a moved path, by decision D6 (2026-11-10). `plans/DESIGN.md` and `plans/TODO.md` name the new paths.
+- Older entries that name an old path stay as history.
+
+---
+
 ## 2026-11-10 — Stale consolidated image: warning, refresh command and shared codec-chain reader
 
 **Decision.** Step 1 of the release design canon (2026-11-10) closes the stale consolidated image that `zarr upgrade` followed by an append left. An upgraded cube carries an image in the root `zarr.json`. An append grew the arrays and left the image, so the default reader returned the old shape.

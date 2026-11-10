@@ -18,7 +18,7 @@ Seven checks walk ``src/firecube`` with :mod:`ast`:
 
 1. Click is imported only below ``src/firecube/cli/``.
 2. ``firecube.cli`` is imported only below ``src/firecube/cli/``.
-3. Runtime strings in ``core/`` and ``ingestor/`` (raised, logged, warned or
+3. Runtime strings in ``core/``, ``ingestor/`` and ``maintenance/`` (raised, logged, warned or
    inside an f-string) do not name CLI commands or flags.
 4. ``cli/`` modules import no private ``firecube.core`` / ``firecube.ingestor``
    module (a path component with one leading underscore). Private *names* are
@@ -149,7 +149,6 @@ chunks/_claims.py | firecube.core.controlplane.types | claim rendering types
 chunks/_runs.py | firecube.core.controlplane.types | abandon-sweep rendering
 index.py | firecube.ingestor.registry.loader | plugin registry
 index.py | firecube.ingestor.runtime.index_record | IndexRecordError
-migrate/__init__.py | firecube.core.observability | observability
 parquet.py | firecube.core.observability | observability
 plugins/commands.py | firecube.core.observability | observability
 plugins/commands.py | firecube.ingestor.devtools.scaffolding | plugin tooling
@@ -380,7 +379,7 @@ def test_no_cli_text_in_runtime_strings() -> None:
     found: dict[tuple[str, str], list[str]] = {}
     first_site: dict[tuple[str, str], str] = {}
     file_hits: set[str] = set()
-    for root in (_SRC_ROOT / "core", _SRC_ROOT / "ingestor"):
+    for root in (_SRC_ROOT / "core", _SRC_ROOT / "ingestor", _SRC_ROOT / "maintenance"):
         for path in _py_files(root):
             rel = _rel(path)
             for lineno, scope, text, tokens in _cli_text_sites(path):

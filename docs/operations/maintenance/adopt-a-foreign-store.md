@@ -1,6 +1,6 @@
 # Adopt A Foreign Store
 
-Use `firecube migrate adopt` to give a Zarr store that Firecube did not write a
+Use `firecube adopt` to give a Zarr store that Firecube did not write a
 control plane. A foreign store is, for example, a store that xarray wrote.
 
 Adoption records the store as an imported product with unverified chunks. It
@@ -9,11 +9,12 @@ and one `adopt` run. It writes no Zarr document and no chunk, and it invents no
 history of ingested spans.
 
 A command that needs the recorded product label refuses a store that records
-none. The refusal exits 2 and names `firecube migrate adopt`. This holds for
-`snapshot`, `release`, `migrate run` and `chunks`. Pure-storage readers and first
+none. The refusal exits 2 and names `firecube adopt`. This holds for
+`snapshot`, `release`, `zarr metadata set`, `zarr metadata apply` and `chunks`.
+Pure-storage readers and first
 writes, such as `zarr validate` and `archive create`, do not need the label.
-A real `migrate run` and `release create` also need the control plane that
-adoption writes.
+A real `zarr metadata set`, `zarr metadata apply` and `release create` also need
+the control plane that adoption writes.
 
 ## Prerequisites
 
@@ -60,7 +61,7 @@ zarr format: 2
 1. Preview the adoption. A dry run writes nothing:
 
    ```bash
-   firecube migrate adopt \
+   firecube adopt \
      --target "file:///data/products/MY_PRODUCT.zarr" \
      --product-name MY_PRODUCT \
      --dry-run
@@ -77,7 +78,7 @@ zarr format: 2
    terminal, the command exits 2 until you add `--yes-i-really-mean-it`:
 
    ```bash
-   firecube migrate adopt \
+   firecube adopt \
      --target "file:///data/products/MY_PRODUCT.zarr" \
      --product-name MY_PRODUCT \
      --yes-i-really-mean-it
@@ -167,11 +168,11 @@ Error: Product label 'OTHER' is refused: the product at file:///data/products/MY
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | `the store has no root group document (zarr.json or .zgroup)` | The target is not a Zarr store, or the path is wrong. The command wrote nothing. | Correct the `--target` path. Create the root group, then adopt again. |
-| `Warning: the store of product … is Zarr format 2` | The store is Zarr format 2. Firecube cannot append to it. | Run `firecube zarr upgrade` before you ingest into the store. See [Upgrade A Zarr v2 Store To v3](../zarr-upgrade.md). `migrate adopt`, `release create` and `snapshot take` still work on the store. |
-| `records no product label. Record one with firecube migrate adopt` (exit 2) | `migrate run` or `migrate run --dry-run` found a store that records no label. It writes nothing. | Run `firecube migrate adopt`. Run the migration again. |
+| `Warning: the store of product … is Zarr format 2` | The store is Zarr format 2. Firecube cannot append to it. | Run `firecube zarr upgrade` before you ingest into the store. See [Upgrade A Zarr v2 Store To v3](../zarr-upgrade.md). `adopt`, `release create` and `snapshot take` still work on the store. |
+| `records no product label. Record one with firecube adopt` (exit 2) | `zarr metadata apply`, `zarr metadata set` or a dry run of either found a store that records no label. It writes nothing. | Run `firecube adopt`. Run the command again. |
 
 ## Next Steps
 
-- **[Migrate An Adopted Store](migrate-an-adopted-store.md)** — tutorial: add a title, compare snapshots and create a release
-- **[Migrate Metadata](migrate.md)** — change attributes of an adopted store
+- **[Change Metadata Of An Adopted Store](change-metadata-of-an-adopted-store.md)** — tutorial: add a title, compare snapshots and create a release
+- **[Change Zarr Metadata](zarr-metadata.md)** — change attributes of an adopted store
 - **[Snapshot Metadata](snapshot.md)** — more on the snapshot commands

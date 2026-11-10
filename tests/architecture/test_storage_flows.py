@@ -513,9 +513,9 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
 
     import zarr
 
-    from firecube.ingestor.runtime.archive import restore_archive
-    from firecube.ingestor.runtime.migrate import adopt_product
-    from firecube.ingestor.runtime.release import create_release_for_product
+    from firecube.maintenance.archive import restore_archive
+    from firecube.maintenance.release import create_release_for_product
+    from firecube.maintenance.zarr.metadata import adopt_product
 
     root = tmp_path / "products"
     root.mkdir()

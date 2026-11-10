@@ -154,7 +154,7 @@ def test_create_resolves_file_uri_archive(tmp_path: Path, monkeypatch) -> None:
 def test_create_dry_run_refuses_zip_only_options_as_the_real_run_does(tmp_path: Path) -> None:
     store = tmp_path / "s.zarr"
     zarr.open_group(str(store), mode="w").create_array("a", shape=(3,), dtype="f8")
-    adopt = ["migrate", "adopt", "--target", store.as_uri(), "--product-name", "LBL"]
+    adopt = ["adopt", "--target", store.as_uri(), "--product-name", "LBL"]
     assert CliRunner().invoke(cli, [*adopt, "--yes-i-really-mean-it"]).exit_code == 0
     archive = tmp_path / "a.zip"
     args = ["--target", store.as_uri(), "--archive", archive.as_uri(), "--archive-format", "zip"]

@@ -1,0 +1,1558 @@
+# Copyright 2025-2026 EUMETSAT
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""``firecube zarr metadata`` and ``firecube adopt`` on real Zarr v2 and v3 stores written by xarray.
+
+The module of the Zarr metadata revision commands. The revisions come from the
+``cli_test_plugin`` fixture module, registered under ``firecube.zarr.metadata.revisions``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import importlib.metadata
+import json
+import logging
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import cli_test_plugin
+import numpy as np
+import pytest
+import xarray as xr
+import zarr
+from click.testing import CliRunner
+from numcodecs import Blosc, Zstd
+
+import firecube.cli.zarr.metadata._apply as apply_module
+import firecube.maintenance.zarr.metadata.adopt as adopt_module
+import firecube.maintenance.zarr.metadata.run as run_module
+from firecube.cli.main import cli
+from firecube.core.config import StorageConfig
+from firecube.core.controlplane import ChunkManager
+from firecube.core.controlplane.claims import ClaimHandle
+from firecube.core.controlplane.types import exclusive_maintenance_domain
+from firecube.core.errors import (
+    ConfigurationError,
+    ProductLabelMismatchError,
+    ProductLabelMissingError,
+)
+from firecube.core.filesystem.conditional import GUARD_FILE_NAME
+from firecube.core.product.open import open_product
+from firecube.core.storage.driver_config import StorageDriverConfig
+from firecube.core.zarr.guard import metadata_authority
+from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
+from firecube.operations import upgrade_product
+from tests.helpers.cli_hints import run_hint
+from tests.helpers.storage import make_test_session
+from tests.integration._staged_helpers import s3_env
+
+pytestmark = [pytest.mark.integration, pytest.mark.contract]
+
+RETITLE = "cli-test:retitle"
+DOCUMENT_NAMES = {".zarray", ".zattrs", ".zgroup", ".zmetadata", "zarr.json"}
+FORMATS = pytest.mark.parametrize("fmt", [2, 3], ids=["v2", "v3"])
+BOTH_ALLOWS = ("--allow", "interpretation", "--allow", "unknown")
+IMAGE = {2: ".zmetadata", 3: "zarr.json"}  # the root consolidated image, written last
+ARRAY_DOC = {2: "temp/.zattrs", 3: "temp/zarr.json"}
+
+
+def _dataset(applied: bool) -> xr.Dataset:
+    attrs = {"units": "K", **({"long_name": "Air temperature"} if applied else {})}
+    root = {"source": "orig", "comment": "old"}
+    if applied:
+        root |= {"title": "Retitled", "institution": "Fixture Institute"}
+    return xr.Dataset(
+        {"temp": (("time", "x"), np.arange(12.0).reshape(4, 3), attrs)},
+        coords={"time": np.arange(4), "x": np.arange(3)},
+        attrs=root,
+    )
+
+
+def _store(base: Path, fmt: int, *, applied: bool = False, adopt: bool = True) -> Path:
+    store = base / "p.zarr"
+    _dataset(applied).to_zarr(store, zarr_format=fmt, consolidated=True)
+    if adopt:  # a real run refuses a store with no control plane
+        _cli(store, "adopt")
+    return store
+
+
+def _cli(store: Path, *args: str, exit_code: int = 0):
+    label = ["--product-name", "p.zarr"] if args[:1] == ("adopt",) else []
+    asks = (
+        args[:1] == ("adopt",)
+        or args[:3] in {("zarr", "metadata", "apply"), ("zarr", "metadata", "set")}
+        or args[:2] in {("release", "create"), ("zarr", "upgrade")}
+    )
+    confirm = ["--yes-i-really-mean-it"] if asks and "--dry-run" not in args else []
+    result = CliRunner().invoke(cli, [*args, "--target", store.as_uri(), *label, *confirm])
+    assert result.exit_code == exit_code, result.output
+    return result
+
+
+def _apply(store: Path, step: str, *args: str, exit_code: int = 0):
+    return _cli(store, "zarr", "metadata", "apply", step, *args, exit_code=exit_code)
+
+
+def _tree(store: Path, *, firecube: bool = True) -> dict[str, bytes | None]:
+    """Every path under the store (None for a directory), optionally without `.firecube/`."""
+    return {
+        p.relative_to(store).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(store.rglob("*"))
+        if firecube or ".firecube" not in p.relative_to(store).parts
+    }
+
+
+def _chunks(store: Path) -> dict[str, bytes | None]:
+    return {
+        path: data
+        for path, data in _tree(store, firecube=False).items()
+        if data is not None and Path(path).name not in DOCUMENT_NAMES
+    }
+
+
+def _claim_files(store: Path) -> list[Path]:
+    """The claim records of a store, the permanent guard file left out."""
+    claims = store / ".firecube" / "claims"
+    return [p for p in claims.iterdir() if p.name != GUARD_FILE_NAME]
+
+
+def _runs(store: Path, prefix: str = "zarr-metadata-revision-") -> dict[str, dict]:
+    """Run id to the meta of its last event, for the runs whose id starts with `prefix`."""
+    found = {}
+    for run_dir in sorted((store / ".firecube" / "runs").glob(f"{prefix}*")):
+        events = [
+            json.loads(line)
+            for path in sorted(run_dir.glob("events-*.jsonl"))
+            for line in path.read_text().splitlines()
+        ]
+        found[run_dir.name] = {**events[-1]["meta"], "status": events[-1]["record"]["status"]}
+    return found
+
+
+def _snapshot_ids(store: Path) -> list[str]:
+    return [
+        s["snapshot_id"] for s in json.loads(_cli(store, "snapshot", "list", "-f", "json").output)
+    ]
+
+
+def _attrs(store: Path, node: str = "") -> dict:
+    group = zarr.open_group(store, mode="r", use_consolidated=False)
+    return dict(group[node].attrs if node else group.attrs)
+
+
+def _hand_edit(store: Path, relative: str) -> None:
+    path = store / relative
+    doc = json.loads(path.read_text())
+    doc.get("attributes", doc)["hand_edit"] = 1
+    path.write_text(json.dumps(doc))
+
+
+def _image(store: Path, fmt: int) -> dict:
+    doc = json.loads((store / IMAGE[fmt]).read_text())
+    return doc if fmt == 2 else doc["consolidated_metadata"]
+
+
+def _assert_reads_agree(store: Path, fmt: int) -> None:
+    """Plain zarr and xarray read the same data and attributes with and without the image."""
+    live = zarr.open_group(store, mode="r", use_consolidated=False)
+    image = zarr.open_group(store, mode="r", use_consolidated=True)
+    assert dict(image.attrs) == dict(live.attrs)
+    assert dict(image["temp"].attrs) == dict(live["temp"].attrs)
+    opened = [xr.open_zarr(store, consolidated=flag, zarr_format=fmt) for flag in (True, False)]
+    xr.testing.assert_identical(*opened)
+    np.testing.assert_array_equal(opened[0]["temp"].values, np.arange(12.0).reshape(4, 3))
+    assert _image(store, fmt) == _oracle_image(store, fmt)
+
+
+def _oracle_image(store: Path, fmt: int) -> dict:
+    """The image zarr's own consolidation gives a copy of the store without `.firecube/`."""
+    oracle = store.parent / "oracle"
+    shutil.rmtree(oracle, ignore_errors=True)
+    shutil.copytree(store, oracle, ignore=shutil.ignore_patterns(".firecube"))
+    zarr.consolidate_metadata(str(oracle))
+    return _image(oracle, fmt)
+
+
+@FORMATS
+def test_metadata_apply_applies_the_step_once_over_untouched_chunks(tmp_path, fmt, subtests):
+    store = _store(tmp_path, fmt)
+    chunks = _chunks(store)
+    assert "executed" in _apply(store, RETITLE).output
+    with subtests.test("chunk keys are byte-identical"):
+        assert _chunks(store) == chunks
+    with subtests.test("image is consistent with the live documents"):
+        assert _attrs(store)["title"] == "Retitled"
+        _assert_reads_agree(store, fmt)
+    ids = _snapshot_ids(store)
+    ((run_id, meta),) = _runs(store).items()
+    with subtests.test("one run records the step, its distribution and two snapshots"):
+        assert (meta["step_id"], meta["distribution"]) == (RETITLE, "firecube-test-plugins")
+        assert meta["version"] == importlib.metadata.version("firecube-test-plugins")
+        assert [meta["before_snapshot"], meta["after_snapshot"]] == ids
+        status = json.loads(_cli(store, "zarr", "metadata", "list", "-f", "json").output)
+        assert [(r["run_id"], r["step_id"], r["outcome"]) for r in status] == [
+            (run_id, RETITLE, "executed")
+        ]
+    with subtests.test("snapshot diff lists exactly the step's attributes and the managed stamp"):
+        diff = json.loads(_cli(store, "snapshot", "diff", *ids, "-f", "json").output)
+        nodes = {n["path"]: n for n in diff["nodes"]}
+        assert set(nodes) == {"", "temp"}
+        assert all(
+            not n["attributes_changed"] and not n["attributes_removed"] for n in nodes.values()
+        )
+        root_added = dict(nodes[""]["attributes_added"])
+        stamp = root_added.pop("firecube_last_modifier")  # P19: separate from the step's own
+        assert (stamp["operation"], stamp["step_id"]) == ("zarr_metadata_revision", RETITLE)
+        assert stamp["run_id"] == run_id
+        assert root_added == {"title": "Retitled", "institution": "Fixture Institute"}
+        assert nodes["temp"]["attributes_added"] == {"long_name": "Air temperature"}
+        # On v3 the root diff also lists the consolidated_metadata extension change.
+        assert set(nodes[""]["extensions"]) == ({"consolidated_metadata"} if fmt == 3 else set())
+    with subtests.test("a second run is already applied and records no run"):
+        before = _tree(store)
+        assert "already applied" in _apply(store, RETITLE).output
+        assert _tree(store) == before
+        assert list(_runs(store)) == [run_id]
+    with subtests.test("a run after a hand edit of a planned document is refused as a third state"):
+        _hand_edit(store, ARRAY_DOC[fmt])
+        assert ARRAY_DOC[fmt] in _apply(store, RETITLE, exit_code=1).output
+        assert list(_runs(store)) == [run_id]
+
+
+@FORMATS
+def test_to_release_step_creates_the_release_inside_the_migration(tmp_path, fmt):
+    store = _store(tmp_path, fmt)
+    _apply(store, "cli-test:release")
+    assert list((store / ".firecube" / "releases").glob("0.1.1.json"))
+    assert _attrs(store)["firecube_release"]
+    assert [m["release"] for m in _runs(store).values()] == ["0.1.1"]
+    _assert_reads_agree(store, fmt)
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    "checkpoint",
+    [
+        "journal",
+        "one-document",
+        "before-image",
+        "before-after-snapshot",
+        "hand-edit",
+        "claim-swap",
+        "claim-gone",
+    ],
+)
+def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
+    tmp_path, monkeypatch, fmt, checkpoint
+):
+    store = _store(tmp_path, fmt)
+    chunks, before = _chunks(store), _tree(store, firecube=False)
+    writes = []
+    real_publish, real_snapshot = metadata_authority.publish_raw, ChunkManager.take_snapshot
+
+    def publish(authority, target, path, *args, **kwargs):
+        # before-image stops at the image write; the others stop at the second write.
+        if path == IMAGE[fmt] if checkpoint == "before-image" else len(writes) == 1:
+            raise KeyboardInterrupt
+        writes.append(path)
+        written = real_publish(authority, target, path, *args, **kwargs)
+        if checkpoint == "claim-swap":  # another owner takes the claim after the first document
+            (claim,) = _claim_files(store)
+            claim.write_text(json.dumps({**json.loads(claim.read_text()), "owner_id": "other"}))
+        if checkpoint == "claim-gone":  # the claim file vanishes after the first document
+            (claim,) = _claim_files(store)
+            claim.unlink()
+        return written
+
+    def snapshot(self, product, **kwargs):
+        if kwargs["trigger"] == "zarr-metadata-revision-after":
+            raise KeyboardInterrupt
+        return real_snapshot(self, product, **kwargs)
+
+    def no_target(**_kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as crash:
+        if checkpoint == "journal":
+            crash.setattr(run_module, "open_metadata_target", no_target)
+        elif checkpoint == "before-after-snapshot":
+            crash.setattr(ChunkManager, "take_snapshot", snapshot)
+        else:
+            crash.setattr(metadata_authority, "publish_raw", publish)
+        # The injected KeyboardInterrupt ends the run with 130; a lost claim is a refusal, 1.
+        lost = checkpoint in {"claim-swap", "claim-gone"}
+        _apply(store, RETITLE, exit_code=1 if lost else 130)
+    ((run_id, meta),) = _runs(store).items()
+    assert meta["status"] == ("failed" if lost else "started")
+    assert _chunks(store) == chunks
+    # The documents written so far; the consolidated image is published after the attribute documents.
+    attribute_docs = {2: {".zattrs", "temp/.zattrs"}, 3: {"temp/zarr.json"}}[fmt]
+    written = {p for p, data in _tree(store, firecube=False).items() if data != before.get(p)}
+    if checkpoint == "journal":
+        assert not written
+    elif checkpoint in {"one-document", "hand-edit", "claim-swap", "claim-gone"}:
+        assert len(written) == 1 and written <= attribute_docs
+    elif checkpoint == "before-image":
+        assert written == attribute_docs  # every attribute document, the image still as it was
+    else:
+        assert written == attribute_docs | {IMAGE[fmt]}
+
+    if lost:
+        return  # the second document was refused, so the first is the only one written
+    if checkpoint == "hand-edit":
+        planned = {2: "temp/.zattrs", 3: "zarr.json"}[fmt]
+        _hand_edit(store, planned)
+        edited = _tree(store, firecube=False)
+        refusal = _apply(store, RETITLE, exit_code=1).output
+        assert planned in refusal
+        run_hint(refusal, "firecube chunks runs abandon", "--dry-run")
+        assert _runs(store)[run_id]["status"] == "started"
+        assert _tree(store, firecube=False) == edited
+        return
+    journaled = {p: _tree(store, firecube=False)[p] for p in written}
+    with monkeypatch.context() as resume:
+        resume.setattr(cli_test_plugin, "REPLAN_FORBIDDEN", True)  # P17: at every checkpoint
+        _apply(store, RETITLE)
+    after = _tree(store, firecube=False)
+    assert {p: after[p] for p in written} == journaled  # the rerun replays, never rewrites them
+    assert {k: v["status"] for k, v in _runs(store).items()} == {run_id: "complete"}
+    assert _attrs(store)["firecube_last_modifier"]["run_id"] == run_id
+    assert _attrs(store, "temp")["long_name"] == "Air temperature"
+    assert len(_snapshot_ids(store)) == 2
+    assert _chunks(store) == chunks
+    _assert_reads_agree(store, fmt)
+
+
+@FORMATS
+def test_rerun_refuses_a_hand_edit_of_a_document_the_plan_did_not_touch(tmp_path, monkeypatch, fmt):
+    store = _store(tmp_path, fmt)
+    real_publish, writes = metadata_authority.publish_raw, []
+
+    def publish(authority, target, path, *args, **kwargs):
+        if writes:  # crash once the first document is published
+            raise KeyboardInterrupt
+        writes.append(path)
+        return real_publish(authority, target, path, *args, **kwargs)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(metadata_authority, "publish_raw", publish)
+        _apply(store, RETITLE, exit_code=130)
+    unplanned = {2: "x/.zarray", 3: "x/zarr.json"}[fmt]  # the retitle step never touches array x
+    _hand_edit(store, unplanned)
+    edited = _tree(store, firecube=False)
+
+    refusal = _apply(store, RETITLE, exit_code=1).output
+
+    assert "documents changed since the plan" in refusal
+    assert unplanned in refusal
+    assert _tree(store, firecube=False) == edited
+    assert "hand_edit" in (store / unplanned).read_text()
+
+
+def test_crash_left_claim_blocks_the_rerun_until_claims_clear(tmp_path, monkeypatch):
+    store = _store(tmp_path, 2)
+    real_publish, writes = metadata_authority.publish_raw, []
+
+    def publish(authority, target, path, *args, **kwargs):
+        if writes:
+            raise KeyboardInterrupt
+        writes.append(path)
+        return real_publish(authority, target, path, *args, **kwargs)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(metadata_authority, "publish_raw", publish)
+        crash.setattr(ClaimHandle, "release", lambda self: self._stop.set())  # a killed process
+        _apply(store, RETITLE, exit_code=130)
+    ((run_id, _),) = _runs(store).items()
+    assert len(_claim_files(store)) == 1
+
+    _apply(store, RETITLE, exit_code=1)
+    assert {k: v["status"] for k, v in _runs(store).items()} == {run_id: "started"}
+    domain = exclusive_maintenance_domain("p.zarr").identifier
+    clear = ["chunks", "claims", "clear", "--target", store.as_uri(), "--domain", domain]
+    result = CliRunner().invoke(cli, [*clear, "--force", "--yes-i-really-mean-it"])
+    assert result.exit_code == 0, result.output
+    _apply(store, RETITLE)
+    assert {k: v["status"] for k, v in _runs(store).items()} == {run_id: "complete"}
+
+
+@FORMATS
+@pytest.mark.parametrize(
+    ("args", "node", "present", "absent"),
+    [
+        (["--set", "title=T", "--set", "summary=S", "--remove", "comment"], "", {"title": "T", "summary": "S", "source": "orig"}, ["comment"]),
+        (["--node", "temp", "--set", "long_name=Air"], "temp", {"long_name": "Air", "units": "K"}, []),
+        (["--option", "set=title=T"], "", {"title": "T", "comment": "old"}, []),
+    ],
+    ids=["set-and-remove", "node", "option-singleton"],
+)  # fmt: skip
+def test_set_attrs_applies_its_options_once_per_store(tmp_path, fmt, args, node, present, absent):
+    store = _store(tmp_path, fmt)
+    _apply(store, "firecube:set-attrs", *args)
+    attrs = _attrs(store, node)
+    assert {k: attrs[k] for k in present} == present
+    assert not set(absent) & set(attrs)
+    _assert_reads_agree(store, fmt)
+
+    # The applied-step identity includes the step options: other options are a new application.
+    again = _apply(store, "firecube:set-attrs", "--set", "title=Other")
+    assert "already applied" not in again.output
+    assert _attrs(store)["title"] == "Other"
+
+
+def test_set_attrs_options_digest_decides_applied_across_a_sequence_of_runs(tmp_path, subtests):
+    store = _store(tmp_path, 2)
+    sequence = [("A", "executed"), ("B", "executed"), ("A", "executed"), ("A", "already applied")]
+    for index, (title, reported) in enumerate(sequence):
+        with subtests.test(msg=f"run{index}-title={title}-{reported}"):
+            output = _apply(store, "firecube:set-attrs", "--set", f"title={title}").output
+            assert reported in output
+            assert _attrs(store)["title"] == title
+    assert len(_runs(store)) == 3  # the fourth run, identical to the third, recorded nothing
+
+
+@FORMATS
+def test_metadata_set_sets_a_string_removes_one_and_refuses_interpretation_without_allow(
+    tmp_path, fmt
+):
+    store, units = _store(tmp_path, fmt), ["zarr", "metadata", "set", "--node", "temp"]
+    refused = _cli(store, *units, "--set", "units=C", exit_code=1).output
+    assert "--allow interpretation" in refused and _attrs(store, "temp")["units"] == "K"
+
+    _cli(store, "zarr", "metadata", "set", "--set", "title=2", "--remove", "comment")
+    assert _attrs(store)["title"] == "2" and "comment" not in _attrs(store)
+    _cli(store, *units, "--set", "units=C", "--allow", "interpretation")
+    assert _attrs(store, "temp")["units"] == "C"
+    done = [m for m in _runs(store).values() if m["status"] == "complete"]
+    assert [(m["op"], m["step_id"]) for m in done] == [
+        ("zarr_metadata_revision", "firecube:set-attrs")
+    ] * 2
+
+
+def _apply_hurt(store: Path, monkeypatch, crash: str, step: str, *args: str) -> None:
+    """Run a step that dies after its first document: interrupted (130) or failed (claim gone)."""
+    real_publish, writes = metadata_authority.publish_raw, []
+
+    def publish(authority, target, path, *args_, **kwargs):
+        if crash == "interrupted" and writes:
+            raise KeyboardInterrupt
+        writes.append(path)
+        written = real_publish(authority, target, path, *args_, **kwargs)
+        if crash == "failed":  # the claim vanishes after the first document
+            (claim,) = _claim_files(store)
+            claim.unlink()
+        return written
+
+    with monkeypatch.context() as hurt:
+        hurt.setattr(metadata_authority, "publish_raw", publish)
+        _apply(store, step, *args, exit_code=130 if crash == "interrupted" else 1)
+
+
+@FORMATS
+@pytest.mark.parametrize("crash", ["interrupted", "failed"])
+def test_unfinished_run_with_other_options_is_not_masked_by_an_earlier_completed_run(
+    tmp_path, monkeypatch, fmt, crash
+):
+    store = _store(tmp_path, fmt)
+    title_a = ("firecube:set-attrs", "--set", "title=A")
+    other = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=B")
+    _apply(store, *title_a)
+    _apply_hurt(store, monkeypatch, crash, *other)
+    before, runs = _tree(store), _runs(store)
+    assert len(runs) == 2
+
+    assert "options" in _apply(store, *title_a, exit_code=1).output
+    assert _tree(store) == before  # the refusal writes no document, run or claim
+    assert _runs(store) == runs
+
+    _apply(store, *other)  # the options of the unfinished run resume it
+    assert _attrs(store, "temp")["long_name"] == "B"
+    assert _attrs(store)["title"] == "A"
+    assert "complete" in {m["status"] for m in _runs(store).values()}
+    _assert_reads_agree(store, fmt)
+
+
+@pytest.mark.parametrize("state", ["completed", "interrupted", "failed"])
+def test_journal_without_options_digest_still_reads_and_matches_any_options(
+    tmp_path, monkeypatch, state, subtests
+):
+    store = _store(tmp_path, 2)
+    title_a = ("firecube:set-attrs", "--set", "title=A")
+    if state == "completed":
+        _apply(store, *title_a)
+    else:
+        _apply_hurt(store, monkeypatch, state, *title_a)
+    ((run_id, _),) = _runs(store).items()
+    journal = store / ".firecube" / "runs" / run_id / "plan.json"
+    payload = json.loads(journal.read_bytes())
+    del payload["step"]["options_digest"]  # a journal written before the digest existed
+    journal.write_text(json.dumps(payload))
+
+    if state == "completed":
+        for title in ("A", "B"):
+            with subtests.test(msg=f"title={title}-is-already-applied"):
+                before = _tree(store)
+                assert "already applied" in _apply(store, *title_a[:2], f"title={title}").output
+                assert _tree(store) == before
+        assert list(_runs(store)) == [run_id]
+    else:
+        assert "executed" in _apply(store, *title_a).output
+        assert _attrs(store)["title"] == "A"
+        statuses = {k: v["status"] for k, v in _runs(store).items()}
+        assert statuses.get(run_id) == ("complete" if state == "interrupted" else "failed")
+        assert len(statuses) == (1 if state == "interrupted" else 2)
+    with subtests.test("an unrelated step still runs"):
+        assert "executed" in _apply(store, RETITLE).output
+        assert _attrs(store)["institution"] == "Fixture Institute"
+
+
+@FORMATS
+@pytest.mark.parametrize("crash", ["interrupted", "failed"])
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["run", "dry-run"])
+def test_unfinished_run_refuses_other_step_options_and_resumes_with_its_own(
+    tmp_path, monkeypatch, fmt, crash, dry
+):
+    store = _store(tmp_path, fmt)
+    own = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=Own")
+    _apply_hurt(store, monkeypatch, crash, *own)
+    ((run_id, meta),) = _runs(store).items()
+    assert meta["status"] == ("started" if crash == "interrupted" else "failed")
+    before = _tree(store)
+
+    other = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=Other", *dry)
+    assert "options" in _apply(store, *other, exit_code=1).output
+    assert _tree(store) == before  # the refusal writes nothing, no run and no claim either
+
+    _apply(store, *own)
+    statuses = {k: v["status"] for k, v in _runs(store).items()}
+    resumed = {run_id: "complete"} if crash == "interrupted" else {run_id: "failed"}
+    assert resumed.items() <= statuses.items() and "complete" in statuses.values()
+    assert _attrs(store, "temp")["long_name"] == "Own"
+
+
+def test_release_create_refuses_when_its_claim_vanishes_between_documents(tmp_path, monkeypatch):
+    store = _store(tmp_path, 2)  # v2 writes the root .zattrs, then the .zmetadata image
+    real_publish, writes = metadata_authority.publish_raw, []
+
+    def publish(authority, target, path, *args, **kwargs):
+        writes.append(path)
+        written = real_publish(authority, target, path, *args, **kwargs)
+        (claim,) = _claim_files(store)
+        claim.unlink()
+        return written
+
+    image = (store / IMAGE[2]).read_bytes()
+    monkeypatch.setattr(metadata_authority, "publish_raw", publish)
+    _cli(store, "release", "create", "1.0.0", exit_code=1)
+    assert writes == [".zattrs"]  # the image was refused
+    assert (store / IMAGE[2]).read_bytes() == image
+    assert not list((store / ".firecube" / "releases").glob("1.0.0*"))
+
+
+@pytest.mark.parametrize(
+    ("key", "allow", "applied"),
+    [
+        ("title", (), True),
+        ("units", (), False),
+        ("scale_factor", (), False),
+        ("units", ("--allow", "interpretation"), True),
+        ("firecube_x", BOTH_ALLOWS, False),
+        ("_FillValue", BOTH_ALLOWS, False),
+        ("_ARRAY_DIMENSIONS", BOTH_ALLOWS, False),
+        ("some_custom_key", (), False),
+        ("some_custom_key", ("--allow", "unknown"), True),
+    ],
+)
+def test_attribute_classes_are_refused_unless_their_allow_flag_is_given(
+    tmp_path, key, allow, applied
+):
+    store = _store(tmp_path, 2)
+    before = _tree(store, firecube=False)
+    args = ("firecube:set-attrs", "--set", f"{key}=1", *allow)
+    result = _apply(store, *args, exit_code=0 if applied else 1)
+    if not applied:
+        assert key in result.output
+        assert _tree(store, firecube=False) == before
+        assert {m["status"] for m in _runs(store).values()} <= {"failed"}  # recorded, not applied
+        return
+    assert _attrs(store)[key] == "1"
+    ((_, meta),) = _runs(store).items()
+    assert [o["key"] for o in meta["overrides"]] == ([] if key == "title" else [key])  # recorded
+
+
+@FORMATS
+def test_dry_run_prints_the_plan_and_writes_nothing(tmp_path, fmt):
+    store = _store(tmp_path, fmt, adopt=False)
+    before = _tree(store)
+    result = _apply(store, RETITLE, "--dry-run", exit_code=2)
+    assert "records no product label" in result.output and "firecube adopt" in result.output
+    assert _tree(store) == before  # no .firecube/ directory is created either
+    _cli(store, "adopt")
+    before = _tree(store)
+    planned = _apply(store, RETITLE, "--dry-run")
+    assert planned.output.rstrip().splitlines()[-1].startswith("planned outcome:")
+    assert _tree(store) == before  # no claim, no run, no snapshot
+    assert _runs(store) == {}
+
+
+@pytest.mark.parametrize(
+    ("args", "adopted"),
+    [
+        (("snapshot", "take"), True),
+        (("adopt",), False),
+        (("release", "create", "1.0.0"), True),
+        (("release", "create", "1.0.0", "--archive", "{archive}"), True),
+    ],
+    ids=["snapshot-take", "adopt", "release-create", "release-archive"],
+)
+def test_maintenance_dry_run_leaves_store_claims_runs_and_archive_untouched(
+    tmp_path, args, adopted
+):
+    store, archive = _store(tmp_path, 3, adopt=adopted), tmp_path / "a.zip"
+
+    def state():  # byte map with `.firecube/`, then claims and runs listed through ChunkManager
+        if not adopted:  # opening a control plane would itself create `.firecube/`
+            return _tree(store), []
+        manager = make_test_session(tmp_path, product="p.zarr").control_plane()
+        try:
+            return _tree(store), [
+                manager.list_claims(product="p.zarr"),
+                manager.list_runs(product="p.zarr"),
+            ]
+        finally:
+            manager.close()
+
+    before = state()
+    _cli(store, *(a.format(archive=archive.as_uri()) for a in args), "--dry-run")
+    assert state() == before and not archive.exists()
+
+
+def test_metadata_apply_off_a_tty_without_confirmation_exits_2_and_changes_nothing(tmp_path):
+    store = _store(tmp_path, 3)
+    before = _tree(store)
+    result = CliRunner().invoke(
+        cli, ["zarr", "metadata", "apply", RETITLE, "--target", store.as_uri()]
+    )
+    assert result.exit_code == 2 and "--yes-i-really-mean-it" in result.output
+    assert _tree(store) == before and _runs(store) == {}
+
+
+@FORMATS
+def test_step_already_applied_by_hand_is_adopted_not_executed(tmp_path, fmt):
+    store = _store(tmp_path, fmt, applied=True)
+    chunks, attrs = _chunks(store), _attrs(store)
+    assert "adopted" in _apply(store, RETITLE).output
+    status = json.loads(_cli(store, "zarr", "metadata", "list", "-f", "json").output)
+    assert [r["outcome"] for r in status if r["step_id"] == RETITLE] == ["adopted"]
+    ((run_id, meta),) = _runs(store).items()
+    assert meta["outcome"] == "adopted"
+    assert _chunks(store) == chunks
+    now = _attrs(store)
+    stamp = now.pop("firecube_last_modifier")  # P19: the adopted step is stamped too
+    assert (stamp["operation"], stamp["step_id"], stamp["run_id"]) == (
+        "zarr_metadata_revision",
+        RETITLE,
+        run_id,
+    )
+    assert now == attrs
+
+
+def _installed(monkeypatch, **changes):
+    real = apply_module.load_zarr_metadata_revisions
+    monkeypatch.setattr(
+        apply_module,
+        "load_zarr_metadata_revisions",
+        lambda: [dataclasses.replace(s, **changes) if s.id == RETITLE else s for s in real()],
+    )
+
+
+def test_step_rerun_at_another_distribution_version_is_refused_naming_both(tmp_path, monkeypatch):
+    store = _store(tmp_path, 2)
+    _apply(store, RETITLE)
+    recorded = importlib.metadata.version("firecube-test-plugins")
+    _installed(monkeypatch, version="9.9.9")  # the entry point now reports another version
+    refused = _apply(store, RETITLE, exit_code=1).output
+    assert recorded in refused and "9.9.9" in refused
+    assert len(_runs(store)) == 1
+
+
+def test_step_without_a_distribution_is_refused_before_anything_is_written(tmp_path, monkeypatch):
+    store = _store(tmp_path, 2)
+    before = _tree(store)
+    _installed(monkeypatch, distribution=None)
+    assert "no distribution" in _apply(store, RETITLE, exit_code=1).output
+    assert _tree(store) == before
+
+
+@pytest.mark.parametrize(
+    ("step", "named"),
+    [("cli-test:needs-retitle", RETITLE), ("cli-test:from-release", "9.9.9")],
+    ids=["depends_on", "from_release"],
+)
+def test_unmet_step_precondition_is_refused_naming_what_is_missing(tmp_path, step, named):
+    store = _store(tmp_path, 2)
+    before = _tree(store, firecube=False)
+    assert named in _apply(store, step, exit_code=1).output
+    assert _tree(store, firecube=False) == before
+    assert "complete" not in {m["status"] for m in _runs(store).values()}
+
+
+def test_depends_on_is_met_once_the_dependency_is_applied(tmp_path):
+    store = _store(tmp_path, 2)
+    _apply(store, RETITLE)
+    _apply(store, "cli-test:needs-retitle")
+    assert _attrs(store)["comment"] == "after retitle"
+
+
+@FORMATS
+def test_foreign_store_refuses_a_real_run_until_adopted(tmp_path, fmt):
+    store = _store(tmp_path, fmt, adopt=False)
+    before = _tree(store)
+    refused = _apply(store, RETITLE, exit_code=2).output
+    assert "records no product label" in refused and "firecube adopt --target" in refused
+    assert _tree(store) == before  # the refusal writes nothing, no .firecube/ either
+    result = _cli(store, "adopt")  # stdout: report; stderr: warnings; output: both
+    warning = "is Zarr format 2. Firecube cannot append to it"
+    assert f"Zarr format {fmt})" in result.stdout and warning not in result.stdout
+    assert (warning in result.stderr) == (fmt == 2)
+    assert fmt == 3 or result.output.index("adopted the store") < result.output.index(warning)
+    ((_, meta),) = _runs(store, "adopt-").items()
+    assert (meta["imported"], meta["chunks"], meta["zarr_format"]) == (True, "unverified", fmt)
+    assert _tree(store, firecube=False) == before  # no Zarr document or chunk is written
+    assert (store / ".firecube" / "schema.json").exists()
+    again = _cli(store, "adopt")
+    assert "nothing to adopt" in again.output and warning not in again.output
+    assert len(_runs(store, "adopt-")) == 1
+
+
+def test_adopt_stamps_the_label_and_refuses_a_different_one(tmp_path):
+    store = _store(tmp_path, 3)  # adopted with --product-name p.zarr
+    assert "p.zarr" in (store / ".firecube" / "product.json").read_text()
+    _apply(store, RETITLE)  # no --product-name: the recorded label is read
+    before = _tree(store)
+    other = ["adopt", "--target", store.as_uri(), "--product-name", "other"]
+    result = CliRunner().invoke(cli, other)
+    assert result.exit_code == 2 and "records the label 'p.zarr'" in result.output
+    assert _tree(store) == before  # the refusal writes nothing
+
+
+def test_adopt_of_an_already_product_store_without_a_stamp_records_the_label(tmp_path):
+    store = _store(tmp_path, 3)
+    stamp = store / ".firecube" / "product.json"
+    stamp.unlink()  # a control plane with no stamp, as a lone schema.json leaves it
+    result = _cli(store, "adopt")
+    assert "nothing to adopt" in result.output
+    assert "p.zarr" in stamp.read_text()
+    assert len(_runs(store, "adopt-")) == 1  # the store was not adopted a second time
+
+
+def _open(store: Path):
+    """Open the store under the label ``p.zarr``, also when it records none."""
+    return open_product(store.as_uri(), format="zarr", product_name="p.zarr", require_label=False)
+
+
+def test_adopt_product_library_refuses_another_label_on_an_already_product_store(tmp_path):
+    store = _store(tmp_path, 3)  # adopted and stamped with p.zarr
+    stamp = store / ".firecube" / "product.json"
+    with _open(store) as product:
+        stamp.write_text(json.dumps({**json.loads(stamp.read_text()), "product": "other"}))
+        before = _tree(store)
+        with pytest.raises(ProductLabelMismatchError):
+            adopt_module.adopt_product(product)
+    assert _tree(store) == before  # the refusal writes nothing
+
+
+def test_adopt_product_library_stamps_the_label_on_an_already_product_store(tmp_path):
+    store = _store(tmp_path, 3)
+    stamp = store / ".firecube" / "product.json"
+    stamp.unlink()  # a control plane with no stamp, as a lone schema.json leaves it
+    with _open(store) as product:
+        result = adopt_module.adopt_product(product)
+    assert result.outcome == "already-product"
+    assert stamp.exists()
+    assert json.loads(stamp.read_text())["product"] == "p.zarr"
+
+
+@pytest.mark.parametrize("stamped", [False, True], ids=["unstamped", "stamped"])
+def test_adopt_product_library_dry_run_reports_the_label_and_writes_nothing(tmp_path, stamped):
+    store = _store(tmp_path, 3)
+    if not stamped:
+        (store / ".firecube" / "product.json").unlink()
+    before = _tree(store)
+    with _open(store) as product:
+        result = adopt_module.adopt_product(product, dry_run=True)
+    assert result.outcome == "already-product"
+    assert result.label_recorded is stamped
+    assert _tree(store) == before
+
+
+def test_metadata_revisions_prints_the_installed_needs_retitle_step(tmp_path):
+    result = CliRunner().invoke(cli, ["zarr", "metadata", "revisions", "-f", "json"])
+    assert result.exit_code == 0, result.output
+    assert "cli-test:needs-retitle" in result.output
+    assert "cli-test:retitle" in result.output
+
+
+def test_ingest_during_a_running_migration_is_refused_and_the_migration_finishes(
+    tmp_path, monkeypatch
+):
+    store = _store(tmp_path, 3)  # a v2 store is refused earlier, at format admission
+    chunks = _chunks(store)
+    args = ["ingest", "cli_test_plugin", "--storage-type", "local", "--storage-driver", "fsspec"]
+    args += ["--write-mode", "direct", "--input-data", tmp_path.as_uri()]
+    args += ["--option", "allow_empty_source=true", "--product-name", "p.zarr"]
+    ingests, real_publish = [], metadata_authority.publish_raw
+
+    def publish(*args_, **kwargs):  # the migration is paused here, before its first document
+        if not ingests:
+            ingests.append(CliRunner().invoke(cli, [*args, "--target", store.as_uri()]))
+        return real_publish(*args_, **kwargs)
+
+    monkeypatch.setattr(metadata_authority, "publish_raw", publish)
+    _apply(store, RETITLE)
+    ((run_id, meta),) = _runs(store).items()
+    (ingest,) = ingests
+    assert ingest.exit_code == 1
+    assert run_id in ingest.output  # refused because the migration run is not terminal
+    assert meta["status"] == "complete"
+    assert _chunks(store) == chunks  # the ingest wrote no payload
+
+
+# --- zarr upgrade: a v2 store becomes a v3-only store in place ---------------------------
+
+V2_NAMES = {".zarray", ".zattrs", ".zgroup", ".zmetadata"}
+ARRAYS = {
+    "float32": "float32",
+    "int32": "int32",
+    "int64": "int64",
+    "bool": "bool",
+    "be": ">f4",
+    "datetime": "datetime64[ns]",
+    "timedelta": "timedelta64[ns]",
+}
+NODES = ["", "grp/"]  # the root group and one nested group, each holding every array of ARRAYS
+V3_DOCS = {f"{node}{name}zarr.json" for node in NODES for name in ["", *(f"{a}/" for a in ARRAYS)]}
+DRIVERS = pytest.mark.parametrize("driver", ["fsspec", "obstore"])
+MOTO_READY_SECONDS = 30.0  # deadline for a moto child process to announce its endpoint
+
+
+def _v2_matrix(base: Path, *, codec="blosc", consolidated=True, adopt=True, fill=0) -> Path:
+    """A v2 store of every dtype in the root and in one group; shape (3, 9) over chunks (2, 3)."""
+    compressor = {"blosc": Blosc(cname="lz4", clevel=3), "zstd": Zstd(level=3)}[codec]
+    base.mkdir(parents=True, exist_ok=True)
+    store = base / "p.zarr"
+    root = zarr.open_group(store, mode="w", zarr_format=2, attributes={"title": "m"})
+    values = np.arange(27).reshape(3, 9)  # a 2 by 3 chunk grid: its axes differ in length
+    for parent in (root, root.create_group("grp", attributes={"k": 1})):
+        for name, dtype in ARRAYS.items():
+            array = parent.create_array(
+                name, shape=(3, 9), chunks=(2, 3), dtype=dtype, compressors=compressor,
+                fill_value=fill, attributes={"_ARRAY_DIMENSIONS": ["y", "x"]},
+            )  # fmt: skip
+            array[...] = values.astype(dtype)
+    if consolidated:
+        zarr.consolidate_metadata(store)
+    if adopt:
+        _cli(store, "adopt")
+    return store
+
+
+def _upgrade(store: Path, *args: str, exit_code: int = 0):
+    return _cli(store, "zarr", "upgrade", *args, exit_code=exit_code)
+
+
+def _v2_values(store: Path) -> dict[str, np.ndarray]:
+    """Every array of a v2 store, read through zarr 3 as format 2, by path."""
+    root = zarr.open_group(store, mode="r", zarr_format=2, use_consolidated=False)
+    members = root.members(max_depth=None)
+    return {k: np.asarray(a[...]) for k, a in members if isinstance(a, zarr.Array)}
+
+
+def _documents(store: Path) -> set[str]:
+    return {p for p in _tree(store, firecube=False) if Path(p).name in DOCUMENT_NAMES}
+
+
+def _set_title(store: Path, relative: str, title: str) -> None:
+    path = store / relative
+    doc = json.loads(path.read_text())
+    doc.get("attributes", doc)["title"] = title
+    path.write_text(json.dumps(doc))
+
+
+@DRIVERS
+@pytest.mark.parametrize("codec", ["blosc", "zstd"])
+@pytest.mark.parametrize("consolidated", [True, False], ids=["consolidated", "unconsolidated"])
+def test_upgrade_keeps_every_chunk_and_leaves_a_v3_only_store_xarray_opens(
+    tmp_path, driver, codec, consolidated, subtests
+):
+    store = _v2_matrix(tmp_path, codec=codec, consolidated=consolidated)
+    chunks, values = _chunks(store), _v2_values(store)
+    created = json.loads(_upgrade(store, "--storage-driver", driver, "-f", "json").stdout)
+
+    with subtests.test("chunk files are byte-identical"):
+        assert _chunks(store) == chunks
+    with subtests.test("exactly one zarr.json per node remains, no v2 document"):
+        assert _documents(store) == V3_DOCS
+        assert created["created"][-1] == "zarr.json"  # the root is written last
+    with subtests.test("xarray opens every group with the pre-upgrade values"):
+        for node in NODES:
+            opened = xr.open_zarr(store, group=node.rstrip("/") or None)
+            assert set(opened.data_vars) == set(ARRAYS)
+            for name in ARRAYS:
+                np.testing.assert_array_equal(opened[name].values, values[f"{node}{name}"])
+    with subtests.test("the root image is rebuilt exactly when the source had one"):
+        image = json.loads((store / "zarr.json").read_text()).get("consolidated_metadata")
+        assert (image == _oracle_image(store, 3)) if consolidated else (image is None)
+
+
+@pytest.mark.parametrize(
+    ("fill", "dropped", "refused"),
+    [
+        (None, None, False),
+        (None, "1.2", True),
+        (None, "0.1", True),
+        (0, "1.2", False),
+    ],
+    ids=["null-fill-all-stored", "null-fill-last-edge", "null-fill-edge", "set-fill-sparse"],
+)
+def test_upgrade_needs_every_chunk_only_for_a_null_fill_and_names_the_missing_one(
+    tmp_path, fill, dropped, refused
+):
+    store = _v2_matrix(tmp_path, consolidated=False, adopt=False)
+    for zarray in store.rglob("int32/.zarray"):  # a null int fill is what zarr-python 2 writes
+        doc = json.loads(zarray.read_text())
+        zarray.write_text(json.dumps({**doc, "fill_value": fill}))
+    if dropped:
+        (store / "grp" / "int32" / dropped).unlink()
+    _cli(store, "adopt")
+    before, values = _tree(store), _v2_values(store)
+
+    result = _upgrade(store, exit_code=1 if refused else 0)
+    if refused:
+        assert "grp/int32" in result.output and dropped in result.output
+        assert _tree(store) == before  # nothing is written, no .firecube/ run either
+        return
+    assert _documents(store) == V3_DOCS
+    opened = xr.open_zarr(store, group="grp")
+    np.testing.assert_array_equal(opened["int32"].values, values["grp/int32"])
+
+
+GONE = object()  # a key the edit removes
+INT64_MIN = -(2**63)
+
+
+@pytest.mark.parametrize(
+    ("document", "change", "named"),
+    [
+        (".zarray", {"order": "F"}, "order"),
+        (".zarray", {"dtype": "<U3"}, "<U3"),
+        (".zarray", {"compressor": {"id": "gzip", "level": 1}}, "gzip"),
+        (".zarray", {"filters": GONE}, "filters are missing"),
+        (".zarray", {"surprise": 1}, "surprise are outside"),
+        (".zattrs", [1], "attributes are not a JSON object"),
+        (".zarray", {"chunks": [2]}, "equal-length"),
+        (".zarray", {"dimension_separator": "_"}, "dimension_separator '_'"),
+        (".zarray", {"fill_value": 1.5}, "fill_value 1.5 is not valid"),
+        (".zattrs", {"_ARRAY_DIMENSIONS": ["y"]}, '["y"] is not a list of 2 names'),
+    ],
+    ids=[
+        "order-f", "string-dtype", "codec-outside-the-admitted-set", "missing-key",
+        "unknown-key", "attributes-not-an-object", "chunks-shorter-than-shape",
+        "dimension-separator", "fill-not-an-int64", "dimension-names-of-another-rank",
+    ],
+)  # fmt: skip
+def test_upgrade_refuses_an_array_with_no_v3_form_with_exit_2_and_writes_nothing(
+    tmp_path, document, change, named
+):
+    store = _v2_matrix(tmp_path, consolidated=False, adopt=False)
+    path = store / "grp" / "int64" / document
+    edited = change if isinstance(change, list) else {**json.loads(path.read_text()), **change}
+    if isinstance(edited, dict):
+        edited = {k: v for k, v in edited.items() if v is not GONE}
+    path.write_text(json.dumps(edited))
+    _cli(store, "adopt")
+    before = _tree(store)
+    refused = _upgrade(store, exit_code=2).output
+    assert "grp/int64" in refused and named in refused
+    assert _tree(store) == before
+
+
+@pytest.mark.parametrize(
+    ("array", "fill", "units"),
+    [
+        ("int64", INT64_MIN, "days since 1970-01-01"),
+        ("datetime", "NaT", None),
+        ("datetime", None, None),
+    ],
+    ids=["cf-time-int64-keeps-its-nat-fill", "datetime-nat-fill", "datetime-null-fill-is-nat"],
+)
+def test_upgrade_writes_the_int64_minimum_as_the_fill_of_a_time_nat(tmp_path, array, fill, units):
+    store = _v2_matrix(tmp_path, consolidated=False, adopt=False)
+    zarray = store / array / ".zarray"
+    zarray.write_text(json.dumps({**json.loads(zarray.read_text()), "fill_value": fill}))
+    if units:
+        (store / array / ".zattrs").write_text(json.dumps({"units": units}))
+    _cli(store, "adopt")
+    _upgrade(store)
+    document = json.loads((store / array / "zarr.json").read_text())
+    assert document["fill_value"] == INT64_MIN
+    assert document["attributes"] == ({"units": units} if units else {})
+
+
+def test_upgrade_refuses_an_unlabelled_store_naming_adopt(tmp_path):
+    store = _v2_matrix(tmp_path, adopt=False)
+    before = _tree(store)
+    assert "firecube adopt" in _upgrade(store, exit_code=2).output
+    assert _tree(store) == before  # no .firecube/ is created either
+
+
+def test_upgrade_of_a_v3_store_exits_0_with_nothing_to_do_and_changes_nothing(tmp_path):
+    store = _store(tmp_path, 3)
+    before = _tree(store)
+    assert "nothing to upgrade" in _upgrade(store).output
+    assert _tree(store) == before and _runs(store, "upgrade-") == {}
+
+
+@pytest.mark.parametrize("hold", ["dual-root", "array-local-image"])
+def test_upgrade_refuses_a_store_it_did_not_make_dual_or_an_array_image_and_writes_nothing(
+    tmp_path, hold
+):
+    if hold == "dual-root":  # a v3 store that also holds a v2 root group, with no upgrade journal
+        store = _store(tmp_path, 3, adopt=False)
+        (store / ".zgroup").write_text('{"zarr_format": 2}')
+    else:  # the image zarr-python 2 writes beside an array
+        store = _v2_matrix(tmp_path, consolidated=False, adopt=False)
+        zarray = json.loads((store / "int32" / ".zarray").read_text())
+        image = {"zarr_consolidated_format": 1, "metadata": {".zarray": zarray}}
+        (store / "int32" / ".zmetadata").write_text(json.dumps(image))
+    _cli(store, "adopt")
+    before = _tree(store)
+    _upgrade(store, exit_code=1)
+    assert _tree(store) == before
+    assert _runs(store, "upgrade-") == {}
+
+
+@DRIVERS
+def test_upgrade_dry_run_lists_the_plan_and_changes_no_file_of_the_store(tmp_path, driver):
+    store = _v2_matrix(tmp_path)
+    before = _tree(store)
+    planned = json.loads(
+        _upgrade(store, "--dry-run", "--storage-driver", driver, "-f", "json").stdout
+    )
+    assert planned["outcome"] == "dry-run"
+    assert set(planned["created"]) == V3_DOCS and planned["created"][-1] == "zarr.json"
+    v2_documents = {p for p in before if Path(p).name in V2_NAMES and ".firecube" not in p}
+    assert set(planned["deleted"]) == v2_documents
+    assert _tree(store) == before
+
+
+@pytest.mark.parametrize("name", ["write_mode", "execution"])
+def test_upgrade_library_call_refuses_a_write_mode_or_execution_params(tmp_path, name):
+    store = _v2_matrix(tmp_path)
+    before = _tree(store)
+    given: dict[str, Any] = {name: "direct" if name == "write_mode" else object()}
+    with _open(store) as product, pytest.raises(ConfigurationError, match=name):
+        upgrade_product(product, **given)
+    assert _tree(store) == before
+
+
+def test_upgrade_library_call_on_an_unlabelled_store_raises_and_writes_nothing(tmp_path):
+    store = _v2_matrix(tmp_path, adopt=False)
+    before = _tree(store)
+    with (
+        _open(store) as product,
+        pytest.raises(ProductLabelMissingError, match="records no product label"),
+    ):
+        upgrade_product(product)
+    assert _tree(store) == before
+
+
+@DRIVERS
+@pytest.mark.parametrize(
+    ("call", "nth", "created", "deleted", "crash"),
+    [
+        ("publish_raw", 2, 1, 0, KeyboardInterrupt),  # after the first zarr.json
+        ("delete_raw", 1, 16, 0, KeyboardInterrupt),  # after the comparison, before the first delete
+        ("delete_raw", 4, 16, 3, KeyboardInterrupt),  # after some deletes
+        ("publish_raw", 2, 1, 0, PermissionError),  # a failed run over a partial tree
+    ],
+    ids=["after-first-zarr-json", "after-verify", "after-some-deletes", "failed-after-first-zarr-json"],
+)  # fmt: skip
+def test_interrupted_upgrade_resumes_to_the_tree_of_a_clean_upgrade(
+    tmp_path, monkeypatch, driver, call, nth, created, deleted, crash
+):
+    clean = _v2_matrix(tmp_path / "clean")
+    _upgrade(clean)
+    store = _v2_matrix(tmp_path / "crash")
+    before, seen, real = _tree(store, firecube=False), [], getattr(metadata_authority, call)
+
+    def die_on_the_nth(*args, **kwargs):
+        seen.append(args)
+        if len(seen) == nth:
+            raise crash("storage refused the write")
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(metadata_authority, call, die_on_the_nth)
+        _upgrade(
+            store, "--storage-driver", driver, exit_code=130 if crash is KeyboardInterrupt else 4
+        )
+    ((run_id, meta),) = _runs(store, "upgrade-").items()
+    failed = crash is PermissionError
+    assert meta["status"] == ("failed" if failed else "started")
+    halted = _tree(store, firecube=False)
+    assert (len(set(halted) - set(before)), len(set(before) - set(halted))) == (created, deleted)
+    assert ".zgroup" in halted  # the root's v2 documents go last
+
+    resumed = json.loads(_upgrade(store, "--storage-driver", driver, "-f", "json").stdout)
+    assert run_id in {resumed["run_id"], resumed["resumed_from"]}  # the same journal carried on
+    assert not failed or (resumed["run_id"] != run_id and resumed["resumed_from"] == run_id)
+    assert _tree(store, firecube=False) == _tree(clean, firecube=False)
+    runs = _runs(store, "upgrade-")
+    assert runs[resumed["run_id"]]["status"] == "complete"
+    assert failed or {m["status"] for m in runs.values()} == {"complete"}
+
+
+@pytest.mark.parametrize("driver", ["fsspec", "obstore"])
+def test_resumed_upgrade_still_compares_before_it_deletes_and_rolls_back_a_stale_image(
+    tmp_path, monkeypatch, driver
+):
+    store = _v2_matrix(tmp_path)
+    _set_title(store, ".zattrs", "Edited")  # the .zmetadata image no longer matches its documents
+    before, seen, real = _tree(store, firecube=False), [], metadata_authority.publish_raw
+
+    def die_on_the_second(*args, **kwargs):
+        seen.append(args)
+        if len(seen) == 2:
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(metadata_authority, "publish_raw", die_on_the_second)
+        _upgrade(store, "--storage-driver", driver, exit_code=130)
+    assert len(set(_tree(store, firecube=False)) - set(before)) == 1  # one zarr.json is written
+
+    refused = _upgrade(store, "--storage-driver", driver, exit_code=1).output
+    assert "unequal" in refused and ".zmetadata" in refused
+    assert _tree(store, firecube=False) == before  # the v3 documents are gone, the v2 root stays
+    assert (store / ".zmetadata").exists() and not (store / "zarr.json").exists()
+    assert "failed" in {m["status"] for m in _runs(store, "upgrade-").values()}
+
+
+def test_failed_comparison_removes_the_v3_documents_and_the_next_run_upgrades(tmp_path):
+    clean = _v2_matrix(tmp_path / "clean")
+    _upgrade(clean)
+    store = _v2_matrix(tmp_path / "failed")
+    original = (store / ".zattrs").read_bytes()
+    _set_title(store, ".zattrs", "Edited")  # the .zmetadata image no longer matches its documents
+    before = _tree(store, firecube=False)
+
+    refused = _upgrade(store, exit_code=1).output
+    assert "unequal" in refused and ".zmetadata" in refused
+    assert _tree(store, firecube=False) == before  # the v3 documents are gone, the v2 stay
+    (store / ".zattrs").write_bytes(original)
+    _upgrade(store)
+    assert _tree(store, firecube=False) == _tree(clean, firecube=False)
+
+
+def test_metadata_list_and_apply_work_on_a_store_holding_an_upgrade_journal(tmp_path):
+    store = _store(tmp_path, 2)
+    _upgrade(store)
+    assert json.loads(_cli(store, "zarr", "metadata", "list", "-f", "json").output) == []
+    assert "executed" in _apply(store, RETITLE).output
+    status = json.loads(_cli(store, "zarr", "metadata", "list", "-f", "json").output)
+    assert [(r["step_id"], r["outcome"]) for r in status] == [(RETITLE, "executed")]
+    assert _attrs(store)["title"] == "Retitled" and list(_runs(store, "upgrade-"))
+    _assert_reads_agree(store, 3)
+
+
+def test_upgrade_run_records_the_zarr_upgrade_op_not_a_metadata_revision(tmp_path):
+    store = _store(tmp_path, 2)
+    _upgrade(store)
+    ((_, meta),) = _runs(store, "upgrade-").items()
+    assert (meta["op"], meta["status"]) == ("zarr_upgrade", "complete")
+    assert not _runs(store)  # no run carries the zarr-metadata-revision prefix
+
+
+@pytest.mark.parametrize(
+    ("edit", "title", "exit_code", "reported"),
+    [
+        (None, "A", 0, "already applied"),
+        (None, "B", 0, "executed"),
+        ("v3-after-the-upgrade", "A", 1, "zarr.json"),
+        ("v2-before-the-upgrade", "A", 1, ".zattrs"),
+    ],
+    ids=["same-options", "other-options", "v3-title-edited-after", "v2-title-edited-before"],
+)
+def test_set_attrs_step_applied_before_an_upgrade_is_applied_after_it_unless_drifted(
+    tmp_path, edit, title, exit_code, reported
+):
+    store = _store(tmp_path, 2)
+    _apply(store, "firecube:set-attrs", "--set", "title=A")
+    if edit == "v2-before-the-upgrade":
+        _set_title(store, ".zattrs", "Edited")
+        (store / ".zmetadata").unlink()  # a stale image would refuse the upgrade itself
+    _upgrade(store)
+    if edit == "v3-after-the-upgrade":
+        _set_title(store, "zarr.json", "Edited")
+    before = _tree(store)
+    again = _apply(store, "firecube:set-attrs", "--set", f"title={title}", exit_code=exit_code)
+    assert reported in again.output
+    if exit_code:
+        assert _tree(store) == before  # the refusal writes nothing
+    else:
+        assert _attrs(store)["title"] == title
+        assert (_tree(store) == before) == (reported == "already applied")
+
+
+def test_ingest_with_a_plain_plugin_into_an_upgraded_cube_succeeds(tmp_path):
+    store = _v2_matrix(tmp_path)
+    _upgrade(store)
+    chunks = _chunks(store)
+    args = ["ingest", "cli_test_plugin", "--storage-type", "local", "--storage-driver", "fsspec"]
+    args += ["--write-mode", "direct", "--input-data", tmp_path.as_uri()]
+    args += ["--option", "allow_empty_source=true", "--product-name", "p.zarr"]
+    result = CliRunner().invoke(cli, [*args, "--target", store.as_uri()])
+    assert result.exit_code == 0, result.output
+    assert {m["status"] for m in _runs(store, "cli_test_plugin-").values()} == {"complete"}
+    assert _documents(store) == V3_DOCS and _chunks(store) == chunks
+
+
+def _stored_length(store: Path) -> int:
+    """The time length the root `zarr.json` image records for `default/precipitation`."""
+    image = json.loads((store / "zarr.json").read_text())["consolidated_metadata"]
+    return image["metadata"]["default/precipitation"]["shape"][0]
+
+
+def _upgraded_cube_and_append_args(tmp_path: Path) -> tuple[Path, list[str]]:
+    """An upgraded v3 cube of three days and the `ingest` arguments that append three more."""
+    lat, lon = np.arange(10.0), np.arange(10.0)
+
+    def write_days(directory: Path, days: range) -> None:
+        directory.mkdir()
+        for day in days:
+            values = np.full((1, 10, 10), float(day), dtype="float32")
+            xr.Dataset(
+                {"precipitation": (("time", "lat", "lon"), values)},
+                coords={
+                    "time": [np.datetime64(f"2024-01-{day:02d}", "ns")],
+                    "lat": lat,
+                    "lon": lon,
+                },
+            ).to_netcdf(directory / f"day{day}.nc")
+
+    write_days(tmp_path / "first", range(1, 4))
+    write_days(tmp_path / "second", range(4, 7))
+    store = tmp_path / "p.zarr"
+    first = xr.open_mfdataset(sorted((tmp_path / "first").glob("*.nc")), engine="h5netcdf")
+    first.load().chunk({"time": 365, "lat": 10, "lon": 10}).to_zarr(
+        store, group="default", zarr_format=2, consolidated=True
+    )
+    _cli(store, "adopt")
+    _upgrade(store)
+    assert _stored_length(store) == 3  # the upgrade carried the consolidated image over
+
+    args = ["ingest", "precip_daily", "--storage-type", "local", "--storage-driver", "fsspec"]
+    args += ["--write-mode", "direct", "--input-data", (tmp_path / "second").as_uri()]
+    args += ["--option", "resume_existing=true", "--option", "no_progress=true"]
+    args += ["--product-name", "p.zarr", "--target", store.as_uri()]
+    return store, args
+
+
+def test_append_ingest_into_an_upgraded_cube_warns_about_the_stale_consolidated_image(
+    tmp_path, caplog
+):
+    """The grown arrays outlive the consolidated image of the root `zarr.json`; the run must say so."""
+    store, args = _upgraded_cube_and_append_args(tmp_path)
+    # The setup invocations reconfigure logging and detach caplog's handler from the root logger.
+    logging.getLogger().addHandler(caplog.handler)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    grown = zarr.open_array(store, path="default/precipitation", mode="r", use_consolidated=False)
+    assert grown.shape[0] == 6 and _stored_length(store) == 3  # the image is now stale
+    assert "zarr metadata consolidate" in result.output + caplog.text
+
+
+# --- zarr metadata consolidate: rebuild the consolidated images from the live documents --------
+
+CONSOLIDATE = ("zarr", "metadata", "consolidate")
+CONSOLIDATE_RUNS = "zarr-metadata-consolidate-"
+
+
+def _default_shape(store: Path, array: str, group: str = "") -> tuple[int, ...]:
+    """The shape a default `zarr.open_group` read gives `array`, which trusts a consolidated image."""
+    member = zarr.open_group(store, path=group, mode="r")[array]
+    assert isinstance(member, zarr.Array)
+    return member.shape
+
+
+def test_consolidate_after_an_append_makes_a_default_open_read_the_grown_shape(tmp_path):
+    store, append = _upgraded_cube_and_append_args(tmp_path)
+    assert CliRunner().invoke(cli, append).exit_code == 0
+    # the default open trusts the stale image
+    assert _default_shape(store, "default/precipitation") == (3, 10, 10)
+    _cli(store, *CONSOLIDATE)
+    assert _default_shape(store, "default/precipitation") == (6, 10, 10)
+
+
+def _stale_store(base: Path, fmt: int) -> Path:
+    """An adopted store whose `temp` array grew from 4 to 6 rows under its consolidated image."""
+    store = _store(base, fmt)
+    zarr.open_array(store, path="temp", mode="r+", zarr_format=2 if fmt == 2 else 3).resize((6, 3))
+    assert _default_shape(store, "temp") == (4, 3)
+    return store
+
+
+@FORMATS
+def test_consolidate_rebuilds_the_image_records_the_run_and_a_second_run_is_current(tmp_path, fmt):
+    store = _stale_store(tmp_path, fmt)
+    chunks = _chunks(store)
+    _cli(store, *CONSOLIDATE)
+    assert _default_shape(store, "temp") == (6, 3)
+    assert _image(store, fmt) == _oracle_image(store, fmt) and _chunks(store) == chunks
+    ((run_id, meta),) = _runs(store, CONSOLIDATE_RUNS).items()
+    assert (meta["op"], meta["status"]) == ("zarr_metadata_consolidate", "complete")
+
+    before = _tree(store)
+    assert "current" in _cli(store, *CONSOLIDATE).output
+    assert _tree(store) == before and list(_runs(store, CONSOLIDATE_RUNS)) == [run_id]
+
+
+@FORMATS
+def test_consolidate_dry_run_names_the_image_and_writes_nothing(tmp_path, fmt):
+    store = _stale_store(tmp_path, fmt)
+    before = _tree(store)
+    assert f"would write {IMAGE[fmt]}" in _cli(store, *CONSOLIDATE, "--dry-run").output
+    assert _tree(store) == before and not _runs(store, CONSOLIDATE_RUNS)
+
+
+@FORMATS
+def test_consolidate_refuses_while_another_maintenance_claim_is_held_and_writes_nothing(
+    tmp_path, fmt
+):
+    store = _stale_store(tmp_path, fmt)
+    with _open(store) as product:
+        holder = product.manager.acquire_exclusive_maintenance(product="p.zarr", run_id="holder")
+        try:
+            before = _tree(store)
+            _cli(store, *CONSOLIDATE, exit_code=1)
+            assert _tree(store) == before and not _runs(store, CONSOLIDATE_RUNS)
+        finally:
+            holder.release()
+
+
+@FORMATS
+def test_consolidate_of_a_store_without_an_image_exits_0_and_writes_nothing(tmp_path, fmt):
+    store = tmp_path / "p.zarr"
+    _dataset(False).to_zarr(store, zarr_format=fmt, consolidated=False)
+    _cli(store, "adopt")
+    before = _tree(store)
+    assert "no consolidated metadata image" in _cli(store, *CONSOLIDATE).output
+    assert _tree(store) == before and not _runs(store, CONSOLIDATE_RUNS)
+
+
+def test_consolidate_rebuilds_a_nested_group_image_before_the_root_image(tmp_path):
+    store = tmp_path / "p.zarr"
+    root = zarr.open_group(store, mode="w", zarr_format=3)
+    root.create_group("grp").create_array("a", shape=(3,), chunks=(3,), dtype="f8")
+    zarr.consolidate_metadata(str(store), path="grp")
+    zarr.consolidate_metadata(str(store))
+    _cli(store, "adopt")
+    zarr.open_array(store, path="grp/a", mode="r+").resize((6,))
+    assert _default_shape(store, "a", "grp") == (3,)
+    result = _cli(store, *CONSOLIDATE, "-f", "json")
+    assert json.loads(result.stdout)["documents"] == ["grp/zarr.json", "zarr.json"]
+    assert _default_shape(store, "a", "grp") == (6,)
+    assert _default_shape(store, "grp/a") == (6,)
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["run", "dry-run"])
+def test_consolidate_refuses_a_store_holding_both_zarr_formats_and_writes_nothing(tmp_path, dry):
+    store = _v2_matrix(tmp_path)
+    (store / "zarr.json").write_text(
+        json.dumps({"zarr_format": 3, "node_type": "group", "attributes": {}})
+    )
+    before = _tree(store)
+    assert "both Zarr v3 and v2" in _cli(store, *CONSOLIDATE, *dry, exit_code=1).output
+    assert _tree(store) == before
+
+
+def _bucket_files(client, bucket: str) -> dict[str, bytes]:
+    """Every object of a bucket under `p.zarr/` except the control plane, by relative key."""
+    pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
+    keys = [o["Key"] for page in pages for o in page.get("Contents", [])]
+    return {
+        key.removeprefix("p.zarr/"): client.get_object(Bucket=bucket, Key=key)["Body"].read()
+        for key in keys
+        if ".firecube" not in key
+    }
+
+
+@pytest.mark.s3
+@DRIVERS
+def test_upgrade_compares_the_configured_endpoint_when_the_ambient_one_holds_an_empty_bucket(
+    tmp_path, monkeypatch, driver
+):
+    import boto3  # S3 lane only: the default lane needs neither moto nor boto3
+
+    reference = _v2_matrix(tmp_path / "ref")
+    _upgrade(reference)
+    source = _v2_matrix(tmp_path / "src", adopt=False)
+    # Two moto servers in two processes: servers of one process share their backend state.
+    serve = (
+        "import sys\nfrom moto.server import ThreadedMotoServer\n"
+        "server = ThreadedMotoServer(port=0)\nserver.start()\n"
+        "print('ENDPOINT http://%s:%s' % server.get_host_and_port(), flush=True)\nsys.stdin.read()\n"
+    )
+    servers: list[subprocess.Popen[str]] = []
+    try:
+        announced: list[str] = []
+        for _ in range(2):
+            server = subprocess.Popen(
+                [sys.executable, "-c", serve],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            servers.append(server)  # registered at once: the finally below reaps it
+            lines: list[str] = []
+            reader = threading.Thread(
+                target=lambda s=server, out=lines: out.extend(
+                    line for line in s.stdout or () if line.startswith("ENDPOINT ")
+                ),
+                daemon=True,
+            )
+            reader.start()
+            deadline = time.monotonic() + MOTO_READY_SECONDS
+            while reader.is_alive() and not lines and time.monotonic() < deadline:
+                reader.join(timeout=0.05)
+            if not lines:
+                pytest.fail(
+                    f"moto server {len(servers)} announced no endpoint in {MOTO_READY_SECONDS} s"
+                )
+            announced.append(lines[0])
+        configured, ambient = (line.split()[1] for line in announced)
+        assert configured != ambient
+        bucket, uri = f"binding-{driver}", f"s3://binding-{driver}/p.zarr"
+        clients = {
+            url: boto3.client(
+                "s3", endpoint_url=url, region_name="us-east-1",
+                aws_access_key_id="configured", aws_secret_access_key="configured-secret",
+            )
+            for url in (configured, ambient)
+        }  # fmt: skip
+        for client in clients.values():
+            client.create_bucket(Bucket=bucket)
+        for key, data in _tree(source).items():
+            if data is not None:
+                clients[configured].put_object(Bucket=bucket, Key=f"p.zarr/{key}", Body=data)
+        for name, value in {
+            "AWS_ENDPOINT_URL": ambient,
+            "AWS_ACCESS_KEY_ID": "ambient",
+            "AWS_SECRET_ACCESS_KEY": "ambient-secret",
+            "AWS_DEFAULT_REGION": "us-east-1",
+        }.items():
+            monkeypatch.setenv(name, value)  # what a process with another store configured has
+        binding = StorageDriverConfig.from_storage_config(
+            StorageConfig(
+                storage_type="s3",
+                storage_driver=driver,
+                endpoint_url=configured,
+                region="us-east-1",
+                access_key="configured",
+                secret_key="configured-secret",
+                path_style=True,
+            )
+        )
+        with open_product(
+            uri, format="zarr", driver=binding, product_name="p.zarr", require_label=False
+        ) as product:
+            adopt_module.adopt_product(product)
+        with open_product(uri, format="zarr", driver=binding) as product:
+            assert upgrade_product(product).outcome == "upgraded"
+
+        expected = {p: d for p, d in _tree(reference, firecube=False).items() if d is not None}
+        assert _bucket_files(clients[configured], bucket) == expected
+        assert _bucket_files(clients[ambient], bucket) == {}  # nothing reached the ambient store
+        assert not clients[ambient].list_objects_v2(Bucket=bucket).get("Contents")
+    finally:
+        for server in servers:
+            server.kill()
+        for server in servers:
+            try:
+                server.wait(timeout=10)
+            finally:
+                for pipe in (server.stdin, server.stdout):
+                    if pipe is not None:
+                        pipe.close()
+
+
+@pytest.mark.s3
+@DRIVERS
+def test_upgrade_through_a_configured_s3_endpoint_leaves_the_tree_of_a_local_upgrade(
+    tmp_path, driver
+):
+    import boto3  # S3 lane only: the default lane needs neither moto nor boto3
+    from moto.server import ThreadedMotoServer
+
+    reference = _v2_matrix(tmp_path / "ref")
+    _upgrade(reference)
+    source = _v2_matrix(tmp_path / "src", adopt=False)
+    server = ThreadedMotoServer(port=0)
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        endpoint = f"http://{host}:{port}"
+        keys = {"aws_access_key_id": "testing", "aws_secret_access_key": "testing"}
+        client = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", **keys)
+        bucket, uri = (
+            f"upgrade-{driver}",
+            f"s3://upgrade-{driver}/p.zarr",
+        )  # moto state is per process
+        client.create_bucket(Bucket=bucket)
+        for key, data in _tree(source).items():
+            if data is not None:
+                client.put_object(Bucket=bucket, Key=f"p.zarr/{key}", Body=data)
+        env = s3_env(endpoint, access_key="testing", secret_key="testing", region="us-east-1")
+        target = ["--target", uri, "--storage-driver", driver]
+        adopt = ["adopt", *target, "--product-name", "p.zarr", "--yes-i-really-mean-it"]
+        adopted = CliRunner().invoke(cli, adopt, env=env)
+        assert adopted.exit_code == 0, adopted.output
+        upgraded = CliRunner().invoke(
+            cli, ["zarr", "upgrade", *target, "--yes-i-really-mean-it"], env=env
+        )
+        assert upgraded.exit_code == 0, upgraded.output
+
+        expected = {p: d for p, d in _tree(reference, firecube=False).items() if d is not None}
+        assert _bucket_files(client, bucket) == expected
+        config = StorageConfig(
+            storage_type="s3", storage_driver=driver, endpoint_url=endpoint, region="us-east-1",
+            access_key="testing", secret_key="testing", path_style=True,
+        )  # fmt: skip
+        report = strict_compare_zarr_stores(
+            uri, uri, storage_type="s3", storage_driver=driver, driver=StorageDriverConfig.from_storage_config(config),
+            a_format=3, b_format=3,
+        )  # fmt: skip
+        assert report.equal and len(report.arrays) == 2 * len(ARRAYS)
+    finally:
+        server.stop()

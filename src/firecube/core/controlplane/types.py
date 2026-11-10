@@ -88,7 +88,7 @@ INDEX_DIRNAME = "index"
 INDEX_CURRENT_FILENAME = "current.json"
 RESOLVED_INDEX_ATTR = "firecube_resolved_index"
 RESOLVED_INDEX_IDENTITY_HASH_ATTR = "firecube_resolved_index_identity_hash"
-# Root attrs that only the maintenance executors write: the last migration and the current release.
+# Root attrs that only the maintenance executors write: the last modifier and the current release.
 LAST_MODIFIER_ATTR = "firecube_last_modifier"
 RELEASE_ATTR = "firecube_release"
 
@@ -96,7 +96,9 @@ MAINTENANCE_OP_DELETE = "delete"
 MAINTENANCE_OP_SCRUB = "scrub"
 MAINTENANCE_OP_ARCHIVE_RESTORE = "archive_restore"
 MAINTENANCE_OP_ARCHIVE_CREATE = "archive_create"
-MAINTENANCE_OP_MIGRATE = "migrate"
+MAINTENANCE_OP_ZARR_METADATA_REVISION = "zarr_metadata_revision"
+MAINTENANCE_OP_ZARR_UPGRADE = "zarr_upgrade"
+MAINTENANCE_OP_ZARR_RECHUNK = "zarr_rechunk"
 MAINTENANCE_OP_ADOPT = "adopt"
 MAINTENANCE_OP_RELEASE_CREATE = "release_create"
 MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE = "zarr_metadata_consolidate"
@@ -106,7 +108,9 @@ MAINTENANCE_OPS = frozenset(
         MAINTENANCE_OP_SCRUB,
         MAINTENANCE_OP_ARCHIVE_RESTORE,
         MAINTENANCE_OP_ARCHIVE_CREATE,
-        MAINTENANCE_OP_MIGRATE,
+        MAINTENANCE_OP_ZARR_METADATA_REVISION,
+        MAINTENANCE_OP_ZARR_UPGRADE,
+        MAINTENANCE_OP_ZARR_RECHUNK,
         MAINTENANCE_OP_ADOPT,
         MAINTENANCE_OP_RELEASE_CREATE,
         MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE,

@@ -61,11 +61,11 @@ if TYPE_CHECKING:
     from firecube.core.zarr.migration import (
         ABSENT,
         AttributePatch,
-        MetadataPlan,
-        MigrationStep,
         NodeView,
         ReleaseRecord,
         StoreView,
+        ZarrMetadataPlan,
+        ZarrMetadataRevision,
     )
     from firecube.ingestor.config.engine import EngineConfig, config_keys
     from firecube.ingestor.contracts.interfaces import (
@@ -171,8 +171,6 @@ __all__ = [
     "ItemManifestEntry",
     "LocalSourceFile",
     "ManifestError",
-    "MetadataPlan",
-    "MigrationStep",
     "MissingIrregularCoordinateError",
     "NoDiscoveredItemsError",
     "NodeView",
@@ -214,6 +212,8 @@ __all__ = [
     "WriteIntentRangeError",
     "ZarrArraySpec",
     "ZarrGroupSpec",
+    "ZarrMetadataPlan",
+    "ZarrMetadataRevision",
     "ZarrTemplateConfig",
     "assert_attrs_safe",
     "chunk_align_ranges",
@@ -275,11 +275,11 @@ _SOURCES: dict[str, tuple[str, ...]] = {
     "firecube.core.zarr.migration": (
         "ABSENT",
         "AttributePatch",
-        "MetadataPlan",
-        "MigrationStep",
         "NodeView",
         "ReleaseRecord",
         "StoreView",
+        "ZarrMetadataPlan",
+        "ZarrMetadataRevision",
     ),
     "firecube.ingestor.errors": (
         "ConfigurationError",

@@ -193,7 +193,7 @@ def test_show_unlabelled_store_refuses_with_adopt_recovery_command(tmp_path: Pat
 
     assert result.exit_code == 2, f"stdout={result.stdout!r} stderr={result.stderr!r}"
     assert "records no product label" in result.stderr
-    assert "firecube migrate adopt --target" in result.stderr
+    assert "firecube adopt --target" in result.stderr
     assert "--product-name <label>" in result.stderr
 
 

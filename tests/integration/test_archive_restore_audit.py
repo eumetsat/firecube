@@ -39,14 +39,14 @@ from firecube.core.controlplane.types import WriteDomain
 from firecube.core.errors import ConfigurationError, ProductLabelMismatchError
 from firecube.core.product.open import open_product
 from firecube.core.storage.uri import StorageUri
-from firecube.ingestor.runtime import archive as archive_module
-from firecube.ingestor.runtime.archive import (
+from firecube.maintenance.archive import (
     ArchiveClaimError,
     ArchiveConversionError,
     create_archive,
     restore_archive,
 )
-from firecube.ingestor.runtime.migrate import adopt_product
+from firecube.maintenance.archive import restore as restore_module
+from firecube.maintenance.zarr.metadata import adopt_product
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration
@@ -460,14 +460,14 @@ def test_restore_refuses_a_label_stamped_between_the_preflight_and_the_claim(
     labelled_zip, monkeypatch
 ):
     target = labelled_zip / "r.zarr"
-    real_acquire = archive_module._acquire_maintenance_claim
+    real_acquire = restore_module._acquire_maintenance_claim
 
     def acquire_after_drift(**kwargs):
         granted = real_acquire(**kwargs)
         (target / ".firecube" / "product.json").write_text('{"product": "OTHER"}')
         return granted
 
-    monkeypatch.setattr(archive_module, "_acquire_maintenance_claim", acquire_after_drift)
+    monkeypatch.setattr(restore_module, "_acquire_maintenance_claim", acquire_after_drift)
     warnings: list[str] = []
     with _open(target) as product, pytest.raises(ProductLabelMismatchError):
         restore_archive(product, **_zip_args(labelled_zip / "made.zip"), warn=warnings.append)

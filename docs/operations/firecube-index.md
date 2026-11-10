@@ -32,7 +32,7 @@ firecube zarr index show \
 ```
 
 The command reads the product label from the store. If the store records no
-label, the command exits 2 and names `firecube migrate adopt`.
+label, the command exits 2 and names `firecube adopt`.
 
 **Required flags:**
 

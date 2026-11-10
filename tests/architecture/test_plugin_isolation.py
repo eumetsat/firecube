@@ -32,6 +32,7 @@ FORBIDDEN_MODULES = {
 # Directories to check
 CHECK_DIRS = [
     "src/firecube/ingestor",
+    "src/firecube/maintenance",
 ]
 
 

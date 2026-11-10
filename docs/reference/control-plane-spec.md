@@ -17,7 +17,7 @@ carries no version field.
 | Metadata snapshots: manifests, records and `metadata/refs/latest.json` | `v1` |
 | Release records and the release ref: every document under `releases/` | `v1` |
 | Inventories: `releases/inventories/<hash>.json` | `v1` |
-| Migration journal: `runs/<run_id>/plan.json` | `v1` |
+| Zarr metadata revision journal: `runs/<run_id>/plan.json` | `v1` |
 | Rechunk completeness record: `runs/rechunked-<uuid>/plan.json` | `v1` |
 
 ## Layout
@@ -164,7 +164,7 @@ The `source` object has these keys:
 |---|---|---|
 | `kind` | string | `vcs`, `editable`, `wheel` or `unknown` |
 | `commit` | string or null | Commit identifier |
-| `requested_ref` | string or null | Branch, tag or revision that the installer requested |
+| `requested_ref` | string or null | Branch, tag or commit that the installer requested |
 | `dirty` | boolean or null | Whether the working tree has uncommitted changes |
 | `evidence` | array of strings | The facts that Firecube read to decide the other keys |
 
@@ -258,7 +258,7 @@ digest of that identifier, so claim lookup never requires listing:
 | `stale_threshold_s` | number | Staleness cutoff, default 120 |
 | `state` | string | `held` or `released` |
 | `incarnation` | string | One id per acquisition |
-| `revision` | string | One id per write of the record |
+| `revision` | string | One id per write of the record. It is not a Zarr metadata revision. |
 
 A record without `state` reads as `held`.
 
@@ -269,7 +269,7 @@ Semantics:
 - Acquisition creates the claim file, or replaces a `released` record. If a
   `held` record exists, acquisition MUST fail with a claim conflict. It MUST
   NOT take over the claim, even a stale one.
-- A heartbeat replaces its own revision and never creates a record. Release
+- A heartbeat replaces its own `revision` id and never creates a record. Release
   deletes the file, or replaces it with a `released` record on S3. Listings
   treat a `released` record as absent.
 - A claim is stale when `now - last_heartbeat_at > stale_threshold_s`. A
@@ -313,8 +313,8 @@ file. Its `owner_id` is the id of the maintenance run.
   `run_started` event and one `run_failed` event with the refusal text, and no
   other terminal event. If the failure record cannot be written, the run has no `run_failed`
   event.
-- A migration or a release repeats a stricter check before every document
-  write. The check passes only while the claim file exists and its `owner_id` is
+- A Zarr metadata revision or a release repeats a stricter check before every
+  document write. The check passes only while the claim file exists and its `owner_id` is
   the id of the writer. An absent claim fails the check, and the run stops.
 - The commands `zarr multires` and `zarr consolidate-time-coord` make the check
   once, when they start. They take no claim and use the owner ids
@@ -428,13 +428,15 @@ mirrored to store attributes the same way as the resolved index.
 
 A maintenance event carries the operation as a string in `record.maintenance.op`
 and in `record.meta.op`. The accepted strings are `scrub`, `delete`,
-`archive_create`, `archive_restore`, `migrate`, `adopt`, `release_create` and
-`zarr_metadata_consolidate`. The last four belong to the metadata maintenance
-commands:
+`archive_create`, `archive_restore`, `zarr_metadata_revision`, `zarr_upgrade`,
+`zarr_rechunk`, `adopt`, `release_create` and `zarr_metadata_consolidate`. The
+last six belong to the metadata maintenance commands:
 
 | `op` | Run id prefix |
 |---|---|
-| `migrate` | `migrate-`, `upgrade-` or `rechunk-` |
+| `zarr_metadata_revision` | `zarr-metadata-revision-` |
+| `zarr_upgrade` | `upgrade-` |
+| `zarr_rechunk` | `rechunk-` |
 | `adopt` | `adopt-` |
 | `release_create` | `release-` |
 | `zarr_metadata_consolidate` | `zarr-metadata-consolidate-` |
@@ -443,19 +445,19 @@ The `meta` object of a `zarr_metadata_consolidate` event carries `run_kind`, the
 list `documents` of the planned paths and, after the write, the count
 `documents_written`.
 
-The `meta` object of the `maintenance_started` event of a `migrate` run carries
-`run_kind`. Its value is `migrate`, `upgrade` or `rechunk`. The other keys
-depend on the kind:
+The `meta` object of the `maintenance_started` event of a `zarr_metadata_revision`,
+`zarr_upgrade` or `zarr_rechunk` run carries `run_kind`. Its value equals the
+`op`. The other keys depend on the kind:
 
 | `run_kind` | Other keys |
 |---|---|
-| `migrate` | `step_id`, `distribution`, `version`, `options_digest`, `journal`, `allow`, `outcome`, `before_snapshot`, `overrides`, `to_release` and `resumed_from` |
-| `upgrade` | `journal`, `before_snapshot` and `resumed_from` |
-| `rechunk` | `journal`, `source_uri`, `source_label`, `source_release`, `source_snapshot`, `guarantee`, `layout_digest` and `resumed_from` |
+| `zarr_metadata_revision` | `step_id`, `distribution`, `version`, `options_digest`, `journal`, `allow`, `outcome`, `before_snapshot`, `overrides`, `to_release` and `resumed_from` |
+| `zarr_upgrade` | `journal`, `before_snapshot` and `resumed_from` |
+| `zarr_rechunk` | `journal`, `source_uri`, `source_label`, `source_release`, `source_snapshot`, `guarantee`, `layout_digest` and `resumed_from` |
 
 `journal` is the store-relative path of `plan.json`. `options_digest` is the
-digest of the options of the migration step, as defined for the
-[migration journal](#migration-journal-runsrun_idplanjson). The value is `null`
+digest of the options of the Zarr metadata revision, as defined for the
+[Zarr metadata revision journal](#zarr-metadata-revision-journal-runsrun_idplanjson). The value is `null`
 for a run that an earlier Firecube release recorded.
 
 ## Metadata snapshots: `metadata/`
@@ -504,7 +506,7 @@ A record has these keys:
 | `parent` | string or null | Id of the record that `refs/latest.json` named when the snapshot was taken |
 | `manifest` | string | Id of the manifest |
 | `run_id` | string or null | The owner of the exclusive maintenance claim for a `coherent` snapshot, else `null` |
-| `trigger` | string | Why the snapshot was taken, for example `migrate-before` |
+| `trigger` | string | Why the snapshot was taken, for example `zarr-metadata-revision-before` |
 | `taken_at` | number | Unix timestamp (seconds) at which the capture started |
 | `consistency` | string | `coherent` or `observation` |
 | `scope` | object | `included_kinds`: the sorted list of document kinds that the capture reads |
@@ -544,7 +546,7 @@ A release record has these keys:
 | `producer` | object or null | The `meta.producer` object of the latest run that records one, else `null` |
 | `producer_status` | string | `recorded` when `producer` is an object, else `unknown` |
 | `note` | string or null | Free text given when the release was created |
-| `created_by_run` | string | Id of the `release_create` run, or of the `migrate` run that created the release |
+| `created_by_run` | string | Id of the `release_create` run, or of the `zarr_metadata_revision` run that created the release |
 | `retention` | object | Optional. What the release retains of the objects of the product, see below. A record without the key retains nothing. |
 
 The key `retention` is additive on `v1`. A reader MUST treat a record without it
@@ -727,7 +729,7 @@ A rerun of the same create command for a version reads the bindings of the
 Two bindings for one version are a corruption of the control plane. Firecube also
 refuses a journal under a `release-` run whose `kind` is another value.
 
-## Migration journal: `runs/<run_id>/plan.json`
+## Zarr metadata revision journal: `runs/<run_id>/plan.json`
 
 A writer creates the journal once, before the run writes to the store. A writer
 MUST NOT change it afterwards. The file is canonical JSON with these keys:
@@ -737,7 +739,7 @@ MUST NOT change it afterwards. The file is canonical JSON with these keys:
 | `schema_version` | string | `"v1"` |
 | `plan_kind` | string | `"metadata"` |
 | `run_id` | string | Id of the run, equal to the directory name |
-| `step` | object | `id`, `distribution`, `version` and `options_digest` of the migration step |
+| `step` | object | `id`, `distribution`, `version` and `options_digest` of the Zarr metadata revision |
 | `outcome` | string | `executed`, or `adopted` when the store already holds the planned values |
 | `before_snapshot` | string | Id of the coherent snapshot that the plan was made against |
 | `to_release` | string or null | The release that the run creates after the write |
@@ -746,17 +748,17 @@ MUST NOT change it afterwards. The file is canonical JSON with these keys:
 | `documents` | array of objects | The planned documents in write order, the root consolidated image last |
 
 The key `step.options_digest` is `sha256:` followed by the hex SHA-256 of the
-canonical JSON of the options object that the step receives. A run from an
-earlier Firecube release has `null` or no such key, and its digest is unknown.
-A reader MUST treat an unknown digest as equal to any digest. Firecube
-identifies an applied step by these rules:
+canonical JSON of the options object that the Zarr metadata revision receives.
+A run from an earlier Firecube release has `null` or no such key, and its
+digest is unknown. A reader MUST treat an unknown digest as equal to any digest.
+Firecube identifies an applied Zarr metadata revision by these rules:
 
-- The step counts as applied when the latest completed run has the same step id,
+- The metadata revision counts as applied when the latest completed run has the same id,
   distribution version and `options_digest`. The planned documents of that run
   must still be in the store. A new request then writes nothing.
 - A request with another `options_digest` is a new run. The latest completed
   run decides.
-- An unfinished or failed run of the step resumes under its own run id when the
+- An unfinished or failed run of the metadata revision resumes under its own run id when the
   request has the same `options_digest`. Firecube refuses a request with another
   digest.
 
@@ -822,13 +824,13 @@ MUST NOT declare them as root-group attributes.
 | `firecube_last_modifier` | Maintenance operations |
 | `firecube_release` | Maintenance operations |
 
-`firecube_last_modifier` is an object. The key `operation` is `migrate` or
-`release_create`. The key `at` is an ISO 8601 timestamp. The other keys depend
+`firecube_last_modifier` is an object. The key `operation` is
+`zarr_metadata_revision` or `release_create`. The key `at` is an ISO 8601 timestamp. The other keys depend
 on the operation:
 
 | `operation` | Other keys |
 |---|---|
-| `migrate` | `run_id`, `step_id`, `distribution`, `version` |
+| `zarr_metadata_revision` | `run_id`, `step_id`, `distribution`, `version` |
 | `release_create` | `run_id`, `release` |
 
 `firecube_release` is the release version string.
@@ -862,16 +864,17 @@ each documented file names its version explicitly. The compatibility rule:
   exclusive maintenance claim change no `schema_version`. The new keys are
   additive. The compact cache is derived data, and a reader that finds no
   pointer replays the WAL.
-- The directories `metadata/` and `releases/`, the file `plan.json` and the
-  maintenance operations `migrate`, `adopt`, `release_create` and
-  `zarr_metadata_consolidate` change no
-  `schema_version` of an earlier document. Each new document starts at `v1`.
+- The directories `metadata/` and `releases/` and the file `plan.json` change
+  no `schema_version` of an earlier document. The maintenance operations
+  `zarr_metadata_revision`, `zarr_upgrade`, `zarr_rechunk`, `adopt`,
+  `release_create` and `zarr_metadata_consolidate` change none either. Each new
+  document starts at `v1`.
 - The directory `releases/inventories/` and the key `retention` of a release
   record change no `schema_version`. The key is additive, and a record without
   it stays valid. An inventory starts at `v1`.
 - The retention kind `inventory` changes no `schema_version` of an earlier
   document. The key `zarr_format` of the completeness record and the key
-  `step.options_digest` of the migration journal are additive.
+  `step.options_digest` of the Zarr metadata revision journal are additive.
 - A reader MUST refuse a snapshot, release, inventory or journal document whose
   `schema_version` it does not support.
 - Firecube refuses to act on an `index/current.json` whose `schema_version`

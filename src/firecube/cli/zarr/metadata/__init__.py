@@ -22,18 +22,27 @@ from __future__ import annotations
 
 import click
 
+from firecube.cli.zarr.metadata._apply import apply, set_cmd
 from firecube.cli.zarr.metadata._consolidate import consolidate
+from firecube.cli.zarr.metadata._inspect import list_cmd, revisions
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
 def metadata() -> None:
     """Manage the Zarr metadata of a product
 
-    These commands change Zarr metadata documents and never a chunk. Use zarr
-    metadata consolidate to refresh the consolidated metadata image after arrays grew.
+    These commands read or change Zarr metadata documents, never a chunk. Use zarr
+    metadata set to change attributes, zarr metadata apply to apply an installed
+    Zarr metadata revision, zarr metadata revisions to see the installed ones, zarr
+    metadata list to see the ones a product records, and zarr metadata consolidate to
+    refresh the consolidated metadata image after arrays grew.
     """
 
 
+metadata.add_command(set_cmd)
+metadata.add_command(apply)
+metadata.add_command(list_cmd)
+metadata.add_command(revisions)
 metadata.add_command(consolidate)
 
 __all__ = ["metadata"]

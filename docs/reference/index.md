@@ -79,13 +79,13 @@ The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`.
 
     [:octicons-arrow-right-24: Extensions](extensions.md)
 
--   :material-database-edit:{ .lg .middle } **Metadata Migration**
+-   :material-database-edit:{ .lg .middle } **Zarr Metadata Revision**
 
     ---
 
-    The types a plugin uses to declare a metadata-only migration step.
+    The types a plugin uses to declare a metadata-only Zarr metadata revision.
 
-    [:octicons-arrow-right-24: Metadata Migration](migration.md)
+    [:octicons-arrow-right-24: Zarr Metadata Revision](zarr-metadata-revision.md)
 
 -   :material-cog-play:{ .lg .middle } **Operations**
 

@@ -33,7 +33,7 @@ def _invoke_restore(args: list[str]):
 def _run(*args: str):
     confirm = (
         ["--yes-i-really-mean-it"]
-        if args[:2] in {("migrate", "adopt"), ("release", "create")}
+        if args[:1] == ("adopt",) or args[:2] == ("release", "create")
         else []
     )
     return CliRunner().invoke(cli, [*args, *confirm])
@@ -44,7 +44,7 @@ def _archive(root, fmt="zip", label: str | None = "LBL"):
     store, archive = root / "s.zarr", root / ("a.zip" if fmt == "zip" else "a.tgm")
     zarr.open_group(str(store), mode="w").create_array("a", shape=(3,), dtype="f8")
     if label:
-        _run("migrate", "adopt", "--target", store.as_uri(), "--product-name", label)
+        _run("adopt", "--target", store.as_uri(), "--product-name", label)
     args = ["--target", store.as_uri(), "--archive", archive.as_uri(), "--archive-format", fmt]
     assert _run("archive", "create", *args).exit_code == 0
     return store, archive

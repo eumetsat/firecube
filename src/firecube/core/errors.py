@@ -31,7 +31,7 @@ from typing import Any, Literal
 
 OPERATION_FUNCTIONS: Mapping[str, str] = MappingProxyType(
     {
-        "adopt_product": "firecube.ingestor.runtime.migrate.adopt_product",
+        "adopt_product": "firecube.maintenance.zarr.metadata.adopt_product",
         "abandon_run": "firecube.core.controlplane.manager.ChunkManager.abandon_run",
         "clear_claim": "firecube.core.controlplane.manager.ChunkManager.clear_claim",
         "rebuild_compact": "firecube.core.controlplane.manager.ChunkManager.rebuild_compact",

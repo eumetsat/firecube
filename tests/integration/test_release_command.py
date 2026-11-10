@@ -38,7 +38,7 @@ from firecube.core.filesystem import create_filesystem, fsspec_backend, obstore_
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.core.product.open import open_product
 from firecube.core.storage.uri import StorageUri
-from firecube.ingestor.runtime.release import verify_release_for_product
+from firecube.maintenance.release import verify_release_for_product
 from firecube.operations import RetentionVerification
 from tests.helpers.storage import make_test_binding, make_test_session
 from tests.integration._staged_helpers import s3_env
@@ -51,7 +51,11 @@ RELEASING = "cli-test:release"  # the fixture step whose `to_release` is 0.1.1
 
 
 def _needs_confirmation(args: tuple[str, ...]) -> bool:
-    asks = args[:2] in {("migrate", "adopt"), ("migrate", "run"), ("release", "create")}
+    asks = (
+        args[:1] == ("adopt",)
+        or args[:3] == ("zarr", "metadata", "apply")
+        or args[:2] == ("release", "create")
+    )
     return asks and "--dry-run" not in args
 
 
@@ -59,12 +63,12 @@ def _store(base: Path, fmt: int) -> Path:
     store = base / "p.zarr"
     data = {"temp": (("time", "x"), np.arange(12.0).reshape(4, 3), {"units": "K"})}
     xr.Dataset(data, attrs={"source": "orig"}).to_zarr(store, zarr_format=fmt, consolidated=True)
-    _cli(store, "migrate", "adopt")
+    _cli(store, "adopt")
     return store
 
 
 def _cli(store: Path, *args: str, exit_code: int = 0):
-    label = ["--product-name", "p.zarr"] if args[:2] == ("migrate", "adopt") else []
+    label = ["--product-name", "p.zarr"] if args[:1] == ("adopt",) else []
     confirm = ["--yes-i-really-mean-it"] if _needs_confirmation(args) else []
     out = CliRunner().invoke(cli, [*args, "--target", store.as_uri(), *label, *confirm])
     assert out.exit_code == exit_code, out.output
@@ -130,7 +134,9 @@ def test_snapshot_take_dry_run_plan_carries_the_label_and_writes_no_snapshot(tmp
 
 @FORMATS
 @pytest.mark.parametrize("ingested", [False, True], ids=["no-producer-anywhere", "ingest-producer"])
-def test_release_producer_is_the_ingests_across_migrate(tmp_path, subtests, fmt, ingested):
+def test_release_producer_is_the_ingests_across_a_metadata_revision(
+    tmp_path, subtests, fmt, ingested
+):
     store = _store(tmp_path, fmt)
     earlier = {"v": "8", "dirty": True} if ingested else None
     _record_run(store, "ingest-1", earlier)
@@ -154,7 +160,9 @@ def test_release_producer_is_the_ingests_across_migrate(tmp_path, subtests, fmt,
                 e["meta"]["producer"] for e in events if e["event_type"] == "run_started"
             ]
             assert "source" in expected and expected != earlier
-    _cli(store, "migrate", "run", "cli-test:retitle")  # a newer run that records no producer
+    _cli(
+        store, "zarr", "metadata", "apply", "cli-test:retitle"
+    )  # a newer run that records no producer
     release = _json(store, "release", "create", "1.0")["release"]
     status = "recorded" if expected else "unknown"
     assert (release["producer"], release["producer_status"]) == (expected, status)
@@ -166,14 +174,18 @@ def test_release_producer_is_the_ingests_across_migrate(tmp_path, subtests, fmt,
 
 
 @FORMATS
-def test_migrate_to_release_reuses_the_after_snapshot_and_verifies(tmp_path, fmt):
+def test_metadata_revision_to_release_reuses_the_after_snapshot_and_verifies(tmp_path, fmt):
     store = _store(tmp_path, fmt)
-    _cli(store, "migrate", "run", RELEASING)
-    (after,) = [s for s in _json(store, "snapshot", "list") if s["trigger"] == "migrate-after"]
+    _cli(store, "zarr", "metadata", "apply", RELEASING)
+    (after,) = [
+        s
+        for s in _json(store, "snapshot", "list")
+        if s["trigger"] == "zarr-metadata-revision-after"
+    ]
     assert _json(store, "release", "show")["snapshot"] == after["snapshot_id"]
     _cli(store, "release", "verify")
     before = _hashes(store)
-    assert "already applied" in _cli(store, "migrate", "run", RELEASING).output
+    assert "already applied" in _cli(store, "zarr", "metadata", "apply", RELEASING).output
     assert _hashes(store) == before
 
 
@@ -192,11 +204,15 @@ def test_release_create_stamps_root_and_image_verify_sees_metadata_only(tmp_path
 
 
 @FORMATS
-@pytest.mark.parametrize("mode", ["standalone", "migrate"])
+@pytest.mark.parametrize("mode", ["standalone", "revision"])
 @pytest.mark.parametrize("failing", ["create_release", "publish_current_release"])
 def test_release_resume_rewrites_nothing(tmp_path, monkeypatch, subtests, fmt, mode, failing):
     store = _store(tmp_path, fmt)
-    args = ("release", "create", "0.1.1") if mode == "standalone" else ("migrate", "run", RELEASING)
+    args = (
+        ("release", "create", "0.1.1")
+        if mode == "standalone"
+        else ("zarr", "metadata", "apply", RELEASING)
+    )
     monkeypatch.setattr(ChunkManager, failing, Mock(side_effect=RuntimeError("injected")))
     _cli(store, *args, exit_code=70)  # an injected RuntimeError is unclassified
     monkeypatch.undo()
@@ -731,7 +747,7 @@ def versioned(s3_client: Any) -> Any:
 
 def _s3_cli(client: Any, *args: str, exit_code: int = 0):
     target = ["--target", f"s3://{_BUCKET}/p.zarr"]
-    if args[:2] == ("migrate", "adopt"):
+    if args[:1] == ("adopt",):
         target += ["--product-name", "p.zarr"]
     env = s3_env(
         client.meta.endpoint_url, access_key="testing", secret_key="testing", region="us-east-1"
@@ -748,7 +764,7 @@ def _put(client: Any, key: str, body: bytes = b"x") -> str:
 
 def _adopted(client: Any) -> None:
     client.put_object(Bucket=_BUCKET, Key="p.zarr/zarr.json", Body=_ROOT)
-    _s3_cli(client, "migrate", "adopt")
+    _s3_cli(client, "adopt")
 
 
 def _tree(client: Any) -> set[tuple[str, str, bool]]:

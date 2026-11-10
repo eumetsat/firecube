@@ -37,7 +37,10 @@ import zarr
 from click.testing import CliRunner
 from zarr.codecs import BytesCodec, Crc32cCodec, GzipCodec, ShardingCodec
 
-import firecube.ingestor.runtime.rechunk as rk
+import firecube.maintenance.zarr.rechunk.copy as rk_copy
+import firecube.maintenance.zarr.rechunk.plan as rk_plan
+import firecube.maintenance.zarr.rechunk.publish as rk_publish
+import firecube.maintenance.zarr.rechunk.source as rk_source
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
@@ -127,7 +130,7 @@ def _build(base: Path, driver: str, sharded: bool, releases=("--inventory",), pl
     """An adopted cube at base/src.zarr, then one `release create` per entry of `releases`."""
     src = base / "src.zarr"
     _populate(src, sharded=sharded, plain=plain)
-    _cli(f"migrate adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it", driver=driver)
+    _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it", driver=driver)
     for number, options in enumerate(releases):
         create = f"release create {number + 1}.0 -t {src.as_uri()} --yes-i-really-mean-it {options}"
         _cli(create, driver=driver)
@@ -136,7 +139,7 @@ def _build(base: Path, driver: str, sharded: bool, releases=("--inventory",), pl
 
 def _rechunk(src: Path, dst: Path, flags: str = "", driver: str = "fsspec", code: int = 0):
     return _cli(
-        f"zarr rechunk -i {src.as_uri()} -t {dst.as_uri()} {flags}", driver=driver, code=code
+        f"zarr rechunk -t {src.as_uri()} --output {dst.as_uri()} {flags}", driver=driver, code=code
     )
 
 
@@ -259,6 +262,36 @@ def test_rechunk_keeps_every_bit_and_stores_the_requested_layout(
         assert not [p for p in tmp_path.glob("*.rechunk-scratch/**/*") if p.is_file()]
 
 
+def test_rechunk_names_the_new_store_output_in_messages_json_and_the_journal_keeps_target(
+    cube0, tmp_path
+):
+    dst = tmp_path / "t.zarr"
+    assert "would create the output" in _rechunk(cube0, dst, f"{CRASH} --dry-run").output
+    shown = _rechunk(cube0, dst, CRASH).output
+    assert "verified: the output equals the source bit for bit on 4 arrays" in shown
+    other = tmp_path / "u.zarr"
+    payload = json.loads(_rechunk(cube0, other, f"{CRASH} -f json").stdout)
+    assert payload["output"] == other.as_uri() and "target" not in payload
+    shown_buffers = {b["name"] for a in payload["plan"]["arrays"] for b in a["buffers"]}
+    assert "output unit copy" in shown_buffers and not any(
+        n.startswith("target") for n in shown_buffers
+    )
+    (journal,) = (other / ".firecube" / "runs").glob("rechunk-*/plan.json")
+    kept = {
+        b["name"] for a in json.loads(journal.read_text())["plan"]["arrays"] for b in a["buffers"]
+    }
+    assert "target unit copy" in kept and not any(n.startswith("output") for n in kept)
+
+
+def test_rechunk_run_records_the_zarr_rechunk_op_not_a_metadata_revision(cube0, tmp_path):
+    dst = tmp_path / "t.zarr"
+    _rechunk(cube0, dst, CRASH)
+    (run_dir,) = (dst / ".firecube" / "runs").glob("rechunk-*")
+    last = [json.loads(ln) for p in sorted(run_dir.glob("events-*.jsonl")) for ln in p.open()][-1]
+    assert (last["meta"]["op"], last["record"]["status"]) == ("zarr_rechunk", "complete")
+    assert not list((dst / ".firecube" / "runs").glob("zarr-metadata-revision-*"))
+
+
 @pytest.mark.parametrize(
     ("releases", "refusal"),
     [((), "release create"), (("--archive {zip}",), None), ((" ",), "inventory")],
@@ -283,7 +316,7 @@ def test_same_size_source_overwrite_mid_copy_fails_the_inventory_check(tmp_path,
     chunk = next(p for p in sorted((src / "temp" / "c").rglob("*")) if p.is_file())
     saved = chunk.read_bytes()
     flip = lambda: chunk.write_bytes(saved[:-1] + bytes([saved[-1] ^ 0xFF]))  # noqa: E731
-    _hook(monkeypatch, rk._Writer, "write", flip, lambda args, n: n == 2)
+    _hook(monkeypatch, rk_copy._Writer, "write", flip, lambda args, n: n == 2)
     out = _rechunk(src, tmp_path / "t.zarr", CRASH, code=1)
     assert "temp/c" in out.output and not _records(tmp_path / "t.zarr")
 
@@ -292,12 +325,12 @@ CRASH_V2 = (
     "--chunks time=1,lat=3,lon=3 --shards none --workers 1 --memory-budget 64KiB --zarr-format 2"
 )
 PHASES = {
-    "mid-payload": (rk._Writer, "write", lambda args, n: n == 5),
+    "mid-payload": (rk_copy._Writer, "write", lambda args, n: n == 5),
     "after-array-documents": (
         metadata_authority, "publish_raw",
         lambda args, n: args[2].endswith(".zgroup") or json.loads(args[3]).get("node_type") == "group",
     ),
-    "after-group-and-root-documents": (rk, "_verify", lambda args, n: True),
+    "after-group-and-root-documents": (rk_publish, "_verify", lambda args, n: True),
     "after-completeness-record": (ChunkManager, "record_maintenance_completed", lambda args, n: True),
 }  # fmt: skip
 
@@ -361,7 +394,9 @@ def test_hard_killed_copy_resumes_to_a_tree_without_partial_or_staged_files(
     cubes, clean, tmp_path, killed, resumed, leftover
 ):
     src, dst = cubes(killed), tmp_path / "t.zarr"
-    line = f"zarr rechunk -i {src.as_uri()} -t {dst.as_uri()} {CRASH} --storage-driver {killed}"
+    line = (
+        f"zarr rechunk -t {src.as_uri()} --output {dst.as_uri()} {CRASH} --storage-driver {killed}"
+    )
     child = [sys.executable, "-c", _KILL[killed] + _RUN, *line.split()]
     assert subprocess.run(child, capture_output=True, text=True, timeout=240).returncode == 19
     assert any(leftover in p.name for p in dst.rglob("*"))
@@ -379,7 +414,7 @@ def test_losing_either_claim_stops_the_writer_before_any_document(
     dst = tmp_path / "t.zarr"
     claims = (cube0 if store == "source" else dst) / ".firecube" / "claims"
     lose = lambda: [c.unlink() for c in claims.rglob("*.json")]  # noqa: E731
-    _hook(monkeypatch, rk._Writer, "write", lose, lambda args, n: n == 3)
+    _hook(monkeypatch, rk_copy._Writer, "write", lose, lambda args, n: n == 3)
     _rechunk(cube0, dst, CRASH, code=1)
     assert not (dst / "zarr.json").exists() and not _records(dst)
 
@@ -391,7 +426,7 @@ def test_resume_with_another_layout_workers_or_budget_refuses(
     cube0, clean, tmp_path, monkeypatch, change
 ):
     dst = tmp_path / "t.zarr"
-    _hook(monkeypatch, rk._Writer, "write", _boom, lambda args, n: n == 3)
+    _hook(monkeypatch, rk_copy._Writer, "write", _boom, lambda args, n: n == 3)
     _rechunk(cube0, dst, CRASH, code=70)
     monkeypatch.undo()
     stopped = _tree(dst, control=True).keys()
@@ -404,7 +439,7 @@ def test_resume_with_another_layout_workers_or_budget_refuses(
 def test_resume_refuses_a_journal_scratch_edited_into_another_product(cube0, tmp_path, monkeypatch):
     dst = tmp_path / "t.zarr"
     outer = _build(tmp_path / "outer", "fsspec", False, releases=())
-    _hook(monkeypatch, rk._Writer, "write", _boom, lambda args, n: n == 3)
+    _hook(monkeypatch, rk_copy._Writer, "write", _boom, lambda args, n: n == 3)
     _rechunk(cube0, dst, CRASH, code=70)
     monkeypatch.undo()
     (journal,) = (dst / ".firecube" / "runs").glob("rechunk-*/plan.json")
@@ -439,7 +474,7 @@ def test_corrupted_document_leaves_no_completeness_record(cube0, tmp_path, monke
         edit(doc)
         (dst / relative).write_text(json.dumps(doc))
 
-    _hook(monkeypatch, rk, "_verify", corrupt)
+    _hook(monkeypatch, rk_publish, "_verify", corrupt)
     _rechunk(cube0, dst, CRASH, code=1)
     assert not _records(dst)
 
@@ -447,7 +482,7 @@ def test_corrupted_document_leaves_no_completeness_record(cube0, tmp_path, monke
 def test_off_plan_target_document_is_refused_without_a_completeness_record(
     cube0, tmp_path, monkeypatch
 ):
-    real = rk._target_array_document
+    real = rk_plan._target_array_document
 
     def level_nine(*args: Any) -> dict[str, Any]:
         document = real(*args)
@@ -456,7 +491,7 @@ def test_off_plan_target_document_is_refused_without_a_completeness_record(
                 codec["configuration"]["level"] = 9
         return document
 
-    monkeypatch.setattr(rk, "_target_array_document", level_nine)
+    monkeypatch.setattr(rk_plan, "_target_array_document", level_nine)
     dst = tmp_path / "t.zarr"
     _rechunk(cube0, dst, "--shards none --codec zstd:level=3 --workers 1", code=1)
     assert not _records(dst)
@@ -474,7 +509,7 @@ def test_target_without_a_matching_completeness_record_is_refused_as_a_source(
     unfinished, done = tmp_path / "unfinished.zarr", tmp_path / "done.zarr"
     flags = "--chunks time=2,lat=13,lon=11 --shards none"
     with monkeypatch.context() as hurt:
-        _hook(hurt, rk, "_verify", _boom)
+        _hook(hurt, rk_publish, "_verify", _boom)
         _rechunk(cube0, unfinished, CRASH, code=70)
     _rechunk(cube0, done, CRASH)
     # The release number is the source's: a release that stamped another would change the root.
@@ -499,7 +534,7 @@ def test_target_without_a_matching_completeness_record_is_refused_as_a_source(
                     path.write_bytes(data)
 
 
-REFUSED = ["-i {src} -i {src} -t {dst}", "-i stac://h/api/collections/c -t {dst}", "-i {src} -t {src}/inner.zarr"]  # fmt: skip
+REFUSED = ["-t {src} -i {src} --output {dst}", "-t stac://h/api/collections/c --output {dst}", "-t {src} --output {src}/inner.zarr"]  # fmt: skip
 
 
 @pytest.mark.parametrize("line", REFUSED)
@@ -512,7 +547,8 @@ def test_unsupported_invocation_exits_2_and_writes_nothing(cube0, tmp_path, line
 def test_rechunk_refuses_a_target_inside_another_product(cube0: Path, tmp_path: Path) -> None:
     outer = _build(tmp_path / "outer", "fsspec", False, releases=())
     nested, before = outer / "nested.zarr", _tree(outer, control=True)
-    _rechunk(cube0, nested, code=2)
+    refusal = " ".join(_rechunk(cube0, nested, code=2).output.split())
+    assert f"The output {nested.as_uri()} lies inside the product" in refusal
     assert not nested.exists() and _tree(outer, control=True) == before
 
 
@@ -520,7 +556,8 @@ def test_rechunk_refuses_a_target_reached_through_a_symlink_alias(tmp_path: Path
     src = _build(tmp_path / "s", "fsspec", False)
     alias, before = tmp_path / "alias", _tree(src, control=True)
     alias.symlink_to(src, target_is_directory=True)
-    _rechunk(src, alias / "inner.zarr", code=2)
+    refusal = " ".join(_rechunk(src, alias / "inner.zarr", code=2).output.split())
+    assert "lies inside the source" in refusal and "The output" in refusal
     assert _tree(src, control=True) == before
 
 
@@ -586,7 +623,7 @@ def _trailing_codec_cube(base: Path) -> Path:
         "v", shape=(8, 8), dtype="f4", chunks=(4, 4), dimension_names=["y", "x"],
         serializer=ShardingCodec(chunk_shape=(2, 2)), compressors=[Crc32cCodec()],
     )[...] = np.arange(64, dtype="f4").reshape(8, 8)  # fmt: skip
-    _cli(f"migrate adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
+    _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
     _cli(f"release create 1.0 -t {src.as_uri()} --inventory --yes-i-really-mean-it")
     return src
 
@@ -643,7 +680,7 @@ def v2cube(tmp_path_factory):
                     dimension_names=dims, attributes=attrs, compressors=None,
                 )[...] = values  # fmt: skip
             zarr.consolidate_metadata(root.store)
-            _cli(f"migrate adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it", driver=driver)  # fmt: skip
+            _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it", driver=driver)  # fmt: skip
             _cli(f"release create 1.0 -t {src.as_uri()} --inventory --yes-i-really-mean-it", driver=driver)  # fmt: skip
             _rechunk(src, dst, V2, driver)
             made[driver] = (src, dst)
@@ -782,7 +819,7 @@ def test_v2_export_refuses_what_a_v2_reader_would_misread_before_creating_a_targ
     if fill is not None:
         document = json.loads((src / "a/zarr.json").read_text())
         (src / "a/zarr.json").write_text(json.dumps({**document, "fill_value": fill}))
-    _cli(f"migrate adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
+    _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
     _cli(f"release create 1.0 -t {src.as_uri()} --inventory --yes-i-really-mean-it")
     before = _tree(src, control=True)
     out = _rechunk(src, dst, f"{flags} --zarr-format 2", code=2)
@@ -794,14 +831,14 @@ def test_integer_chunk_the_writer_drops_fails_the_export_and_leaves_no_record(
     v2cube, tmp_path, monkeypatch
 ):
     src, _ = v2cube()
-    real, seen = rk._Writer.write, []
+    real, seen = rk_copy._Writer.write, []
 
     def drop_the_second(self: Any, region: Any, data: Any) -> None:
         seen.append(region)
         if len(seen) != 2:
             real(self, region, data)
 
-    monkeypatch.setattr(rk._Writer, "write", drop_the_second)
+    monkeypatch.setattr(rk_copy._Writer, "write", drop_the_second)
     dst = tmp_path / "t.zarr"
     out = " ".join(_rechunk(src, dst, f"{V2} --workers 1", code=1).output.split())
     assert "absent under a null v2" in out and "count" in out and not _records(dst)
@@ -891,7 +928,7 @@ def test_adopt_release_and_snapshot_still_work_on_a_v2_export(v2cube, tmp_path):
     store = tmp_path / "s.zarr"
     shutil.copytree(v2cube()[1], store, ignore=shutil.ignore_patterns(".firecube"))
     uri = store.as_uri()
-    _cli(f"migrate adopt -t {uri} --product-name p --yes-i-really-mean-it", driver="")
+    _cli(f"adopt -t {uri} --product-name p --yes-i-really-mean-it", driver="")
     _cli(f"release create 1.0 -t {uri} --inventory --yes-i-really-mean-it", driver="")
     listed = lambda: {s["snapshot_id"] for s in json.loads(_cli(f"snapshot list -t {uri} -f json", driver="").stdout)}  # noqa: E731  # fmt: skip
     before = listed()
@@ -939,7 +976,7 @@ def _hours_cube(base: Path, cadences: dict[str, int]) -> Path:
         group.create_array(
             "v", shape=(8, 3), chunks=(1, 3), dtype="f4", dimension_names=["time", "x"]
         )
-    _cli(f"migrate adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
+    _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
     params = {"epoch": "2024-01-01T00:00:00Z", "mode": "exact"}
     groups = {
         n: {"kind": "regular_time", "size": 8, "params": {**params, "cadence_s": c}}
@@ -977,7 +1014,7 @@ def test_band_copy_holds_one_band_at_a_time():
 
     guard: Any = SimpleNamespace(check=lambda: None, stop=threading.Event())
     sink: Any = SimpleNamespace(write=lambda region, data: None)
-    rk._copy_bands(guard, Source(), sink, (154, 154), (77, 77), (11, 11), 1)
+    rk_copy._copy_bands(guard, Source(), sink, (154, 154), (77, 77), (11, 11), 1)
     assert seen == [[5929]] * 4  # each band is read after the previous one is gone
 
 
@@ -994,7 +1031,7 @@ def test_pinned_ranged_reads_fetch_only_the_requested_bytes():
 
     fs: Any = SimpleNamespace(read_version=read_version)
     root = StorageUri.parse("file:///pinned")
-    store = rk._pinned_store(MemoryStore(), fs, root, {"k": ("v1", len(body))})
+    store = rk_source._pinned_store(MemoryStore(), fs, root, {"k": ("v1", len(body))})
     ranges = [(0, 3), (3, 7), (7, 10)]
     got = [
         asyncio.run(store.get("k", default_buffer_prototype(), RangeByteRequest(a, b)))
@@ -1031,7 +1068,7 @@ def _s3_cube(bucket, name: str, retention: str) -> str:
     """An uncompressed cube in the bucket, adopted and released with `retention`."""
     uri = f"s3://rechunk/{name}"
     _populate(uri, sharded=False, plain=True, **bucket[2])
-    _cli(f"migrate adopt -t {uri} --product-name p --yes-i-really-mean-it", env=bucket[1])
+    _cli(f"adopt -t {uri} --product-name p --yes-i-really-mean-it", env=bucket[1])
     _cli(f"release create 1.0 -t {uri} {retention} --yes-i-really-mean-it", env=bucket[1])
     return uri
 
@@ -1045,7 +1082,8 @@ def test_s3_rechunk_copies_bit_exact_or_refuses_versions_on_a_driver_that_cannot
     bucket, driver, retention, code
 ):
     name = f"{driver}{retention}"
-    line = f"zarr rechunk -i {_s3_cube(bucket, name, retention)} -t s3://rechunk/{name}-out --shards none"
+    source = _s3_cube(bucket, name, retention)
+    line = f"zarr rechunk -t {source} --output s3://rechunk/{name}-out --shards none"
     out = _cli(line, driver=driver, env=bucket[1], code=code)
     assert (
         _digests(f"s3://rechunk/{name}-out", **bucket[2]) == EXPECTED
@@ -1069,7 +1107,7 @@ def test_s3_rechunk_refuses_a_target_prefix_inside_another_product(bucket) -> No
         return {o["Key"]: o["ETag"] for page in pages for o in page.get("Contents", [])}
 
     before = etags()
-    _cli(f"zarr rechunk -i {src} -t {outer}/nested --shards none", env=env, code=2)
+    _cli(f"zarr rechunk -t {src} --output {outer}/nested --shards none", env=env, code=2)
     assert etags() == before
     assert not [k for k in before if k.startswith("outer-in/nested/")]
 
@@ -1104,7 +1142,7 @@ def test_s3_rechunk_refuses_when_the_enclosing_product_label_read_is_denied(
     server._server.app = denying
     try:
         _cli(
-            f"zarr rechunk -i {src} -t {outer}/nested --shards none",
+            f"zarr rechunk -t {src} --output {outer}/nested --shards none",
             driver=driver,
             env=env,
             code=code,
@@ -1125,9 +1163,9 @@ def test_version_guarantee_keeps_a_same_size_overwrite_out_of_the_copy(bucket, m
     def overwrite() -> None:
         client.put_object(Bucket="rechunk", Key=key, Body=bytes([body[0] ^ 0xFF]) + body[1:])
 
-    _hook(monkeypatch, rk._Writer, "write", overwrite, lambda args, n: n == 1)
+    _hook(monkeypatch, rk_copy._Writer, "write", overwrite, lambda args, n: n == 1)
     flags = "--chunks time=2,lat=3,lon=11 --shards none --workers 1"
-    _cli(f"zarr rechunk -i {uri} -t s3://rechunk/ow-out {flags}", env=env, code=1)
+    _cli(f"zarr rechunk -t {uri} --output s3://rechunk/ow-out {flags}", env=env, code=1)
     runs = client.list_objects_v2(Bucket="rechunk", Prefix="ow-out/.firecube/runs/rechunked-")
     assert runs["KeyCount"] == 0
     assert _digests("s3://rechunk/ow-out", **options) == EXPECTED
