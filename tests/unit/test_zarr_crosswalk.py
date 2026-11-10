@@ -181,7 +181,7 @@ def _normal_v2(view: NodeView) -> str:
     codec = doc["compressor"] or {}
     codec.pop("typesize", None)
     defaults = {"zstd": {"checksum": False}, "crc32c": {"location": "end"}}
-    for key, value in defaults.get(codec.get("id"), {}).items():
+    for key, value in defaults.get(str(codec.get("id")), {}).items():
         codec.setdefault(key, value)
     return json.dumps({"zarray": doc, "zattrs": attrs}, sort_keys=True)
 

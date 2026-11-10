@@ -17,7 +17,8 @@
 The module lists, hashes, parses and patches the metadata documents of Zarr v2
 and v3 stores, and builds a root consolidated image from them. It parses the
 JSON itself and never round-trips a document through zarr-python's models,
-which drop or add keys. Nothing here writes to a store.
+which drop or add keys. `refuse_v2_metadata` is the format admission of the data
+writers. Nothing here writes to a store.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import hashlib
 import json
 import posixpath
 import unicodedata
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, Final
@@ -39,6 +40,7 @@ from firecube.core.controlplane.types import (
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
 )
+from firecube.core.errors import CommandName, ConfigurationError, Message
 
 if TYPE_CHECKING:
     from firecube.core.filesystem.protocol import StorageFilesystem
@@ -49,12 +51,16 @@ __all__ = [
     "MetadataDocument",
     "MetadataDocumentKind",
     "NodeView",
+    "StoreFormats",
+    "ZarrFormatRefusedError",
     "build_consolidated_image",
     "enumerate_metadata_documents",
     "metadata_document_digest",
     "must_understand",
     "parse_node_document",
     "patch_attributes",
+    "refuse_v2_metadata",
+    "store_formats",
 ]
 
 
@@ -230,6 +236,7 @@ def _read_node(
     A node with a ``zarr.json`` and v2 documents beside it (a dual node) yields all of
     them. The ``zarr.json`` decides whether the node is a group. Every found node lists its
     ``.zmetadata``, array or group, because zarr-python 2.18 writes one into an array directory.
+    A directory holding only ``.zattrs`` or ``.zmetadata`` is a node, read as a group.
 
     Returns:
         The documents found, and whether the node is a group whose children may be listed.
@@ -243,7 +250,9 @@ def _read_node(
 
     group_raw = _read_optional(fs, node_uri.join(_V2_GROUP))
     array_raw = _read_optional(fs, node_uri.join(_V2_ARRAY))
-    if raw is None and group_raw is None and array_raw is None:
+    attrs_raw = _read_optional(fs, node_uri.join(_V2_ATTRS))
+    image = _read_image(fs, node_uri, node)
+    if raw is None and group_raw is None and array_raw is None and attrs_raw is None and not image:
         return [], False
 
     if group_raw is not None:
@@ -254,7 +263,6 @@ def _read_node(
         found.append(
             _document(posixpath.join(node, _V2_ARRAY), MetadataDocumentKind.V2_ARRAY, array_raw)
         )
-    attrs_raw = _read_optional(fs, node_uri.join(_V2_ATTRS))
     if attrs_raw is not None:
         found.append(
             _document(posixpath.join(node, _V2_ATTRS), MetadataDocumentKind.V2_ATTRS, attrs_raw)
@@ -266,7 +274,7 @@ def _read_node(
         # A directory holding both .zgroup and .zarray counts as an array: its listing
         # would return chunk keys.
         is_group = array_raw is None
-    found.extend(_read_image(fs, node_uri, node))
+    found.extend(image)
     return found, is_group
 
 
@@ -285,6 +293,26 @@ def _child_directories(fs: StorageFilesystem, group_uri: StorageUri) -> list[str
     return names
 
 
+def _walk(fs: StorageFilesystem, store_root: StorageUri) -> Iterator[list[MetadataDocument]]:
+    """Yield the documents of each node the walk reaches, the root first.
+
+    A group's children are listed only after the caller takes the group's documents,
+    so a caller that stops early lists nothing more.
+    """
+    pending = [""]
+    while pending:
+        node = pending.pop()
+        node_uri = store_root.join(node)
+        found, is_group = _read_node(fs, node_uri, node)
+        yield found
+        if not is_group:
+            continue
+        for leaf in _child_directories(fs, node_uri):
+            if not node and leaf == CONTROL_DIRNAME:
+                continue
+            pending.append(posixpath.join(node, leaf))
+
+
 def enumerate_metadata_documents(
     fs: StorageFilesystem, store_root: StorageUri
 ) -> list[MetadataDocument]:
@@ -293,8 +321,8 @@ def enumerate_metadata_documents(
     The walk reads node documents by name and lists group directories only, one
     level at a time. It never lists an array directory and never takes membership
     from a consolidated image. Under ``.firecube/`` it reads ``schema.json``,
-    ``index/current.json`` and ``slot_index/current.json`` when present. An
-    absent object is skipped; every other read or listing error propagates.
+    ``index/current.json`` and ``slot_index/current.json`` when
+    present. An absent object is skipped; every other read or listing error propagates.
 
     Args:
         fs: The driver bound to the store.
@@ -304,18 +332,8 @@ def enumerate_metadata_documents(
         The documents, sorted by ``MetadataDocument.path``.
     """
     documents: list[MetadataDocument] = []
-    pending = [""]
-    while pending:
-        node = pending.pop()
-        node_uri = store_root.join(node)
-        found, is_group = _read_node(fs, node_uri, node)
+    for found in _walk(fs, store_root):
         documents.extend(found)
-        if not is_group:
-            continue
-        for leaf in _child_directories(fs, node_uri):
-            if not node and leaf == CONTROL_DIRNAME:
-                continue
-            pending.append(posixpath.join(node, leaf))
 
     for path, kind in _CONTROL_DOCUMENTS:
         raw = _read_optional(fs, store_root.join(path))
@@ -323,6 +341,141 @@ def enumerate_metadata_documents(
             documents.append(_document(path, kind, raw))
 
     return sorted(documents, key=lambda document: document.path)
+
+
+_V3_DOCUMENT_KINDS: Final = frozenset(
+    {MetadataDocumentKind.V3_GROUP, MetadataDocumentKind.V3_ARRAY, MetadataDocumentKind.V3_UNPARSED}
+)
+_V2_DOCUMENT_KINDS: Final = frozenset(
+    {
+        MetadataDocumentKind.V2_GROUP,
+        MetadataDocumentKind.V2_ARRAY,
+        MetadataDocumentKind.V2_ATTRS,
+        MetadataDocumentKind.V2_CONSOLIDATED,
+    }
+)
+_UPGRADE_COMMAND: Final = CommandName(("zarr", "upgrade"), library="upgrade_product")
+
+
+@dataclass(frozen=True)
+class StoreFormats:
+    """The Zarr formats the metadata documents of a store use, one example path each.
+
+    Attributes:
+        v3: The path of a ``zarr.json`` the walk found, or ``None``.
+        v2: The path of a ``.zgroup``, ``.zarray``, ``.zattrs`` or ``.zmetadata``, or ``None``.
+    """
+
+    v3: str | None
+    v2: str | None
+
+    @property
+    def mixed(self) -> bool:
+        """Whether the store holds documents of both formats."""
+        return self.v3 is not None and self.v2 is not None
+
+
+def _formats(fs: StorageFilesystem, store_root: StorageUri, *, until_v2: bool) -> StoreFormats:
+    """Walk the store until both formats are found, or until the first v2 document."""
+    v3: str | None = None
+    v2: str | None = None
+    for found in _walk(fs, store_root):
+        for document in found:
+            if v3 is None and document.kind in _V3_DOCUMENT_KINDS:
+                v3 = document.path
+            elif v2 is None and document.kind in _V2_DOCUMENT_KINDS:
+                v2 = document.path
+        if v2 is not None and (until_v2 or v3 is not None):
+            break
+    return StoreFormats(v3=v3, v2=v2)
+
+
+def store_formats(fs: StorageFilesystem, store_root: StorageUri) -> StoreFormats:
+    """Return the Zarr formats the store's metadata documents use.
+
+    The walk of `enumerate_metadata_documents` stops once it has found both formats.
+    A store in one format is walked whole. The control plane is never read.
+
+    Args:
+        fs: The driver bound to the store.
+        store_root: The store root.
+
+    Returns:
+        One example path per format found.
+    """
+    return _formats(fs, store_root, until_v2=False)
+
+
+class ZarrFormatRefusedError(ConfigurationError):
+    """A data writer refuses a store that holds Zarr v2 metadata; nothing is written.
+
+    Attributes:
+        product_uri: The URI of the refused store.
+        paths: The store-relative documents the refusal names.
+    """
+
+    def __init__(self, message: Message, *, product_uri: str, paths: tuple[str, ...]) -> None:
+        self.product_uri = product_uri
+        self.paths = paths
+        super().__init__(message)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (
+            _restore_format_refusal,
+            (self.args[0], self.product_uri, self.paths),
+            self.__dict__,
+        )
+
+
+def _restore_format_refusal(
+    message: Message, product_uri: str, paths: tuple[str, ...]
+) -> ZarrFormatRefusedError:
+    return ZarrFormatRefusedError(message, product_uri=product_uri, paths=paths)
+
+
+def refuse_v2_metadata(fs: StorageFilesystem, store_root: StorageUri) -> None:
+    """Refuse a store holding any Zarr v2 document, before a data writer writes to it.
+
+    A store with no metadata document passes. The root node is read first: a v2
+    document there refuses at once, and a v3 array root passes. Below a v3 group root
+    the walk of `enumerate_metadata_documents` runs until its first v2 document. On S3
+    that costs up to five GETs per node and one listing per group.
+
+    Args:
+        fs: The driver bound to the store.
+        store_root: The store root.
+
+    Raises:
+        ZarrFormatRefusedError: The store holds v2 documents, alone or beside v3 ones.
+            The message names `zarr upgrade`.
+    """
+    formats = _formats(fs, store_root, until_v2=True)
+    if formats.v2 is None:
+        return
+    product_uri = store_root.to_str()
+    if formats.v3 is None:
+        message = Message(
+            "The Zarr store {product_uri} holds Zarr v2 metadata, for example {v2_path}, and "
+            "this command writes Zarr v3 stores only. Upgrade the store with {upgrade} "
+            "first; it also finishes an upgrade that stopped part way.",
+            product_uri=product_uri,
+            v2_path=formats.v2,
+            upgrade=_UPGRADE_COMMAND,
+        )
+        paths: tuple[str, ...] = (formats.v2,)
+    else:
+        message = Message(
+            "The Zarr store {product_uri} holds both Zarr v3 and v2 metadata, for example "
+            "{v3_path} and {v2_path}, and this command writes Zarr v3 stores only. Finish or "
+            "re-run the interrupted {upgrade}; a store that no upgrade wrote keeps one format "
+            "only, so remove the documents of the other first.",
+            product_uri=product_uri,
+            v3_path=formats.v3,
+            v2_path=formats.v2,
+            upgrade=_UPGRADE_COMMAND,
+        )
+        paths = (formats.v3, formats.v2)
+    raise ZarrFormatRefusedError(message, product_uri=product_uri, paths=paths)
 
 
 def _node_path(document: MetadataDocument) -> str:

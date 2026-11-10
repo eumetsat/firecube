@@ -210,8 +210,10 @@ def plan_slots(
             is false.
         SlotPlanError: The plugin's index, schema or slot size is unusable, or the stored
             layout or coverage cannot be read.
+        ZarrFormatRefusedError: The store holds v2 metadata, which no slot of the plan could write.
     """
     from firecube.core.index_spec import AUTO, IrregularTimeAxis
+    from firecube.core.zarr.metadata_documents import refuse_v2_metadata
     from firecube.core.zarr.planning import (
         chunk_aligned_remaining,
         complement_intervals,
@@ -228,6 +230,7 @@ def plan_slots(
 
     chunk_manager, identity = product.manager, product.identity
     target = identity.product_uri.to_str()
+    refuse_v2_metadata(product.session.fs(), identity.product_uri)
     try:
         index_spec = ingestor.index_spec(plugin_ctx)
         if (

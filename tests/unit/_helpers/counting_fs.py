@@ -77,6 +77,9 @@ class CountingFilesystem:
     def read_bytes(self, uri: StorageUri) -> bytes:
         return self._fs.read_bytes(uri)
 
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        return self._fs.hash_object(uri)
+
     def find(self, uri: StorageUri) -> list[StorageUri]:
         return self._fs.find(uri)
 

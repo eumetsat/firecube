@@ -120,15 +120,19 @@ def consolidate_time_coords(
         ConfigurationError: The storage type is s3, or a group's time coordinate cannot be resolved.
         ProductUnderMaintenanceError: Another owner holds the product's exclusive maintenance claim; a dry run skips the check.
         SchemaDriftError: A group's store state forbids consolidation, such as drift or an engine-managed coordinate.
+        ZarrFormatRefusedError: The store holds v2 metadata; nothing is written, a dry run included.
     """
     import zarr
 
     from firecube.core.filesystem.store_factory import create_zarr_store
+    from firecube.core.zarr.metadata_documents import refuse_v2_metadata
 
     if storage_config.storage_type.lower() == "s3":
         raise ConfigurationError(
             "remote (s3) consolidate-time-coord is not currently supported due to non-atomic crash-recovery; see follow-up plan"
         )
+    # Before the writable open below, which a dry run makes too.
+    refuse_v2_metadata(product.session.fs(), product.identity.product_uri)
 
     summary = _ConsolidateSummary()
     consolidated_groups: list[str] = []

@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 from collections.abc import Callable
@@ -25,8 +26,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
-from firecube.core.filesystem import conditional, publication
+from firecube.core.filesystem import conditional, publication, staging
 from firecube.core.filesystem.protocol import (
+    HASH_BLOCK_BYTES,
     AtomicPublish,
     AtomicWriter,
     CompareDelete,
@@ -35,6 +37,8 @@ from firecube.core.filesystem.protocol import (
     MultipartUploader,
     PreconditionFailed,
     RangedRead,
+    StagedUpload,
+    StagedUploads,
 )
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
@@ -181,6 +185,33 @@ class ObstoreFilesystem:
         rel_path = self._resolve_path(uri)
         return bytes(self._store.get(rel_path).bytes())
 
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        """Return the object's size and sha256 hex digest, read in blocks (see `StorageFilesystem`).
+
+        One HEAD names the generation, then one ranged GET reads each block. No stream
+        is used, because obstore's default 30 s request timeout covers a whole stream.
+        Each answer must report the HEAD's size and ETag; no ``If-Match`` is sent.
+
+        Raises:
+            FileNotFoundError: No object exists at ``uri``.
+            OSError: A block answered for another generation, or came back short.
+        """
+        rel_path = self._resolve_path(uri)
+        size, generation = _generation(self._store.head(rel_path))
+        digest = hashlib.sha256()
+        read = 0
+        while read < size:
+            end = min(read + HASH_BLOCK_BYTES, size)
+            result = self._store.get(rel_path, options={"range": (read, end)})
+            if _generation(result.meta) != (size, generation):
+                raise OSError(f"{uri.to_str()} changed while it was read")
+            block = result.bytes()
+            if len(block) != end - read:
+                raise OSError(f"{uri.to_str()}: bytes {read}-{end} came back as {len(block)} bytes")
+            digest.update(block)
+            read = end
+        return read, digest.hexdigest()
+
     def exists(self, uri: StorageUri) -> bool:
         rel_path = self._resolve_path(uri)
         try:
@@ -277,7 +308,7 @@ class ObstoreFilesystem:
         binding = getattr(self, "_binding", None)
         protocol = None if binding is None else binding.identity.product_uri.protocol
         if protocol == "file":
-            capabilities |= {ConditionalWrite, CompareDelete}
+            capabilities |= {ConditionalWrite, CompareDelete, StagedUploads}
         elif protocol == "s3":
             # Ceph RGW ignores If-Match on DeleteObject, and obstore 0.11.0 has no
             # conditional delete, so an s3 binding lacks CompareDelete.
@@ -286,6 +317,31 @@ class ObstoreFilesystem:
 
     def publish_atomic(self, dst_uri: StorageUri, write: Callable[[StorageUri], None]) -> None:
         publication.publish_atomic(dst_uri, write)
+
+    def staged_uploads(self, prefix_uri: StorageUri) -> list[StagedUpload]:
+        """Return the staging files below ``prefix_uri`` (see `StagedUploads`).
+
+        Raises:
+            NotImplementedError: The binding is not local, so it has no staging file.
+        """
+        return staging.staged_uploads(self._require_local(prefix_uri))
+
+    def remove_staged_upload(self, upload: StagedUpload) -> None:
+        """Remove the one staging file ``upload.uri`` (see `StagedUploads`).
+
+        Raises:
+            FileNotFoundError: No file exists at ``upload.uri``.
+            NotImplementedError: The binding is not local, so it has no staging file.
+            ValueError: ``upload`` names no staging file, or a file that is not regular.
+        """
+        self._require_local(upload.uri)
+        staging.remove_staged_upload(upload)
+
+    def _require_local(self, uri: StorageUri) -> StorageUri:
+        """Return ``uri`` when it and the binding are local; raise `NotImplementedError` otherwise."""
+        if self._binding.identity.product_uri.protocol != "file" or uri.protocol != "file":
+            raise NotImplementedError(f"{uri.to_str()} has no local staging files")
+        return uri
 
     def read_snapshot(self, uri: StorageUri) -> tuple[bytes, str]:
         """Return the object's bytes and their validator from one read (see `ConditionalWrite`).
@@ -456,6 +512,11 @@ class ObstoreAtomicWriter:
 def _is_hidden_key(path: str) -> bool:
     """Return True for a reserved name that listings leave out: a publication temporary or a guard."""
     return publication.is_publication_temp(path) or conditional.is_guard_file(path)
+
+
+def _generation(meta: Any) -> tuple[int, tuple[str | None, str | None]]:
+    """Return an object's size and the ETag and version that name its stored generation."""
+    return int(meta["size"]), (meta.get("e_tag"), meta.get("version"))
 
 
 def _require_e_tag(e_tag: str | None, uri: StorageUri) -> str:

@@ -54,6 +54,7 @@ from firecube.core.zarr.metadata_documents import (
 
 if TYPE_CHECKING:
     from firecube.core.filesystem.protocol import StorageFilesystem
+    from firecube.core.storage.driver_config import StorageDriverConfig
     from firecube.core.storage.uri import StorageUri
 
 __all__ = [
@@ -322,7 +323,7 @@ def _formats_present(documents: Sequence[MetadataDocument]) -> set[int]:
     for document in documents:
         if document.kind in _V3_KINDS:
             formats.add(3)
-        elif document.kind in _V2_NODE_KINDS:
+        elif document.kind in _ZARR_KINDS:
             formats.add(2)
     return formats
 
@@ -1131,6 +1132,32 @@ def _image_differences(side: _Side) -> list[StrictDifference]:
 # --- entry point --------------------------------------------------------------
 
 
+def _storage_config(
+    storage_type: str, storage_driver: str, anonymous: bool, driver: StorageDriverConfig | None
+) -> StorageConfig:
+    """Build the storage configuration of both stores; refuse a *driver* that contradicts the flags."""
+    if driver is None:
+        return StorageConfig(
+            storage_type=storage_type, storage_driver=storage_driver, anonymous=anonymous
+        )
+    if driver.driver != storage_driver or driver.anonymous != anonymous:
+        raise ValueError(
+            f"driver names driver {driver.driver!r} with anonymous={driver.anonymous}, but the "
+            f"comparison names {storage_driver!r} with anonymous={anonymous}"
+        )
+    credentials = driver.credentials
+    return StorageConfig(
+        storage_type=storage_type,
+        endpoint_url=driver.endpoint_url,
+        access_key=None if credentials is None else credentials.access_key,
+        secret_key=None if credentials is None else credentials.secret_key,
+        region=driver.region,
+        path_style=driver.path_style,
+        storage_driver=storage_driver,
+        anonymous=anonymous,
+    )
+
+
 def _missing_node(path: str, view: NodeView, missing_from: str) -> StrictDifference:
     is_array = view.node_type == "array"
     kind = StrictDifferenceKind.MISSING_ARRAY if is_array else StrictDifferenceKind.MISSING_GROUP
@@ -1145,6 +1172,7 @@ def strict_compare_zarr_stores(
     storage_type: str,
     storage_driver: str,
     anonymous: bool = False,
+    driver: StorageDriverConfig | None = None,
     a_format: int | None = None,
     b_format: int | None = None,
     expected_layout: Mapping[str, StoredLayout] | None = None,
@@ -1164,7 +1192,8 @@ def strict_compare_zarr_stores(
     ``layout_differences`` and fail nothing, unless *expected_layout* is given: then
     every array of the second store must match its entry exactly.
 
-    Peak memory is about three slabs: one decoded slab per store and a byte-order copy.
+    The comparison buffers peak at about three slabs: one decoded slab per store and a
+    byte-order copy; the store library's read buffers are not counted.
     Differences are classified in 8 MiB blocks, so their number adds no memory.
     Measured at the default slab with every value different: 320 MiB peak for uint8
     stores, 385 MiB for big-endian float32. A slab exceeds *slab_bytes* only when one
@@ -1176,6 +1205,8 @@ def strict_compare_zarr_stores(
         storage_type: Storage locality for both stores, ``"local"`` or ``"s3"``.
         storage_driver: Storage driver for both stores, ``"fsspec"`` or ``"obstore"``.
         anonymous: Read public S3 buckets without credentials.
+        driver: The endpoint, credentials, region and path style for both stores.
+            Its driver and anonymous flag must equal *storage_driver* and *anonymous*.
         a_format: The format to read the first store in, ``2`` or ``3``. ``None`` takes
             the one format the store holds.
         b_format: The format to read the second store in, as *a_format*.
@@ -1188,8 +1219,9 @@ def strict_compare_zarr_stores(
     Raises:
         ConfigurationError: A store holds both formats and its format is ``None``.
         FileNotFoundError: A store has no root document in the format read.
-        ValueError: A format is not 2, 3 or ``None``, *slab_bytes* is below 1, or the
-            storage configuration is invalid.
+        ValueError: A format is not 2, 3 or ``None``, *slab_bytes* is below 1, the
+            storage configuration is invalid, or *driver* names another driver or
+            anonymous flag.
 
     Examples:
         >>> report = strict_compare_zarr_stores(
@@ -1203,11 +1235,7 @@ def strict_compare_zarr_stores(
     """
     if slab_bytes < 1:
         raise ValueError(f"slab_bytes must be at least 1, got {slab_bytes!r}")
-    storage_config = StorageConfig(
-        storage_type=storage_type,
-        storage_driver=storage_driver,
-        anonymous=anonymous,
-    )
+    storage_config = _storage_config(storage_type, storage_driver, anonymous, driver)
     storage_config.validate()
     a = _load_side("first", a_uri, storage_config, a_format)
     b = _load_side("second", b_uri, storage_config, b_format)

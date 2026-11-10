@@ -214,6 +214,8 @@ class InstrumentedFilesystem:
         "get",
         "put",
         "compare_delete",
+        "staged_uploads",
+        "remove_staged_upload",
     }
     # Conditional writes: the method name and the position of its ``data`` argument.
     _conditional_writes: ClassVar[dict[str, int]] = {
@@ -247,6 +249,17 @@ class InstrumentedFilesystem:
         except Exception as exc:
             record_fs_call(duration_s=time.perf_counter() - start, success=False, error=exc)
             raise
+
+    def hash_object(self, *args, **kwargs):
+        """Delegate `hash_object`; record its latency and the bytes it read as one call."""
+        start = time.perf_counter()
+        try:
+            size, digest = self._wrapped.hash_object(*args, **kwargs)
+        except Exception as exc:
+            record_fs_call(duration_s=time.perf_counter() - start, success=False, error=exc)
+            raise
+        record_fs_call(duration_s=time.perf_counter() - start, success=True, bytes_read=size)
+        return size, digest
 
     def __getattr__(self, name: str):
         attr = getattr(self._wrapped, name)

@@ -25,6 +25,9 @@ from typing import Any, Protocol, runtime_checkable
 
 from firecube.core.storage.uri import StorageUri
 
+HASH_BLOCK_BYTES = 8 * 1024 * 1024
+"""The largest block `StorageFilesystem.hash_object` holds in memory at once."""
+
 
 @runtime_checkable
 class StorageFilesystem(Protocol):
@@ -45,6 +48,22 @@ class StorageFilesystem(Protocol):
         atomicity guarantees a single GET returns a complete old-or-new object,
         never a partial one, so callers reading immutable-once-written metadata
         get a consistent result without the conditional-read hazard.
+        """
+        ...
+
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        """Return the object's size in bytes and the sha256 hex digest of its bytes.
+
+        Implementations MUST read the object in blocks of at most `HASH_BLOCK_BYTES`
+        and MUST NOT hold the whole object in memory. The size is the number of bytes
+        read, not a listed or cached size. The bytes come from one stored generation.
+        An implementation that reads in several requests checks that each answers
+        for the same generation. A zero-byte object gives
+        ``(0, sha256(b"").hexdigest())``.
+
+        Raises:
+            FileNotFoundError: No object exists at ``uri``.
+            OSError: The object changed while it was read, or the read failed.
         """
         ...
 
@@ -278,12 +297,22 @@ class ObjectVersions(Protocol):
         """
         ...
 
-    def read_version(self, uri: StorageUri, version_id: str) -> bytes:
+    def read_version(
+        self,
+        uri: StorageUri,
+        version_id: str,
+        *,
+        start: int | None = None,
+        end: int | None = None,
+    ) -> bytes:
         """Return the bytes of version ``version_id`` of the object at ``uri``.
+
+        With ``start`` or ``end`` the store sends only that byte range; ``end`` is exclusive.
 
         Raises:
             FileNotFoundError: The store has no such key or version.
-            OSError: The store answers for a version other than ``version_id``.
+            OSError: The store answers for a version other than ``version_id``, or ignores the range.
+            ValueError: ``start`` is negative, or ``end`` is not after ``start``.
         """
         ...
 
@@ -293,6 +322,41 @@ class ObjectVersions(Protocol):
         Returns:
             ``{"Rules": [...]}``, ``{}`` when the bucket has no configuration,
             or None when the store denies the read.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class StagedUpload:
+    """A staging file that an interrupted local write left beside the object it was writing.
+
+    Attributes:
+        uri: The staging file, ``<name>#<digits>``.
+        key: The object ``<name>`` the write was publishing.
+    """
+
+    uri: StorageUri
+    key: StorageUri
+
+
+@runtime_checkable
+class StagedUploads(Protocol):
+    """Enumeration and literal removal of the staging files interrupted local writes leave.
+
+    Only local bindings report it. The methods exist on a driver that does not report it,
+    and raise there. The obstore listing hides such a file, and its head and delete refuse it.
+    """
+
+    def staged_uploads(self, prefix_uri: StorageUri) -> list[StagedUpload]:
+        """Return every staging file below ``prefix_uri``, sorted by path, following no symlink."""
+        ...
+
+    def remove_staged_upload(self, upload: StagedUpload) -> None:
+        """Remove the one regular file ``upload.uri``; expand no pattern and remove nothing else.
+
+        Raises:
+            FileNotFoundError: No file exists at ``upload.uri``.
+            ValueError: ``upload`` names no staging file, or a file that is not regular.
         """
         ...
 

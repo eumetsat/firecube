@@ -1297,8 +1297,13 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
 
         With ``ctx.execution.dry_run`` it returns a plan and writes nothing.
 
+        Args:
+            ctx: The run's context.
+
         Raises:
-            ConfigurationError: ``ctx.output_format`` names a format other than the class's.
+            ConfigurationError: ``ctx.output_format`` names a format other than the class's;
+                nothing is written.
+            ZarrFormatRefusedError: The Zarr target holds v2 metadata; nothing is written.
         """
         if ctx.storage is None or ctx.storage.output is None:
             raise ValueError(
@@ -1311,6 +1316,12 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
 
         output_format = type(self).output_format
         _refuse_other_output_format(type(self), ctx)
+        if output_format == "zarr":
+            # Run admission: every run kind passes here once, before any claim or record.
+            from firecube.core.zarr.metadata_documents import refuse_v2_metadata
+
+            output = ctx.storage.output
+            refuse_v2_metadata(output.fs(), output.product.product_uri)
 
         product = _output_product_name(ctx, self.name)
         if self._owns_chunk_manager:

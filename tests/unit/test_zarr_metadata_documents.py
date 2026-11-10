@@ -33,12 +33,14 @@ from firecube.core.zarr.metadata_documents import (
     ABSENT,
     MetadataDocument,
     MetadataDocumentKind,
+    ZarrFormatRefusedError,
     build_consolidated_image,
     enumerate_metadata_documents,
     metadata_document_digest,
     must_understand,
     parse_node_document,
     patch_attributes,
+    refuse_v2_metadata,
 )
 from tests.helpers.storage import make_test_binding
 
@@ -121,6 +123,21 @@ def test_dual_node_enumeration_lists_v2_documents_beside_zarr_json(tmp_path: Pat
     paths = {d.path for d in enumerate_metadata_documents(fs, uri)}
 
     assert {"sub/zarr.json", "sub/.zgroup", "sub/.zattrs"} <= paths
+
+
+@pytest.mark.parametrize("document", [".zattrs", ".zmetadata"])
+def test_a_directory_holding_only_v2_attributes_or_consolidated_metadata_is_refused(
+    tmp_path: Path, document: str
+) -> None:
+    root = tmp_path / "only.zarr"
+    root.mkdir()
+    (root / document).write_text("{}", encoding="utf-8")
+    fs = FsspecFilesystem.from_binding(make_test_binding(tmp_path, product=root.name))
+
+    with pytest.raises(ZarrFormatRefusedError) as refused:
+        refuse_v2_metadata(fs, StorageUri.from_local_path(root))
+
+    assert document in refused.value.paths
 
 
 def test_v2_documents_inside_a_v3_array_and_at_the_root_are_enumerated_with_exact_bytes(

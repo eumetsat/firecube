@@ -688,7 +688,7 @@ class ArrayPlan:
 
     @property
     def expected_rss(self) -> int:
-        """The bytes of every buffer held at the peak, the interpreter excluded."""
+        """The bytes of the planned buffers at the peak; the interpreter and source read buffers excluded."""
         return sum(buffer.total for buffer in self.buffers)
 
     def to_json(self) -> dict[str, Any]:
@@ -720,11 +720,12 @@ class RechunkPlan:
     """The copy plan of every array, one array after another.
 
     Every array's workers share the one memory budget; an array's scratch is
-    removed before the next array starts.
+    removed before the next array starts. The budget and the expected RSS are plan
+    figures: source-side read buffers of the store library are not included.
 
     Attributes:
         layout: The resolved target layout.
-        memory_budget: The bytes every buffer of an array may hold together.
+        memory_budget: The bytes the planned buffers of an array may hold together.
         workers: The worker count.
         arrays: One plan per array, in the layout's order.
     """

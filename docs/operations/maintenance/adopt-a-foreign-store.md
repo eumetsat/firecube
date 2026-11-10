@@ -87,12 +87,16 @@ zarr format: 2
 
    ```text
    adopted the store as product MY_PRODUCT (run adopt-63a5a61d-…, Zarr format 2)
-   Warning: the store of product MY_PRODUCT is Zarr format 2. Firecube cannot append to it, so ingest and preallocate do not support this store. Convert it to Zarr format 3 outside Firecube before you ingest into it.
+   Warning: the store of product MY_PRODUCT is Zarr format 2. Firecube cannot append to it, so ingest and preallocate do not support this store. Upgrade it to Zarr format 3 with firecube zarr upgrade before you ingest into it.
    ```
 
    The command prints the warning on stderr, after the line that names the run.
    The adoption succeeds and exits 0. Add `-f json` to print the result as JSON
    on stdout. The progress lines then go to stderr.
+
+   Every data writer refuses a Zarr format 2 store. The refusal exits 2, comes
+   before any write and names `firecube zarr upgrade`. See
+   [Upgrade A Zarr v2 Store To v3](../zarr-upgrade.md#what-the-data-writers-refuse).
 
    A Zarr format 3 store prints the first line only:
 
@@ -163,7 +167,7 @@ Error: Product label 'OTHER' is refused: the product at file:///data/products/MY
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | `the store has no root group document (zarr.json or .zgroup)` | The target is not a Zarr store, or the path is wrong. The command wrote nothing. | Correct the `--target` path. Create the root group, then adopt again. |
-| `Warning: the store of product … is Zarr format 2` | The store is Zarr format 2. Firecube cannot append to it. | Convert the store to Zarr format 3 outside Firecube before you ingest into it. Maintenance commands still work on the store. |
+| `Warning: the store of product … is Zarr format 2` | The store is Zarr format 2. Firecube cannot append to it. | Run `firecube zarr upgrade` before you ingest into the store. See [Upgrade A Zarr v2 Store To v3](../zarr-upgrade.md). `migrate adopt`, `release create` and `snapshot take` still work on the store. |
 | `records no product label. Record one with firecube migrate adopt` (exit 2) | `migrate run` or `migrate run --dry-run` found a store that records no label. It writes nothing. | Run `firecube migrate adopt`. Run the migration again. |
 
 ## Next Steps

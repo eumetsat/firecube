@@ -129,9 +129,10 @@ only the state at the cut of that release. It provides no scheduled or ongoing
 protection of the live product. `release verify` verifies the backup files, not
 the live data.
 
-A release can also keep the objects that it names. Choose one of two options.
-They exclude each other. Both write an inventory, which lists every object of
-the product with its size and its digest or version identifier. The inventory
+A release can also keep the objects that it names. Choose one of three options.
+They exclude each other. `--archive` keeps the bytes. `--retain-versions` and
+`--inventory` copy no bytes. Each option writes an inventory, which lists every
+object of the product with its size and its digest or version identifier. The inventory
 leaves out `.firecube/claims/` and the temporary files of publication.
 
 The inventory is not atomic. No storage backend lists a product in one step.
@@ -314,6 +315,68 @@ option applies to a release made with `--retain-versions` only.
 Firecube tested `--retain-versions` against a mock S3 server only. It has not
 run against a real object store. Run `release verify` on your store after the
 first release.
+
+### Record A Digest Inventory
+
+Add `--inventory` to record the size and the sha256 digest of every object. This
+copies no bytes and needs no versioned bucket. The option works on a Zarr v2
+product and on a Zarr v3 product. Use it before `firecube zarr rechunk`. See
+[Rechunk A Zarr Product](../zarr-rechunk.md).
+
+```bash
+firecube release create 1.2.0 \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --inventory \
+  --yes-i-really-mean-it
+```
+
+The command hashes each object in blocks of 8 MiB, so the memory use stays
+bounded. `--archive` reads each object whole. Expected output ends with these
+lines. The inventory identifier and the run id vary:
+
+```text
+inventory 72f7eff67fe5d3cba5d41ab2c8e37b68c84fe8d449538fd8c4f23456a5e49904 lists 31 objects
+…
+Retention:
+  Kind:              inventory
+  Objects:           31
+  Inventory:         72f7eff67fe5d3cba5d41ab2c8e37b68c84fe8d449538fd8c4f23456a5e49904
+  Run:               release-f187f85f-2bab-40b3-81e0-aef5548d1e0c
+```
+
+The option has these rules:
+
+- `--inventory` excludes `--archive`, `--archive-full` and `--retain-versions`.
+  The command exits 2 and names the pair, for example
+  `--inventory and --archive are mutually exclusive.`
+- If a record of the version exists with another retention, the command refuses
+  and exits 1. Choose another version. Example:
+  `Release '1' exists and retains a digest inventory, not the archive …`
+- If a rerun of an interrupted create finds the live objects equal to the
+  inventory, it reuses the inventory. If the objects differ, the rerun refuses.
+- If the process stops after the binding of the inventory and before the command
+  writes the inventory, the version is unusable. Choose another version.
+- If the process stops after the command writes the inventory and before the
+  release record, run the same create command again. It resumes while the live
+  objects equal the inventory.
+
+`release verify` compares the live product with the inventory. It hashes every
+live object outside the control files, in blocks of 8 MiB. It reports each key
+as `changed`, `added` or `lost` since the release. Output for a
+product with one changed and two added objects:
+
+```text
+Release 1.0.0: metadata matches snapshot c2746ff56f00d122d4f9de05ba695f7a0add60ab8b6f372a251e5cd44df42e63
+inventory: changed
+  changed: temperature/c/0/0/0
+  added: extra.bin
+  added: temperature/c/0/0/0.bak
+checked: 18 objects
+```
+
+The command exits 1 when any object differs. With no difference, the line reads
+`inventory: intact` and the command exits 0. See
+[Verify A Release](verify-a-release.md).
 
 ## Recover From An Interrupted Create
 

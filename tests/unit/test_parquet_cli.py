@@ -44,6 +44,9 @@ class _FakeFs:
     def read_bytes(self, uri: StorageUri) -> bytes:
         raise NotImplementedError
 
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        raise NotImplementedError
+
     def rm(self, uri: StorageUri, recursive: bool = False) -> None:
         raise NotImplementedError
 

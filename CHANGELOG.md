@@ -11,8 +11,9 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 - The module `firecube.sdk` holds every Firecube name a plugin imports:
   templates, hooks, context and result types, array specs, errors, and the
-  storage and time helpers. It carries 102 names from the two modules
-  `firecube.ingestor.api` and `firecube.core.api`. It loads no Click and no CLI module. Import the Firecube
+  storage and time helpers. It carries 116 names. 102 come from the two modules
+  `firecube.ingestor.api` and `firecube.core.api`. 14 are the layout and
+  strict-compare names listed below. It loads no Click and no CLI module. Import the Firecube
   names that your plugin uses from `firecube.sdk`. The page `docs/reference/plugin-sdk.md`
   lists them.
 - The module `firecube.operations` is the public Python surface of the CLI.
@@ -31,7 +32,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   `read_release_for_product`, `verify_release_for_product`,
   `take_snapshot_for_product`, `rebuild_index_record`,
   `verify_index_record`, `preallocate_product`, `plan_slots`,
-  `consolidate_time_coords` and `ZarrMultiresBuilder`.
+  `consolidate_time_coords`, `upgrade_product`, `rechunk_product` and
+  `ZarrMultiresBuilder`.
   - `verify_release_for_product` returns a `ReleaseCheck`.
   - `ZarrMultiresBuilder` is a class. It takes the `Product` in its constructor.
   - `preallocate_product` mints the run id `preallocate:<16 hex>` when the
@@ -70,7 +72,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - The command group `firecube snapshot` captures the metadata documents of a
   product. The commands are `take`, `list`, `show` and `diff`. A snapshot holds
   the exact bytes of every Zarr metadata document and of the control-plane
-  documents. It holds no chunk. Snapshots live in the new directory
+  documents. A Zarr v2 document that sits beside a `zarr.json` is a metadata
+  document. It holds no chunk. Snapshots live in the new directory
   `.firecube/metadata/`.
   - `firecube snapshot take` makes an `observation` snapshot and takes no claim.
   - A maintenance run makes a `coherent` snapshot while it holds the exclusive
@@ -84,8 +87,15 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     writes nothing. Run `firecube migrate adopt` first. `--dry-run` prints the
     plan and writes nothing.
   - Run the same command again to resume an interrupted run.
-  - A step id runs once per store. Firecube refuses the same id at another
-    version of its distribution.
+  - The latest completed run of a step id decides. If you give the options of
+    that run, the command writes nothing. If you give other options, including
+    those of an earlier run, the command applies them. Firecube refuses the
+    same id at another version of its distribution.
+  - A resume with other options than the interrupted run refuses. A journal that
+    an older version wrote records no options and matches any options.
+  - The run checks before each document write that it still holds the exclusive
+    maintenance claim. If the claim is gone, the run exits 1 before the next
+    document.
   - `firecube migrate adopt` gives a Zarr store that Firecube did not write a
     control plane.
   - `firecube migrate adopt` on a Zarr format 2 store prints a warning on
@@ -112,7 +122,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   string to a coherent snapshot. Releases live in the new directory
   `.firecube/releases/`.
   - `firecube release verify` detects a change of the metadata documents. It
-    does not see an edit of chunk bytes.
+    does not see an edit of chunk bytes, except for a release that holds an
+    inventory (`release create --inventory`, below).
   - A migration step that sets `to_release` creates that release in the same
     run.
   - Both commands set the root attribute `firecube_release`.
@@ -131,6 +142,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     After an interruption, delete the file before you run the command again.
   - The backups of a release form a backup chain. The oldest full backup carries
     the durability of the chain. Keep every backup of the chain.
+  - `--archive` refuses a Zarr v2 product before it writes anything. Use
+    `--inventory` for a v2 product.
 - `firecube release create --retain-versions` records the S3 version id of every
   object instead of copying bytes. It needs a versioned S3 bucket and the
   `fsspec` storage driver. It refuses the `obstore` driver, an unversioned or
@@ -204,6 +217,98 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `firecube migrate run`, `firecube migrate adopt` and `firecube release create`
   ask for confirmation on a terminal. Off a terminal, they exit 2 unless you
   pass `--yes-i-really-mean-it`. `--dry-run` skips the question.
+- `firecube zarr upgrade` upgrades a Zarr v2 product to Zarr v3 in place. It
+  takes `-t/--target`, `--dry-run`, `--yes-i-really-mean-it` and `-f/--format`.
+  It takes no `--write-mode`. The Python call is `upgrade_product`.
+  - It writes one `zarr.json` beside each v2 node. It moves and rewrites no chunk.
+  - It compares the v2 view with the v3 view bit for bit. Then it deletes every
+    v2 document and the root document last. If the comparison fails, the command
+    deletes the new documents and exits 1.
+  - The run holds the exclusive maintenance claim. It takes a coherent snapshot
+    before and after. If the run stops, run the same command again to resume it.
+  - A store that records no label exits 2 and names `firecube migrate adopt`. Run
+    that command first.
+  - A Zarr v3 store exits 0 and changes nothing.
+  - A node with no v3 form exits 2 and changes nothing. Examples are a string
+    dtype, the order `F`, the codec gzip and a Delta filter.
+  - An array with a null v2 fill value must store every chunk. If a chunk is
+    missing, the command exits 1 and changes nothing.
+  - The result is an ordinary writable v3 product. It holds no v2 document.
+- `firecube zarr rechunk` copies a Zarr product into a new target with another
+  layout. The layout is the chunks, the shards, the codecs and the chunk key
+  encoding of every array. The command never writes the source. The Python call is
+  `rechunk_product`. It takes no `--write-mode`.
+  - `-i/--input-data` names the source and `-t/--target` names the target. The
+    target must not exist. It takes the label of the source. `--product-name`
+    sets another label.
+  - Set the layout with `--chunks`, `--shards`, `--codec`, `--chunk-key-encoding`
+    and `--zarr-format`. `--shards none` gives unsharded arrays.
+  - A chunk size in hours, such as `time=24h`, needs a regular, described time
+    axis. Otherwise the command exits 2 at planning. Give a count of steps.
+  - A layout change admits numeric and datetime dtypes only. A string array
+    exits 2 at planning and the command writes nothing.
+  - The source must record a label. It must have a current release that holds a
+    digest inventory or S3 version ids. Run `firecube migrate adopt` and
+    `firecube release create --inventory` first.
+  - With version ids, the payload copy reads the source at the recorded
+    version. This needs the `fsspec` driver. The final comparison
+    (`strict_compare_zarr_stores`) reads the live source, values included. With
+    an inventory, the command hashes the source against the inventory after the
+    copy.
+  - The command writes the chunks, then every array and group document with the
+    root last. It then compares the new product with the source bit for bit,
+    checks the source against its release, and writes a completeness record.
+  - If a check fails, the command writes no record and exits 1. Firecube
+    refuses such a product as a source.
+  - If the run stops, run the same command again to resume it. Firecube refuses
+    a target that holds anything else. It also refuses a resume with another
+    layout, `--workers` or `--memory-budget`.
+  - `--workers N` sets the writer threads. The default is 4. Each thread writes
+    only its own target shards.
+  - `--memory-budget` sets the bytes that the plan lets all writers hold. The
+    default is `2GiB`. It is a plan figure, not a memory ceiling. The read
+    buffers of the store library are not counted.
+  - If the budget is too small for a direct read, the copy runs in two stages.
+    It keeps scratch arrays at `<target URI>.rechunk-scratch` and deletes them
+    after each array.
+  - `--dry-run` prints the plan, the expected memory and the scratch size. It
+    creates no target and writes no control plane.
+  - `--zarr-format 2` exports a Zarr v2 product. It has v2 documents only and
+    no shards. A zstd codec needs `level`, such as `zstd:level=3`.
+  - A v2 export gives an integer array the fill value `null` and writes every
+    chunk. A time-valued int64 array with a NaT fill keeps its fill.
+  - Not every v3 product has a v2 form. A layout with shards, a big-endian
+    dtype or a codec outside bytes, zstd, blosc and crc32c exits 2.
+- `firecube zarr compare --strict` compares two stores bit for bit. NaN
+  payloads, signed zeros, fill bytes, attributes, dimension names and each
+  consolidated metadata image count. A difference exits 1, not 3.
+  - A layout difference only warns and exits 0. Layout is the chunks, the shards,
+    the codecs and the chunk key encoding.
+  - A v2 store compared with a v3 store may differ only where the v2 format
+    requires it. Give the source store first.
+  - A store that holds both v2 and v3 metadata exits 2.
+  - The Python call is `strict_compare_zarr_stores` in `firecube.sdk`. It returns
+    a `StrictCompareReport`.
+- `firecube release create --inventory` records the size and sha256 digest of
+  every object and copies no bytes. It admits a Zarr v2 product. It excludes
+  `--archive`, `--archive-full` and `--retain-versions`. `--dry-run` reports it.
+  - The command hashes each object in blocks of 8 MiB, so memory use stays
+    bounded.
+  - A rerun of a version with other retention options than its record holds is
+    refused.
+  - `firecube release verify` of an inventory release hashes every live object
+    outside the control files. It lists the changed, added and lost objects, and
+    exits 1 if there is one. The JSON output gains the keys `changed_keys` and
+    `added_keys`.
+- The storage protocol gains three calls. They matter to you only if you write a
+  storage driver.
+  - `read_version` of `ObjectVersions` takes the keywords `start` and `end` and
+    reads one byte range of one version. It checks the version that the store
+    answers.
+  - `hash_object` returns the size and sha256 digest of one object, read in
+    blocks.
+  - The capability `StagedUploads` lists and deletes the staging files that a
+    stopped local write leaves. Only local bindings report it.
 
 ### Changed
 
@@ -340,7 +445,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - 0: the command did what you asked.
   - 1: a check found a problem or the library refused the operation.
   - 2: the invocation or the configuration is wrong.
-  - 3: `--strict` found warnings and no errors.
+  - 3: `firecube advise compliance --strict` found warnings and no errors. No
+    other `--strict` option uses it.
   - 4: storage, a path or an optional dependency failed the command.
   - 70: an unexpected error. It is a bug.
   - 130: the operator interrupted or declined the command.
@@ -378,6 +484,21 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   fresh-target check before upload. If you call the ingestor from Python and
   need those checks, pass `ExecutionParams(write_mode="staged")` in the
   context.
+- A data writer now refuses a store that holds Zarr v2 metadata. The writers are
+  `firecube ingest`, `zarr preallocate`, `zarr slots`, `zarr multires` and
+  `zarr consolidate-time-coord`. The refusal exits 2, names
+  `firecube zarr upgrade` and comes before any write. Run that command on a
+  Zarr v2 product before you write to it.
+  - The refusal covers a store that holds both formats, and a v3 root with a
+    child group that has v2 documents only.
+  - `firecube ingest --dry-run` makes the same refusal and exits 2.
+  - A path that does not exist and an empty directory pass.
+  - `firecube migrate adopt`, `firecube release create` and `firecube snapshot`
+    keep working on a store with v2 metadata only.
+  - `firecube release create` refuses a store that holds both formats. It exits
+    1 and writes nothing.
+  - A store holds both formats only during `firecube zarr upgrade`. Run the same
+    command again to finish an interrupted upgrade.
 
 ### Deprecated
 

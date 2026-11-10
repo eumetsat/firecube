@@ -194,18 +194,47 @@ Error: Step firecube:set-attrs changes attributes it may not change: /:units (in
 
 Firecube records each allowed override in the metadata of the run.
 
-## Run A Step Once Per Store
+## Run A Step Again
 
-Firecube applies a step id once per store. If the step already ran on the
-store, the command writes nothing and prints:
+Firecube identifies an applied step by its id and its options. If the latest
+completed run of the step used the same options, the command writes nothing and
+prints:
 
 ```text
 step firecube:set-attrs already applied by run migrate-2e97c56b-…
 ```
 
-This holds when you give other options. For `firecube:set-attrs`, put all
-attributes of one change into one command. To change more attributes later, use
-a step with another id.
+If you give other options, the command runs the step again. It applies the new
+options as a new run. For `firecube:set-attrs`, this lets you change more
+attributes later:
+
+```bash
+firecube migrate run firecube:set-attrs \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --set title="Weekly temperature" \
+  --yes-i-really-mean-it
+```
+
+The output is that of a first run, with a new run id.
+
+The latest completed run decides. If you give the options of an earlier run
+after a run with other options, the command applies them again. If you repeat
+the options of the latest run, the command reports `already applied`.
+
+If a run of the step stopped part way, the options must match that run. The
+command refuses other options and names the stopped run:
+
+```text
+Error: Run migrate-22053b35-2795-446f-98c4-4bbe292a4049 of step firecube:set-attrs (started) stopped part way with other step options. Run the step with the options of that run to resume it, or abandon it:
+  firecube chunks runs abandon --target file:///data/products/MY_PRODUCT.zarr --run-id migrate-22053b35-2795-446f-98c4-4bbe292a4049 --reason "<reason>"
+```
+
+The command exits 1. Run the step with the options of the stopped run, or
+abandon that run. See
+[Recover From An Interrupted Run](#recover-from-an-interrupted-run).
+
+A run from an earlier Firecube release records no options digest. It matches
+any options.
 
 The same step id at another version of its distribution is refused. An upgrade
 of the plugin does not allow the id again. The message names both versions:
@@ -287,6 +316,7 @@ stays with the status `abandoned`.
 | `changes attributes it may not change: … (physical)` | The step touches a physical attribute. | Remove the attribute from the step. No flag overrides this. |
 | `the store has no node at '…'` | `--node` names a node that does not exist. | Read the paths in `snapshot show latest`. |
 | `no installed migration step has the id '…'` | The step is not installed. | Run `firecube migrate list`. Install the plugin that provides the step. |
+| `stopped part way with other step options` (exit 1) | A run of the step stopped part way, and you gave other options. | Run the step with the options of the stopped run. Or abandon that run. |
 | `ran as … in run …, and the installed step is …` | The step id already ran at another version. | Do not run it again. Ask the plugin author for a step with a new id. |
 | `hold bytes that are neither the planned before nor after state` | A later writer changed the documents of an earlier run of this step. | Restore the documents, or stop the writer that changed them. |
 | `holds its own consolidated metadata` | A sub-group has a consolidated image. | Remove that image. Keep the root image only. |

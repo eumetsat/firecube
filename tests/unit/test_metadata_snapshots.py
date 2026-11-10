@@ -22,6 +22,7 @@ import pytest
 import xarray as xr
 
 from firecube.core.controlplane import ChunkManager
+from firecube.core.controlplane import metadata_snapshots as snapshots
 from firecube.core.controlplane.metadata_snapshots import (
     SnapshotPreview,
     SnapshotRecord,
@@ -33,7 +34,7 @@ from firecube.core.errors import (
     ProductLabelMismatchError,
 )
 from firecube.core.product.open import open_product
-from firecube.core.zarr.metadata_documents import ABSENT
+from firecube.core.zarr.metadata_documents import ABSENT, MetadataDocumentKind
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.contract
@@ -144,8 +145,18 @@ EXPECTED_PATHS = {
 CONTROL = {".firecube/schema.json", ".firecube/index/current.json", ".firecube/slot_index/current.json"}  # fmt: skip
 
 
-def test_snapshot_holds_exactly_the_node_documents_and_blobs_equal_disk_bytes(store, subtests):
+def test_snapshot_holds_exactly_the_node_documents_and_blobs_equal_disk_bytes(
+    store, subtests, monkeypatch
+):
     fmt, root, manager = store
+    without = _snap(manager).manifest
+    monkeypatch.setattr(
+        snapshots,
+        "_CONTROL_KINDS",
+        snapshots._CONTROL_KINDS - {MetadataDocumentKind.FIRECUBE_SCHEMA},
+    )
+    assert _snap(manager).manifest == without  # an absent control kind adds nothing
+    monkeypatch.undo()
     claim = manager.acquire_exclusive_maintenance(product=PRODUCT, run_id=MAINT)
     try:
         for rel in (*CONTROL, ".firecube/runs/r1/events.jsonl", ".firecube/wal/0.jsonl", ".firecube/compact/LATEST.json"):  # fmt: skip

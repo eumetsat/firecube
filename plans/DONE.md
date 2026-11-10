@@ -1,5 +1,70 @@
 # Done
 
+## 2026-11-10 — Layout record and plugin layout profiles removed
+
+**Decision.** The release design canon, section 9 (2026-11-10), removes the layout record and the plugin layout profiles. This supersedes the ledger decision L13 (2026-11-08) and the decision of 2026-11-09 to keep the profiles. The record compared the cube with a copy of itself. The check it wanted exists in `verify_array_spec`.
+
+- Removed: the file `.firecube/layout.json`, its ingest refusal, `layout_record.py` and `stored_layout.py`.
+- Removed: the `layout_profiles` declaration on `BaseIngestor`, its validation, the registry lookup, `zarr rechunk --profile` and the profile output of `plugins describe`.
+- Removed: the guide `docs/guides/plugins/declare-layout-profiles.md` and the layout-record sections of the documentation and the changelog.
+- Kept: the `LayoutProfile` class in `src/firecube/core/zarr/layout.py`. `zarr rechunk` builds one from its flags.
+- Rule now: the array spec of the plugin sets the layout at creation, and the flags of `zarr rechunk` set it afterwards. `verify_array_spec` is meant to refuse an ingest whose declared layout differs from the stored layout. Today it compares only the declared fields, and `plans/DESIGN.md` and `plans/TODO.md` record the gaps.
+- Older entries that name the record or the profiles stay as history.
+
+---
+
+## 2026-11-09 — Layout migration branch: fixes B1 to B3
+
+**Decision.** The whole-branch review of `132-zarr-layout-migration` found three blockers. The maintainer decided on 2026-11-09 to fix them on the branch (D1) and to keep the plugin layout profiles as they are. The B2 comparison is the record against the stored layout, before the first payload write (D2).
+
+- B1. `zarr rechunk` resolves a local target and scratch location to its real path. It refuses a target or scratch location that lies inside the source, holds the source, or lies inside any existing product. A resume checks the scratch location of its journal in the same way. A refusal exits 2. The ancestor probe reads a label strictly, so a denied read stops the command before a write.
+- B2. When a layout record exists, `ingest` reads the stored layout and compares it with the record before the first write. Any difference except an array that only one side holds refuses and names `zarr rechunk`. Shape and key encoding stay excluded. A cube without a record behaves as before.
+- B3 and N1. A directory that holds only `.zattrs` or `.zmetadata` counts as v2 evidence. `refuse_v2_metadata` refuses it, and `zarr compare --strict` reports a store with those documents beside `zarr.json` as holding both formats.
+- Commit 1ca5c543 fixed N10 (pyright errors in the branch tests) earlier.
+- `plans/TODO.md` records the open review notes and the test gaps of these fixes.
+
+---
+
+## 2026-11-09 — Zarr layout migration: work completed on branch 132-zarr-layout-migration
+
+**Decision.** The branch `132-zarr-layout-migration` implements the plan `2026-11-08-zarr-layout-migration` on the base 67129a9. It adds `zarr upgrade`, `zarr rechunk`, `zarr compare --strict`, the layout record `.firecube/layout.json`, plugin layout profiles, `release create --inventory` and the writer admission guard `refuse_v2_metadata`. The decisions L1 to L16 (2026-11-08) are in the entry below. This entry records what was built, how it was reviewed, what was measured and what the maintainer ruled during the work.
+
+**Nodes.** The plan has 39 nodes. Nodes n7 and n8 were dropped. Each other node that changes code, tests or docs had a review before its commit. The verdicts below are the last round of each node.
+
+- APPROVE: n1, n6, n9, n10, n13, n19, n22, n24, n28, n29, n33, n39.
+- APPROVE WITH NOTES: n2, n3, n4, n5, n12, n14, n15, n16, n17, n18, n20, n21, n23, n25, n26, n27, n34, n38.
+- REJECT, then fixed without another round: n11, n30 and n32. The last review of n11 was a REJECT. A mechanical lint fix closed it, and the decisions ledger records that closure. The blocker of n30 was a `RecursionError` in the record hook for a codec configuration nested 1100 levels deep. The maintainer ruled that the fix needed no fourth round (2026-11-09). The blocker of n32 was one false sentence on a fill value. The fix was checked by running the four orders of the example.
+- Node n31 (profile tests) is done at HEAD 11989003. Its round-2 verdict is APPROVE WITH NOTES. Nodes n35 (records and docs) and n37 (final gates) are open at the time of writing. Node n36 holds the evidence runs below.
+
+**Evidence.** The runs below used HEAD b391dd7d on worker-1, with zarr 3.2.1 and a working tree that was not clean. The record is an untracked record, which is not a tracked path. Exit codes, counts, wall times and maximum resident sets are measured. The expected resident set, the memory budget and the worker count are plan figures.
+
+- `zarr upgrade` on 122 copies of the E1 matrix stores (measured). `migrate adopt` exited 0 on 122 of 122. `zarr upgrade` exited 0 on 63, 2 on 52 and 1 on 7. The matrix took about 2 minutes 20 seconds for 244 CLI calls (calculated: 122 cases, each with one adopt and one upgrade call).
+- Admitted stores (measured). Of the 63 upgraded stores, chunk digests were unchanged on 63, no v2 document remained on 63, and xarray opened 63 with `decode_cf` false and true. The v3 values equal the v2 values bit for bit on 63.
+- Refused stores (measured). Chunk digests were unchanged on 59 of 59, the v2 documents stayed, and no `zarr.json` was written. Exit 2 came 52 times. Its causes were the order `F` (14), `|S8` (10), `<U8` (9), gzip (7), a Delta filter (5) and string dtypes with a second reason (7). Exit 1 came 7 times, always for a null fill with missing chunks.
+- `zarr upgrade` admits the autoshuffle blosc mode and consolidated stores, which the upgrade function of zarr-python refuses (measured). It refuses gzip, because the v3 form of Firecube allows only zstd, blosc and crc32c (measured).
+- The invocation of issue 132 on a copy of the AOD cube (measured). The original source has 22 arrays, two of them string arrays. The prepared source has 20 arrays, without those two. `zarr rechunk` refused the original copy with exit 2 before any write, and named the two arrays. The run on a copy without the two string arrays exited 0, in 7.24 s wall time with a maximum resident set of 636,856 kB. The plan figures were an expected 123,867,168 bytes of a 2 GiB budget, 4 workers and 993 decodes. The target has 75 MB in 580 files.
+- `zarr compare --strict` of that source and target exited 0 in 3.51 s with a maximum resident set of 605,592 kB (measured). It reported layout differences only.
+- Finding (measured). `--chunks time=24h` was refused for every array with a time axis. The time array records the units `days since 1970-01-01` and a calendar, which is not a regular, described axis. The run used the step count 1.
+- The v2 export of the same copy with `--zarr-format 2 --shards none --codec zstd:level=3` exited 0 in 19.06 s with a maximum resident set of 594,908 kB (measured). It wrote 45 documents and 87 MB. zarr-python 2.18.7 in a separate environment read all 20 arrays. Dtype, shape and the sha256 of the values equal those of the v3 read on 20 of 20 arrays.
+- Not run (stated by the record). No S3 run, no obstore run, no v2 source, no run at a later HEAD.
+
+**Maintainer rulings during the work.**
+
+- n7 and n8 dropped (2026-11-08). A failed run's claims are released by `chunks runs abandon` already. The change relabelled `failed` as `abandoned` and caused two blockers in review. The repro test of n7 was removed. `plans/TODO.md` records the reason and the two options.
+- n15 widened (2026-11-08). The maintainer approved streaming of the inventory and of `release verify`, so a 3 GiB object no longer needs 3 GiB of memory. The widening covers `src/firecube/core/controlplane/inventories.py` and `src/firecube/core/filesystem/`. `--archive` keeps its whole-object read.
+- Test budget raised from 4000 to 5000 (2026-11-08). Tests that review demanded after mutants survived took the plan to +4062 lines (measured by `tdd budget`). The frozen plan file still reads 4000.
+- `ingest --profile` dropped (2026-11-09). The layout record, its write at the end of the first ingest and the archive handling stay. `zarr rechunk --profile` is the way to apply a profile. `plans/TODO.md` records profile application at creation.
+
+**Deviations from the plan, kept.**
+
+- `.firecube/layout.json` is not in the set that `clear_target` keeps. A kept record would be wrong after a restore, and a rechunk target shares its source label. A zip restore brings the layout record of the archive.
+- The reader of the stored layout is `src/firecube/ingestor/runtime/stored_layout.py`. The import boundary test forbids `templates/` from importing the layout modules.
+- The completeness record of a rechunk lives in the run journal slot `.firecube/runs/rechunked-<uuid>/plan.json`.
+- A zip release counts as an inventory guarantee for a rechunk source, because its inventory covers the whole payload.
+- `--memory-budget` is a plan figure. It counts the target encode buffers and one decoded source chunk per worker. It excludes the source-side read buffers of the store library. The review noted that the maintainer had not yet approved this weaker contract. `plans/TODO.md` records the gap.
+
+---
+
 ## 2026-11-08 — Zarr layout migration: decisions L1 to L16
 
 **Decision.** The maintainer decided on 2026-11-08 how Firecube changes the layout of an existing Zarr cube. The base is commit 67129a9. The work adds `zarr upgrade`, `zarr rechunk`, `zarr compare --strict` and a layout record. The IDs below are the decisions of the plan `2026-11-08-zarr-layout-migration`.
@@ -17,7 +82,7 @@
 - L10 (2026-11-08). The first version covers local and S3 storage, with the fsspec and obstore drivers and parity tests. It covers root and nested groups, numeric and datetime dtypes, and the codecs bytes, zstd, blosc, crc32c and sharding. The v2 readers are zarr-python 2.18 and xarray. Anything else is refused at plan time with a structured `Message`.
 - L11 (2026-11-08). No relink and no default compromise layout. The source stays canonical. The target records its source URI, source release version and snapshot id in its run. One plugin step does not bundle a relayout phase with an attribute phase.
 - L12 (2026-11-08). The plugin repositories own the acceptance against real cubes. The core tests use the fixture plugin in `tests/fixtures/firecube_test_plugins`.
-- L13 (2026-11-08). A cube records its resolved layout once, create-only, in `.firecube/layout.json`. A fresh cube records the resolved profile of the plugin, or the `ingest --profile` value. A cube with no record records its stored layout at its first ingest, with no new refusal. The existing drift checks stay. A later ingest that resolves to another layout refuses and names `zarr rechunk`. The key encoding is recorded and not compared.
+- L13 (2026-11-08). A cube records its resolved layout once, create-only, in `.firecube/layout.json`. A fresh cube records the resolved profile of the plugin, or the `ingest --profile` value. A cube with no record records its stored layout at its first ingest, with no new refusal. The existing drift checks stay. The built behaviour differs from the plan wording: an ingest compares nothing against an existing record. The run refuses only when another writer creates a conflicting record meanwhile, and it names `zarr rechunk`. `zarr upgrade` creates no record and keeps an existing one. The key encoding is recorded and not compared.
 - L14 (2026-11-08). Release-derived layouts are dropped from this work. `plans/TODO.md` records the missing link from a release record to its copies.
 - L15 (2026-11-08). A rechunk target inherits the label of the source. `--product-name` sets another label.
 - L16 (2026-11-08). `zarr compare --strict` checks semantic equality. It also checks each declared v2 crosswalk row against its rule.
@@ -269,7 +334,7 @@ The operator barrier stays open too. The inventory is exact only while the opera
 
 - Snapshots (469a52e, 469a52e). The store is `.firecube/metadata/` under `core/controlplane/`, behind the `ChunkManager` facade. Blobs, manifests and records are content-addressed and create-only, and the ref `refs/latest.json` is published last. A snapshot is `coherent` only under the exclusive claim, else `observation`. `firecube snapshot take|list|show|diff` is the CLI. Nothing deletes a blob.
 - Documents (4963ab1). `publish_raw` replaces one document, v3 or v2, only while the stored bytes have the digest the writer planned against. `build_consolidated_image` builds the root image as a pure function. The image is rebuilt from the planned after-state and published last. A non-root group with its own image refuses the plan. Zarr's `consolidate_metadata` is the oracle in tests only.
-- Executor (4963ab1, 4963ab1, 4963ab1). `migrate_product` takes the exclusive claim, takes a coherent snapshot, plans against it and writes the after bytes as blobs and the plan as `runs/<run id>/plan.json`. It then writes the documents with the image last and takes a second snapshot. A rerun resumes from the journal and never plans again. The identity of an applied step is `(step id, distribution, version)`. One step id runs once per store, and the same id at another version is refused (decision P10).
+- Executor (4963ab1, 4963ab1, 4963ab1). `migrate_product` takes the exclusive claim, takes a coherent snapshot, plans against it and writes the after bytes as blobs and the plan as `runs/<run id>/plan.json`. It then writes the documents with the image last and takes a second snapshot. A rerun resumes from the journal and never plans again. The identity of an applied step is `(step id, distribution, version)`. The latest completed run of a step id decides, by its options digest. The same id at another version is refused (decision P10).
 - Classifier (decision P8). A patch sorts its attributes into physical (never changed), interpretation (`--allow interpretation`), descriptive (allowed) and unknown (`--allow unknown`). The lists are constants in `migrate.py`. Plugins extend the descriptive class only, through `descriptive_keys`.
 - Releases (042fd8a, 042fd8a). A release binds a version string to one coherent snapshot. The record is `.firecube/releases/<key>.json`, create-only, and `refs/current.json` is written last. The key encodes `%`, `/` and a leading `.` (decision P18). A step that sets `to_release` creates the release in its own run (decision P14). `release verify` sees metadata drift only (decision P20).
 - Public API (decision P12). `MigrationStep`, `StoreView`, `AttributePatch`, `MetadataPlan`, `ReleaseRecord`, `NodeView` and `ABSENT` are exported from `firecube.ingestor.api`.

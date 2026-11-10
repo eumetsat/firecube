@@ -24,7 +24,12 @@ import dataclasses
 import importlib.metadata
 import json
 import shutil
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
+from typing import Any
 
 import cli_test_plugin
 import numpy as np
@@ -32,19 +37,29 @@ import pytest
 import xarray as xr
 import zarr
 from click.testing import CliRunner
+from numcodecs import Blosc, Zstd
 
 import firecube.cli.migrate._run as migrate_run_module
 import firecube.ingestor.runtime.migrate as migrate_module
 from firecube.cli.main import cli
+from firecube.core.config import StorageConfig
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.types import exclusive_maintenance_domain
-from firecube.core.errors import ProductLabelMismatchError
+from firecube.core.errors import (
+    ConfigurationError,
+    ProductLabelMismatchError,
+    ProductLabelMissingError,
+)
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.product.open import open_product
+from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.zarr.guard import metadata_authority
+from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
+from firecube.operations import upgrade_product
 from tests.helpers.cli_hints import run_hint
 from tests.helpers.storage import make_test_session
+from tests.integration._staged_helpers import s3_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
 
@@ -78,7 +93,12 @@ def _store(base: Path, fmt: int, *, applied: bool = False, adopt: bool = True) -
 
 def _cli(store: Path, *args: str, exit_code: int = 0):
     label = ["--product-name", "p.zarr"] if args[:2] == ("migrate", "adopt") else []
-    asks = args[:2] in {("migrate", "adopt"), ("migrate", "run"), ("release", "create")}
+    asks = args[:2] in {
+        ("migrate", "adopt"),
+        ("migrate", "run"),
+        ("release", "create"),
+        ("zarr", "upgrade"),
+    }
     confirm = ["--yes-i-really-mean-it"] if asks and "--dry-run" not in args else []
     result = CliRunner().invoke(cli, [*args, "--target", store.as_uri(), *label, *confirm])
     assert result.exit_code == exit_code, result.output
@@ -157,12 +177,16 @@ def _assert_reads_agree(store: Path, fmt: int) -> None:
     opened = [xr.open_zarr(store, consolidated=flag, zarr_format=fmt) for flag in (True, False)]
     xr.testing.assert_identical(*opened)
     np.testing.assert_array_equal(opened[0]["temp"].values, np.arange(12.0).reshape(4, 3))
-    # The oracle: zarr's own consolidation of a copy without `.firecube/` gives the same image.
+    assert _image(store, fmt) == _oracle_image(store, fmt)
+
+
+def _oracle_image(store: Path, fmt: int) -> dict:
+    """The image zarr's own consolidation gives a copy of the store without `.firecube/`."""
     oracle = store.parent / "oracle"
     shutil.rmtree(oracle, ignore_errors=True)
     shutil.copytree(store, oracle, ignore=shutil.ignore_patterns(".firecube"))
     zarr.consolidate_metadata(str(oracle))
-    assert _image(store, fmt) == _image(oracle, fmt)
+    return _image(oracle, fmt)
 
 
 @FORMATS
@@ -738,7 +762,7 @@ def test_migrate_list_prints_the_installed_needs_retitle_step(tmp_path):
 def test_ingest_during_a_running_migration_is_refused_and_the_migration_finishes(
     tmp_path, monkeypatch
 ):
-    store = _store(tmp_path, 2)
+    store = _store(tmp_path, 3)  # a v2 store is refused earlier, at format admission
     chunks = _chunks(store)
     args = ["ingest", "cli_test_plugin", "--storage-type", "local", "--storage-driver", "fsspec"]
     args += ["--write-mode", "direct", "--input-data", tmp_path.as_uri()]
@@ -758,3 +782,557 @@ def test_ingest_during_a_running_migration_is_refused_and_the_migration_finishes
     assert run_id in ingest.output  # refused because the migration run is not terminal
     assert meta["status"] == "complete"
     assert _chunks(store) == chunks  # the ingest wrote no payload
+
+
+# --- zarr upgrade: a v2 store becomes a v3-only store in place ---------------------------
+
+V2_NAMES = {".zarray", ".zattrs", ".zgroup", ".zmetadata"}
+ARRAYS = {
+    "float32": "float32",
+    "int32": "int32",
+    "int64": "int64",
+    "bool": "bool",
+    "be": ">f4",
+    "datetime": "datetime64[ns]",
+    "timedelta": "timedelta64[ns]",
+}
+NODES = ["", "grp/"]  # the root group and one nested group, each holding every array of ARRAYS
+V3_DOCS = {f"{node}{name}zarr.json" for node in NODES for name in ["", *(f"{a}/" for a in ARRAYS)]}
+DRIVERS = pytest.mark.parametrize("driver", ["fsspec", "obstore"])
+MOTO_READY_SECONDS = 30.0  # deadline for a moto child process to announce its endpoint
+
+
+def _v2_matrix(base: Path, *, codec="blosc", consolidated=True, adopt=True, fill=0) -> Path:
+    """A v2 store of every dtype in the root and in one group; shape (3, 9) over chunks (2, 3)."""
+    compressor = {"blosc": Blosc(cname="lz4", clevel=3), "zstd": Zstd(level=3)}[codec]
+    base.mkdir(parents=True, exist_ok=True)
+    store = base / "p.zarr"
+    root = zarr.open_group(store, mode="w", zarr_format=2, attributes={"title": "m"})
+    values = np.arange(27).reshape(3, 9)  # a 2 by 3 chunk grid: its axes differ in length
+    for parent in (root, root.create_group("grp", attributes={"k": 1})):
+        for name, dtype in ARRAYS.items():
+            array = parent.create_array(
+                name, shape=(3, 9), chunks=(2, 3), dtype=dtype, compressors=compressor,
+                fill_value=fill, attributes={"_ARRAY_DIMENSIONS": ["y", "x"]},
+            )  # fmt: skip
+            array[...] = values.astype(dtype)
+    if consolidated:
+        zarr.consolidate_metadata(store)
+    if adopt:
+        _cli(store, "migrate", "adopt")
+    return store
+
+
+def _upgrade(store: Path, *args: str, exit_code: int = 0):
+    return _cli(store, "zarr", "upgrade", *args, exit_code=exit_code)
+
+
+def _v2_values(store: Path) -> dict[str, np.ndarray]:
+    """Every array of a v2 store, read through zarr 3 as format 2, by path."""
+    root = zarr.open_group(store, mode="r", zarr_format=2, use_consolidated=False)
+    members = root.members(max_depth=None)
+    return {k: np.asarray(a[...]) for k, a in members if isinstance(a, zarr.Array)}
+
+
+def _documents(store: Path) -> set[str]:
+    return {p for p in _tree(store, firecube=False) if Path(p).name in DOCUMENT_NAMES}
+
+
+def _set_title(store: Path, relative: str, title: str) -> None:
+    path = store / relative
+    doc = json.loads(path.read_text())
+    doc.get("attributes", doc)["title"] = title
+    path.write_text(json.dumps(doc))
+
+
+@DRIVERS
+@pytest.mark.parametrize("codec", ["blosc", "zstd"])
+@pytest.mark.parametrize("consolidated", [True, False], ids=["consolidated", "unconsolidated"])
+def test_upgrade_keeps_every_chunk_and_leaves_a_v3_only_store_xarray_opens(
+    tmp_path, driver, codec, consolidated, subtests
+):
+    store = _v2_matrix(tmp_path, codec=codec, consolidated=consolidated)
+    chunks, values = _chunks(store), _v2_values(store)
+    created = json.loads(_upgrade(store, "--storage-driver", driver, "-f", "json").stdout)
+
+    with subtests.test("chunk files are byte-identical"):
+        assert _chunks(store) == chunks
+    with subtests.test("exactly one zarr.json per node remains, no v2 document"):
+        assert _documents(store) == V3_DOCS
+        assert created["created"][-1] == "zarr.json"  # the root is written last
+    with subtests.test("xarray opens every group with the pre-upgrade values"):
+        for node in NODES:
+            opened = xr.open_zarr(store, group=node.rstrip("/") or None)
+            assert set(opened.data_vars) == set(ARRAYS)
+            for name in ARRAYS:
+                np.testing.assert_array_equal(opened[name].values, values[f"{node}{name}"])
+    with subtests.test("the root image is rebuilt exactly when the source had one"):
+        image = json.loads((store / "zarr.json").read_text()).get("consolidated_metadata")
+        assert (image == _oracle_image(store, 3)) if consolidated else (image is None)
+
+
+@pytest.mark.parametrize(
+    ("fill", "dropped", "refused"),
+    [
+        (None, None, False),
+        (None, "1.2", True),
+        (None, "0.1", True),
+        (0, "1.2", False),
+    ],
+    ids=["null-fill-all-stored", "null-fill-last-edge", "null-fill-edge", "set-fill-sparse"],
+)
+def test_upgrade_needs_every_chunk_only_for_a_null_fill_and_names_the_missing_one(
+    tmp_path, fill, dropped, refused
+):
+    store = _v2_matrix(tmp_path, consolidated=False, adopt=False)
+    for zarray in store.rglob("int32/.zarray"):  # a null int fill is what zarr-python 2 writes
+        doc = json.loads(zarray.read_text())
+        zarray.write_text(json.dumps({**doc, "fill_value": fill}))
+    if dropped:
+        (store / "grp" / "int32" / dropped).unlink()
+    _cli(store, "migrate", "adopt")
+    before, values = _tree(store), _v2_values(store)
+
+    result = _upgrade(store, exit_code=1 if refused else 0)
+    if refused:
+        assert "grp/int32" in result.output and dropped in result.output
+        assert _tree(store) == before  # nothing is written, no .firecube/ run either
+        return
+    assert _documents(store) == V3_DOCS
+    opened = xr.open_zarr(store, group="grp")
+    np.testing.assert_array_equal(opened["int32"].values, values["grp/int32"])
+
+
+GONE = object()  # a key the edit removes
+INT64_MIN = -(2**63)
+
+
+@pytest.mark.parametrize(
+    ("document", "change", "named"),
+    [
+        (".zarray", {"order": "F"}, "order"),
+        (".zarray", {"dtype": "<U3"}, "<U3"),
+        (".zarray", {"compressor": {"id": "gzip", "level": 1}}, "gzip"),
+        (".zarray", {"filters": GONE}, "filters are missing"),
+        (".zarray", {"surprise": 1}, "surprise are outside"),
+        (".zattrs", [1], "attributes are not a JSON object"),
+        (".zarray", {"chunks": [2]}, "equal-length"),
+        (".zarray", {"dimension_separator": "_"}, "dimension_separator '_'"),
+        (".zarray", {"fill_value": 1.5}, "fill_value 1.5 is not valid"),
+        (".zattrs", {"_ARRAY_DIMENSIONS": ["y"]}, '["y"] is not a list of 2 names'),
+    ],
+    ids=[
+        "order-f", "string-dtype", "codec-outside-the-admitted-set", "missing-key",
+        "unknown-key", "attributes-not-an-object", "chunks-shorter-than-shape",
+        "dimension-separator", "fill-not-an-int64", "dimension-names-of-another-rank",
+    ],
+)  # fmt: skip
+def test_upgrade_refuses_an_array_with_no_v3_form_with_exit_2_and_writes_nothing(
+    tmp_path, document, change, named
+):
+    store = _v2_matrix(tmp_path, consolidated=False, adopt=False)
+    path = store / "grp" / "int64" / document
+    edited = change if isinstance(change, list) else {**json.loads(path.read_text()), **change}
+    if isinstance(edited, dict):
+        edited = {k: v for k, v in edited.items() if v is not GONE}
+    path.write_text(json.dumps(edited))
+    _cli(store, "migrate", "adopt")
+    before = _tree(store)
+    refused = _upgrade(store, exit_code=2).output
+    assert "grp/int64" in refused and named in refused
+    assert _tree(store) == before
+
+
+@pytest.mark.parametrize(
+    ("array", "fill", "units"),
+    [
+        ("int64", INT64_MIN, "days since 1970-01-01"),
+        ("datetime", "NaT", None),
+        ("datetime", None, None),
+    ],
+    ids=["cf-time-int64-keeps-its-nat-fill", "datetime-nat-fill", "datetime-null-fill-is-nat"],
+)
+def test_upgrade_writes_the_int64_minimum_as_the_fill_of_a_time_nat(tmp_path, array, fill, units):
+    store = _v2_matrix(tmp_path, consolidated=False, adopt=False)
+    zarray = store / array / ".zarray"
+    zarray.write_text(json.dumps({**json.loads(zarray.read_text()), "fill_value": fill}))
+    if units:
+        (store / array / ".zattrs").write_text(json.dumps({"units": units}))
+    _cli(store, "migrate", "adopt")
+    _upgrade(store)
+    document = json.loads((store / array / "zarr.json").read_text())
+    assert document["fill_value"] == INT64_MIN
+    assert document["attributes"] == ({"units": units} if units else {})
+
+
+def test_upgrade_refuses_an_unlabelled_store_naming_migrate_adopt(tmp_path):
+    store = _v2_matrix(tmp_path, adopt=False)
+    before = _tree(store)
+    assert "firecube migrate adopt" in _upgrade(store, exit_code=2).output
+    assert _tree(store) == before  # no .firecube/ is created either
+
+
+def test_upgrade_of_a_v3_store_exits_0_with_nothing_to_do_and_changes_nothing(tmp_path):
+    store = _store(tmp_path, 3)
+    before = _tree(store)
+    assert "nothing to upgrade" in _upgrade(store).output
+    assert _tree(store) == before and _runs(store, "upgrade-") == {}
+
+
+@pytest.mark.parametrize("hold", ["dual-root", "array-local-image"])
+def test_upgrade_refuses_a_store_it_did_not_make_dual_or_an_array_image_and_writes_nothing(
+    tmp_path, hold
+):
+    if hold == "dual-root":  # a v3 store that also holds a v2 root group, with no upgrade journal
+        store = _store(tmp_path, 3, adopt=False)
+        (store / ".zgroup").write_text('{"zarr_format": 2}')
+    else:  # the image zarr-python 2 writes beside an array
+        store = _v2_matrix(tmp_path, consolidated=False, adopt=False)
+        zarray = json.loads((store / "int32" / ".zarray").read_text())
+        image = {"zarr_consolidated_format": 1, "metadata": {".zarray": zarray}}
+        (store / "int32" / ".zmetadata").write_text(json.dumps(image))
+    _cli(store, "migrate", "adopt")
+    before = _tree(store)
+    _upgrade(store, exit_code=1)
+    assert _tree(store) == before
+    assert _runs(store, "upgrade-") == {}
+
+
+@DRIVERS
+def test_upgrade_dry_run_lists_the_plan_and_changes_no_file_of_the_store(tmp_path, driver):
+    store = _v2_matrix(tmp_path)
+    before = _tree(store)
+    planned = json.loads(
+        _upgrade(store, "--dry-run", "--storage-driver", driver, "-f", "json").stdout
+    )
+    assert planned["outcome"] == "dry-run"
+    assert set(planned["created"]) == V3_DOCS and planned["created"][-1] == "zarr.json"
+    v2_documents = {p for p in before if Path(p).name in V2_NAMES and ".firecube" not in p}
+    assert set(planned["deleted"]) == v2_documents
+    assert _tree(store) == before
+
+
+@pytest.mark.parametrize("name", ["write_mode", "execution"])
+def test_upgrade_library_call_refuses_a_write_mode_or_execution_params(tmp_path, name):
+    store = _v2_matrix(tmp_path)
+    before = _tree(store)
+    given: dict[str, Any] = {name: "direct" if name == "write_mode" else object()}
+    with _open(store) as product, pytest.raises(ConfigurationError, match=name):
+        upgrade_product(product, **given)
+    assert _tree(store) == before
+
+
+def test_upgrade_library_call_on_an_unlabelled_store_raises_and_writes_nothing(tmp_path):
+    store = _v2_matrix(tmp_path, adopt=False)
+    before = _tree(store)
+    with (
+        _open(store) as product,
+        pytest.raises(ProductLabelMissingError, match="records no product label"),
+    ):
+        upgrade_product(product)
+    assert _tree(store) == before
+
+
+@DRIVERS
+@pytest.mark.parametrize(
+    ("call", "nth", "created", "deleted", "crash"),
+    [
+        ("publish_raw", 2, 1, 0, KeyboardInterrupt),  # after the first zarr.json
+        ("delete_raw", 1, 16, 0, KeyboardInterrupt),  # after the comparison, before the first delete
+        ("delete_raw", 4, 16, 3, KeyboardInterrupt),  # after some deletes
+        ("publish_raw", 2, 1, 0, PermissionError),  # a failed run over a partial tree
+    ],
+    ids=["after-first-zarr-json", "after-verify", "after-some-deletes", "failed-after-first-zarr-json"],
+)  # fmt: skip
+def test_interrupted_upgrade_resumes_to_the_tree_of_a_clean_upgrade(
+    tmp_path, monkeypatch, driver, call, nth, created, deleted, crash
+):
+    clean = _v2_matrix(tmp_path / "clean")
+    _upgrade(clean)
+    store = _v2_matrix(tmp_path / "crash")
+    before, seen, real = _tree(store, firecube=False), [], getattr(metadata_authority, call)
+
+    def die_on_the_nth(*args, **kwargs):
+        seen.append(args)
+        if len(seen) == nth:
+            raise crash("storage refused the write")
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(metadata_authority, call, die_on_the_nth)
+        _upgrade(
+            store, "--storage-driver", driver, exit_code=130 if crash is KeyboardInterrupt else 4
+        )
+    ((run_id, meta),) = _runs(store, "upgrade-").items()
+    failed = crash is PermissionError
+    assert meta["status"] == ("failed" if failed else "started")
+    halted = _tree(store, firecube=False)
+    assert (len(set(halted) - set(before)), len(set(before) - set(halted))) == (created, deleted)
+    assert ".zgroup" in halted  # the root's v2 documents go last
+
+    resumed = json.loads(_upgrade(store, "--storage-driver", driver, "-f", "json").stdout)
+    assert run_id in {resumed["run_id"], resumed["resumed_from"]}  # the same journal carried on
+    assert not failed or (resumed["run_id"] != run_id and resumed["resumed_from"] == run_id)
+    assert _tree(store, firecube=False) == _tree(clean, firecube=False)
+    runs = _runs(store, "upgrade-")
+    assert runs[resumed["run_id"]]["status"] == "complete"
+    assert failed or {m["status"] for m in runs.values()} == {"complete"}
+
+
+@pytest.mark.parametrize("driver", ["fsspec", "obstore"])
+def test_resumed_upgrade_still_compares_before_it_deletes_and_rolls_back_a_stale_image(
+    tmp_path, monkeypatch, driver
+):
+    store = _v2_matrix(tmp_path)
+    _set_title(store, ".zattrs", "Edited")  # the .zmetadata image no longer matches its documents
+    before, seen, real = _tree(store, firecube=False), [], metadata_authority.publish_raw
+
+    def die_on_the_second(*args, **kwargs):
+        seen.append(args)
+        if len(seen) == 2:
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(metadata_authority, "publish_raw", die_on_the_second)
+        _upgrade(store, "--storage-driver", driver, exit_code=130)
+    assert len(set(_tree(store, firecube=False)) - set(before)) == 1  # one zarr.json is written
+
+    refused = _upgrade(store, "--storage-driver", driver, exit_code=1).output
+    assert "unequal" in refused and ".zmetadata" in refused
+    assert _tree(store, firecube=False) == before  # the v3 documents are gone, the v2 root stays
+    assert (store / ".zmetadata").exists() and not (store / "zarr.json").exists()
+    assert "failed" in {m["status"] for m in _runs(store, "upgrade-").values()}
+
+
+def test_failed_comparison_removes_the_v3_documents_and_the_next_run_upgrades(tmp_path):
+    clean = _v2_matrix(tmp_path / "clean")
+    _upgrade(clean)
+    store = _v2_matrix(tmp_path / "failed")
+    original = (store / ".zattrs").read_bytes()
+    _set_title(store, ".zattrs", "Edited")  # the .zmetadata image no longer matches its documents
+    before = _tree(store, firecube=False)
+
+    refused = _upgrade(store, exit_code=1).output
+    assert "unequal" in refused and ".zmetadata" in refused
+    assert _tree(store, firecube=False) == before  # the v3 documents are gone, the v2 stay
+    (store / ".zattrs").write_bytes(original)
+    _upgrade(store)
+    assert _tree(store, firecube=False) == _tree(clean, firecube=False)
+
+
+def test_migrate_status_and_run_work_on_a_store_holding_an_upgrade_journal(tmp_path):
+    store = _store(tmp_path, 2)
+    _upgrade(store)
+    assert json.loads(_cli(store, "migrate", "status", "-f", "json").output) == []
+    assert "executed" in _migrate(store, RETITLE).output
+    status = json.loads(_cli(store, "migrate", "status", "-f", "json").output)
+    assert [(r["step_id"], r["outcome"]) for r in status] == [(RETITLE, "executed")]
+    assert _attrs(store)["title"] == "Retitled" and list(_runs(store, "upgrade-"))
+    _assert_reads_agree(store, 3)
+
+
+@pytest.mark.parametrize(
+    ("edit", "title", "exit_code", "reported"),
+    [
+        (None, "A", 0, "already applied"),
+        (None, "B", 0, "executed"),
+        ("v3-after-the-upgrade", "A", 1, "zarr.json"),
+        ("v2-before-the-upgrade", "A", 1, ".zattrs"),
+    ],
+    ids=["same-options", "other-options", "v3-title-edited-after", "v2-title-edited-before"],
+)
+def test_set_attrs_step_applied_before_an_upgrade_is_applied_after_it_unless_drifted(
+    tmp_path, edit, title, exit_code, reported
+):
+    store = _store(tmp_path, 2)
+    _migrate(store, "firecube:set-attrs", "--set", "title=A")
+    if edit == "v2-before-the-upgrade":
+        _set_title(store, ".zattrs", "Edited")
+        (store / ".zmetadata").unlink()  # a stale image would refuse the upgrade itself
+    _upgrade(store)
+    if edit == "v3-after-the-upgrade":
+        _set_title(store, "zarr.json", "Edited")
+    before = _tree(store)
+    again = _migrate(store, "firecube:set-attrs", "--set", f"title={title}", exit_code=exit_code)
+    assert reported in again.output
+    if exit_code:
+        assert _tree(store) == before  # the refusal writes nothing
+    else:
+        assert _attrs(store)["title"] == title
+        assert (_tree(store) == before) == (reported == "already applied")
+
+
+def test_ingest_with_a_plain_plugin_into_an_upgraded_cube_succeeds(tmp_path):
+    store = _v2_matrix(tmp_path)
+    _upgrade(store)
+    chunks = _chunks(store)
+    args = ["ingest", "cli_test_plugin", "--storage-type", "local", "--storage-driver", "fsspec"]
+    args += ["--write-mode", "direct", "--input-data", tmp_path.as_uri()]
+    args += ["--option", "allow_empty_source=true", "--product-name", "p.zarr"]
+    result = CliRunner().invoke(cli, [*args, "--target", store.as_uri()])
+    assert result.exit_code == 0, result.output
+    assert {m["status"] for m in _runs(store, "cli_test_plugin-").values()} == {"complete"}
+    assert _documents(store) == V3_DOCS and _chunks(store) == chunks
+
+
+def _bucket_files(client, bucket: str) -> dict[str, bytes]:
+    """Every object of a bucket under `p.zarr/` except the control plane, by relative key."""
+    pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
+    keys = [o["Key"] for page in pages for o in page.get("Contents", [])]
+    return {
+        key.removeprefix("p.zarr/"): client.get_object(Bucket=bucket, Key=key)["Body"].read()
+        for key in keys
+        if ".firecube" not in key
+    }
+
+
+@pytest.mark.s3
+@DRIVERS
+def test_upgrade_compares_the_configured_endpoint_when_the_ambient_one_holds_an_empty_bucket(
+    tmp_path, monkeypatch, driver
+):
+    import boto3  # S3 lane only: the default lane needs neither moto nor boto3
+
+    reference = _v2_matrix(tmp_path / "ref")
+    _upgrade(reference)
+    source = _v2_matrix(tmp_path / "src", adopt=False)
+    # Two moto servers in two processes: servers of one process share their backend state.
+    serve = (
+        "import sys\nfrom moto.server import ThreadedMotoServer\n"
+        "server = ThreadedMotoServer(port=0)\nserver.start()\n"
+        "print('ENDPOINT http://%s:%s' % server.get_host_and_port(), flush=True)\nsys.stdin.read()\n"
+    )
+    servers: list[subprocess.Popen[str]] = []
+    try:
+        announced: list[str] = []
+        for _ in range(2):
+            server = subprocess.Popen(
+                [sys.executable, "-c", serve],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+            servers.append(server)  # registered at once: the finally below reaps it
+            lines: list[str] = []
+            reader = threading.Thread(
+                target=lambda s=server, out=lines: out.extend(
+                    line for line in s.stdout or () if line.startswith("ENDPOINT ")
+                ),
+                daemon=True,
+            )
+            reader.start()
+            deadline = time.monotonic() + MOTO_READY_SECONDS
+            while reader.is_alive() and not lines and time.monotonic() < deadline:
+                reader.join(timeout=0.05)
+            if not lines:
+                pytest.fail(
+                    f"moto server {len(servers)} announced no endpoint in {MOTO_READY_SECONDS} s"
+                )
+            announced.append(lines[0])
+        configured, ambient = (line.split()[1] for line in announced)
+        assert configured != ambient
+        bucket, uri = f"binding-{driver}", f"s3://binding-{driver}/p.zarr"
+        clients = {
+            url: boto3.client(
+                "s3", endpoint_url=url, region_name="us-east-1",
+                aws_access_key_id="configured", aws_secret_access_key="configured-secret",
+            )
+            for url in (configured, ambient)
+        }  # fmt: skip
+        for client in clients.values():
+            client.create_bucket(Bucket=bucket)
+        for key, data in _tree(source).items():
+            if data is not None:
+                clients[configured].put_object(Bucket=bucket, Key=f"p.zarr/{key}", Body=data)
+        for name, value in {
+            "AWS_ENDPOINT_URL": ambient,
+            "AWS_ACCESS_KEY_ID": "ambient",
+            "AWS_SECRET_ACCESS_KEY": "ambient-secret",
+            "AWS_DEFAULT_REGION": "us-east-1",
+        }.items():
+            monkeypatch.setenv(name, value)  # what a process with another store configured has
+        binding = StorageDriverConfig.from_storage_config(
+            StorageConfig(
+                storage_type="s3",
+                storage_driver=driver,
+                endpoint_url=configured,
+                region="us-east-1",
+                access_key="configured",
+                secret_key="configured-secret",
+                path_style=True,
+            )
+        )
+        with open_product(
+            uri, format="zarr", driver=binding, product_name="p.zarr", require_label=False
+        ) as product:
+            migrate_module.adopt_product(product)
+        with open_product(uri, format="zarr", driver=binding) as product:
+            assert upgrade_product(product).outcome == "upgraded"
+
+        expected = {p: d for p, d in _tree(reference, firecube=False).items() if d is not None}
+        assert _bucket_files(clients[configured], bucket) == expected
+        assert _bucket_files(clients[ambient], bucket) == {}  # nothing reached the ambient store
+        assert not clients[ambient].list_objects_v2(Bucket=bucket).get("Contents")
+    finally:
+        for server in servers:
+            server.kill()
+        for server in servers:
+            try:
+                server.wait(timeout=10)
+            finally:
+                for pipe in (server.stdin, server.stdout):
+                    if pipe is not None:
+                        pipe.close()
+
+
+@pytest.mark.s3
+@DRIVERS
+def test_upgrade_through_a_configured_s3_endpoint_leaves_the_tree_of_a_local_upgrade(
+    tmp_path, driver
+):
+    import boto3  # S3 lane only: the default lane needs neither moto nor boto3
+    from moto.server import ThreadedMotoServer
+
+    reference = _v2_matrix(tmp_path / "ref")
+    _upgrade(reference)
+    source = _v2_matrix(tmp_path / "src", adopt=False)
+    server = ThreadedMotoServer(port=0)
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        endpoint = f"http://{host}:{port}"
+        keys = {"aws_access_key_id": "testing", "aws_secret_access_key": "testing"}
+        client = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", **keys)
+        bucket, uri = (
+            f"upgrade-{driver}",
+            f"s3://upgrade-{driver}/p.zarr",
+        )  # moto state is per process
+        client.create_bucket(Bucket=bucket)
+        for key, data in _tree(source).items():
+            if data is not None:
+                client.put_object(Bucket=bucket, Key=f"p.zarr/{key}", Body=data)
+        env = s3_env(endpoint, access_key="testing", secret_key="testing", region="us-east-1")
+        target = ["--target", uri, "--storage-driver", driver]
+        adopt = ["migrate", "adopt", *target, "--product-name", "p.zarr", "--yes-i-really-mean-it"]
+        adopted = CliRunner().invoke(cli, adopt, env=env)
+        assert adopted.exit_code == 0, adopted.output
+        upgraded = CliRunner().invoke(
+            cli, ["zarr", "upgrade", *target, "--yes-i-really-mean-it"], env=env
+        )
+        assert upgraded.exit_code == 0, upgraded.output
+
+        expected = {p: d for p, d in _tree(reference, firecube=False).items() if d is not None}
+        assert _bucket_files(client, bucket) == expected
+        config = StorageConfig(
+            storage_type="s3", storage_driver=driver, endpoint_url=endpoint, region="us-east-1",
+            access_key="testing", secret_key="testing", path_style=True,
+        )  # fmt: skip
+        report = strict_compare_zarr_stores(
+            uri, uri, storage_type="s3", storage_driver=driver, driver=StorageDriverConfig.from_storage_config(config),
+            a_format=3, b_format=3,
+        )  # fmt: skip
+        assert report.equal and len(report.arrays) == 2 * len(ARRAYS)
+    finally:
+        server.stop()

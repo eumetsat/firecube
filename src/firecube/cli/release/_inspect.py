@@ -178,10 +178,10 @@ def verify(
     it is intact; a release made with --retain-versions reports whether the
     bucket versioning and lifecycle are unchanged and whether the listed
     object versions still exist, all of them or --sample N. a release made
-    with --inventory reads and hashes every live object, each one whole, so
-    memory use is the size of the largest object, and reports each one
-    changed, added or lost since the release; the bookkeeping files of the
-    store are not compared. exits 1 also when
+    with --inventory hashes every live object in blocks of 8 MiB, so memory
+    use stays bounded, and reports each one changed, added or lost since the
+    release; the bookkeeping files of the store are neither read nor
+    compared. exits 1 also when
     the archive is missing or changed, the backup chain is broken, a version is lost
     or a bucket setting changed, an inventoried object differs, and when no
     such release exists.

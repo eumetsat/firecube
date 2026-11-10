@@ -150,10 +150,12 @@ def excluded_from_inventory(product_root: StorageUri, key: str) -> bool:
     return False
 
 
-def _read_listed(fs: StorageFilesystemFull, product_root: StorageUri, uri: StorageUri) -> bytes:
-    """Read a listed object; refuse one the listing returned but the store does not hold."""
+def _hash_listed(
+    fs: StorageFilesystemFull, product_root: StorageUri, uri: StorageUri
+) -> tuple[int, str]:
+    """Hash a listed object in blocks; refuse one the listing returned but the store does not hold."""
     try:
-        return fs.read_bytes(uri)
+        return fs.hash_object(uri)
     except FileNotFoundError as exc:
         if product_root.protocol == "file":
             message = Message(
@@ -223,12 +225,20 @@ def _refuse_unlisted_local_files(product_root: StorageUri, listed: set[str]) -> 
         )
 
 
-def build_digest_inventory(fs: StorageFilesystemFull, product_root: StorageUri) -> Inventory:
+def build_digest_inventory(
+    fs: StorageFilesystemFull, product_root: StorageUri, *, control_plane: bool = True
+) -> Inventory:
     """List every object of the product and record its size and sha256 digest.
 
-    Each object is read whole, once, by the URI the listing returned. On a remote
-    product an excluded key is read too, so a rewritten key cannot hide among them.
+    Each object is hashed once, in blocks, by the URI the listing returned. On a remote
+    product an excluded key is hashed too, so a rewritten key cannot hide among them.
     On a local product one walk of the directory tree checks that the listing missed no file.
+
+    Args:
+        fs: The driver of the product's store.
+        product_root: The product's root directory.
+        control_plane: False leaves out every `.firecube/` key. The listing checks
+            still apply to those keys, but none of them is read.
 
     Raises:
         ManifestError: The listing returned an object outside the product, a key twice,
@@ -253,13 +263,15 @@ def build_digest_inventory(fs: StorageFilesystemFull, product_root: StorageUri) 
                 )
             )
         seen.add(key)
-        if excluded_from_inventory(product_root, key):
-            if product_root.protocol != "file":
-                _read_listed(fs, product_root, uri)
+        excluded = excluded_from_inventory(product_root, key)
+        if not control_plane and key.startswith(_CONTROL_PREFIX):
             continue
-        data = _read_listed(fs, product_root, uri)
-        digest = f"{_DIGEST_PREFIX}{sha256_hex(data)}"
-        entries.append(InventoryObject(key=key, size=len(data), digest=digest))
+        if excluded:
+            if product_root.protocol != "file":
+                _hash_listed(fs, product_root, uri)
+            continue
+        size, hex_digest = _hash_listed(fs, product_root, uri)
+        entries.append(InventoryObject(key=key, size=size, digest=f"{_DIGEST_PREFIX}{hex_digest}"))
     entries.sort(key=lambda entry: entry.key)
     return Inventory(kind=INVENTORY_KIND_DIGEST, objects=tuple(entries))
 

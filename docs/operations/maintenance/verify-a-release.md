@@ -4,14 +4,16 @@ Use `firecube release verify` to find out whether the metadata of a product
 still equals a release.
 
 The command compares the live metadata documents with the snapshot of the
-release. It does not see an edit of chunk bytes. Content protection is the policy
-of the storage bucket. Firecube detects drift and does not prevent it.
+release. This comparison of metadata does not see an edit of chunk bytes. Firecube
+detects drift and does not prevent it. Content protection is the policy of the
+storage bucket.
 
 If the release retains its chunk bytes, the command also tests that retention.
 For a zip archive, it tests the archive file and the
 [backup chain](create-a-release.md#retain-the-chunk-bytes) below it. For object
-versions, it tests the bucket settings and the listed versions. The command exits
-1 when the metadata differs or the retention does not hold.
+versions, it tests the bucket settings and the listed versions. For a digest
+inventory, it hashes every live object, so it sees an edit of chunk bytes. The
+command exits 1 when the metadata differs or the retention does not hold.
 
 ## Prerequisites
 
@@ -143,6 +145,27 @@ The JSON result holds `kind`, `holds`, `retention`, `lifecycle`, `inventory`,
 `lost`, `checked` and `checked_count`, and a `lost_keys` list when a version is
 lost.
 
+## Verify A Digest Inventory Release
+
+For a release made with `--inventory`, the command hashes every live object
+outside the control files, in blocks of 8 MiB. It compares the digests with the
+inventory of the release. The run time follows the size of the product. Example
+for a product with one changed, one added and one lost object:
+
+```text
+Release 1.0.0: metadata matches snapshot 9741fb8770aa8ca98d4250cc9a610292eecf49b4b9e30a410e29d256348be347
+inventory: changed
+  changed: temp/c/0/0/0
+  added: extra.bin
+  lost: count/c/0/0/0
+checked: 23 objects
+```
+
+The command exits 1 when any object differs. With no difference, the line reads
+`inventory: intact` and the command exits 0. The JSON result has the keys
+`changed_keys`, `added_keys` and `lost_keys` in its `retention` object. See
+[Record A Digest Inventory](create-a-release.md#record-a-digest-inventory).
+
 ## See What Changed
 
 To see what changed inside a document, compare the snapshot of the release
@@ -163,7 +186,8 @@ The identifier of the release snapshot is in the output of
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | `release verify` exits 1 and lists paths | The metadata differs from the release. | Compare with `snapshot diff`. Restore the documents or create a new release. |
-| `release verify` exits 0 but the data is wrong | Verify does not read the chunk bytes of the live product. | Protect the chunks with the bucket policy. Compare them with your own checksums. |
+| `release verify` exits 0 but the data is wrong | A release without a digest inventory does not read the chunk bytes of the live product. | Protect the chunks with the bucket policy. Compare them with your own checksums. Or create a release with `--inventory`. |
+| `inventory: changed` and exit 1 | A live object differs from the inventory, or a key appears or disappears. | Read the `changed:`, `added:` and `lost:` keys. Restore the objects from a copy. |
 | `product … has no release '…'` | The version does not exist. | Run `firecube release list`. |
 | `archive: missing` and exit 1 | No file exists at the archive path of the release. | Put the file back at the path in `Archive:` of `release show`. If you lost the file, create a new release with `--archive-full`. |
 | `archive: changed` and exit 1 | The file has another digest than the record. | Replace the file with a good copy. Do not restore from the changed file. |

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, get_type_hints
 
 import pytest
@@ -31,6 +32,9 @@ class _MockStorageFilesystem:
 
     def read_bytes(self, uri: StorageUri) -> bytes:
         return b""
+
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        return 0, hashlib.sha256(b"").hexdigest()
 
     def find(self, uri: StorageUri) -> list[StorageUri]:
         return [uri]

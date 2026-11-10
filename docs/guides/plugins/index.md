@@ -73,7 +73,7 @@ before implementing the plugin.
    the result.
 6. **Choose the Zarr layout.** For a Zarr cube, decide
    [chunking](configure-zarr-chunking.md), and if needed sharding and
-   compression, before the first real run. A written cube keeps its layout.
+    compression, before the first real run. A written cube keeps its layout.
 7. **[Add configuration options](add-config-options.md).** Turn hard-coded
    values into `--option` settings.
 8. **[Package and register the plugin](contract.md).** Declare the package

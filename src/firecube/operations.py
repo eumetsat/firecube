@@ -16,9 +16,9 @@
 
 Open a product with `open_product`, then pass the `Product` handle to an operation.
 Each name keeps the name of its defining module, with no alias. The module exports the
-archive, migrate, release, snapshot, index, preallocate, slot-plan, multires and
-time-coordinate consolidation operations, with the request and result types their
-signatures use. It also exports
+archive, migrate, upgrade, rechunk, release, snapshot, index, preallocate, slot-plan,
+multires and time-coordinate consolidation operations, with the request and result types
+their signatures use. It also exports
 the two marker attribute names that `firecube zarr preallocate` stamps. It does not
 re-export errors. Most are in `firecube.core.errors`; a few live in the runtime module
 that raises them, such as `SlotWindowError` in `firecube.ingestor.runtime.preallocate`.
@@ -43,6 +43,17 @@ from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr._sealing_markers import ATTR_COORD_MANAGED, ATTR_PREALLOCATED
 from firecube.core.zarr.coord_consolidation import ConsolidationSummary, consolidate_time_coords
+from firecube.core.zarr.layout import (
+    FULL_EXTENT,
+    STORED,
+    ArrayLayout,
+    DtypeCodecs,
+    Hours,
+    KeyEncoding,
+    LayoutProfile,
+    LayoutRule,
+    RechunkPlan,
+)
 from firecube.core.zarr.multires import MultiresConfig, ZarrMultiresBuilder
 from firecube.ingestor.contracts.interfaces import PreallocateHost
 from firecube.ingestor.registry.loader import load_migration_steps
@@ -75,6 +86,7 @@ from firecube.ingestor.runtime.migrate import (
     migrate_product,
 )
 from firecube.ingestor.runtime.preallocate import PreallocateDryRunGroup, preallocate_product
+from firecube.ingestor.runtime.rechunk import RechunkResult, rechunk_product
 from firecube.ingestor.runtime.release import (
     ReleaseCheck,
     ReleaseCreateResult,
@@ -87,30 +99,41 @@ from firecube.ingestor.runtime.release import (
 )
 from firecube.ingestor.runtime.release_retention import RetentionVerification
 from firecube.ingestor.runtime.slot_plan import GroupSlotPlan, plan_slots
+from firecube.ingestor.runtime.upgrade import UpgradeResult, upgrade_product
 
 __all__ = [
     "ATTR_COORD_MANAGED",
     "ATTR_PREALLOCATED",
+    "FULL_EXTENT",
+    "STORED",
     "AdoptionResult",
     "ArchiveCreatePlan",
     "ArchiveCreateResult",
     "ArchiveRestorePlan",
     "ArchiveRestoreResult",
     "ArchiveRestoreSource",
+    "ArrayLayout",
     "AttributeVerdict",
     "ChainBackup",
     "ChunkManager",
     "ConsolidationSummary",
+    "DtypeCodecs",
     "GroupSlotPlan",
+    "Hours",
     "IndexRebuildResult",
     "IndexVerification",
     "InstalledStep",
+    "KeyEncoding",
+    "LayoutProfile",
+    "LayoutRule",
     "MigrationResult",
     "MigrationRunInfo",
     "MultiresConfig",
     "PreallocateDryRunGroup",
     "PreallocateHost",
     "Product",
+    "RechunkPlan",
+    "RechunkResult",
     "ReleaseCheck",
     "ReleaseCreateResult",
     "ReleaseCreator",
@@ -124,6 +147,7 @@ __all__ = [
     "SnapshotRecord",
     "StorageDriverConfig",
     "StorageUri",
+    "UpgradeResult",
     "ZarrMultiresBuilder",
     "adopt_product",
     "consolidate_time_coords",
@@ -139,12 +163,14 @@ __all__ = [
     "read_release_for_product",
     "read_restore_source",
     "rebuild_index_record",
+    "rechunk_product",
     "resolve_product_name",
     "resolve_slot_window",
     "resolve_storage_config",
     "restore_archive",
     "restore_label",
     "take_snapshot_for_product",
+    "upgrade_product",
     "verify_index_record",
     "verify_release_for_product",
 ]

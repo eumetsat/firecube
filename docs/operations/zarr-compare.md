@@ -5,7 +5,7 @@
 Check whether two Zarr stores are operationally equivalent after migration,
 re-ingestion, staging promotion, or a storage-driver change. The command is
 read-only and boolean: it either confirms equivalence or lists mismatches and
-exits nonzero, so it can gate a promotion step in a pipeline.
+exits nonzero. It can gate a promotion step in a pipeline.
 
 ## Prerequisites
 
@@ -54,6 +54,151 @@ Firecube reports each differing attribute key on its own line as
 `attrs[<key>] <left> != <right>`. A key that one store lacks shows as
 `<missing>`. Two attributes that hold the same NaN value are equal.
 
+## Compare Two Stores Bit For Bit
+
+Add `--strict` to prove that a copy holds the same bits as its source. Use it
+after a migration, a rechunk or a restore, where "equivalent" is not enough.
+
+```bash
+firecube zarr compare --strict \
+   file:///data/source.zarr \
+   file:///data/copy.zarr
+```
+
+Give the source store first. When the two stores use different Zarr formats,
+Firecube takes the source as the reference for the v2 and v3 field mapping.
+
+### What `--strict` compares
+
+Each of these must be equal. A difference exits 1.
+
+- The value bits of every array, including the payload of a NaN and the sign
+  of a zero. A value that decodes to different bits is a difference. A wrong
+  byte order in the data is such a difference.
+- The fill value, compared by its bytes. For stores of different formats,
+  Firecube compares the fill value after the field mapping that the source sets. A v3
+  source with an integer fill other than 0, for example 7, equals its v2
+  export with a null fill value. For such a fill, the reverse order is a
+  difference. With fill 0, both orders compare equal.
+- Every attribute. This includes the run and span identifiers that the default
+  comparison ignores.
+- The dimension names.
+- Each consolidated metadata image. Firecube rebuilds the image from the
+  documents it summarises and compares the two.
+
+These are layout. Firecube reports each one and still exits 0. The list gives
+examples:
+
+- The chunk shape and the shard shape.
+- The codecs. The byte order that a codec uses for storage is part of the
+  codecs. The comparison decodes the values before it compares them.
+- The key encoding of the chunks.
+- The `zarr_format`, `consolidated` and `shard_index` fields.
+
+The default comparison, without `--strict`, ignores the runtime trace
+attributes. The strict comparison does not.
+
+### Read the result
+
+| Exit | Meaning |
+| --- | --- |
+| 0, no output | The stores are bit-identical and have the same layout. |
+| 0, WARNING on stderr | The stores are bit-identical. Only the layout differs. |
+| 1 | At least one semantic difference. Firecube prints one line for each difference. |
+| 2 | A store holds both v2 and v3 metadata. Firecube refuses it. |
+| 4 | A store has no metadata in its format, or the storage failed. |
+
+Exit 3 is not used by `zarr compare`.
+
+A semantic difference prints a line of the form `<kind>: <detail>`. The kind
+is one of these:
+
+- `missing_array`, `missing_group` and `node_type`
+- `shape`, `dtype`, `fill`, `attributes` and `dimension_names`
+- `value`, `byte_order`, `signed_zero` and `nan_payload`
+- `missing_chunk` and `consolidated_image`
+- `projection` and `unsupported`
+
+For a value difference, the line gives the count of differing elements and the
+index of the first one. Firecube places each differing element in one kind:
+`nan_payload` first, then `signed_zero`, then `byte_order`, then `value`.
+
+If the exit status is 1, Firecube also prints the layout lines after the
+differences. A layout line starts with `layout`.
+
+### Worked example
+
+The source store holds a 4 by 4 `float32` array `temp` in 2 by 2 chunks. One
+element is NaN. An exact copy exits 0 and prints nothing:
+
+```bash
+firecube zarr compare --strict file:///tmp/sc/source.zarr file:///tmp/sc/copy.zarr
+```
+
+A copy whose NaN has another payload exits 1:
+
+```text
+nan_payload: Elements of 'temp' differ by NaN payload: 1, the first at (1, 1).
+```
+
+A copy with the same bits in 4 by 4 chunks exits 0 with a warning:
+
+```text
+WARNING: layout differences only (values are bit-identical).
+layout temp: chunks (2, 2) != (4, 4)
+```
+
+To make an extra attribute, copy the store, then edit `temp/zarr.json` in the
+copy to add `firecube_run_id`. The copy exits 1:
+
+```text
+attributes: Attribute 'firecube_run_id' of 'temp' differs: <missing> and "run-2".
+```
+
+The order of the stores matters across formats. Take a v3 store with an
+`int16` array `count` and the fill value 7, and its v2 export with a null fill
+value. With the v3 store first, the command exits 0 and reports layout lines
+only:
+
+```bash
+firecube zarr compare --strict file:///tmp/sc/v3.zarr file:///tmp/sc/export_v2.zarr
+```
+
+```text
+WARNING: layout differences only (values are bit-identical).
+layout /: consolidated False != True
+layout count: zarr_format 3 != 2
+```
+
+With the export first, the command exits 1 and prints a `fill` line before the
+layout lines:
+
+```text
+fill: zarr.json:fill_value of 'count' is 7; crosswalk row v2_to_v3.fill_value_null gives 0.
+```
+
+The output above omits some lines. Both runs print more layout lines for the
+codecs and the chunk key encoding.
+
+A store that holds both v2 and v3 metadata exits 2:
+
+```text
+Error: The Zarr store 'file:///tmp/sc/both.zarr' holds both v2 and v3 metadata; a strict comparison reads one format per store, so name it.
+```
+
+### Memory
+
+The strict comparison reads the arrays in slabs. A slab holds at most 128 MiB
+of decoded bytes for each store. The buffers of the comparison hold one decoded
+slab for each store and a byte-order copy. These buffers need about three
+slabs. A slab can exceed 128 MiB only when one chunk of the first store exceeds
+it.
+
+Size the memory for the largest chunk of either store, on top of the comparison
+buffers. A store decodes a chunk whole. A store with large chunks can need more
+memory than three slabs. One test with 1 MiB source chunks and one 512 MiB
+target chunk reached a peak of 1,027,268 KiB resident memory.
+
 ## Compare A Store With Its Restored Archive
 
 A ZIP archive restores the store file for file. Compare the source with the
@@ -65,7 +210,9 @@ firecube zarr compare \
    file:///data/restored/MY_PRODUCT.zarr
 ```
 
-For a ZIP archive the command prints nothing and exits 0.
+If the consolidated metadata of the source is valid, the command prints nothing
+for a ZIP archive and exits 0. A source with stale consolidated metadata fails
+the `--strict` comparison with a `consolidated_image` difference.
 
 A Tensogram archive stores the arrays in its own encoding. A restore decodes
 them back into a Zarr store, but the store is not identical to the source. The
@@ -88,7 +235,9 @@ array temp: attrs[long_name] 'test data' != <missing>
 array temp: attrs[units] 'K' != <missing>
 ```
 
-A time coordinate also changes its dtype:
+A time coordinate also changes its dtype. The first dtype depends on how the
+source encodes time. This line comes from a source that stores native
+`datetime64[ns]` values:
 
 ```text
 array data/timestamp: dtype datetime64[ns] != float64

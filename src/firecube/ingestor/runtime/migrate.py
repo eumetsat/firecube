@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from firecube.core.product.open import Product
     from firecube.core.storage.session import StorageSession
     from firecube.core.zarr.guard.metadata_authority import MetadataScope
+    from firecube.ingestor.runtime.upgrade import UpgradeMap
 
 PHYSICAL: Final = "physical"
 INTERPRETATION: Final = "interpretation"
@@ -155,6 +156,7 @@ _NODE_KINDS: Final = frozenset(
     }
 )
 _ADOPT_COMMAND: Final = CommandName(("migrate", "adopt"), library="adopt_product")
+_UPGRADE_COMMAND: Final = CommandName(("zarr", "upgrade"), library="upgrade_product")
 _BEFORE, _AFTER, _THIRD = "before", "after", "third"
 _JOURNALED: Final = "journaled"
 
@@ -1000,9 +1002,10 @@ def _adopt(
         warn(
             Message(
                 "Warning: the store of product {product} is Zarr format 2. Firecube cannot "
-                "append to it, so ingest and preallocate do not support this store. Convert "
-                "it to Zarr format 3 outside Firecube before you ingest into it.",
+                "append to it, so ingest and preallocate do not support this store. Upgrade "
+                "it to Zarr format 3 with {upgrade} before you ingest into it.",
                 product=product,
+                upgrade=_UPGRADE_COMMAND,
             )
         )
     return run_id, zarr_format
@@ -1412,6 +1415,44 @@ def _classify_journal(live: Mapping[str, str], journal: _Journal) -> dict[str, l
     return states
 
 
+def _carried(journal: _Journal, upgrades: Sequence[UpgradeMap]) -> _Journal:
+    """Carry each journaled after state through the completed upgrades, oldest first.
+
+    An entry an upgrade deleted at its after state becomes its node's `zarr.json` at the
+    digest the upgrade wrote, with no before state left. Any other entry stays as journaled.
+    """
+    entries: dict[str, _JournalEntry] = {}
+    for entry in journal.entries:
+        path, after = entry.path, entry.after
+        for upgrade in upgrades:
+            target = upgrade.carry(path, after)
+            if target is not None:
+                path, after = target
+        if path == entry.path:
+            entries.setdefault(path, entry)
+        else:
+            entries.setdefault(
+                path, _JournalEntry(path=path, before=after, after=after, image=entry.image)
+            )
+    return replace(journal, entries=tuple(entries.values()))
+
+
+def _completed_upgrades(manager: ChunkManager, product: str) -> Callable[[], Sequence[UpgradeMap]]:
+    """Return a reader of the product's completed upgrade runs, called only when needed."""
+
+    def read() -> Sequence[UpgradeMap]:
+        # Function-scope import: the upgrade module imports this one.
+        from firecube.ingestor.runtime.upgrade import completed_upgrades
+
+        return completed_upgrades(manager, product)
+
+    return read
+
+
+def _no_upgrades() -> Sequence[UpgradeMap]:
+    return ()
+
+
 def _resume_refusal(
     journal: _Journal, run: Any, paths: Sequence[str], product_uri: str
 ) -> Exception:
@@ -1469,12 +1510,15 @@ def _prior_runs(
     identity: tuple[str, str],
     options_digest: str,
     product_uri: str,
+    upgrades: Callable[[], Sequence[UpgradeMap]] = _no_upgrades,
 ) -> tuple[tuple[Any, _Journal] | None, tuple[Any, _Journal] | None]:
     """Decide from the step's journaled runs: already applied, a run to resume, or neither.
 
     The runs after the latest completed run decide first: a started or failed one with
     other options refuses. Then the latest completed run, with the same options and its
-    after state still in the store, means applied. Otherwise the latest unfinished,
+    after state still in the store, means applied. A completed upgrade after that run
+    carries its after state into v3 documents, read from `upgrades` only when the
+    journaled documents are gone or changed. Otherwise the latest unfinished,
     failed or unrecorded run after it with the same options resumes from its journal. An
     unrecorded run with other options wrote nothing and is passed over. A legacy journal
     records no options and matches any. The current digests never decide whether a run
@@ -1525,6 +1569,10 @@ def _prior_runs(
         run, journal = same[last]
         states = _classify_journal(live, journal)
         if states[_BEFORE] or states[_THIRD]:
+            later = [item for item in upgrades() if item.started_at > run.started_at]
+            if later:
+                states = _classify_journal(live, _carried(journal, later))
+        if states[_BEFORE] or states[_THIRD]:
             raise _third_state_error(
                 states[_BEFORE] + states[_THIRD],
                 run_id=run.run_id,
@@ -1562,8 +1610,9 @@ def migrate_product(
     the store and takes a second snapshot. A real run refuses a store without a control
     plane and writes nothing; `adopt_product` gives it one first. A step whose latest
     completed run used the same distribution version and step options, or recorded no
-    options, is not run again. An interrupted, unrecorded or failed run of the step with
-    the same options, or with none recorded, resumes from its journal.
+    options, is not run again, also after a completed Zarr upgrade. An interrupted,
+    unrecorded or failed run of the step with the same options, or with none recorded,
+    resumes from its journal.
 
     Args:
         product: The open product, from `open_product`.
@@ -1645,7 +1694,15 @@ def migrate_product(
         )
     history = _history(manager, label) if is_product else []
     live = _digests(manager.enumerate_metadata_documents(label))
-    applied, resume = _prior_runs(history, live, step_id, identity, options_digest, product_uri)
+    applied, resume = _prior_runs(
+        history,
+        live,
+        step_id,
+        identity,
+        options_digest,
+        product_uri,
+        upgrades=_completed_upgrades(manager, label),
+    )
     if applied is not None:
         return _already_applied(applied, step_id=step_id, identity=identity, report=report)
     if dry_run:
@@ -1839,7 +1896,13 @@ def _run(
         history = _history(manager, product)
         live = _digests(manager.enumerate_metadata_documents(product))
         applied, current = _prior_runs(
-            history, live, step.id, identity, options_digest, product_uri
+            history,
+            live,
+            step.id,
+            identity,
+            options_digest,
+            product_uri,
+            upgrades=_completed_upgrades(manager, product),
         )
         if applied is not None:
             return _already_applied(applied, step_id=step.id, identity=identity, report=report)

@@ -119,6 +119,32 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ## Zarr
 
+::: firecube.operations.upgrade_product
+
+::: firecube.operations.UpgradeResult
+
+::: firecube.operations.rechunk_product
+
+::: firecube.operations.RechunkResult
+
+::: firecube.operations.RechunkPlan
+
+::: firecube.operations.LayoutProfile
+
+::: firecube.operations.LayoutRule
+
+::: firecube.operations.ArrayLayout
+
+::: firecube.operations.DtypeCodecs
+
+::: firecube.operations.KeyEncoding
+
+::: firecube.operations.Hours
+
+::: firecube.operations.FULL_EXTENT
+
+::: firecube.operations.STORED
+
 ### Index
 
 ::: firecube.operations.rebuild_index_record

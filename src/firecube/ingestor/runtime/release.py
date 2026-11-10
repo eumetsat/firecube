@@ -367,6 +367,33 @@ def _stamp_release(
     return written
 
 
+def _refuse_mixed_formats(session: StorageSession, product: str, *, version: str) -> None:
+    """Refuse a store whose metadata uses both Zarr formats, from reads only.
+
+    Raises:
+        ReleaseRefusedError: The store holds v3 and v2 documents; the message names `zarr upgrade`.
+    """
+    from firecube.core.errors import CommandName
+    from firecube.core.zarr.metadata_documents import store_formats
+
+    formats = store_formats(session.fs(), session.product.product_uri)
+    if not formats.mixed:
+        return
+    raise ReleaseRefusedError(
+        Message(
+            "The product {product} holds both Zarr v3 and v2 metadata, for example {v3_path} "
+            "and {v2_path}, and a release would keep both. Finish or re-run the interrupted "
+            "{upgrade}; a store that no upgrade wrote keeps one format only, so remove the "
+            "documents of the other first.",
+            product=product,
+            v3_path=formats.v3,
+            v2_path=formats.v2,
+            upgrade=CommandName(("zarr", "upgrade"), library="upgrade_product"),
+        ),
+        version=version,
+    )
+
+
 def _planned_stamp(
     *,
     manager: ChunkManager,
@@ -737,6 +764,7 @@ def create_release_for_product(
         report: Receives progress lines.
         warn: Receives each bookkeeping warning line, "Warning: " included.
         archive: The `file://` URI of the zip archive to write; nothing may exist there.
+            The archive reads each object whole, so memory use follows the largest object.
         archive_full: Write a full backup even when an incremental backup is possible.
         retain_versions: Record the version ids of the product's objects. The product
             must be on s3 with the fsspec driver and a bucket with versioning enabled,
@@ -746,7 +774,7 @@ def create_release_for_product(
             a digest inventory, and copy no bytes. A product in Zarr v2 is admitted.
             Exclusive with `archive` and `retain_versions`. The listing is coherent
             only while the operator keeps every other writer stopped. Each object is
-            read whole, so memory use follows the largest object. A rerun after an
+            hashed in blocks, so memory use stays bounded. A rerun after an
             interrupted run reuses that run's snapshot and inventory, and never takes
             a second inventory of `version`.
         dry_run: Make every refusal the run would make before its first write, from
@@ -765,8 +793,9 @@ def create_release_for_product(
         ReleaseRefusedError: The store has no control plane, a migration that did not
             complete stamped `version`, `archive` is not local, something exists at it,
             `archive_full` comes without it, the product is stored in Zarr v2 and `archive`
-            is set, an existing record of `version` retains
-            another archive, or the archived bytes differ from the inventory. Also
+            is set, the store holds both Zarr formats, an existing record
+            of `version` retains another archive, or the archived bytes differ from the
+            inventory. Also
             `retain_versions` comes with `archive`, the driver lists no object
             versions, the bucket's versioning is not enabled, or a current object has no
             version id. Also `inventory` comes with `archive` or `retain_versions`, or
@@ -809,6 +838,9 @@ def create_release_for_product(
             latest_snapshot_id(
                 cast("StorageFilesystemFull", session.fs()), session.product.product_uri
             )
+        # A release would keep both formats, and so would the resume of a recorded one;
+        # refused by reads alone before any claim, run, stamp or no-op, dry run included.
+        _refuse_mixed_formats(session, label, version=version)
         if existing is None and archive_path is not None:
             from firecube.ingestor.runtime.release_retention import (
                 refuse_existing_archive,
@@ -1048,8 +1080,8 @@ def verify_release_for_product(
 
     The metadata comparison detects added, removed and changed documents only. An edit of
     chunk bytes is detected only for a release that retains a digest inventory: its
-    check reads and hashes every live object, each read whole, so memory use follows
-    the largest object. The call writes nothing and takes no claim.
+    check hashes every live object outside the control plane, each in blocks, so memory
+    use stays bounded. The call writes nothing and takes no claim.
 
     Args:
         product: The open product, from `open_product`.

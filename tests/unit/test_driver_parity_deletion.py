@@ -70,6 +70,9 @@ class _DeletionSpyFilesystem:
     def read_bytes(self, uri: StorageUri) -> bytes:
         return self._wrapped.read_bytes(uri)
 
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        return self._wrapped.hash_object(uri)
+
     def find(self, uri: StorageUri) -> list[StorageUri]:
         return self._wrapped.find(uri)
 

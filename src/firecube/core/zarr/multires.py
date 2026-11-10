@@ -171,12 +171,16 @@ class ZarrMultiresBuilder:
         """Build multiresolution layers for the given configuration.
 
         With `dry_run`, make the same checks from reads only, write nothing, and return
-        the plan under `"plan"`, one entry per layer.
+        the plan under `"plan"`, one entry per layer. A store that holds Zarr v2
+        metadata raises `ZarrFormatRefusedError` before any write.
         """
+        from firecube.core.zarr.metadata_documents import refuse_v2_metadata
+
         if not cfg.resolutions:
             raise ValueError("At least one resolution must be provided for multires.")
 
         session = self._session_for(cfg)
+        refuse_v2_metadata(session.fs(), session.product.product_uri)
         owner_id = f"multires-{uuid.uuid4().hex}"
         if session is self.product.session:
             self.product.manager.check_exclusive_maintenance(

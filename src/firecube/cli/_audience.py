@@ -25,6 +25,8 @@ USER_FACING_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("zarr", "multires"),
         ("zarr", "preallocate"),
         ("zarr", "slots"),
+        ("zarr", "upgrade"),
+        ("zarr", "rechunk"),
         ("parquet", "validate"),
         ("parquet", "consolidate"),
         ("plugins", "list"),
@@ -84,6 +86,7 @@ TIER_1_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("migrate", "run"),
         ("migrate", "adopt"),
         ("release", "create"),
+        ("zarr", "upgrade"),
     }
 )
 

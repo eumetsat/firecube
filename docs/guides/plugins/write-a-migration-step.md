@@ -115,15 +115,17 @@ the same run. Do not set either name in a plan.
 
 ## Know The Identity Rule
 
-Firecube identifies an applied step by the step id. This has three
-consequences:
+Firecube identifies an applied step by the step id and its options. This has
+three consequences:
 
-- A rerun of the same id writes nothing, even with other options.
+- A rerun of the same id with the same options writes nothing.
+- A rerun of the same id with other options runs the step again. A run that
+  stopped part way refuses other options.
 - The same id at another version of the distribution is refused. An upgrade
   does not allow the id again.
-- A change that must reach stores where an older step ran needs a new id.
 
-Treat each step as a change that runs once for each store.
+A change that must reach stores where an older step ran needs a new id.
+Design each step so that a second run with other options is safe.
 
 ## Verify
 

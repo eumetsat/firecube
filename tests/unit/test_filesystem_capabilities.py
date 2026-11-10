@@ -38,6 +38,7 @@ from firecube.core.filesystem.protocol import (
     PreconditionFailed,
     RangedRead,
     Signer,
+    StagedUploads,
     StorageFilesystem,
     StorageFilesystemFull,
     unquoted_etag,
@@ -61,7 +62,7 @@ def test_obstore_capabilities_includes_ranged_read(tmp_path):
     fs = ObstoreFilesystem.from_local(str(tmp_path))
 
     expected = {Multipart, RangedRead, AtomicPublish, ConditionalWrite, CompareDelete}
-    assert fs.capabilities() == expected
+    assert fs.capabilities() == expected | {StagedUploads}
 
 
 @pytest.mark.unit

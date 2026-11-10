@@ -662,10 +662,12 @@ class ExclusiveMaintenanceRefusedError(FirecubeError):
 
 
 class ProductUnderMaintenanceError(FirecubeError):
-    """Another owner holds the product's exclusive maintenance claim, so the write is refused.
+    """A write is refused because of the product's exclusive maintenance claim.
 
-    A refused run start is recorded failed before this error is raised. A claim that
-    cannot be read refuses too; `owner_id` and `stale` are then `None`.
+    The causes are another owner holding the claim, a writer that must hold it and does
+    not, a claim that cannot be read, and a rechunk run that lost its claim. A refused
+    run start is recorded failed before this error is raised. `owner_id` and `stale` are
+    `None` when no claim was read.
 
     Attributes:
         product: The logical product name.

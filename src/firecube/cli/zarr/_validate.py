@@ -204,7 +204,9 @@ Examples:
         "in the environment or config file."
     ),
 )
+@click.pass_context
 def compare(
+    ctx: click.Context,
     a_uri: str,
     b_uri: str,
     strict: bool,
@@ -241,12 +243,20 @@ def compare(
     validate_uri_storage_coherence(store_b, resolved_storage_type)
     resolved_storage_driver = storage_driver.lower() if storage_driver is not None else "fsspec"
     if strict:
+        storage_config = get_storage_config(
+            ctx,
+            overrides={
+                "storage_type": resolved_storage_type,
+                "storage_driver": resolved_storage_driver,
+                "anonymous": bool(storage_anonymous),
+            },
+            cache=False,
+        )
         _compare_strict(
             a_uri,
             b_uri,
             storage_type=resolved_storage_type,
-            storage_driver=resolved_storage_driver,
-            anonymous=bool(storage_anonymous),
+            driver=StorageDriverConfig.from_storage_config(storage_config),
         )
         return
     report = compare_zarr_stores(
@@ -272,15 +282,16 @@ def compare(
 
 
 def _compare_strict(
-    a_uri: str, b_uri: str, *, storage_type: str, storage_driver: str, anonymous: bool
+    a_uri: str, b_uri: str, *, storage_type: str, driver: StorageDriverConfig
 ) -> None:
-    """Run the bit-exact comparison; print each difference and exit 1 when one is found."""
+    """Run the bit-exact comparison through *driver*; print each difference, exit 1 on one."""
     report = strict_compare_zarr_stores(
         a_uri,
         b_uri,
         storage_type=storage_type,
-        storage_driver=storage_driver,
-        anonymous=anonymous,
+        storage_driver=driver.driver,
+        anonymous=driver.anonymous,
+        driver=driver,
     )
     for difference in report.differences:
         click.echo(f"{difference.kind}: {difference.detail}", err=True)

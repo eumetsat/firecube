@@ -1,0 +1,518 @@
+# Rechunk A Zarr Product
+
+## Purpose
+
+Copy a Zarr product into a new product with another chunk size, shard size,
+codec chain or chunk key encoding, with `firecube zarr rechunk`. The command
+can also export the copy as Zarr v2. The source stays as it is. The command
+proves that the copy equals the source bit for bit.
+
+The copy is a new product at a new URI. The command has no option that replaces
+the source. This page assumes a product on `file://` or `s3://` storage.
+
+## Prerequisites
+
+- Install Firecube and activate its virtual environment.
+- Stop every writer of the source. The exclusive maintenance claim does not stop a
+  process that already writes. See
+  [Maintenance Operations](maintenance/index.md#prerequisites).
+- Choose a target URI that does not exist, on the same storage as the source.
+  The target must not lie inside the source, and the source must not lie inside
+  the target.
+- Choose a target that lies outside every existing product. A target inside
+  another product changes the documents of that product and invalidates it as a
+  source. Firecube refuses such a target and exits 2 before it writes.
+- Do not reach the source or another product through a symlink. Firecube follows
+  the symlinks of a local path and refuses such a target. The message shows the
+  real path.
+- For an `s3://` product, configure credentials as in
+  [Configure S3 Access](s3-access.md).
+
+The source must record a product label. The source must also have a current
+release that records a digest inventory or object versions. Steps 1 and 2 of the
+procedure create both.
+
+## Why The Source Needs A Release
+
+The copy takes time. A writer outside Firecube can change an object of the
+source during that time. The release is the reference that detects such a change.
+
+- A release made with `--inventory` records the size and the sha256 digest of
+  every object. After the copy, the command hashes the source again and compares
+  it with the inventory. This costs one extra read of the source.
+- A release made with `--retain-versions` records the version identifier of every
+  object on a versioned S3 bucket. Every payload read during the copy names the
+  recorded version. The checks of the metadata documents before and after the
+  copy read the live source. The verification of the target also reads the live
+  source.
+
+If the check fails, the command writes no completeness record and exits 1. A
+release made with `--archive` also records an inventory, so the command accepts
+it. The command does not read the archive file.
+
+## What The Command Does
+
+The command runs these steps, in this order:
+
+1. It refuses a source that has no label, no usable release or changed metadata
+   since its release.
+2. It plans the layout of every array and checks the plan against the memory
+   budget.
+3. It takes the exclusive maintenance claim of the source and of the target.
+4. It writes a journal of the plan in the target, before the first chunk.
+5. It writes the chunks, then every array and group document, the root last.
+6. It compares the whole target with the source bit for bit.
+7. It checks the source against its release.
+8. It records the layout, takes a snapshot of the target and writes the
+   completeness record last.
+
+The run is one run in one process. A rechunk takes no `--write-mode`.
+
+## Procedure
+
+The example copies a small product, `MY_PRODUCT`, into chunks of 4 time steps.
+The array `temperature` has the shape 8 by 6 by 6 and chunks of 2 by 3 by 3.
+
+1. If the source records no label, adopt it. See
+   [Adopt A Foreign Store](maintenance/adopt-a-foreign-store.md):
+
+   ```bash
+   firecube migrate adopt \
+     --target "file:///data/products/MY_PRODUCT.zarr" \
+     --product-name MY_PRODUCT \
+     --yes-i-really-mean-it
+   ```
+
+   Example output. The run id varies:
+
+   ```text
+   adopted the store as product MY_PRODUCT (run adopt-d7f163ea-94d6-4153-90e9-691dcad5623c, Zarr format 3)
+   ```
+
+2. Create a release that records the digest of every object. See
+   [Create A Release](maintenance/create-a-release.md#record-a-digest-inventory):
+
+   ```bash
+   firecube release create 1.0.0 \
+     --target "file:///data/products/MY_PRODUCT.zarr" \
+     --inventory \
+     --yes-i-really-mean-it
+   ```
+
+    On a versioned S3 bucket, use `--retain-versions` with
+    `--storage-driver fsspec` in place of `--inventory`. See
+   [Retain As Object Versions](maintenance/create-a-release.md#retain-as-object-versions).
+
+3. Preview the copy. A dry run writes nothing, takes no claim and creates no
+   target:
+
+   ```bash
+   firecube zarr rechunk \
+     --input-data "file:///data/products/MY_PRODUCT.zarr" \
+     --target "file:///data/products/MY_PRODUCT_SERIES.zarr" \
+     --chunks time=4,lat=3,lon=3 \
+     --dry-run
+   ```
+
+   Expected output. The snapshot and the layout digest vary:
+
+   ```text
+   memory budget 2147483648 bytes, 4 workers
+   source file:///data/products/MY_PRODUCT.zarr at release 1.0.0 (snapshot 896257bba8ed98e31a2ace93fbf5f8964eaefe0b21467200ee729d0d0db6a7dc), held by its inventory; 1 arrays, layout sha256:8e16c9726b24419b91da1337d5162a0b3dccd1d7f53f26a678e6d1ca42761d5d; 4 workers
+   array temperature: direct_pull, 8 units of [4, 3, 3], band [4, 3, 3], 16 decodes (1.00 per source chunk), expected RSS 2844 bytes, scratch 0 bytes
+   plan: 4 workers, memory budget 2147483648 bytes, expected RSS 2844 bytes, scratch 0 bytes, 16 decodes (1.00 per source chunk), bytes read unknown, layout sha256:8e16c9726b24419b91da1337d5162a0b3dccd1d7f53f26a678e6d1ca42761d5d
+   expected RSS: plan figure; source-side read buffers of the store library are not included
+   would create the target; nothing is written
+   ```
+
+   The dry run reads the release and the metadata. It refuses a source without a
+   usable release and a layout that the plan cannot build. It does not hash the
+   source.
+
+4. Run the copy:
+
+   ```bash
+   firecube zarr rechunk \
+     --input-data "file:///data/products/MY_PRODUCT.zarr" \
+     --target "file:///data/products/MY_PRODUCT_SERIES.zarr" \
+     --chunks time=4,lat=3,lon=3
+   ```
+
+   The command prints the same plan lines, then these lines. The run id, the
+   snapshot and the record path vary:
+
+   ```text
+   copied array temperature: 8 units, direct_pull
+   wrote 2 of 2 documents, the root last
+   verified: the target equals the source bit for bit on 1 arrays
+   verified: the source matches release '1.0.0'
+   after snapshot ef87faf3575610c91735ed83d5c8d9b7663cd7f9e5eddd7cf5aeb27fd2be9d66
+   completeness record .firecube/runs/rechunked-6b7b0bea-0621-4dad-8383-9c3f2909d978/plan.json
+   rechunked MY_PRODUCT into file:///data/products/MY_PRODUCT_SERIES.zarr in run rechunk-6b7b0bea-0621-4dad-8383-9c3f2909d978
+   ```
+
+5. Check the result. `firecube zarr compare --strict` proves that the values
+   are bit-identical. Only the layout differs:
+
+   ```bash
+   firecube zarr compare --strict \
+     file:///data/products/MY_PRODUCT.zarr \
+     file:///data/products/MY_PRODUCT_SERIES.zarr
+   ```
+
+   ```text
+   WARNING: layout differences only (values are bit-identical).
+   layout temperature: chunks (2, 3, 3) != (4, 3, 3)
+   ```
+
+   The command exits 0. See [Compare Zarr Stores](zarr-compare.md).
+
+6. Optional: check that the copy left the source unchanged. `release verify`
+   hashes every live object of the source:
+
+   ```bash
+   firecube release verify --target "file:///data/products/MY_PRODUCT.zarr"
+   ```
+
+   ```text
+   Release 1.0.0: metadata matches snapshot 896257bba8ed98e31a2ace93fbf5f8964eaefe0b21467200ee729d0d0db6a7dc
+   inventory: intact
+   checked: 18 objects
+   ```
+
+If you run the same command again, the target already holds the copy. The
+command reports it, exits 0 and writes nothing:
+
+```text
+target file:///data/products/MY_PRODUCT_SERIES.zarr already holds this copy
+```
+
+The JSON result of a real run has the outcome `rechunked`. This second run has
+the outcome `already-complete`. The dry run has the outcome `dry-run`.
+
+## Choose The Layout
+
+Each layout option applies to every array of the product. An option that you
+omit keeps the layout that each array has, except `--chunk-key-encoding`.
+
+- `--chunks time=4,lat=3,lon=3` sets the chunk size. Name every dimension of
+  every array. A missing dimension is a plan refusal. A size is a count, `full`
+  (or `-1`) for the whole extent, or hours such as `24h`. Hours work only on a
+  regular time axis that Firecube describes.
+- `--shards time=8,lat=6,lon=6` sets the shard size. Each size must be a
+  multiple of its chunk size. `--shards none` writes unsharded arrays.
+- `--codec zstd:level=3` sets the codecs that follow the little-endian `bytes`
+  codec. The options are `zstd`, `blosc` and `crc32c`. Repeat the option for a
+  chain. `bytes` alone stores raw values.
+- `--chunk-key-encoding default` or `v2` sets the key of each chunk. Add a
+  separator with `default:/` or `v2:.`. If you omit the option, the target uses
+  `default` with `/`. The target does not keep the encoding of the source.
+- `--zarr-format 2` exports the copy as Zarr v2. See
+  [Export A Zarr v2 Store](#export-a-zarr-v2-store).
+
+Hours need a time axis that the resolved-index record of the source describes as
+`regular_time` with a cadence. If the source has no such record, the plan refuses
+and asks for a step count. The command exits 2:
+
+```text
+Error: Array 'count': 24 hours of chunks on 'time' need a regular, described time axis; give a step count instead. Array 'temp': 24 hours of chunks on 'time' need a regular, described time axis; give a step count instead.
+```
+
+## Export A Zarr v2 Store
+
+Add `--zarr-format 2` to write the copy as Zarr v2. Use it on a Zarr v3 source
+only. The target holds v2 documents only. It has no `zarr.json`. The root has a
+consolidated `.zmetadata`.
+
+A v2 source that you export with `--zarr-format 2` can fail. Firecube does not
+support this case for an integer array with a non-null fill, for example 0. The
+copy finishes, then the verification exits 1 and writes no completeness record:
+
+```text
+Error: Rechunk run rechunk-1c12c416-0f7b-4744-8dd8-4a83532ec5b9 found the target unequal to its source or the source unequal to its release, and wrote no completeness record. The fill of 'count' differs in its bytes: 0 and null.
+```
+
+To change the layout of a v2 source, leave out `--zarr-format 2`. The target
+then is a Zarr v3 product.
+
+The export has these rules:
+
+- The command refuses a sharded layout. Add `--shards none`, or leave the shards
+  out when the source has none.
+- Every codec needs its parameters. Write `--codec zstd:level=3`. The command
+  refuses a bare `--codec zstd`.
+- The `.zarray` of an integer array records `fill_value: null`. Firecube
+  therefore writes every chunk of an integer array, including the chunks that the
+  source leaves absent. A v2 source array with a null fill and a missing chunk is
+  refused.
+- A time-valued int64 array with a NaT fill keeps its fill.
+- A crc32c codec becomes a filter. A zarr-python 2.18 reader needs the `crc32c`
+  package to read such chunks.
+
+Example for the product above. The command refuses a codec without its
+parameters before it writes anything:
+
+```text
+Error: Zarr array 'temperature' cannot cross v3_to_v2: codec {"configuration": {}, "name": "zstd"} is not a valid zstd, blosc or crc32c codec.
+```
+
+The command exits 2. With `--codec zstd:level=3`, the target holds these
+documents and one chunk file for each chunk:
+
+```text
+.zattrs
+.zgroup
+.zmetadata
+temperature/.zarray
+temperature/.zattrs
+temperature/0.0.0
+```
+
+The `.zarray` of the array records the codec with all its parameters:
+
+```json
+"compressor": {"id": "zstd", "level": 3, "checksum": false}
+```
+
+## Set Workers And Memory
+
+`--workers N` sets the number of writer threads. The default is 4. The command
+splits the target into units, which are shards or, for an unsharded array,
+chunks. Unit `k` of an array belongs to worker `k` modulo `N`. No two workers
+write one unit. Any worker count writes the same bytes.
+
+`--memory-budget` is the figure that the plan keeps below. The default is
+`2GiB`. Give a size such as `512MiB`, `8GiB` or `1000000`. The plan counts the
+target encode buffers and one decoded source chunk for each writer. The plan
+does not count the read buffers of the store library on the source side. The
+figure is a plan figure and not a limit on the process. The dry run prints the
+same note:
+
+```text
+expected RSS: plan figure; source-side read buffers of the store library are not included
+```
+
+If the budget is too small for the number of workers, the command refuses before
+it writes anything and exits 2:
+
+```text
+Error: Array 'temperature' needs at least 2844 bytes of buffers with 4 workers; --memory-budget is 10.
+```
+
+If the layout needs more memory than the budget allows for a direct copy, the
+plan reads the source in bands. If a band does not fit either, the plan copies
+the source in two stages. A two-stage copy writes an uncompressed scratch array
+and reads it back. The plan line names the strategy of each array and its
+scratch size, as `two_stage` and `scratch 1152 bytes`.
+
+The scratch location is `<target URI>.rechunk-scratch`, on the storage of the
+source. Each run keeps its scratch below its run id. The command removes the
+scratch objects when the copy of the array ends. A scratch location cannot lie
+inside the source, the target or any other product. It cannot hold the source.
+A resume checks the scratch location that the journal records in the same way.
+`rechunk_product` still parses and checks a new `scratch` argument on a resume.
+The argument cannot redirect the copy. A resumed copy uses the location that the journal saved.
+
+## Resume After An Interrupt
+
+The target records a journal of the plan before the first chunk. A rerun of the
+same command carries on from the journal. The rerun uses the same source, the
+same release, the same layout, the same `--workers` and the same
+`--memory-budget`.
+
+1. If the command stopped with an error, read the message and fix the cause.
+2. If a kill stopped the process, list the runs of the target:
+
+   ```bash
+   firecube chunks runs list --target "file:///data/products/MY_PRODUCT_SERIES.zarr"
+   ```
+
+   ```text
+   Run ID                               Status     State    Parts Events
+   --------------------------------------------------------------------------------
+   rechunk-51ea4407-e42e-4c73-9d0c-6b626939aa80 started    active   1     1
+   ```
+
+3. Make sure that no process of the run still runs. A hard kill leaves the
+   exclusive claim on the source and on the target. Clear both:
+
+   ```bash
+   firecube chunks claims clear \
+     --target "file:///data/products/MY_PRODUCT.zarr" \
+     --domain MY_PRODUCT:maintenance:exclusive \
+     --force --yes-i-really-mean-it
+   firecube chunks claims clear \
+     --target "file:///data/products/MY_PRODUCT_SERIES.zarr" \
+     --domain MY_PRODUCT:maintenance:exclusive \
+     --force --yes-i-really-mean-it
+   ```
+
+   The domain is the label of the source, followed by `:maintenance:exclusive`.
+   The target uses the same domain unless you gave `--product-name`.
+
+4. Run the same `firecube zarr rechunk` command again.
+
+A run in the status `started` resumes under its own run id:
+
+```text
+resuming the plan of rechunk run rechunk-51ea4407-e42e-4c73-9d0c-6b626939aa80
+copied array v: 2048 units, band_pull
+wrote 2 of 2 documents, the root last
+verified: the target equals the source bit for bit on 1 arrays
+verified: the source matches release '1'
+```
+
+Before the documents, the resumed run removes the write temporaries that the
+kill left in a local target. If a file named like a write temporary remains, the
+run fails and writes no record.
+
+A run in the status `failed` or `abandoned` continues under a new run id. The new
+run records the old one in `resumed_from`. To release the claims of such a run,
+use `chunks runs abandon` on the target, then clear the claim on the source:
+
+```bash
+firecube chunks runs abandon \
+  --target "file:///data/products/MY_PRODUCT_SERIES.zarr" \
+  --run-id <run-id> \
+  --reason "rechunk killed" \
+  --yes-i-really-mean-it
+```
+
+The command releases the claims of the target and keeps a failed run `failed`.
+A run in the status `started` becomes `abandoned`. A failed run normally holds
+no claim, because the command releases both claims when it stops with an error.
+See [Recover Runs And Claims](chunk-manager/recover.md).
+
+These rules apply to a target that exists:
+
+- If the target holds the complete copy of this source and layout, the command
+  reports `already-complete` and exits 0.
+- If the target holds another layout, another source or another release, the
+  command refuses and exits 1.
+- If you change `--workers` or `--memory-budget`, the command refuses and exits
+  1. Resume with the values of the first run.
+- If the target holds objects and no journal, the command refuses and exits 1.
+
+## Completeness Record
+
+The command writes the completeness record last, in the journal of the target
+at `.firecube/runs/rechunked-<run id>/plan.json`. The record holds the layout
+digest, the source and the digest of every Zarr document. A target without a
+matching record is not a finished copy.
+
+The command refuses such a target as a source of a new rechunk:
+
+```text
+Error: The source file:///data/products/MY_PRODUCT_SERIES.zarr was written by a rechunk that holds no completeness record matching its documents: the copy stopped before it verified, or its documents changed since. Run the rechunk that writes it again.
+```
+
+Two cases cause this refusal. In the first case, the copy stopped before it
+verified. In the second case, the documents of the target changed after the copy.
+An ingest into the target changes its documents. Firecube then refuses the
+target as a source. Rechunk the original source again into a new target.
+
+A finished copy that you did not change is a valid source. Create a release of
+the copy first, as for any other source. Give the release the version of the
+release of the source. A release under another version
+invalidates the record, and Firecube refuses the copy as a source with the
+message above. Example: the source release is `1.0.0`, so create `1.0.0` on the
+copy. A release `2.0.0` on that copy gives the refusal.
+
+A v2 export records `zarr_format` 2 in its completeness record. Firecube accepts
+the export as a source only when the format of the record matches the format of
+its documents.
+
+## Options
+
+The options are those of `firecube zarr rechunk --help`, in the order it prints them.
+
+| Option | Meaning |
+|---|---|
+| `-i, --input-data TEXT` | The source product URI (`file:///abs/path` or `s3://bucket/key`). Give it once. |
+| `-t, --target TEXT` | The target product URI. Required. |
+| `--storage-type [local\|s3]` | The storage class. Firecube infers it from the URI scheme when you omit it. |
+| `--storage-anonymous` | Use anonymous access for public S3 buckets. |
+| `--storage-driver [fsspec\|obstore]` | The storage backend driver. |
+| `-f, --format [table\|json]` | The output format. The default is `table`. |
+| `--chunks DIM=SIZE,...` | The chunk size per dimension name for every array. Omitted: each array keeps its chunks. |
+| `--shards DIM=SIZE,...\|none` | The shard size per dimension name, or `none` for unsharded arrays. Omitted: each array keeps its shards. |
+| `--codec NAME[:KEY=VALUE,...]` | A codec after the `bytes` codec: `zstd`, `blosc` or `crc32c`, in the order given. Repeat for a chain. Omitted: each array keeps its codecs. |
+| `--chunk-key-encoding default\|v2[:SEP]` | The chunk key encoding of every array. Omitted: `default` with `/`. |
+| `--zarr-format [2\|3]` | The target format, 2 or 3. The default is 3. A v2 export has no shards and needs every codec parameter stated. |
+| `--memory-budget TEXT` | The bytes that the plan lets all writers hold together. The default is `2GiB`. |
+| `--workers INTEGER` | The writer threads. The default is 4. The minimum is 1. |
+| `--product-name TEXT` | The label of the target. Omitted: the target takes the label of the source. |
+| `--dry-run` | Show what would happen without making any changes. |
+
+The command takes no `--write-mode` and no `--yes-i-really-mean-it`. The target
+inherits the label of the source. Use `--product-name` to record another label.
+
+With `--format json`, the command prints one JSON object on stdout and sends the
+progress lines to stderr. The object has the keys `outcome`, `run_id`,
+`resumed_from`, `target`, `product`, `source_release`, `source_snapshot`,
+`guarantee`, `layout_digest`, `after_snapshot`, `completeness_record` and
+`plan`. `guarantee` is `inventory` or `versions`.
+
+## Failure Recovery
+
+Every refusal before the first write leaves the source and the target as they
+were.
+
+| Symptom | Exit | Meaning | Recovery |
+|---|---|---|---|
+| `records no product label. Record one with firecube migrate adopt` | 2 | The source records no label. | Run `firecube migrate adopt`. Run the rechunk again. |
+| `cannot be read under a stated guarantee: it has no current release.` | 1 | The source has no release. | Run `firecube release create --inventory`. |
+| `its current release '…' records no inventory.` | 1 | The release has no inventory and no object versions. | Create a new release with `--inventory` or `--retain-versions`. |
+| `the storage driver … cannot read an object by version` | 1 | The release holds object versions, and the driver is `obstore`. | Use `--storage-driver fsspec`, or create a release with `--inventory`. |
+| `The metadata of … changed since its current release` | 1 | A metadata document of the source differs from the release. | Create a new release. Run the rechunk again. |
+| `The target … exists and …` | 1 | The target holds another copy, another layout, other values of `--workers` or `--memory-budget`, or objects with no journal. | Choose a new target. Or run the first command again. |
+| `The target … lies inside the source …` | 2 | The target and the source overlap. Firecube compares a local path by its real path. | Choose a target beside the source. |
+| `The target … lies inside the product …` | 2 | The target lies inside another product. The message shows `(real path …)` when a symlink leads elsewhere. | Choose a target outside every product. |
+| `The scratch location … lies inside the product …` | 2 | The scratch location lies inside a product. A fresh copy derives it from the target. A resume reads it from the journal. | For a fresh copy, choose a new target whose scratch location is safe. A library caller can pass a new `scratch` argument to `rechunk_product`. For a resume, restore a safe saved location, or start a new copy at a new target. |
+| `The scratch location … holds the source …` | 2 | The scratch location contains the source. | Use the same recovery as the row above. |
+| `The location … cannot be resolved` | 2 | Firecube cannot resolve the local path, for example because of a symlink loop. | Fix the path. |
+| `Permission denied` or a transport error | 4 | The check for an enclosing product cannot read a label record. Only a missing record counts as no product. The command stops before it writes. The `obstore` driver exits 70 in this case. | Fix the credentials or the connection. Run the command again. |
+| `Array '…': the chunks declare no size for dimensions …` | 2 | `--chunks` names too few dimensions. | Name every dimension. |
+| `each shard must be a multiple of its chunk` | 2 | A shard size is not a multiple of its chunk size. | Change `--shards` or `--chunks`. |
+| `needs at least … bytes of buffers with … workers` | 2 | The budget is too small for the plan. | Raise `--memory-budget` or lower `--workers`. |
+| `cannot cross v3_to_v2` | 2 | A v2 export meets a shard, a codec without parameters or another node that has no v2 form. | Change the layout options. See [Export A Zarr v2 Store](#export-a-zarr-v2-store). |
+| `was written by a rechunk that holds no completeness record matching its documents` | 1 | The source is a copy that is not finished or changed after the copy. | Run the rechunk that wrote it again. |
+| `found the target unequal to its source or the source unequal to its release` | 1 | The comparison or the source check found a difference. The command wrote no record. | Read the listed differences. Restore the changed objects. Choose a new target. |
+| `Write-domain claim conflict for …:maintenance:exclusive` | 1 | A run holds the claim, or a kill left it. | Follow [Resume After An Interrupt](#resume-after-an-interrupt). |
+| `Zstd decompression error` | 70 | A chunk of the source cannot be read. | Restore the chunk. The run is `failed`. Run the rechunk again. |
+
+A message that begins `found the target unequal` ends with one sentence for each
+difference. Example:
+
+```text
+Error: Rechunk run rechunk-837fee78-b62d-4bff-9b5e-de716543efc1 found the target unequal to its source or the source unequal to its release, and wrote no completeness record. The source object 'sparse/c/0/0' changed since release '1'.
+```
+
+The target of a failed check holds the data of a copy but no record. Firecube
+refuses it as a source. Remove the target or choose a new one.
+
+## Operational Notes
+
+### Limits
+
+- The `--retain-versions` guarantee needs the `fsspec` storage driver. The
+  `obstore` driver cannot read an object by version, and the command refuses it
+  and names the driver. Use `--inventory` with `obstore`.
+- A product with an array at the root has no root group. `migrate adopt` refuses
+  it, so such a product cannot be a source.
+- The `obstore` driver keeps staging files inside `.firecube/` of the target.
+  It also keeps them in the scratch directory of a two-stage copy. A hard kill
+  leaves these files, and the cleanup on resume does not remove them.
+- The `obstore` driver removes no directory, so a local scratch location keeps
+  empty directories after a two-stage copy.
+- The copy reads the whole source. Plan the run time by the size of the source.
+  The inventory check reads it once more.
+
+## See Also
+
+- [Create A Release](maintenance/create-a-release.md)
+- [Verify A Release](maintenance/verify-a-release.md)
+- [Adopt A Foreign Store](maintenance/adopt-a-foreign-store.md)
+- [Upgrade A Zarr v2 Store To v3](zarr-upgrade.md)
+- [Compare Zarr Stores](zarr-compare.md)
+- [Recover Runs And Claims](chunk-manager/recover.md)

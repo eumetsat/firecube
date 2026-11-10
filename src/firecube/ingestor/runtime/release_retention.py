@@ -566,9 +566,8 @@ def _require_bound_cut(
             ),
             version=version,
         ) from None
-    lost, changed, added = _differences(
-        _product_objects(recorded), _product_objects(manager.take_digest_inventory(product))
-    )
+    live = manager.take_digest_inventory(product, control_plane=False)
+    lost, changed, added = _differences(_product_objects(recorded), _product_objects(live))
     if lost or changed or added:
         raise ReleaseRefusedError(
             Message(
@@ -605,8 +604,8 @@ def plan_inventory_retention(
 ) -> dict[str, Any]:
     """Return the retention a digest inventory of the product would record; write nothing.
 
-    The plan reads and hashes every object of the product now, each read whole, so
-    memory use follows the largest object. The run also lists the documents and records
+    The plan hashes every object of the product now, each in blocks, so memory use
+    stays bounded. The run also lists the documents and records
     it writes, so its count can be higher. A plan resuming an interrupted run names that
     run's inventory.
 
@@ -660,8 +659,8 @@ def inventory_retention(
 ) -> Callable[[str], dict[str, Any]]:
     """Return the step that records the sha256 digest of every object of the product.
 
-    The step takes the snapshot id and reads each object whole, so memory use follows
-    the largest object. It journals the snapshot and inventory ids for `version`, then
+    The step takes the snapshot id and hashes each object in blocks, so memory use stays
+    bounded. It journals the snapshot and inventory ids for `version`, then
     writes the inventory and returns the record's `retention` object. It copies no
     bytes and needs no `zarr.json`, so a product stored in Zarr v2 is admitted.
 
@@ -722,8 +721,8 @@ def _verify_inventory(
 ) -> RetentionVerification:
     """Compare the live objects outside the control plane with a release's digest inventory.
 
-    The control plane changes after every run, so its objects are not compared. Each
-    live object is read whole, so memory use follows the largest object.
+    The control plane changes after every run, so its objects are neither read nor
+    compared. Each live object is hashed in blocks, so memory use stays bounded.
 
     Raises:
         ManifestError: The inventory is missing, or the live listing refuses a key.
@@ -732,7 +731,7 @@ def _verify_inventory(
     recorded = _product_objects(
         manager.read_inventory(product, retention_text(release, "inventory"))
     )
-    live = _product_objects(manager.take_digest_inventory(product))
+    live = _product_objects(manager.take_digest_inventory(product, control_plane=False))
     lost, changed, added = _differences(recorded, live)
     return RetentionVerification(
         version=release.version,
@@ -817,10 +816,9 @@ def verify_retention(
     For a zip release the call hashes each local archive file whole. For a
     version-retaining release it re-reads the bucket's versioning and lifecycle and
     sends one HEAD per listed object version, or per version of a random sample. A
-    HEAD that fails counts as a lost version. For a digest-inventory release it reads
-    and hashes every live object, each read whole, so memory use follows the largest
-    object. It compares those outside the control plane with the inventory. The call
-    writes nothing and takes no claim.
+    HEAD that fails counts as a lost version. For a digest-inventory release it hashes
+    every live object outside the control plane, each in blocks, and compares them with
+    the inventory. The call writes nothing and takes no claim.
 
     Args:
         product: The open product, from `open_product`.

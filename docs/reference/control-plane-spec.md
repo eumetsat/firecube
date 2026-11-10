@@ -6,8 +6,9 @@ specification, not a guide: a reader with no Firecube installation can parse
 `.firecube/` from this page alone. The key words MUST, MUST NOT, and MAY are
 normative.
 
-Two format versions apply, and every JSON document carries its own
-`schema_version` field:
+Two format versions apply. Every JSON document carries its own
+`schema_version` field, with one exception. The release inventory binding
+carries no version field.
 
 | Surface | Version |
 |---|---|
@@ -17,6 +18,7 @@ Two format versions apply, and every JSON document carries its own
 | Release records and the release ref: every document under `releases/` | `v1` |
 | Inventories: `releases/inventories/<hash>.json` | `v1` |
 | Migration journal: `runs/<run_id>/plan.json` | `v1` |
+| Rechunk completeness record: `runs/rechunked-<uuid>/plan.json` | `v1` |
 
 ## Layout
 
@@ -28,7 +30,8 @@ The control plane lives inside the product root, in a directory named
     schema.json                  Control-plane format descriptor, written once
     runs/<run_id>/run.json       Run record, one directory per run
     runs/<run_id>/events-NNNNN.jsonl   WAL segments for that run, NNNNN from 00000
-    runs/<run_id>/plan.json      Migration journal, only for a migration run
+    runs/<run_id>/plan.json      Journal of a maintenance run, see below
+    runs/rechunked-<uuid>/plan.json    Completeness record of a rechunk run
     claims/<digest>.json         Write claims, one file per claimed write domain
     compact/compact-<generation>.jsonl       Projected chunk records
     compact/compact-<generation>.meta.json   Compact cache metadata
@@ -67,9 +70,9 @@ JSON. Writers publish through
 a temporary object followed by an atomic rename (local filesystems) or a
 conditional put (object stores).
 
-Some writes create a file and never replace it. `schema.json`, claim files,
-`index/current.json`, `slot_index/current.json` and release records fail when
-the file already exists. The journal `plan.json` fails too, unless the existing
+Some writes create a file and never replace it. `schema.json`,
+claim files, `index/current.json`, `slot_index/current.json` and release records
+fail when the file already exists. The journal `plan.json` fails too, unless the existing
 file holds the same bytes.
 
 The blobs, manifests and records under `metadata/` are content-addressed. A
@@ -310,8 +313,9 @@ file. Its `owner_id` is the id of the maintenance run.
   `run_started` event and one `run_failed` event with the refusal text, and no
   other terminal event. If the failure record cannot be written, the run has no `run_failed`
   event.
-- A migration or a release repeats the check before every document write. An
-  absent claim passes.
+- A migration or a release repeats a stricter check before every document
+  write. The check passes only while the claim file exists and its `owner_id` is
+  the id of the writer. An absent claim fails the check, and the run stops.
 - The commands `zarr multires` and `zarr consolidate-time-coord` make the check
   once, when they start. They take no claim and use the owner ids
   `multires-<uuid4 hex>` and `consolidate-<uuid4 hex>`.
@@ -429,14 +433,24 @@ The last three belong to the metadata maintenance commands:
 
 | `op` | Run id prefix |
 |---|---|
-| `migrate` | `migrate-` |
+| `migrate` | `migrate-`, `upgrade-` or `rechunk-` |
 | `adopt` | `adopt-` |
 | `release_create` | `release-` |
 
-The `meta` object of a `migrate` event also carries `step_id`, `distribution`,
-`version`, `journal`, `allow`, `outcome`, `before_snapshot`, `overrides`,
-`to_release` and `resumed_from`. `journal` is the store-relative path of
-`plan.json`.
+The `meta` object of the `maintenance_started` event of a `migrate` run carries
+`run_kind`. Its value is `migrate`, `upgrade` or `rechunk`. The other keys
+depend on the kind:
+
+| `run_kind` | Other keys |
+|---|---|
+| `migrate` | `step_id`, `distribution`, `version`, `options_digest`, `journal`, `allow`, `outcome`, `before_snapshot`, `overrides`, `to_release` and `resumed_from` |
+| `upgrade` | `journal`, `before_snapshot` and `resumed_from` |
+| `rechunk` | `journal`, `source_uri`, `source_label`, `source_release`, `source_snapshot`, `guarantee`, `layout_digest` and `resumed_from` |
+
+`journal` is the store-relative path of `plan.json`. `options_digest` is the
+digest of the options of the migration step, as defined for the
+[migration journal](#migration-journal-runsrun_idplanjson). The value is `null`
+for a run that an earlier Firecube release recorded.
 
 ## Metadata snapshots: `metadata/`
 
@@ -532,8 +546,8 @@ as a release that retains nothing. A reader that finds the key with a value that
 is not an object MUST refuse the record. A writer omits the key for a release
 that retains nothing.
 
-The object `retention` has the key `kind`. The value is `zip` or `s3-versions`.
-The other keys depend on the kind.
+The object `retention` has the key `kind`. The value is `zip`, `s3-versions` or
+`inventory`. The other keys depend on the kind.
 
 For the kind `zip`, the release keeps the objects in a ZIP archive on a local
 file system:
@@ -589,6 +603,17 @@ of each object, which the bucket must keep:
 | `object_count` | integer | Number of objects in the inventory, delete markers not counted |
 | `created_by_run` | string | Id of the `release_create` run |
 
+For the kind `inventory`, the release keeps no bytes and no archive. It records
+the size and the digest of each object, which a later `release verify` compares
+with the live product:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `kind` | string | `"inventory"` |
+| `inventory` | string | Id of the digest inventory |
+| `object_count` | integer | Number of objects in the inventory |
+| `created_by_run` | string | Id of the `release_create` run |
+
 The pointer `refs/current.json` has the keys `schema_version` and `version`.
 The value of `version` is the version of the current release.
 
@@ -598,10 +623,11 @@ release in this order:
 1. The root attributes `firecube_release` and `firecube_last_modifier`.
 2. The consolidated image, if the store has one.
 3. The snapshot, which therefore contains the stamps and the image.
-4. The inventory, only for a release that retains objects.
-5. The archive, only for the kind `zip`.
-6. The record.
-7. The pointer `refs/current.json`.
+4. The inventory binding, only for the kind `inventory`.
+5. The inventory, only for a release that retains objects.
+6. The archive, only for the kind `zip`.
+7. The record.
+8. The pointer `refs/current.json`.
 
 A record that `refs/current.json` does not name is an earlier release or a
 release whose publication did not finish. An inventory or an archive that no
@@ -621,7 +647,7 @@ An inventory has these keys:
 | Key | Type | Meaning |
 |---|---|---|
 | `schema_version` | string | `"v1"` |
-| `kind` | string | `digest` for the kind `zip`, `s3-versions` for the kind `s3-versions` |
+| `kind` | string | `digest` for the kinds `zip` and `inventory`, `s3-versions` for the kind `s3-versions` |
 | `objects` | array | One entry for each object, sorted by `key`, without a repeated key |
 | `bucket_versioning` | string | Only for `s3-versions`: the versioning state of the bucket, always `enabled` |
 | `lifecycle` | object or string | Only for `s3-versions`: the lifecycle rules of the bucket, `{}` when it has none, or `"unavailable"` when the rules could not be read |
@@ -664,6 +690,37 @@ coherent only while the operator keeps every other writer of the product stopped
 The exclusive maintenance claim excludes the writers of Firecube and no other
 process. Firecube does not enforce the stop.
 
+### Inventory binding: `runs/<run_id>/plan.json` of a release run
+
+A release of the kind `inventory` journals a binding in the directory of its own
+run. The binding names the snapshot and the inventory that the run took for one
+release version. A writer creates the file once. It writes the file after the
+snapshot and before the inventory, so a rerun finds every cut that the first run
+published. The file is canonical JSON with exactly these keys. It has no
+`schema_version`:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `kind` | string | `"release-inventory"` |
+| `version` | string | The release version, verbatim |
+| `snapshot` | string | Id of the coherent snapshot of the run |
+| `inventory` | string | Id of the digest inventory that the run writes next |
+
+A rerun of the same create command for a version reads the bindings of the
+`release-` runs. It acts on the binding of that version:
+
+- If the inventory file does not exist, the run stopped before it wrote the
+  inventory. No run can record that cut, and the writer MUST refuse the
+  version. The operator chooses another version.
+- If the inventory exists and the live objects outside `.firecube/` equal it,
+  the rerun reuses the snapshot and the inventory. It takes no second
+  inventory.
+- If the inventory exists and a live object differs, the writer MUST refuse the
+  version. A version names one state of the store.
+
+Two bindings for one version are a corruption of the control plane. Firecube also
+refuses a journal under a `release-` run whose `kind` is another value.
+
 ## Migration journal: `runs/<run_id>/plan.json`
 
 A writer creates the journal once, before the run writes to the store. A writer
@@ -674,13 +731,28 @@ MUST NOT change it afterwards. The file is canonical JSON with these keys:
 | `schema_version` | string | `"v1"` |
 | `plan_kind` | string | `"metadata"` |
 | `run_id` | string | Id of the run, equal to the directory name |
-| `step` | object | `id`, `distribution` and `version` of the migration step |
+| `step` | object | `id`, `distribution`, `version` and `options_digest` of the migration step |
 | `outcome` | string | `executed`, or `adopted` when the store already holds the planned values |
 | `before_snapshot` | string | Id of the coherent snapshot that the plan was made against |
 | `to_release` | string or null | The release that the run creates after the write |
 | `resumed_from` | string or null | Id of the failed run whose plan this run carries on |
 | `overrides` | array of objects | One `{"node_path", "key", "class"}` object for each attribute of class `interpretation` or `unknown` that the run was allowed to change |
 | `documents` | array of objects | The planned documents in write order, the root consolidated image last |
+
+The key `step.options_digest` is `sha256:` followed by the hex SHA-256 of the
+canonical JSON of the options object that the step receives. A run from an
+earlier Firecube release has `null` or no such key, and its digest is unknown.
+A reader MUST treat an unknown digest as equal to any digest. Firecube
+identifies an applied step by these rules:
+
+- The step counts as applied when the latest completed run has the same step id,
+  distribution version and `options_digest`. The planned documents of that run
+  must still be in the store. A new request then writes nothing.
+- A request with another `options_digest` is a new run. The latest completed
+  run decides.
+- An unfinished or failed run of the step resumes under its own run id when the
+  request has the same `options_digest`. Firecube refuses a request with another
+  digest.
 
 Each entry of `documents` has these keys:
 
@@ -695,6 +767,40 @@ The planned bytes are not in the file. A writer stores each planned document as
 a blob under `metadata/blobs/`, named by its `after` digest, before it creates
 `plan.json`. An entry whose `before` equals its `after` adds no blob, because
 the before-snapshot already holds the bytes.
+
+## Rechunk completeness record: `runs/rechunked-<uuid>/plan.json`
+
+A `zarr rechunk` run `rechunk-<uuid>` journals its plan at
+`runs/rechunk-<uuid>/plan.json`. The journals of `rechunk-` and `upgrade-` runs
+have keys of their own, which this page does not specify. After the copy equals
+its source, the run writes the completeness record to the slot
+`runs/rechunked-<uuid>/plan.json`, last of all its writes. The file is canonical
+JSON with these keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `schema_version` | string | `"v1"` |
+| `kind` | string | `"zarr-rechunk-complete"` |
+| `record_id` | string | `rechunked-<uuid>`, equal to the directory name |
+| `run_id` | string | Id of the run, `rechunk-<uuid>` |
+| `layout_digest` | string | The `sha256:` digest of the resolved layout of the run |
+| `source` | object | `uri`, `label`, `release`, `snapshot` and `guarantee` of the source. `guarantee` is `inventory` or `versions`. |
+| `after_snapshot` | string | Id of the coherent snapshot taken after the copy, with the trigger `rechunk-after` |
+| `documents` | object | The `sha256:` digest of each verified Zarr document of the target, by store-relative path |
+| `zarr_format` | integer | Present only for a v2 export, with the value `2` |
+
+A record without `zarr_format` describes a v3 copy and reads as format 3. A
+rechunk target is a valid source of a new rechunk only while all of these hold:
+
+- The record is whole and every key equals what the journal of its run holds.
+  The `zarr_format` of the record, `3` when absent, MUST equal the format that
+  the journal of the run plans.
+- The after snapshot exists and names the run and the trigger `rechunk-after`.
+- The digests in `documents` equal the digests of the Zarr documents that the
+  target holds now.
+
+A target that fails one of these conditions is not a finished copy, and Firecube
+refuses it as a source.
 
 ## Reserved root attributes
 
@@ -756,6 +862,9 @@ each documented file names its version explicitly. The compatibility rule:
 - The directory `releases/inventories/` and the key `retention` of a release
   record change no `schema_version`. The key is additive, and a record without
   it stays valid. An inventory starts at `v1`.
+- The retention kind `inventory` changes no `schema_version` of an earlier
+  document. The key `zarr_format` of the completeness record and the key
+  `step.options_digest` of the migration journal are additive.
 - A reader MUST refuse a snapshot, release, inventory or journal document whose
   `schema_version` it does not support.
 - Firecube refuses to act on an `index/current.json` whose `schema_version`

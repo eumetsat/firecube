@@ -74,7 +74,8 @@ See also: firecube release list, firecube release verify, firecube snapshot list
         "Retain the product's objects in a zip archive at this file:// URI. The archive "
         "is a full backup when the current release retains no zip archive, else an "
         "incremental backup of what changed since the current release. Nothing may "
-        "exist at the path."
+        "exist at the path. Each archived object is read whole, so memory use is the "
+        "size of the largest object."
     ),
 )
 @click.option(
@@ -101,8 +102,8 @@ See also: firecube release list, firecube release verify, firecube snapshot list
     default=False,
     help=(
         "Record the size and sha256 digest of every object instead of copying bytes; "
-        "release verify then checks the live objects against them. Each object is read "
-        "whole, so memory use is the size of the largest object. Admits a Zarr v2 "
+        "release verify then checks the live objects against them. Each object is "
+        "hashed in blocks of 8 MiB, so memory use stays bounded. Admits a Zarr v2 "
         "product. Exclusive with --archive, --archive-full and --retain-versions."
     ),
 )
@@ -135,12 +136,13 @@ def create(
     json the progress lines go to stderr.
 
     --archive also retains the chunk bytes of the release in a local zip
-    archive, a full or an incremental backup; --retain-versions retains them
-    as the object versions of a versioned s3 bucket. an interrupted create
-    that wrote an archive is
+    archive, a full or an incremental backup; it reads each archived object
+    whole, so memory use is the size of the largest object. --retain-versions
+    retains them as the object versions of a versioned s3 bucket. an
+    interrupted create that wrote an archive is
     refused on rerun until the file is removed. --inventory records the digest
-    of every object and copies none, on a v2 or a v3 product; it reads each
-    object whole, so memory use is the size of the largest object. a rerun of
+    of every object and copies none, on a v2 or a v3 product; it hashes each
+    object in blocks of 8 MiB, so memory use stays bounded. a rerun of
     an interrupted --inventory create reuses its inventory while the live
     objects still match it, and is refused once they differ. a rerun of a
     version with another of these options than its record holds is refused.

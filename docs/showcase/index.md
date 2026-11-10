@@ -51,6 +51,46 @@ retrying an arrival adds no duplicates. Small files, no credentials.
 <div class="showcase-feature" markdown>
 <div class="showcase-feature-copy" markdown>
 
+<span class="showcase-label">Maintenance notebook · Generated data</span>
+
+## Upgrade A Zarr v2 Store To v3
+
+Upgrade a small Zarr v2 store to Zarr v3 in place. See that the chunk files stay
+where they are, and check that the values do not change. No credentials.
+
+<div class="showcase-actions" markdown>
+
+[Open the notebook](zarr-v2-to-v3.ipynb){ .md-button .md-button--primary }
+<a class="md-button notebook-download" href="zarr-v2-to-v3/zarr-v2-to-v3.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook</a>
+
+</div>
+
+</div>
+</div>
+
+<div class="showcase-feature" markdown>
+<div class="showcase-feature-copy" markdown>
+
+<span class="showcase-label">Maintenance notebook · Generated data</span>
+
+## Rechunk A Zarr Cube
+
+Copy a small cube into a new cube with another chunk shape. Compare the chunk
+shape before and after, and check that the values are identical. No credentials.
+
+<div class="showcase-actions" markdown>
+
+[Open the notebook](zarr-rechunk.ipynb){ .md-button .md-button--primary }
+<a class="md-button notebook-download" href="zarr-rechunk/zarr-rechunk.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook</a>
+
+</div>
+
+</div>
+</div>
+
+<div class="showcase-feature" markdown>
+<div class="showcase-feature-copy" markdown>
+
 <span class="showcase-label">Featured notebook · Real satellite data</span>
 
 ## Sentinel-3 SLSTR Level 2 Fire Radiative Power

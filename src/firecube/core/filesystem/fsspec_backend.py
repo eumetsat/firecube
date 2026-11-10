@@ -17,14 +17,16 @@ from __future__ import annotations
 import contextlib
 import datetime
 import errno
+import hashlib
 import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-from firecube.core.filesystem import conditional, publication
+from firecube.core.filesystem import conditional, publication, staging
 from firecube.core.filesystem.protocol import (
+    HASH_BLOCK_BYTES,
     AtomicPublish,
     AtomicWriter,
     CompareDelete,
@@ -34,6 +36,8 @@ from firecube.core.filesystem.protocol import (
     ObjectVersion,
     ObjectVersions,
     PreconditionFailed,
+    StagedUpload,
+    StagedUploads,
     unquoted_etag,
 )
 from firecube.core.storage.binding import StorageBinding
@@ -55,6 +59,24 @@ def _is_hidden_path(path: str) -> bool:
 def _is_hidden_listing_entry(entry: Any) -> bool:
     name = entry.get("name", "") if isinstance(entry, dict) else entry
     return _is_hidden_path(str(name))
+
+
+def _range_header(start: int | None, end: int | None) -> str | None:
+    """Return the HTTP ``Range`` value of bytes ``start`` up to ``end``, exclusive, or None.
+
+    Raises:
+        ValueError: ``start`` is negative, or ``end`` is not after ``start``.
+    """
+    if start is None and end is None:
+        return None
+    first = 0 if start is None else start
+    if first < 0:
+        raise ValueError(f"a byte range starts at 0 or later, got start={start!r}")
+    if end is None:
+        return f"bytes={first}-"
+    if end <= first:
+        raise ValueError(f"a byte range ends after it starts, got start={start!r}, end={end!r}")
+    return f"bytes={first}-{end - 1}"
 
 
 def _require_etag(etag: str | None, uri: StorageUri) -> str:
@@ -357,13 +379,74 @@ class FsspecFilesystem:
         return self._fs.open(self._to_path(uri), mode)
 
     def read_bytes(self, uri: StorageUri) -> bytes:
-        # Single-shot GET via fsspec's `cat_file` — deliberately NOT
-        # `open().read()`. On s3fs the latter takes the range-cached fetch that
-        # adds an `If-Match` precondition and crashes with a 412 PreconditionFailed
-        # when a concurrent writer changes the object's ETag mid-read (see the
-        # AtomicWriter read_bytes contract in protocol.py). `cat_file` is a plain
-        # GET with no precondition.
+        """Return the object's bytes from one plain GET (see `StorageFilesystem`).
+
+        On s3 the read is one ``GetObject`` that consults no listing cache, so an object
+        published after a cached listing is read. Elsewhere it is fsspec's ``cat_file``.
+
+        Raises:
+            FileNotFoundError: No object exists at ``uri``.
+            OSError: The read failed.
+        """
+        # Never `open().read()`: on s3fs that range-cached fetch adds `If-Match` and fails
+        # with a 412 when a concurrent writer changes the object mid-read. s3fs `cat_file`
+        # asks a possibly cached `_size` first, which can miss a newly published object.
+        if self._binding.identity.product_uri.protocol == "s3" and uri.protocol == "s3":
+            bucket, key = self._s3_bucket_and_key(uri)
+            data, _etag = self._get_object_with_etag(bucket, key)
+            return data
         return self._fs.cat_file(self._to_path(uri))
+
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        """Return the object's size and sha256 hex digest, read in blocks (see `StorageFilesystem`).
+
+        On s3 the read is one plain ``GetObject`` whose body is consumed in blocks; it
+        consults no listing cache. Elsewhere the file is opened and read in blocks.
+
+        Raises:
+            FileNotFoundError: No object exists at ``uri``.
+            OSError: The read failed or ended early.
+        """
+        if self._binding.identity.product_uri.protocol == "s3" and uri.protocol == "s3":
+            bucket, key = self._s3_bucket_and_key(uri)
+            return self._hash_s3_object(bucket, key)
+        digest = hashlib.sha256()
+        size = 0
+        with self._fs.open(self._to_path(uri), "rb") as fh:
+            while block := fh.read(HASH_BLOCK_BYTES):
+                digest.update(block)
+                size += len(block)
+        return size, digest.hexdigest()
+
+    def _hash_s3_object(self, bucket: str, key: str) -> tuple[int, str]:
+        """Stream one ``GetObject`` response through sha256; return the byte count and digest.
+
+        A plain GET carries no ``If-Match``, so a concurrent writer cannot fail it with a 412.
+        The body checks its own ``Content-Length`` when it ends.
+        """
+        from botocore.exceptions import BotoCoreError
+        from fsspec.asyn import sync
+
+        async def _hash() -> tuple[int, str]:
+            response = await self._fs._call_s3(
+                "get_object", Bucket=bucket, Key=key, **self._fs.req_kw
+            )
+            body = response["Body"]
+            digest = hashlib.sha256()
+            size = 0
+            try:
+                while block := await body.read(HASH_BLOCK_BYTES):
+                    digest.update(block)
+                    size += len(block)
+            finally:
+                body.close()
+            return size, digest.hexdigest()
+
+        try:
+            # fsspec leaves ``sync`` unannotated, so its inferred return type is wrong.
+            return cast("tuple[int, str]", sync(self._fs.loop, _hash))
+        except BotoCoreError as exc:
+            raise OSError(f"s3 get_object of s3://{bucket}/{key} failed: {exc}") from exc
 
     def exists(self, uri: StorageUri) -> bool:
         return self._fs.exists(self._to_path(uri))
@@ -410,6 +493,33 @@ class FsspecFilesystem:
 
     def publish_atomic(self, dst_uri: StorageUri, write: Callable[[StorageUri], None]) -> None:
         publication.publish_atomic(dst_uri, write)
+
+    def staged_uploads(self, prefix_uri: StorageUri) -> list[StagedUpload]:
+        """Return the staging files below ``prefix_uri`` (see `StagedUploads`).
+
+        An obstore writer of the same directory leaves them; this driver's listing shows them.
+
+        Raises:
+            NotImplementedError: The binding is not local, so it has no staging file.
+        """
+        return staging.staged_uploads(self._require_local(prefix_uri))
+
+    def remove_staged_upload(self, upload: StagedUpload) -> None:
+        """Remove the one staging file ``upload.uri`` (see `StagedUploads`).
+
+        Raises:
+            FileNotFoundError: No file exists at ``upload.uri``.
+            NotImplementedError: The binding is not local, so it has no staging file.
+            ValueError: ``upload`` names no staging file, or a file that is not regular.
+        """
+        self._require_local(upload.uri)
+        staging.remove_staged_upload(upload)
+
+    def _require_local(self, uri: StorageUri) -> StorageUri:
+        """Return ``uri`` when it and the binding are local; raise `NotImplementedError` otherwise."""
+        if self._binding.identity.product_uri.protocol != "file" or uri.protocol != "file":
+            raise NotImplementedError(f"{uri.to_str()} has no local staging files")
+        return uri
 
     def read_snapshot(self, uri: StorageUri) -> tuple[bytes, str]:
         """Return the object's bytes and their validator from one read (see `ConditionalWrite`).
@@ -507,20 +617,28 @@ class FsspecFilesystem:
         return _require_etag(response.get("ETag"), uri)
 
     def _get_object_with_etag(
-        self, bucket: str, key: str, version_id: str | None = None
+        self,
+        bucket: str,
+        key: str,
+        version_id: str | None = None,
+        *,
+        byte_range: str | None = None,
     ) -> tuple[bytes, str | None]:
         """Read one ``GetObject`` response whole; return its body and its ``ETag`` header.
 
         With ``version_id`` the request names that version; without it the current one.
+        With ``byte_range``, an HTTP ``Range`` value, the response must be partial content.
         """
         from botocore.exceptions import BotoCoreError
         from fsspec.asyn import sync
 
-        version_params: dict[str, str] = {} if version_id is None else {"VersionId": version_id}
+        params: dict[str, str] = {} if version_id is None else {"VersionId": version_id}
+        if byte_range is not None:
+            params["Range"] = byte_range
 
         async def _get() -> tuple[bytes, str | None]:
             response = await self._fs._call_s3(
-                "get_object", Bucket=bucket, Key=key, **version_params, **self._fs.req_kw
+                "get_object", Bucket=bucket, Key=key, **params, **self._fs.req_kw
             )
             body = response["Body"]
             try:
@@ -531,6 +649,11 @@ class FsspecFilesystem:
                             f"s3://{bucket}/{key}: the store answered for version {answered!r} "
                             f"when asked for {version_id!r}"
                         )
+                if byte_range is not None and not response.get("ContentRange"):
+                    # Without Content-Range the body is the whole object, not the range.
+                    raise OSError(
+                        f"s3://{bucket}/{key}: the store ignored the range {byte_range!r}"
+                    )
                 data = await body.read()
             finally:
                 body.close()
@@ -651,19 +774,32 @@ class FsspecFilesystem:
             etag=response.get("ETag"),
         )
 
-    def read_version(self, uri: StorageUri, version_id: str) -> bytes:
+    def read_version(
+        self,
+        uri: StorageUri,
+        version_id: str,
+        *,
+        start: int | None = None,
+        end: int | None = None,
+    ) -> bytes:
         """Return the bytes of version ``version_id`` of the object at ``uri``.
 
+        With ``start`` or ``end`` the one ``GetObject`` asks for that byte range; ``end`` is
+        exclusive. The answered version is checked before the body is read.
+
         Raises:
-            ValueError: The binding or ``uri`` is not s3, or ``uri`` names no object.
+            ValueError: The binding or ``uri`` is not s3, ``uri`` names no object, ``start``
+                is negative, or ``end`` is not after ``start``.
             FileNotFoundError: The store has no such key or version.
-            OSError: The store answers for a version other than ``version_id``, or the request
-                fails, including a read of a delete marker on a store that refuses it.
+            OSError: The store answers for a version other than ``version_id``, ignores the
+                range, or the request fails, including a read of a delete marker on a store
+                that refuses it.
         """
+        byte_range = _range_header(start, end)
         bucket, key = self._s3_bucket_and_key(uri)
         if not key:
             raise ValueError(f"{uri} names a bucket, not an object")
-        data, _etag = self._get_object_with_etag(bucket, key, version_id)
+        data, _etag = self._get_object_with_etag(bucket, key, version_id, byte_range=byte_range)
         return data
 
     def lifecycle(self, uri: StorageUri) -> dict[str, Any] | None:
@@ -725,7 +861,7 @@ class FsspecFilesystem:
         binding = getattr(self, "_binding", None)
         protocol = None if binding is None else binding.identity.product_uri.protocol
         if protocol == "file":
-            capabilities |= {ConditionalWrite, CompareDelete}
+            capabilities |= {ConditionalWrite, CompareDelete, StagedUploads}
         elif protocol == "s3":
             # Ceph RGW ignores If-Match on DeleteObject, so an s3 binding lacks CompareDelete.
             capabilities |= {ConditionalWrite, ObjectVersions}

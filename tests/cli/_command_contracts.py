@@ -60,18 +60,22 @@ def _row(
     *,
     extra_roles: Mapping[str, str] | None = None,
     extra_options: tuple[str, ...] = (),
+    optional_label: bool = False,
 ) -> tuple[tuple[str, ...], ContractEntry]:
     """Contract row of a command without storage-flag or failure cases; ``role`` None means no URI.
 
     ``extra_roles`` adds URI options beside ``--target``; ``extra_options`` lists
-    non-URI options the help must show.
+    non-URI options the help must show; ``optional_label`` marks a ``--product-name``
+    that the command does not require.
     """
     return path, ContractEntry(
         path=path,
         tier=tier,
         uri_roles={**({} if role is None else {"--target": role}), **(extra_roles or {})},
         label_source=label_source,
-        required_storage_flags=["--product-name"] if label_source == "cli" else [],
+        required_storage_flags=["--product-name"]
+        if label_source == "cli" and not optional_label
+        else [],
         smart_default_eligible=False,
         extra_options=list(extra_options),
     )
@@ -270,6 +274,25 @@ CLI_COMMAND_CONTRACTS: Mapping[tuple[str, ...], ContractEntry] = {
             _row(("archive", "validate"), "artifact", "none", None, extra_roles=_ARCHIVE_IN),
             _row(("archive", "list"), "artifact", "none", None, extra_roles=_ARCHIVE_IN),
             _row(("zarr", "consolidate-time-coord"), "write", "recorded", "product-input-output"),
+            _row(("zarr", "upgrade"), "write", "recorded", _RW),
+            _row(
+                ("zarr", "rechunk"),
+                "write",
+                "cli",
+                "product-output",
+                extra_roles={"--input-data": "product-input"},
+                optional_label=True,
+                extra_options=(
+                    "--chunks",
+                    "--shards",
+                    "--codec",
+                    "--chunk-key-encoding",
+                    "--zarr-format",
+                    "--memory-budget",
+                    "--workers",
+                    "--dry-run",
+                ),
+            ),
             _row(("zarr", "index", "show"), "control-plane", "recorded"),
             _row(("zarr", "index", "verify"), "control-plane", "recorded"),
             _row(("zarr", "index", "rebuild"), "control-plane", "cli"),
@@ -305,7 +328,7 @@ CLI_COMMAND_CONTRACTS: Mapping[tuple[str, ...], ContractEntry] = {
                 "recorded",
                 _RW,
                 extra_roles={"--archive": "artifact-output"},
-                extra_options=("--archive-full", "--retain-versions"),
+                extra_options=("--archive-full", "--inventory", "--retain-versions"),
             ),
             _row(("release", "list"), "control-plane", "recorded"),
             _row(("release", "show"), "control-plane", "recorded"),
