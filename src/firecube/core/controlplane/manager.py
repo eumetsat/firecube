@@ -26,6 +26,7 @@ import random
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -2328,16 +2329,21 @@ class ChunkManager:
         run_id: str | None,
         trigger: str,
         consistency: SnapshotConsistency,
+        inventory: bool = False,
     ) -> SnapshotRecord:
         """Capture every metadata document of the product and publish the record as the latest.
 
         An `observation` takes `run_id=None`. A `coherent` snapshot reads the exclusive
         maintenance claim before and after the capture; `run_id` must own it.
 
+        True `inventory` also takes a digest inventory, as `take_digest_inventory` does,
+        inside the same claim checks. It writes the inventory and names its id in the record.
+
         Raises:
             ValueError: `run_id` does not fit `consistency`, or `trigger` is empty.
             ManifestError: A coherent snapshot's claim is absent, unreadable or owned by
-                another run. Nothing is written.
+                another run. Or the inventory refuses a listed key or a missing object,
+                or a metadata document changed while it was taken. Nothing is written.
             ControlPlaneCorruptionError: `refs/latest.json` does not parse. Nothing is written.
             ProductLabelMismatchError: The store records another label. Nothing is written.
         """
@@ -2365,6 +2371,8 @@ class ChunkManager:
             trigger=trigger,
             consistency=consistency,
             verify_holder=verify_holder,
+            take_inventory=partial(self.take_digest_inventory, product) if inventory else None,
+            write_inventory=partial(self.write_inventory, product) if inventory else None,
         )
 
     def list_snapshots(self, product: str) -> list[SnapshotRecord]:

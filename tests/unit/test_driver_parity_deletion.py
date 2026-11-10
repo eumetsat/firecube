@@ -73,8 +73,8 @@ class _DeletionSpyFilesystem:
     def hash_object(self, uri: StorageUri) -> tuple[int, str]:
         return self._wrapped.hash_object(uri)
 
-    def find(self, uri: StorageUri) -> list[StorageUri]:
-        return self._wrapped.find(uri)
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
+        return self._wrapped.find(uri, hidden=hidden)
 
     def isdir(self, uri: StorageUri) -> bool:
         return self._wrapped.isdir(uri)

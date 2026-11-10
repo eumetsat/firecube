@@ -31,7 +31,7 @@ class _FakeFs:
     def isdir(self, uri: StorageUri) -> bool:
         return uri in self._directories
 
-    def find(self, uri: StorageUri) -> list[StorageUri]:
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
         prefix = f"{uri.path.rstrip('/')}/"
         return sorted(
             (entry for entry in self._files if entry.path.startswith(prefix)),

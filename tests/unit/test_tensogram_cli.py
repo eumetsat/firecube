@@ -103,6 +103,7 @@ class TestArchiveCreateLocal:
                 ds.to_zarr(src)
                 args = ["archive", "create", "--target", f"file://{src}"]
                 args += ["--archive", f"file://{workdir / 'test.tgm'}", *_LOCAL_STORAGE_FLAGS]
+                args += ["--archive-format", "tensogram"]
                 result = CliRunner().invoke(cli, args)
                 assert result.exit_code == 0, result.output
                 assert (workdir / "test.tgm").exists()

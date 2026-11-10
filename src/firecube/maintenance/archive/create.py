@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from firecube.core.controlplane.types import MAINTENANCE_OP_ARCHIVE_CREATE
@@ -32,6 +33,12 @@ from firecube.maintenance.archive.errors import (
     ArchiveRecordError,
     _error_text,
     _ignore_line,
+)
+from firecube.maintenance.archive.incremental import (
+    ARCHIVE_RUN_PREFIX,
+    _require_inventory_bytes,
+    _Scope,
+    _take_scope,
 )
 
 if TYPE_CHECKING:
@@ -50,6 +57,10 @@ class ArchiveCreateResult:
             plain Zarr store.
         tgm_summary: The tensogram conversion's summary, or `None` for a zip archive.
             Its keys include `groups`, `variables`, `skipped`, `time_range` and `time_ranges`.
+        snapshot: The snapshot the run took, or `None` when it took none.
+        inventory: The digest inventory the run recorded, or `None`.
+        digest: The `sha256:<hex>` digest of the archive file, or `None` for a plain Zarr store.
+        predecessor: The URI of the archive an incremental zip archive chains to, or `None`.
     """
 
     archive_format: str
@@ -57,6 +68,10 @@ class ArchiveCreateResult:
     file_size_bytes: int
     run_id: str | None
     tgm_summary: Mapping[str, Any] | None
+    snapshot: str | None = None
+    inventory: str | None = None
+    digest: str | None = None
+    predecessor: str | None = None
 
 
 def _record_archive_create(
@@ -124,6 +139,7 @@ def create_archive(
     compression: str = ...,
     allow_nan: bool = ...,
     allow_inf: bool = ...,
+    since: str | None = ...,
     warn: Callable[[str], None] = ...,
     holder_run_id: str | None = ...,
     keys: Iterable[str] | None = ...,
@@ -147,6 +163,7 @@ def create_archive(
     compression: str = ...,
     allow_nan: bool = ...,
     allow_inf: bool = ...,
+    since: str | None = ...,
     warn: Callable[[str], None] = ...,
     holder_run_id: str | None = ...,
     keys: Iterable[str] | None = ...,
@@ -170,6 +187,7 @@ def create_archive(
     compression: str = ...,
     allow_nan: bool = ...,
     allow_inf: bool = ...,
+    since: str | None = ...,
     warn: Callable[[str], None] = ...,
     holder_run_id: str | None = ...,
     keys: Iterable[str] | None = ...,
@@ -192,6 +210,7 @@ def create_archive(
     compression: str = "zstd",
     allow_nan: bool = True,
     allow_inf: bool = True,
+    since: str | None = None,
     warn: Callable[[str], None] = _ignore_line,
     holder_run_id: str | None = None,
     keys: Iterable[str] | None = None,
@@ -206,12 +225,21 @@ def create_archive(
     The call releases the claim and closes the control plane before it returns or raises.
     The dry run and the run make the same refusals before the claim.
 
+    Unless the caller passes `keys` or `marker`, a product's run takes a snapshot, then a
+    digest inventory, hashing every object. A zip archive then holds exactly the
+    inventory's objects and a marker. With `since`, it is an incremental backup: the
+    objects new or changed since the base's inventory, every metadata document, and the
+    deleted keys in its marker. Its predecessor is the archive that recorded the base's
+    inventory, so a restore applies the chain. The run records the snapshot, the
+    inventory, the archive's digest and the predecessor.
+
     Args:
         product: The open source store, from `open_product`.
         archive: The archive reference the run records.
         archive_path: The absolute local path the archive is written to.
         archive_format: `"zip"` or `"tensogram"`.
-        overwrite: Replace an existing archive at `archive_path`.
+        overwrite: Replace an existing archive at `archive_path`. An incremental archive
+            ignores it and refuses an existing path.
         group: The one product group to archive, tensogram only.
         variables: The variable names to archive, tensogram only.
         start_date: The ISO 8601 start of the time range, tensogram only.
@@ -219,23 +247,32 @@ def create_archive(
         compression: The tensogram codec. A zip archive ignores it.
         allow_nan: Allow NaN values in a tensogram archive.
         allow_inf: Allow Inf values in a tensogram archive.
+        since: A release version, else a snapshot id, whose digest inventory is the base of
+            an incremental zip archive. `None` writes a full archive.
         warn: Receives each bookkeeping warning line, "Warning: " included.
         holder_run_id: The run that holds the product's exclusive maintenance claim. Pass
-            it to archive under that claim; the run record names it. A plain store refuses it.
+            it to archive under that claim; the run record names it, and the snapshot is
+            coherent. A plain store refuses it.
         keys: The product keys a zip archive holds; `None` archives every key.
         marker: The JSON object a zip archive holds at its reserved marker entry.
         dry_run: Make the refusals from reads only and return the plan; take no claim
             and write nothing.
 
     Returns:
-        The written archive, its size, the recorded run id and the tensogram summary;
-        with `dry_run`, the plan.
+        The written archive, its size, the recorded run, snapshot, inventory, digest and
+        predecessor, and the tensogram summary; with `dry_run`, the plan.
 
     Raises:
-        ValueError: `archive_format` is unknown, or a tensogram archive gets `keys` or
-            `marker`; the call reads and writes nothing.
-        ConfigurationError: A zip archive gets a group, a variable list or a date; the
-            call reads and writes nothing.
+        ValueError: `archive_format` is unknown, a tensogram archive gets `keys` or
+            `marker`, or `since` comes with either; the call reads and writes nothing.
+        ConfigurationError: A zip archive gets a group, a variable list or a date, or a
+            tensogram archive gets `since`; the call reads and writes nothing.
+        ArchiveRefusedError: Before the claim, something exists at `archive_path` of an
+            incremental archive, `since` names no release and no snapshot,
+            or a base without a digest inventory or a recorded archive, or a store that is
+            not a product; the call writes nothing. Under the claim, the incremental
+            archive would delete a key a chain restore refuses, or the zip archive's bytes
+            differ from its inventory; the call records the run as failed.
         ArchiveClaimError: The product's claims refuse the archive, another owner holds
             its exclusive maintenance claim, or `holder_run_id` does not hold it or names a
             plain store; the call records no run. The dry run refuses held claims too.
@@ -250,7 +287,7 @@ def create_archive(
             for a product, the call first tries to record the run as failed.
         ArchiveRecordError: The call writes the archive, then fails to record the run.
     """
-    plan = _preflight_create(
+    plan, base = _preflight_create(
         product,
         archive=archive,
         archive_path=archive_path,
@@ -264,9 +301,15 @@ def create_archive(
         holder_run_id=holder_run_id,
         keys=keys,
         marker=marker,
+        since=since,
     )
     if dry_run:
         return plan
+    if since is not None:
+        # The preflight refused an existing path; the run never clobbers one that appears.
+        overwrite = False
+    # A caller that names the keys or the marker scopes the archive; otherwise the run does.
+    self_scoped = plan.is_product and keys is None and marker is None
     # Only a caller that names a subset or a marker passes them on.
     zip_selection: dict[str, Any] = {}
     if keys is not None:
@@ -277,7 +320,7 @@ def create_archive(
     # converters on their modules.
     from firecube.core.archive.tensogram.converter import CalendarArchiveError, zarr_to_tgm
 
-    run_id = f"archive-create-{uuid.uuid4()}"
+    run_id = f"{ARCHIVE_RUN_PREFIX}{uuid.uuid4()}"
     session = product.session
     product_name = product.label
     source_uri = product.identity.product_uri
@@ -290,9 +333,22 @@ def create_archive(
         "start_date": start_date,
         "end_date": end_date,
         "variables": variables,
+        "since": since,
     }
     if holder_run_id is not None:
         scope_meta["holder_run_id"] = holder_run_id
+    if not self_scoped:
+        # The caller's marker names the inventory and the predecessor; its own record
+        # names the snapshot. Transitional exception to D8 (2026-11-10): snapshot is None
+        # here until release create stops passing keys and marker.
+        scope_meta.update(
+            snapshot=None,
+            inventory=None if marker is None else marker.get("inventory"),
+            mode=None if marker is None else marker.get("mode"),
+            predecessor=None if marker is None else marker.get("previous_backup_uri"),
+        )
+    scope: _Scope | None = None
+    digest: str | None = None
     # A plain Zarr store stays a pure read: no claim, no record, nothing written to it.
     # The call builds and closes its own manager: a handle built outside `open_product`
     # has no block that would close one.
@@ -324,6 +380,18 @@ def create_archive(
             (RuntimeError, OSError) if archive_format == "zip" else ()
         )
         try:
+            if manager is not None and self_scoped:
+                scope = _take_scope(
+                    manager,
+                    product_name,
+                    run_id=run_id,
+                    holder_run_id=holder_run_id,
+                    archive_format=archive_format,
+                    base=base,
+                )
+                scope_meta.update(scope.meta())
+                if scope.keys is not None and scope.marker is not None:
+                    zip_selection = {"keys": scope.keys, "marker": scope.marker}
             if archive_format == "zip":
                 from firecube.core.archive.zip.archive import zarr_to_zip
 
@@ -351,6 +419,12 @@ def create_archive(
                 )
                 result_target = tgm_result["target"]
                 result_file_size_bytes = tgm_result["file_size_bytes"]
+            if scope is not None and scope.keys is not None and scope.digests is not None:
+                _require_inventory_bytes(archive_path, scope.digests, scope.keys)
+            if manager is not None:
+                from firecube.core.archive.zip.backup_chain import _file_digest
+
+                digest = _file_digest(Path(result_target))
         except (
             FileExistsError,
             ValueError,
@@ -382,7 +456,16 @@ def create_archive(
 
         scope_meta["file_size_bytes"] = result_file_size_bytes
         if manager is not None:
+            scope_meta["archive_digest"] = digest
+            journal = (
+                None
+                if scope is None or digest is None
+                else scope.journal(archive=archive, digest=digest)
+            )
             try:
+                # The journal precedes the completed record, so a completed run always has it.
+                if journal is not None:
+                    manager.write_run_journal(product_name, run_id, journal)
                 _record_archive_create(
                     manager=manager, product=product_name, run_id=run_id, scope_meta=scope_meta
                 )
@@ -406,4 +489,8 @@ def create_archive(
         file_size_bytes=result_file_size_bytes,
         run_id=run_id if manager is not None else None,
         tgm_summary=tgm_result,
+        snapshot=scope_meta.get("snapshot"),
+        inventory=scope_meta.get("inventory"),
+        digest=digest,
+        predecessor=scope_meta.get("predecessor"),
     )

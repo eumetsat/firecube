@@ -57,6 +57,8 @@ def test_archive_remote_tgm_round_trip(tmp_path: Path) -> None:
             StorageUri.from_local_path(source).to_str(),
             "--archive",
             _local_remote_uri(remote_tgm),
+            "--archive-format",
+            "tensogram",
             *_LOCAL_STORAGE_FLAGS,
         ],
         env=env,

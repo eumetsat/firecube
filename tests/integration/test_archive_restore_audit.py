@@ -456,6 +456,48 @@ def test_create_dry_run_refuses_after_label_drift(labelled_zip):
     assert not (labelled_zip / "new.zip").exists()
 
 
+@pytest.mark.parametrize("base", ["release", "snapshot"])
+def test_incremental_chain_restores_the_product_object_for_object(tmp_path: Path, base: str):
+    store = tmp_path / "p.zarr"
+    data = {"temp": (("time", "x"), np.arange(12.0).reshape(4, 3))}
+    xr.Dataset(data).to_zarr(store, zarr_format=3, encoding={"temp": {"chunks": (1, 3)}})
+    target, runner = ["--target", store.as_uri()], CliRunner()
+    full, inc, restored = tmp_path / "full.zip", tmp_path / "inc.zip", tmp_path / "r.zarr"
+    adopt = ["adopt", *target, "--product-name", "p.zarr", "--yes-i-really-mean-it"]
+    assert runner.invoke(cli, adopt).exit_code == 0
+    if base == "release":
+        release = ["release", "create", "1.0", *target, "--archive", full.as_uri()]
+        assert runner.invoke(cli, [*release, "--yes-i-really-mean-it"]).exit_code == 0
+        since = "1.0"
+    else:
+        created = runner.invoke(cli, ["archive", "create", *target, "--archive", full.as_uri()])
+        since = created.output.split("Snapshot: ")[1].split()[0]
+    (store / "temp/c/0/0").write_bytes(b"re-ingested chunk")
+    (store / "temp/c/9").mkdir()
+    (store / "temp/c/9/0").write_bytes(b"new chunk")
+    (store / "temp/c/3/0").unlink()
+
+    def objects(root: Path) -> dict[str, bytes]:
+        found = [p for p in sorted(root.rglob("*")) if p.is_file()]
+        return {
+            p.relative_to(root).as_posix(): p.read_bytes()
+            for p in found
+            if ".firecube" not in p.relative_to(root).parts
+        }
+
+    create = ["archive", "create", *target, "--archive", inc.as_uri(), "--since", since]
+    made = runner.invoke(cli, create)
+    restore = ["archive", "restore", "--archive", inc.as_uri(), "--target", restored.as_uri()]
+    back = runner.invoke(cli, restore)
+
+    assert made.exit_code == 0 and back.exit_code == 0, (made.output, back.output)
+    with zipfile.ZipFile(inc) as payload:
+        entries = set(payload.namelist())
+    assert {"temp/c/0/0", "temp/c/9/0"} <= entries and "temp/c/1/0" not in entries
+    assert objects(restored) == objects(store)
+    assert "temp/c/3/0" not in objects(restored) and "temp/c/9/0" in objects(restored)
+
+
 def test_restore_refuses_a_label_stamped_between_the_preflight_and_the_claim(
     labelled_zip, monkeypatch
 ):

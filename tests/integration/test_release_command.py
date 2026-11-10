@@ -485,6 +485,29 @@ def test_release_record_without_retention_still_shows_and_verifies(tmp_path, fmt
     assert _json(store, "release", "list")["current"] == "1.0"
 
 
+def test_restored_archive_names_its_own_release_current(tmp_path):
+    store = _store(tmp_path, 3)
+    _archived(store, "1.0", tmp_path / "one.zip")
+    _archived(store, "2.0", tmp_path / "two.zip")
+    assert (tmp_path / "two.zip").is_file()
+    assert _json(store, "release", "list")["current"] == "2.0"
+    restored = tmp_path / "restored.zarr"
+    restore = ("archive", "restore", "--archive", (tmp_path / "two.zip").as_uri())
+    _cli(restored, *restore, "--yes-i-really-mean-it")
+    pointer = json.loads((restored / ".firecube/releases/refs/current.json").read_text())
+    assert pointer["version"] == "2.0"
+    assert _json(restored, "release", "list")["current"] == "2.0"
+
+
+def test_verify_older_release_passes_after_a_newer_release(tmp_path):
+    store = _store(tmp_path, 3)
+    _archived(store, "1.0", tmp_path / "one.zip")
+    _archived(store, "2.0", tmp_path / "two.zip")
+    assert _json(store, "release", "list")["current"] == "2.0"
+    out = _cli(store, "release", "verify", "1.0", "-f", "json", exit_code=0).stdout
+    assert json.loads(out)["matches"] is True
+
+
 def _files(store: Path) -> dict[str, bytes]:
     return {
         p.relative_to(store).as_posix(): p.read_bytes()

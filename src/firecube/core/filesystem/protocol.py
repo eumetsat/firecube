@@ -67,7 +67,17 @@ class StorageFilesystem(Protocol):
         """
         ...
 
-    def find(self, uri: StorageUri) -> list[StorageUri]: ...
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
+        """Return every object below ``uri``, at any depth.
+
+        The listing leaves out publication temporaries and claim guard files unless
+        ``hidden`` is set.
+
+        Args:
+            uri: The directory or prefix to list.
+            hidden: Also return the publication temporaries and claim guard files.
+        """
+        ...
 
     def isdir(self, uri: StorageUri) -> bool: ...
 

@@ -40,6 +40,7 @@ def _local_env(tmp_path: str) -> dict[str, str]:
 
 
 _LOCAL_STORAGE_FLAGS = ["--storage-type", "local", "--storage-driver", "fsspec"]
+_TGM_CREATE_FLAGS = [*_LOCAL_STORAGE_FLAGS, "--archive-format", "tensogram"]  # zip is the default
 _RESTORE_FLAGS = [*_LOCAL_STORAGE_FLAGS, "--product-name", "restored.zarr"]  # label-less archives
 
 
@@ -114,7 +115,7 @@ def test_full_archive_restore_cycle(tmp_path):
     tgm_uri = f"file://{tgm}"
     result = runner.invoke(
         cli,
-        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert result.exit_code == 0, f"archive create failed: {result.output}"
@@ -195,6 +196,8 @@ def test_archive_time_range_subsetting(tmp_path):
             *_LOCAL_STORAGE_FLAGS,
             "--start-date",
             "2024-01-04",
+            "--archive-format",
+            "tensogram",
             "--end-date",
             "2024-01-07",
         ],
@@ -236,7 +239,7 @@ def test_archive_variable_selection(tmp_path):
             src_uri,
             "--archive",
             f"file://{tgm}",
-            *_LOCAL_STORAGE_FLAGS,
+            *_TGM_CREATE_FLAGS,
             "--variables",
             "FWI",
         ],
@@ -271,7 +274,7 @@ def test_multigroup_archive_restore_cycle(tmp_path):
     tgm_uri = f"file://{tgm}"
     result = runner.invoke(
         cli,
-        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert result.exit_code == 0, result.output
@@ -320,7 +323,7 @@ def test_group_filter_archives_single_group(tmp_path):
             src_uri,
             "--archive",
             f"file://{tgm}",
-            *_LOCAL_STORAGE_FLAGS,
+            *_TGM_CREATE_FLAGS,
             "--group",
             "GroupA",
         ],
@@ -368,7 +371,7 @@ def test_chunk_fidelity_preserved_on_restore(tmp_path):
     tgm_uri = f"file://{tgm}"
     create_result = runner.invoke(
         cli,
-        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert create_result.exit_code == 0, create_result.output
@@ -386,7 +389,7 @@ def test_chunk_fidelity_preserved_on_restore(tmp_path):
 
 
 def _archive_cli(tmp_path, *args):
-    flags = _RESTORE_FLAGS if args[0] == "restore" else _LOCAL_STORAGE_FLAGS
+    flags = _RESTORE_FLAGS if args[0] == "restore" else _TGM_CREATE_FLAGS
     result = CliRunner().invoke(cli, ["archive", *args, *flags], env=_local_env(tmp_path))
     assert result.exit_code == 0, result.output
 
@@ -450,7 +453,7 @@ def test_archive_without_controlplane_warns_and_succeeds(
             src_uri,
             "--archive",
             f"file://{tgm}",
-            *_LOCAL_STORAGE_FLAGS,
+            *_TGM_CREATE_FLAGS,
         ],
         env=env,
     )
@@ -488,7 +491,7 @@ def test_archive_info_shows_groups(tmp_path):
     tgm_uri = f"file://{tgm}"
     create_result = runner.invoke(
         cli,
-        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert create_result.exit_code == 0, create_result.output
@@ -532,7 +535,7 @@ def test_repro_tgm_root_label(tmp_path):
 
     created = runner.invoke(
         cli,
-        ["archive", "create", "--target", src.as_uri(), "--archive", tgm, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src.as_uri(), "--archive", tgm, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert created.exit_code == 0, created.output

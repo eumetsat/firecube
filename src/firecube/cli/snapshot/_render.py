@@ -57,6 +57,7 @@ def record_payload(record: SnapshotRecord) -> dict[str, Any]:
         "taken_at": record.taken_at,
         "consistency": record.consistency,
         "included_kinds": list(record.included_kinds),
+        "inventory": record.inventory,
     }
 
 
@@ -129,6 +130,7 @@ def echo_record(record: SnapshotRecord) -> None:
     click.echo(f"Consistency:  {record.consistency}")
     click.echo(f"Trigger:      {record.trigger}")
     click.echo(f"Run:          {record.run_id or '-'}")
+    click.echo(f"Inventory:    {record.inventory or 'none'}")
 
 
 def plan_payload(plan: SnapshotPlan, *, label_recorded: bool) -> dict[str, Any]:
@@ -140,6 +142,7 @@ def plan_payload(plan: SnapshotPlan, *, label_recorded: bool) -> dict[str, Any]:
         "documents": plan.documents,
         "blobs": plan.blobs,
         "manifest_recorded": plan.manifest_recorded,
+        "inventory_objects": plan.inventory_objects,
         "label_recorded": label_recorded,
     }
 
@@ -157,6 +160,10 @@ def echo_plan(plan: SnapshotPlan, *, label: str, label_recorded: bool) -> None:
         click.echo(
             f"Would write:  up to {plan.blobs} blobs, one manifest, one record and "
             "refs/latest.json; an existing blob is kept"
+        )
+    if plan.inventory_objects is not None:
+        click.echo(
+            f"Inventory:    would write one digest inventory of {plan.inventory_objects} objects"
         )
 
 

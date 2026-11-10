@@ -80,8 +80,8 @@ class CountingFilesystem:
     def hash_object(self, uri: StorageUri) -> tuple[int, str]:
         return self._fs.hash_object(uri)
 
-    def find(self, uri: StorageUri) -> list[StorageUri]:
-        return self._fs.find(uri)
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
+        return self._fs.find(uri, hidden=hidden)
 
     def isdir(self, uri: StorageUri) -> bool:
         return self._fs.isdir(uri)

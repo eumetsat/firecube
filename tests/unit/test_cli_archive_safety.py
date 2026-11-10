@@ -164,7 +164,7 @@ def test_list_prints_earlier_messages_before_a_late_decode_failure(tmp_path, mon
 def test_create_overwrite_non_tty_without_yes_exits_nonzero(tmp_path):
     src = tmp_path / "src.zarr"
     src.mkdir()
-    tgt = tmp_path / "out.tgm"
+    tgt = tmp_path / "out.zip"
     r = CliRunner().invoke(
         cli,
         [
@@ -301,7 +301,7 @@ def test_create_without_overwrite_requires_no_confirmation(tmp_path, monkeypatch
     monkeypatch.delenv("FIRECUBE_STORAGE_TYPE", raising=False)
     monkeypatch.delenv("FIRECUBE_TARGET_PATH", raising=False)
     src = tmp_path / "missing.zarr"
-    tgt = tmp_path / "out.tgm"
+    tgt = tmp_path / "out.zip"
     r = CliRunner().invoke(
         cli,
         [

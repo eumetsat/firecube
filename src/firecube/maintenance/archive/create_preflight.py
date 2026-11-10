@@ -28,8 +28,10 @@ from firecube.maintenance.archive.errors import (
     _ARCHIVE_FORMATS,
     ArchiveClaimError,
     ArchiveConversionError,
+    ArchiveRefusedError,
     _error_text,
 )
+from firecube.maintenance.archive.incremental import _ArchiveBase, _resolve_base
 
 if TYPE_CHECKING:
     from firecube.core.product.open import Product
@@ -50,6 +52,9 @@ class ArchiveCreatePlan:
         end_date: The ISO 8601 end of the time range, or `None`.
         compression: The tensogram codec. A zip archive ignores it.
         overwrite: The run would replace an existing archive at `archive_path`.
+        since: The release version or snapshot id an incremental zip archive is
+            scoped against, or `None` for a full archive.
+        predecessor: The URI of the archive the incremental archive chains to, or `None`.
     """
 
     archive_format: str
@@ -62,6 +67,8 @@ class ArchiveCreatePlan:
     end_date: str | None
     compression: str
     overwrite: bool
+    since: str | None = None
+    predecessor: str | None = None
 
 
 def _preflight_create(
@@ -79,23 +86,42 @@ def _preflight_create(
     holder_run_id: str | None,
     keys: Iterable[str] | None,
     marker: Mapping[str, Any] | None,
-) -> ArchiveCreatePlan:
+    since: str | None,
+) -> tuple[ArchiveCreatePlan, _ArchiveBase | None]:
     """Make each refusal of `create_archive` that reads can make, and return its plan.
 
     Reads only: the call takes no claim and writes nothing. The order is the run's: the
-    options, the held claims, the product's label, then the archive path and the source.
+    options, the held claims, the product's label, the archive path and the source, then
+    the base `since` names.
+
+    Returns:
+        The plan, and the base of an incremental archive or `None`.
 
     Raises:
-        ValueError: `archive_format` is unknown, or a tensogram archive gets `keys` or `marker`.
-        ConfigurationError: A zip archive gets a group, a variable list or a date.
+        ValueError: `archive_format` is unknown, a tensogram archive gets `keys` or
+            `marker`, or `since` comes with `keys` or `marker`.
+        ConfigurationError: A zip archive gets a group, a variable list or a date, or a
+            tensogram archive gets `since`.
         ArchiveClaimError: `holder_run_id` names a store that is not a product, or the
             product's held claims refuse the claim.
         ProductLabelMismatchError: The product's store records another label than `product`.
         ProductLabelConflictError: An unstamped product's records name several labels.
         ArchiveConversionError: The archive path or the source fails the writer's first checks.
+        ArchiveRefusedError: `since` names no base of a product with a recorded archive.
     """
     if archive_format not in _ARCHIVE_FORMATS:
         raise ValueError(f"archive_format must be 'zip' or 'tensogram', not {archive_format!r}")
+    if since is not None and archive_format == "tensogram":
+        raise ConfigurationError(
+            Message(
+                "{since} writes an incremental zip archive, and a tensogram archive is never "
+                "incremental. Pass {archive_format}, or drop {since} for a full archive.",
+                since=Param("since"),
+                archive_format=Param("archive_format", "zip"),
+            )
+        )
+    if since is not None and (keys is not None or marker is not None):
+        raise ValueError("since scopes the archive itself; it does not combine with keys or marker")
     if archive_format == "zip" and (group or start_date or end_date or variables):
         raise ConfigurationError(
             Message(
@@ -150,7 +176,24 @@ def _preflight_create(
     except (FileExistsError, ValueError, ImportError) as exc:
         # The run wraps the writer's refusals the same way.
         raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
-    return ArchiveCreatePlan(
+    base = None
+    if since is not None:
+        if not is_product:
+            raise ArchiveRefusedError(
+                Message(
+                    "The store {product} is not a product, so no release or snapshot of it "
+                    "names the base {since!r}. Write a full archive without {since_param}.",
+                    product=product.label,
+                    since=since,
+                    since_param=Param("since"),
+                )
+            )
+        manager = product.session.control_plane()
+        try:
+            base = _resolve_base(manager, product.label, since, archive_path=archive_path)
+        finally:
+            manager.close()
+    plan = ArchiveCreatePlan(
         archive_format=archive_format,
         source=source_uri.to_str(),
         archive_path=archive_path,
@@ -161,4 +204,7 @@ def _preflight_create(
         end_date=end_date,
         compression=compression,
         overwrite=overwrite,
+        since=since,
+        predecessor=None if base is None else base.predecessor.uri,
     )
+    return plan, base

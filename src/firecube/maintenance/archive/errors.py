@@ -49,6 +49,14 @@ class ArchiveConversionError(FirecubeError):
         super().__init__(message)
 
 
+class ArchiveRefusedError(FirecubeError):
+    """The archive engine refuses an archive's base, its scope or its written bytes.
+
+    An incremental archive refuses a base without a recorded archive, and a deleted key
+    a backup chain restore refuses. A zip archive refuses bytes that differ from its inventory.
+    """
+
+
 class ArchiveRecordError(FirecubeError):
     """The call wrote the archive, but recording its run in the product's control plane failed.
 

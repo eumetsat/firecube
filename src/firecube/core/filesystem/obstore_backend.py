@@ -282,13 +282,19 @@ class ObstoreFilesystem:
         rel_path = self._resolve_path(uri)
         return bytes(self._store.get_range(rel_path, start=start, end=end))
 
-    def find(self, uri: StorageUri) -> list[StorageUri]:
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
+        """Return every object below ``uri``, reserved names only with ``hidden``.
+
+        A local store never lists the ``<name>#<digits>`` staging file of a write in progress.
+        """
         rel_path = self._resolve_path(uri).rstrip("/")
         prefix = rel_path + "/" if rel_path else ""
         paths: list[StorageUri] = []
         for batch in self._store.list(prefix=prefix):
             paths.extend(
-                self._from_path(item["path"]) for item in batch if not _is_hidden_key(item["path"])
+                self._from_path(item["path"])
+                for item in batch
+                if hidden or not _is_hidden_key(item["path"])
             )
         return paths
 

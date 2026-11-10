@@ -43,28 +43,27 @@ from firecube.operations import StorageDriverConfig, open_product
     "create",
     epilog="""\b
 Examples:
-  # archive a local Zarr store with default compression
+  # write a full zip archive (zip is the default format)
   firecube archive create \\
     --target file:///data/products/MY_PRODUCT.zarr \\
-    --archive file:///data/archives/MY_PRODUCT.tgm
-  # archive a specific time range
-  firecube archive create \\
-    --target file:///data/products/MY_PRODUCT.zarr \\
-    --archive file:///data/archives/MY_PRODUCT.tgm \\
-    --start-date 2024-01-01 \\
-    --end-date 2024-02-01
-  # archive a single group with explicit codec
-  firecube archive create \\
-    --target file:///data/products/MY_PRODUCT.zarr \\
-    --archive file:///data/archives/MY_PRODUCT.tgm \\
-    --group <group> \\
-    --compression zstd
-  # write a zip archive and show the plan only
+    --archive file:///data/archives/MY_PRODUCT.zip
+  # show the plan only
   firecube archive create \\
     --target file:///data/products/MY_PRODUCT.zarr \\
     --archive file:///data/archives/MY_PRODUCT.zip \\
-    --archive-format zip \\
     --dry-run
+  # write an incremental zip archive of the changes since release 1.0
+  firecube archive create \\
+    --target file:///data/products/MY_PRODUCT.zarr \\
+    --archive file:///data/archives/MY_PRODUCT-since-1.0.zip \\
+    --since 1.0
+  # deprecated: write a .tgm archive of one time range (v0.2.0 removes .tgm creation)
+  firecube archive create \\
+    --target file:///data/products/MY_PRODUCT.zarr \\
+    --archive file:///data/archives/MY_PRODUCT.tgm \\
+    --archive-format tensogram \\
+    --start-date 2024-01-01 \\
+    --end-date 2024-02-01
 See also: firecube archive restore, firecube archive info, firecube archive validate
 """,
 )
@@ -73,10 +72,10 @@ See also: firecube archive restore, firecube archive info, firecube archive vali
     "--archive-format",
     "archive_format",
     required=False,
-    default="tensogram",
+    default="zip",
     show_default=True,
     type=click.Choice(["zip", "tensogram"], case_sensitive=False),
-    help="archive file format to write",
+    help="archive file format to write; tensogram creation is deprecated, v0.2.0 removes it",
 )
 @archive_uri_option(tier="write")
 @click.option(
@@ -111,6 +110,17 @@ See also: firecube archive restore, firecube archive info, firecube archive vali
     type=click.Choice(["blosc2", "szip", "zstd", "lz4", "zfp", "sz3"]),
     help="compression codec for .tgm encoding (default: zstd)",
 )
+@click.option(
+    "--since",
+    "since",
+    default=None,
+    metavar="REF",
+    help=(
+        "write an incremental zip archive against REF, a release version or else a "
+        "snapshot id whose inventory an earlier zip archive recorded; restore applies "
+        "the chain"
+    ),
+)
 @click.option("--overwrite", is_flag=True, default=False, help="overwrite existing target file")
 @click.option(
     "--allow-nan/--no-allow-nan",
@@ -138,25 +148,40 @@ def create(
     group: str | None,
     variables: str | None,
     compression: str | None,
+    since: str | None,
     overwrite: bool,
     allow_nan: bool | None,
     allow_inf: bool | None,
     dry_run: bool,
     yes_i_really_mean_it: bool,
 ) -> None:
-    """convert a Zarr store to a .zip or .tgm archive
+    """convert a Zarr store to a .zip archive, or to a deprecated .tgm archive
 
-    reads all selected array groups, encodes them with the chosen codec
-    (default: zstd), and writes a single portable .zip or .tgm file. use --start-date
-    and --end-date to archive a specific time window, or --group to select one
-    product group.
+    writes a single portable .zip file by default. archiving a product records a
+    snapshot and an inventory; use --since to write only the changes since a release
+    or such a snapshot. --archive-format tensogram writes a .tgm file, encoded with
+    the chosen codec (default: zstd). Only tensogram takes --start-date, --end-date,
+    --group and --variables, and only tensogram applies --compression. tensogram
+    creation is deprecated: v0.2.0 removes it, and restore of existing .tgm files stays.
     """
+    if archive_format == "tensogram":
+        click.echo(
+            "Warning: --archive-format tensogram is deprecated. v0.2.0 removes creation "
+            "of .tgm archives; restore of existing .tgm files stays. Use zip.",
+            err=True,
+        )
     target_uri = parse_and_validate_uri(target, param_hint="--target")
     storage_type = apply_smart_default(target_uri, storage_type)
     archive_uri = parse_and_validate_uri(archive, param_hint="--archive")
     if archive_uri.is_remote():
         raise click.ClickException("Remote artifacts not yet supported")
     archive_abs = archive_uri.path
+    if archive_format == "zip" and archive_abs.lower().endswith(".tgm"):
+        # Restore picks the reader by suffix, so a zip written to a .tgm path never restores.
+        raise click.UsageError(
+            "--archive names a .tgm file, but the archive format is zip. "
+            "Name a .zip file; --archive-format tensogram (deprecated) writes .tgm."
+        )
 
     storage_config = get_storage_config(
         ctx,
@@ -214,11 +239,14 @@ def create(
         compression=compression,
         allow_nan=allow_nan,
         allow_inf=allow_inf,
+        since=since,
         warn=functools.partial(echo_rendered, err=True),
         dry_run=dry_run,
     )
     if isinstance(created, ArchiveCreatePlan):
         click.echo(f"[dry-run] Would archive: {target} -> {created.archive_path}")
+        if created.since is not None:
+            click.echo(f"  Since: {created.since} (predecessor {created.predecessor})")
         if created.group:
             click.echo(f"  Group: {created.group}")
         if created.start_date or created.end_date:
@@ -227,6 +255,10 @@ def create(
         return
 
     click.echo(f"Archive created: {created.target}")
+    if created.predecessor is not None:
+        click.echo(f"  Since: {since} (predecessor {created.predecessor})")
+    if created.snapshot is not None:
+        click.echo(f"  Snapshot: {created.snapshot}")
     tgm_result = created.tgm_summary
     if tgm_result is not None:
         if tgm_result.get("groups"):

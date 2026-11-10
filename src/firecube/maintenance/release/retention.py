@@ -29,17 +29,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import IO, TYPE_CHECKING, Any, Final, Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Literal
 
-from firecube.core.archive.zip.marker import (
-    MARKER_ENTRY,
-    MODE_FULL,
-    MODE_INCREMENTAL,
-    deleted_key_problem,
-)
+from firecube.core.archive.zip.marker import MODE_FULL, MODE_INCREMENTAL
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     INVENTORY_KIND_S3_VERSIONS,
@@ -47,6 +43,12 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message, Param
 from firecube.core.storage.uri import StorageUri
+from firecube.maintenance.archive.errors import ArchiveRefusedError
+from firecube.maintenance.archive.incremental import (
+    _backup_scope,
+    _chain_length,
+    _require_inventory_bytes,
+)
 from firecube.maintenance.release.errors import ReleaseRefusedError
 
 if TYPE_CHECKING:
@@ -70,11 +72,6 @@ InventoryState = Literal["intact", "lost", "changed"]
 """Whether the listed object versions still exist, or the live objects match a digest inventory."""
 CheckedScope = Literal["all", "sample"]
 """Whether every listed object version was checked, or a random sample."""
-
-# The Zarr v3 and v2 metadata documents; an incremental backup holds each one whatever its digest.
-_METADATA_DOCUMENTS: Final = frozenset({"zarr.json", ".zgroup", ".zarray", ".zattrs", ".zmetadata"})
-_DIGEST_PREFIX: Final = "sha256:"
-_READ_BLOCK: Final = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -203,22 +200,6 @@ def refuse_existing_archive(archive_path: str, *, version: str) -> None:
         )
 
 
-def _read_digest(stream: IO[bytes]) -> tuple[int, str]:
-    """Return the length and the `sha256:<hex>` digest of what `stream` holds."""
-    digest = hashlib.sha256()
-    size = 0
-    while block := stream.read(_READ_BLOCK):
-        digest.update(block)
-        size += len(block)
-    return size, f"{_DIGEST_PREFIX}{digest.hexdigest()}"
-
-
-def _file_digest(path: str) -> tuple[int, str]:
-    """Return the size and the `sha256:<hex>` digest of a local file."""
-    with open(path, "rb") as stream:
-        return _read_digest(stream)
-
-
 def retention_text(release: StoredRelease, name: str) -> str:
     """Return a text field of a release's retention object.
 
@@ -241,83 +222,16 @@ def _is_zip_retention(release: StoredRelease | None) -> bool:
     )
 
 
-def _is_metadata_document(key: str) -> bool:
-    return key.rpartition("/")[2] in _METADATA_DOCUMENTS
+@contextmanager
+def _as_release_refusal(version: str) -> Iterator[None]:
+    """Raise an archive engine refusal as the release's refusal, its message kept."""
+    try:
+        yield
+    except ArchiveRefusedError as exc:
+        raise ReleaseRefusedError(exc.message or str(exc), version=version) from exc
 
 
-def _chain_length(previous_release: StoredRelease) -> int:
-    retention = previous_release.retention
-    length = None if retention is None else retention.get("chain_length")
-    if isinstance(length, bool) or not isinstance(length, int) or length < 1:
-        raise ControlPlaneCorruptionError(
-            f"the retention of release {previous_release.version!r} has no valid chain_length"
-        )
-    return length
-
-
-def _require_inventory_bytes(
-    archive_path: str, digests: Mapping[str, str], keys: list[str], *, version: str
-) -> None:
-    """Refuse an archive whose entries are not exactly `keys` with the inventory's digests.
-
-    Raises:
-        ReleaseRefusedError: An entry is missing, extra, or holds other bytes than the
-            inventory recorded; the archive file is kept.
-    """
-
-    def refuse(key: str) -> ReleaseRefusedError:
-        return ReleaseRefusedError(
-            Message(
-                "The archive {archive_path} does not hold {key!r} as the inventory of release "
-                "{version!r} recorded it: the product changed while the release ran. Stop "
-                "every writer, remove the archive and run again.",
-                archive_path=archive_path,
-                key=key,
-                version=version,
-            ),
-            version=version,
-        )
-
-    with zipfile.ZipFile(archive_path) as zf:
-        names = sorted(name for name in zf.namelist() if name != MARKER_ENTRY)
-        if names != keys:
-            differing = sorted(set(names).symmetric_difference(keys))
-            raise refuse(differing[0] if differing else MARKER_ENTRY)
-        for name in names:
-            with zf.open(name) as entry:
-                _size, digest = _read_digest(entry)
-            if digest != digests[name]:
-                raise refuse(name)
-
-
-def _refuse_unrestorable_deletes(
-    deleted_keys: list[str], previous_release: str, *, version: str
-) -> None:
-    """Refuse an incremental backup whose marker lists a deleted key a restore refuses.
-
-    Raises:
-        ReleaseRefusedError: A deleted key fails the restore's admission; nothing is archived.
-    """
-    refused = [(key, problem) for key in deleted_keys if (problem := deleted_key_problem(key))]
-    if not refused:
-        return
-    key, problem = refused[0]
-    raise ReleaseRefusedError(
-        Message(
-            "The key {key!r} was deleted since release {previous_release!r} and {problem}, so "
-            "it cannot be restored from a backup chain and no incremental backup lists it. "
-            "Deleted keys refused: {count}. Write a full backup with {archive_full} instead.",
-            key=key,
-            previous_release=previous_release,
-            problem=problem,
-            count=len(refused),
-            archive_full=Param("archive_full"),
-        ),
-        version=version,
-    )
-
-
-def _backup_scope(
+def _release_backup_scope(
     manager: ChunkManager,
     product: str,
     digests: Mapping[str, str],
@@ -335,27 +249,27 @@ def _backup_scope(
     """
     current = manager.current_release(product)
     previous = current if not archive_full and _is_zip_retention(current) else None
-    if "zarr.json" not in digests:
-        raise ReleaseRefusedError(
-            Message(
-                "The product {product} has no Zarr v3 root document zarr.json, so it "
-                "cannot be retained in a zip archive.",
-                product=product,
-            ),
-            version=version,
-        )
-    if previous is None:
-        return None, sorted(digests), []
-    previous_inventory = manager.read_inventory(product, retention_text(previous, "inventory"))
-    previous_digests = {item.key: item.digest for item in previous_inventory.objects}
-    keys = sorted(
-        key
-        for key, digest in digests.items()
-        if previous_digests.get(key) != digest or _is_metadata_document(key)
+    base = (
+        None
+        if previous is None
+        else manager.read_inventory(product, retention_text(previous, "inventory"))
     )
-    deleted_keys = sorted(set(previous_digests).difference(digests))
-    _refuse_unrestorable_deletes(deleted_keys, previous.version, version=version)
+    with _as_release_refusal(version):
+        keys, deleted_keys = _backup_scope(
+            product,
+            digests,
+            base,
+            base_name="" if previous is None else f"release {previous.version!r}",
+            full=Param("archive_full"),
+        )
     return previous, keys, deleted_keys
+
+
+def _next_chain_length(previous: StoredRelease | None) -> int:
+    """Return the chain length of a backup whose previous backup is `previous`'s archive."""
+    if previous is None:
+        return 1
+    return _chain_length(previous.retention, f"release {previous.version!r}") + 1
 
 
 def plan_zip_retention(
@@ -378,7 +292,7 @@ def plan_zip_retention(
     refuse_existing_archive(archive_path, version=version)
     inventory = manager.take_digest_inventory(product)
     digests = {item.key: str(item.digest) for item in inventory.objects}
-    previous, keys, deleted_keys = _backup_scope(
+    previous, keys, deleted_keys = _release_backup_scope(
         manager, product, digests, version=version, archive_full=archive_full
     )
     return {
@@ -387,7 +301,7 @@ def plan_zip_retention(
         "format": "zip",
         "mode": MODE_FULL if previous is None else MODE_INCREMENTAL,
         "previous_release": None if previous is None else previous.version,
-        "chain_length": 1 if previous is None else _chain_length(previous) + 1,
+        "chain_length": _next_chain_length(previous),
         "deleted_key_count": len(deleted_keys),
         "object_count": len(keys),
     }
@@ -430,7 +344,7 @@ def zip_retention(
         refuse_existing_archive(archive_path, version=version)
         inventory = manager.take_digest_inventory(product)
         digests = {item.key: str(item.digest) for item in inventory.objects}
-        previous, keys, deleted_keys = _backup_scope(
+        previous, keys, deleted_keys = _release_backup_scope(
             manager, product, digests, version=version, archive_full=archive_full
         )
         inventory_id = manager.write_inventory(product, inventory)
@@ -459,8 +373,11 @@ def zip_retention(
             keys=keys,
             marker=marker,
         )
-        _require_inventory_bytes(archive_path, digests, keys, version=version)
-        size, digest = _file_digest(archive_path)
+        with _as_release_refusal(version):
+            _require_inventory_bytes(archive_path, digests, keys)
+        # The archive run hashed the file it wrote; a product's archive always has a digest.
+        size, digest = created.file_size_bytes, created.digest
+        assert digest is not None
         report(f"{mode} backup {archive_path} holds {len(keys)} objects, {size} bytes")
         return {
             "kind": RETENTION_KIND_ZIP,
@@ -470,7 +387,7 @@ def zip_retention(
             "digest": digest,
             "mode": mode,
             "previous_release": marker["previous_release"],
-            "chain_length": 1 if previous is None else _chain_length(previous) + 1,
+            "chain_length": _next_chain_length(previous),
             "deleted_key_count": len(deleted_keys),
             "inventory": inventory_id,
             "created_by_run": created.run_id,
@@ -767,8 +684,9 @@ def _archive_state(release: StoredRelease) -> ArchiveState:
         )
     if not os.path.isfile(parsed.path):
         return "missing"
-    _size, digest = _file_digest(parsed.path)
-    return "present" if digest == expected else "changed"
+    from firecube.core.archive.zip.backup_chain import _file_digest
+
+    return "present" if _file_digest(Path(parsed.path)) == expected else "changed"
 
 
 def _first_broken_previous_backup(

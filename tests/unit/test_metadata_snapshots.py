@@ -16,11 +16,16 @@
 
 import hashlib
 import json
+import shutil
+from contextlib import closing
+from typing import Any
 
 import numpy as np
 import pytest
 import xarray as xr
+import zarr
 
+from firecube.cli.snapshot._render import echo_json, echo_snapshot, snapshot_payload
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane import metadata_snapshots as snapshots
 from firecube.core.controlplane.metadata_snapshots import (
@@ -239,3 +244,149 @@ def test_snapshot_refuses_a_store_that_records_another_label_and_writes_nothing(
                 product, dry_run=dry_run, trigger="t", consistency="observation"
             )
     assert _tree(root) == before
+
+
+def _sha(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def _hand_record(root, snapshot_id, mutate):
+    """Write the record `snapshot_id` again, mutated and content-addressed like a real one."""
+    records = root / ".firecube/metadata/records"
+    payload = json.loads((records / f"{snapshot_id}.json").read_bytes())
+    mutate(payload)
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    new_id = hashlib.sha256(raw).hexdigest()
+    (records / f"{new_id}.json").write_bytes(raw)
+    return new_id
+
+
+def test_snapshot_inventory_lists_exactly_the_objects_of_the_product(store):
+    _, root, manager = store
+    record = manager.take_snapshot(PRODUCT, run_id=None, trigger="t", consistency="observation", inventory=True)  # fmt: skip
+    assert record.inventory
+    inventory = manager.read_inventory(PRODUCT, record.inventory)
+    written = (".firecube/metadata/", ".firecube/releases/inventories/")  # what the take adds
+    product = {k: _sha(raw) for k, raw in _tree(root).items() if not k.startswith(written)}
+    assert {o.key: o.digest for o in inventory.objects} == product
+    assert manager.read_snapshot(PRODUCT, record.snapshot_id).record.inventory == record.inventory
+
+
+def test_snapshot_without_the_flag_writes_no_inventory_file(store):
+    _, root, manager = store
+    record = _snap(manager)
+    assert record.inventory is None
+    assert "inventory" not in json.loads((root / f".firecube/metadata/records/{record.snapshot_id}.json").read_bytes())  # fmt: skip
+    assert not (root / ".firecube/releases/inventories").exists()
+
+
+def test_record_without_the_inventory_key_reads_as_no_inventory(store):
+    _, root, manager = store
+    taken = manager.take_snapshot(PRODUCT, run_id=None, trigger="t", consistency="observation", inventory=True)  # fmt: skip
+    old = _hand_record(root, taken.snapshot_id, lambda payload: payload.pop("inventory"))
+    assert manager.read_snapshot(PRODUCT, old).record.inventory is None
+
+
+@pytest.mark.parametrize("value", [None, "", "not-an-id"], ids=["null", "empty", "not-hex"])
+def test_record_with_a_present_but_invalid_inventory_is_corrupt(store, value):
+    _, root, manager = store
+    bad = _hand_record(root, _snap(manager).snapshot_id, lambda payload: payload.update(inventory=value))  # fmt: skip
+    with pytest.raises(ControlPlaneCorruptionError):
+        manager.read_snapshot(PRODUCT, bad)
+
+
+@pytest.mark.parametrize("only", ["take_inventory", "write_inventory"])
+def test_snapshot_takes_both_inventory_callables_or_neither(tmp_path, only):
+    root = _product_store(tmp_path, stamped=True)
+    before = _tree(root)
+    one: dict[str, Any] = {only: lambda *_: None}
+    with _open(root) as product, pytest.raises(ValueError, match="together"):
+        snapshots.take_snapshot(
+            product.session.fs(),  # pyright: ignore[reportArgumentType]
+            product.identity.product_uri, run_id=None, trigger="t",
+            consistency="observation", verify_holder=lambda: None, **one,
+        )  # fmt: skip
+    assert _tree(root) == before
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "take"])
+def test_metadata_created_and_removed_around_hashing_is_refused_and_writes_nothing(
+    tmp_path, monkeypatch, dry_run
+):
+    root = _product_store(tmp_path, stamped=True)
+    original = ChunkManager.take_digest_inventory
+
+    def injected(self, *args, **kwargs):
+        (root / "transient").mkdir()
+        (root / "transient/zarr.json").write_text('{"zarr_format":3,"node_type":"group"}')
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            shutil.rmtree(root / "transient")
+
+    monkeypatch.setattr(ChunkManager, "take_digest_inventory", injected)
+    with _open(root) as product:
+        before = _tree(root)
+        with pytest.raises(ManifestError):
+            take_snapshot_for_product(
+                product, dry_run=dry_run, trigger="t", consistency="observation", inventory=True
+            )
+        assert product.manager.list_snapshots("p.zarr") == []
+    assert _tree(root) == before
+
+
+def test_dry_run_with_inventory_counts_the_objects_and_writes_nothing(tmp_path):
+    root = _product_store(tmp_path, stamped=True)
+    with _open(root) as product:
+        before = _tree(root)
+        preview = take_snapshot_for_product(
+            product, dry_run=True, trigger="t", consistency="observation", inventory=True
+        )
+    assert isinstance(preview, SnapshotPreview)
+    assert preview.plan.inventory_objects == len(before)
+    assert _tree(root) == before
+
+
+@pytest.mark.parametrize("fmt", [2, 3])
+def test_inventory_snapshot_of_a_nested_store_is_not_refused(tmp_path, fmt):
+    root = tmp_path / PRODUCT
+    group = zarr.open_group(root, mode="w", zarr_format=fmt)
+    group.create_group("a").create_group("b").create_array("v", shape=(4,), dtype="f8", chunks=(2,))
+    if fmt == 2:
+        zarr.consolidate_metadata(root)
+    with closing(ChunkManager(binding=make_test_binding(tmp_path, product=PRODUCT), workspace=tmp_path)) as manager:  # fmt: skip
+        record = manager.take_snapshot(PRODUCT, run_id=None, trigger="t", consistency="observation", inventory=True)  # fmt: skip
+        assert record.inventory
+        keys = {o.key for o in manager.read_inventory(PRODUCT, record.inventory).objects}
+    assert ("a/b/zarr.json" if fmt == 3 else "a/b/.zgroup") in keys
+
+
+def test_chunk_and_control_plane_changes_during_hashing_are_not_refused(store, monkeypatch):
+    _, root, manager = store
+    chunk = next(p for p in (root / "v").rglob("*") if p.is_file() and p.name not in NODE_DOCS)
+    original = ChunkManager.take_digest_inventory
+
+    def injected(self, *args, **kwargs):
+        chunk.write_bytes(b"rewritten while hashing")
+        (root / ".firecube/runs/r1").mkdir(parents=True)
+        (root / ".firecube/runs/r1/zarr.json").write_text("{}")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ChunkManager, "take_digest_inventory", injected)
+    record = manager.take_snapshot(PRODUCT, run_id=None, trigger="t", consistency="observation", inventory=True)  # fmt: skip
+    assert record.inventory
+    by_key = {o.key: o.digest for o in manager.read_inventory(PRODUCT, record.inventory).objects}
+    assert by_key[chunk.relative_to(root).as_posix()] == _sha(b"rewritten while hashing")
+
+
+@pytest.mark.parametrize("with_inventory", [True, False], ids=["inventory", "none"])
+def test_snapshot_show_prints_the_inventory_id_or_none(store, capsys, with_inventory):
+    _, _, manager = store
+    taken = manager.take_snapshot(PRODUCT, run_id=None, trigger="t", consistency="observation", inventory=with_inventory)  # fmt: skip
+    snapshot = manager.read_snapshot(PRODUCT, taken.snapshot_id)
+    echo_snapshot(snapshot)
+    echo_json(snapshot_payload(snapshot))
+    out = capsys.readouterr().out
+    shown = taken.inventory or "none"
+    assert f"Inventory:    {shown}" in out
+    assert json.loads(out[out.index("{") :])["inventory"] == taken.inventory

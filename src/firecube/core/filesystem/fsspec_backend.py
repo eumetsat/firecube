@@ -481,11 +481,12 @@ class FsspecFilesystem:
             local_path, StorageUri.parse(remote_path), part_size=part_size
         )
 
-    def find(self, uri: StorageUri) -> list[StorageUri]:
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
+        """Return every object below ``uri``, reserved names only with ``hidden``."""
         return [
             self._from_path(path)
             for path in self._fs.find(self._to_path(uri))
-            if not _is_hidden_path(str(path))
+            if hidden or not _is_hidden_path(str(path))
         ]
 
     def info(self, uri: StorageUri) -> dict:

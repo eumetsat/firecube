@@ -211,6 +211,7 @@ def test_missing_tensogram_extra_under_archive_conversion_exits_4(
     monkeypatch.setattr("firecube.core.archive.tensogram._compat.HAS_TENSOGRAM", False)
     out = tmp_path / "out.tgm"
     args = ["--target", tmp_local_zarr.as_uri(), "--archive", out.as_uri()]
+    args += ["--archive-format", "tensogram"]
 
     result = CliRunner().invoke(
         cli,
