@@ -46,6 +46,7 @@ from firecube.cli._shared_options import (
     storage_type_option,
     write_mode_option,
 )
+from firecube.cli._stale_image import warn_if_consolidated_image_is_stale
 from firecube.cli._typed_options import (
     _TYPED_FLAG_OWNED_KEYS,
     TypedOptionsParam,
@@ -864,6 +865,7 @@ def ingest(
             )
             ingest_ctx.run_id = ensure_run_id(ctx=ingest_ctx, plugin_name=plugin)
             result = ingestor.run(ingest_ctx)
+            warn_if_consolidated_image_is_stale(result, plugin_target)
 
             if result.manifest:
                 click.echo(json.dumps(result.manifest, indent=2))

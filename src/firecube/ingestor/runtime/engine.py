@@ -61,6 +61,7 @@ from firecube.ingestor.runtime.index_binding import (
 )
 from firecube.ingestor.runtime.parallel_evidence import log_filter_evidence
 from firecube.ingestor.runtime.telemetry import derive_pipeline_summary, result_totals
+from firecube.ingestor.runtime.zarr.stale_image import run_left_consolidated_image_stale
 from firecube.ingestor.types.context import (
     IngestResult,
     PipelineBatch,
@@ -908,6 +909,16 @@ class PipelineExecutor:
                     failed=failed,
                     not_attempted=len(state.batches_not_attempted),
                 )
+            # Engine-owned, after the plugin's aggregation, so no override can drop it.
+            if run_left_consolidated_image_stale(ctx, state.results):
+                zarr_metrics = merged_metrics.setdefault("zarr", {})
+                if not isinstance(zarr_metrics, dict):
+                    self._log.warning(
+                        "Plugin '%s' returned non-mapping zarr metrics; replacing with engine-owned zarr map.",
+                        host.name,
+                    )
+                    zarr_metrics = merged_metrics["zarr"] = {}
+                zarr_metrics["stale_consolidated_image"] = True
 
             # Prefer remote path from results if any
             output_path = None

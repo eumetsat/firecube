@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import importlib.metadata
 import json
+import logging
 import shutil
 import subprocess
 import sys
@@ -337,6 +338,32 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
     assert len(_snapshot_ids(store)) == 2
     assert _chunks(store) == chunks
     _assert_reads_agree(store, fmt)
+
+
+@FORMATS
+def test_rerun_refuses_a_hand_edit_of_a_document_the_plan_did_not_touch(tmp_path, monkeypatch, fmt):
+    store = _store(tmp_path, fmt)
+    real_publish, writes = metadata_authority.publish_raw, []
+
+    def publish(authority, target, path, *args, **kwargs):
+        if writes:  # crash once the first document is published
+            raise KeyboardInterrupt
+        writes.append(path)
+        return real_publish(authority, target, path, *args, **kwargs)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(metadata_authority, "publish_raw", publish)
+        _migrate(store, RETITLE, exit_code=130)
+    unplanned = {2: "x/.zarray", 3: "x/zarr.json"}[fmt]  # the retitle step never touches array x
+    _hand_edit(store, unplanned)
+    edited = _tree(store, firecube=False)
+
+    refusal = _migrate(store, RETITLE, exit_code=1).output
+
+    assert "documents changed since the plan" in refusal
+    assert unplanned in refusal
+    assert _tree(store, firecube=False) == edited
+    assert "hand_edit" in (store / unplanned).read_text()
 
 
 def test_crash_left_claim_blocks_the_rerun_until_claims_clear(tmp_path, monkeypatch):
@@ -1174,6 +1201,167 @@ def test_ingest_with_a_plain_plugin_into_an_upgraded_cube_succeeds(tmp_path):
     assert result.exit_code == 0, result.output
     assert {m["status"] for m in _runs(store, "cli_test_plugin-").values()} == {"complete"}
     assert _documents(store) == V3_DOCS and _chunks(store) == chunks
+
+
+def _stored_length(store: Path) -> int:
+    """The time length the root `zarr.json` image records for `default/precipitation`."""
+    image = json.loads((store / "zarr.json").read_text())["consolidated_metadata"]
+    return image["metadata"]["default/precipitation"]["shape"][0]
+
+
+def _upgraded_cube_and_append_args(tmp_path: Path) -> tuple[Path, list[str]]:
+    """An upgraded v3 cube of three days and the `ingest` arguments that append three more."""
+    lat, lon = np.arange(10.0), np.arange(10.0)
+
+    def write_days(directory: Path, days: range) -> None:
+        directory.mkdir()
+        for day in days:
+            values = np.full((1, 10, 10), float(day), dtype="float32")
+            xr.Dataset(
+                {"precipitation": (("time", "lat", "lon"), values)},
+                coords={
+                    "time": [np.datetime64(f"2024-01-{day:02d}", "ns")],
+                    "lat": lat,
+                    "lon": lon,
+                },
+            ).to_netcdf(directory / f"day{day}.nc")
+
+    write_days(tmp_path / "first", range(1, 4))
+    write_days(tmp_path / "second", range(4, 7))
+    store = tmp_path / "p.zarr"
+    first = xr.open_mfdataset(sorted((tmp_path / "first").glob("*.nc")), engine="h5netcdf")
+    first.load().chunk({"time": 365, "lat": 10, "lon": 10}).to_zarr(
+        store, group="default", zarr_format=2, consolidated=True
+    )
+    _cli(store, "migrate", "adopt")
+    _upgrade(store)
+    assert _stored_length(store) == 3  # the upgrade carried the consolidated image over
+
+    args = ["ingest", "precip_daily", "--storage-type", "local", "--storage-driver", "fsspec"]
+    args += ["--write-mode", "direct", "--input-data", (tmp_path / "second").as_uri()]
+    args += ["--option", "resume_existing=true", "--option", "no_progress=true"]
+    args += ["--product-name", "p.zarr", "--target", store.as_uri()]
+    return store, args
+
+
+def test_append_ingest_into_an_upgraded_cube_warns_about_the_stale_consolidated_image(
+    tmp_path, caplog
+):
+    """The grown arrays outlive the consolidated image of the root `zarr.json`; the run must say so."""
+    store, args = _upgraded_cube_and_append_args(tmp_path)
+    # The setup invocations reconfigure logging and detach caplog's handler from the root logger.
+    logging.getLogger().addHandler(caplog.handler)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    grown = zarr.open_array(store, path="default/precipitation", mode="r", use_consolidated=False)
+    assert grown.shape[0] == 6 and _stored_length(store) == 3  # the image is now stale
+    assert "zarr metadata consolidate" in result.output + caplog.text
+
+
+# --- zarr metadata consolidate: rebuild the consolidated images from the live documents --------
+
+CONSOLIDATE = ("zarr", "metadata", "consolidate")
+CONSOLIDATE_RUNS = "zarr-metadata-consolidate-"
+
+
+def _default_shape(store: Path, array: str, group: str = "") -> tuple[int, ...]:
+    """The shape a default `zarr.open_group` read gives `array`, which trusts a consolidated image."""
+    member = zarr.open_group(store, path=group, mode="r")[array]
+    assert isinstance(member, zarr.Array)
+    return member.shape
+
+
+def test_consolidate_after_an_append_makes_a_default_open_read_the_grown_shape(tmp_path):
+    store, append = _upgraded_cube_and_append_args(tmp_path)
+    assert CliRunner().invoke(cli, append).exit_code == 0
+    # the default open trusts the stale image
+    assert _default_shape(store, "default/precipitation") == (3, 10, 10)
+    _cli(store, *CONSOLIDATE)
+    assert _default_shape(store, "default/precipitation") == (6, 10, 10)
+
+
+def _stale_store(base: Path, fmt: int) -> Path:
+    """An adopted store whose `temp` array grew from 4 to 6 rows under its consolidated image."""
+    store = _store(base, fmt)
+    zarr.open_array(store, path="temp", mode="r+", zarr_format=2 if fmt == 2 else 3).resize((6, 3))
+    assert _default_shape(store, "temp") == (4, 3)
+    return store
+
+
+@FORMATS
+def test_consolidate_rebuilds_the_image_records_the_run_and_a_second_run_is_current(tmp_path, fmt):
+    store = _stale_store(tmp_path, fmt)
+    chunks = _chunks(store)
+    _cli(store, *CONSOLIDATE)
+    assert _default_shape(store, "temp") == (6, 3)
+    assert _image(store, fmt) == _oracle_image(store, fmt) and _chunks(store) == chunks
+    ((run_id, meta),) = _runs(store, CONSOLIDATE_RUNS).items()
+    assert (meta["op"], meta["status"]) == ("zarr_metadata_consolidate", "complete")
+
+    before = _tree(store)
+    assert "current" in _cli(store, *CONSOLIDATE).output
+    assert _tree(store) == before and list(_runs(store, CONSOLIDATE_RUNS)) == [run_id]
+
+
+@FORMATS
+def test_consolidate_dry_run_names_the_image_and_writes_nothing(tmp_path, fmt):
+    store = _stale_store(tmp_path, fmt)
+    before = _tree(store)
+    assert f"would write {IMAGE[fmt]}" in _cli(store, *CONSOLIDATE, "--dry-run").output
+    assert _tree(store) == before and not _runs(store, CONSOLIDATE_RUNS)
+
+
+@FORMATS
+def test_consolidate_refuses_while_another_maintenance_claim_is_held_and_writes_nothing(
+    tmp_path, fmt
+):
+    store = _stale_store(tmp_path, fmt)
+    with _open(store) as product:
+        holder = product.manager.acquire_exclusive_maintenance(product="p.zarr", run_id="holder")
+        try:
+            before = _tree(store)
+            _cli(store, *CONSOLIDATE, exit_code=1)
+            assert _tree(store) == before and not _runs(store, CONSOLIDATE_RUNS)
+        finally:
+            holder.release()
+
+
+@FORMATS
+def test_consolidate_of_a_store_without_an_image_exits_0_and_writes_nothing(tmp_path, fmt):
+    store = tmp_path / "p.zarr"
+    _dataset(False).to_zarr(store, zarr_format=fmt, consolidated=False)
+    _cli(store, "migrate", "adopt")
+    before = _tree(store)
+    assert "no consolidated metadata image" in _cli(store, *CONSOLIDATE).output
+    assert _tree(store) == before and not _runs(store, CONSOLIDATE_RUNS)
+
+
+def test_consolidate_rebuilds_a_nested_group_image_before_the_root_image(tmp_path):
+    store = tmp_path / "p.zarr"
+    root = zarr.open_group(store, mode="w", zarr_format=3)
+    root.create_group("grp").create_array("a", shape=(3,), chunks=(3,), dtype="f8")
+    zarr.consolidate_metadata(str(store), path="grp")
+    zarr.consolidate_metadata(str(store))
+    _cli(store, "migrate", "adopt")
+    zarr.open_array(store, path="grp/a", mode="r+").resize((6,))
+    assert _default_shape(store, "a", "grp") == (3,)
+    result = _cli(store, *CONSOLIDATE, "-f", "json")
+    assert json.loads(result.stdout)["documents"] == ["grp/zarr.json", "zarr.json"]
+    assert _default_shape(store, "a", "grp") == (6,)
+    assert _default_shape(store, "grp/a") == (6,)
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["run", "dry-run"])
+def test_consolidate_refuses_a_store_holding_both_zarr_formats_and_writes_nothing(tmp_path, dry):
+    store = _v2_matrix(tmp_path)
+    (store / "zarr.json").write_text(
+        json.dumps({"zarr_format": 3, "node_type": "group", "attributes": {}})
+    )
+    before = _tree(store)
+    assert "both Zarr v3 and v2" in _cli(store, *CONSOLIDATE, *dry, exit_code=1).output
+    assert _tree(store) == before
 
 
 def _bucket_files(client, bucket: str) -> dict[str, bytes]:

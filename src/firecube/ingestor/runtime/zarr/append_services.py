@@ -299,6 +299,7 @@ class AppendResumeService:
         self._first_write: bool = True
         self._cached: ResumeCacheEntry | None = None
         self._existing_time: int = 0
+        self.extent_grew: bool = False
 
     def init_group(self) -> None:
         """Reset per-group state before processing a new group."""
@@ -408,8 +409,13 @@ class AppendResumeService:
         self.chunk_len = int(chunks[chunk_idx])
 
     def advance_cursor(self, count: int) -> int:
-        """Advance write cursor by *count*.  Returns the start index."""
+        """Advance write cursor by *count*.  Returns the start index.
+
+        Call it after an append write; it marks that the run grew the stored extent.
+        """
         start_i = self.write_cursor
+        if count:
+            self.extent_grew = True
         self.write_cursor += int(count)
         return start_i
 

@@ -41,6 +41,7 @@ from firecube.core.config import StorageConfig
 from firecube.core.errors import ConfigurationError, Message
 from firecube.core.filesystem.ops import create_filesystem_for_uri
 from firecube.core.filesystem.store_factory import create_zarr_store
+from firecube.core.zarr.codec_pipeline import read_codec_chain
 from firecube.core.zarr.crosswalk import CrosswalkRefusedError, check_rows, to_v3
 from firecube.core.zarr.metadata_documents import (
     ABSENT,
@@ -227,7 +228,6 @@ _ZARR_KINDS: Final = (
 )
 _V2_DIMENSIONS_ATTR: Final = "_ARRAY_DIMENSIONS"
 _CONSOLIDATED_KEY: Final = "consolidated_metadata"
-_SHARDING: Final = "sharding_indexed"
 _V3_LAYOUT_KEYS: Final = ("chunk_grid", "chunk_key_encoding", "codecs", "storage_transformers")
 _V3_PHYSICAL_KEYS: Final = ("shape", "data_type", *_V3_LAYOUT_KEYS)
 
@@ -701,34 +701,24 @@ def _crosswalk_differences(source: NodeView, target: NodeView) -> list[StrictDif
 
 
 def _v3_layout(document: Mapping[str, Any], zarr_format: int) -> StoredLayout:
-    grid = document.get("chunk_grid")
-    configuration = grid.get("configuration") if isinstance(grid, dict) else None
-    outer = configuration.get("chunk_shape") if isinstance(configuration, dict) else None
-    outer_shape = tuple(outer) if isinstance(outer, list) else ()
-    codecs = document.get("codecs")
-    codec_list = tuple(codecs) if isinstance(codecs, list) else ()
-    first = codec_list[0] if codec_list else None
-    if not (isinstance(first, dict) and first.get("name") == _SHARDING):
+    facts = read_codec_chain(document.get("codecs"), document.get("chunk_grid"))
+    chunks = tuple(facts.chunks) if isinstance(facts.chunks, list) else ()
+    if not facts.sharded:
         return StoredLayout(
             zarr_format=zarr_format,
-            chunks=outer_shape,
+            chunks=chunks,
             shards=None,
-            codecs=codec_list,
+            codecs=facts.codecs or (),
             chunk_key_encoding=document.get("chunk_key_encoding"),
         )
-    sharding = first.get("configuration")
-    sharding = sharding if isinstance(sharding, dict) else {}
-    inner_shape, inner_codecs = sharding.get("chunk_shape"), sharding.get("codecs")
-    shard_index = {
-        key: value for key, value in sharding.items() if key not in {"chunk_shape", "codecs"}
-    }
-    if len(codec_list) > 1:
-        shard_index["codecs_after_sharding"] = list(codec_list[1:])
+    shard_index = dict(facts.shard_options)
+    if facts.codecs_after_sharding:
+        shard_index["codecs_after_sharding"] = list(facts.codecs_after_sharding)
     return StoredLayout(
         zarr_format=zarr_format,
-        chunks=tuple(inner_shape) if isinstance(inner_shape, list) else (),
-        shards=outer_shape,
-        codecs=tuple(inner_codecs) if isinstance(inner_codecs, list) else (),
+        chunks=chunks,
+        shards=tuple(facts.shards) if isinstance(facts.shards, list) else (),
+        codecs=facts.codecs or (),
         chunk_key_encoding=document.get("chunk_key_encoding"),
         shard_index=shard_index,
     )

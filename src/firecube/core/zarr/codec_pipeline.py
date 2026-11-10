@@ -17,18 +17,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec
 from zarr.registry import get_codec_class
 
 __all__ = [
+    "CodecChainFacts",
     "CodecPipeline",
     "compare_pipelines",
     "normalize_codec_dict",
     "normalize_pipeline",
+    "read_codec_chain",
     "split_zarr_codecs",
 ]
+
+_SHARDING: Final = "sharding_indexed"
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,72 @@ def normalize_pipeline(pipeline: CodecPipeline) -> CodecPipeline:
             if pipeline.compressors is not None
             else None
         ),
+    )
+
+
+@dataclass(frozen=True)
+class CodecChainFacts:
+    """Facts of a v3 array's codec chain and chunk grid, as declared.
+
+    Attributes:
+        sharded: Whether the first codec is ``sharding_indexed``.
+        chunks: The stored chunk shape as declared, unchecked: the inner chunk shape of a
+            sharded array, else the grid chunk shape. ``None`` only when absent.
+        shards: The grid chunk shape of a sharded array as declared, unchecked. ``None``
+            when the array is not sharded or the value is absent.
+        codecs: The codecs of the stored chunk: the inner codecs of a sharded array
+            (``None`` when it declares none), else the whole chain.
+        shard_options: The sharding configuration without ``chunk_shape`` and ``codecs``.
+            Empty when the array is not sharded.
+        codecs_after_sharding: The codecs that follow ``sharding_indexed``. Empty when the
+            array is not sharded.
+    """
+
+    sharded: bool
+    chunks: Any
+    shards: Any
+    codecs: tuple[dict, ...] | None
+    shard_options: dict[str, Any]
+    codecs_after_sharding: tuple[dict, ...]
+
+
+def read_codec_chain(codecs: Any, chunk_grid: Any) -> CodecChainFacts:
+    """Read a v3 array's codec chain and chunk grid.
+
+    A chain whose first codec is ``sharding_indexed`` is sharded, whatever follows it.
+
+    Args:
+        codecs: The ``codecs`` value of the array document.
+        chunk_grid: The ``chunk_grid`` value of the array document.
+
+    Returns:
+        The facts of the chain. The reader checks no value; the caller refuses a bad one.
+    """
+    configuration = chunk_grid.get("configuration") if isinstance(chunk_grid, dict) else None
+    outer = configuration.get("chunk_shape") if isinstance(configuration, dict) else None
+    chain = tuple(codecs) if isinstance(codecs, list) else ()
+    first = chain[0] if chain else None
+    if not (isinstance(first, dict) and first.get("name") == _SHARDING):
+        return CodecChainFacts(
+            sharded=False,
+            chunks=outer,
+            shards=None,
+            codecs=chain,
+            shard_options={},
+            codecs_after_sharding=(),
+        )
+    sharding = first.get("configuration")
+    sharding = sharding if isinstance(sharding, dict) else {}
+    inner_codecs = sharding.get("codecs")
+    return CodecChainFacts(
+        sharded=True,
+        chunks=sharding.get("chunk_shape"),
+        shards=outer,
+        codecs=tuple(inner_codecs) if isinstance(inner_codecs, list) else None,
+        shard_options={
+            key: value for key, value in sharding.items() if key not in {"chunk_shape", "codecs"}
+        },
+        codecs_after_sharding=chain[1:],
     )
 
 

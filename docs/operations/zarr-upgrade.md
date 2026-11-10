@@ -208,6 +208,14 @@ array has 4 chunks and a consolidated `.zmetadata`.
    product MY_PRODUCT holds Zarr v3 metadata only; nothing to upgrade
    ```
 
+## After The Upgrade
+
+The upgrade builds the consolidated image of the root `zarr.json` only if the v2
+root holds a `.zmetadata`. If the image exists, a later ingest that appends data
+does not refresh it. The default reader of zarr-python and xarray then returns
+the old shape. Run `firecube zarr metadata consolidate` after the ingest. See
+[Refresh The Consolidated Metadata Of A Zarr Product](zarr-metadata-consolidate.md).
+
 ## Options
 
 The options are exactly those of `firecube zarr upgrade --help`.
@@ -360,6 +368,7 @@ Every upgrade run id starts with `upgrade-`. Find the runs in
 ## See Also
 
 - [Adopt A Foreign Store](maintenance/adopt-a-foreign-store.md)
+- [Refresh The Consolidated Metadata Of A Zarr Product](zarr-metadata-consolidate.md)
 - [Migrate Metadata](maintenance/migrate.md)
 - [Snapshot Metadata](maintenance/snapshot.md)
 - [Compare Zarr Stores](zarr-compare.md)

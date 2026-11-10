@@ -1016,6 +1016,7 @@ def append_time_groups(
         ts_skipped=ts_skipped_total,
         timestamps_per_group=timestamps_per_group,
         coverage_entries=coverage_entries,
+        arrays_grew=resume_svc.extent_grew,
     )
 
 
@@ -1147,10 +1148,12 @@ def _build_metrics(
     ts_skipped: int,
     timestamps_per_group: dict[str, int],
     coverage_entries: list[dict[str, Any]],
+    arrays_grew: bool = False,
 ) -> dict[str, Any]:
     duration_s = float(time.time() - started)
     metrics: dict[str, Any] = {
         "duration_s": duration_s,
+        "arrays_grew": bool(arrays_grew),
         "timestamps_per_group": timestamps_per_group,
         "timestamps_skipped": int(ts_skipped),
         "batch_processing": {

@@ -62,6 +62,7 @@ OPERATOR_FACING_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("catalog", "intake"),
         ("zarr", "index", "show"),
         ("zarr", "index", "verify"),
+        ("zarr", "metadata", "consolidate"),
         ("snapshot", "take"),
         ("snapshot", "list"),
         ("snapshot", "show"),
@@ -102,6 +103,7 @@ TIER_3_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("chunks", "compact", "rebuild"),
         ("chunks", "snapshots", "rebuild"),
         ("zarr", "preallocate"),
+        ("zarr", "metadata", "consolidate"),
     }
 )
 

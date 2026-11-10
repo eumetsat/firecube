@@ -428,14 +428,20 @@ mirrored to store attributes the same way as the resolved index.
 
 A maintenance event carries the operation as a string in `record.maintenance.op`
 and in `record.meta.op`. The accepted strings are `scrub`, `delete`,
-`archive_create`, `archive_restore`, `migrate`, `adopt` and `release_create`.
-The last three belong to the metadata maintenance commands:
+`archive_create`, `archive_restore`, `migrate`, `adopt`, `release_create` and
+`zarr_metadata_consolidate`. The last four belong to the metadata maintenance
+commands:
 
 | `op` | Run id prefix |
 |---|---|
 | `migrate` | `migrate-`, `upgrade-` or `rechunk-` |
 | `adopt` | `adopt-` |
 | `release_create` | `release-` |
+| `zarr_metadata_consolidate` | `zarr-metadata-consolidate-` |
+
+The `meta` object of a `zarr_metadata_consolidate` event carries `run_kind`, the
+list `documents` of the planned paths and, after the write, the count
+`documents_written`.
 
 The `meta` object of the `maintenance_started` event of a `migrate` run carries
 `run_kind`. Its value is `migrate`, `upgrade` or `rechunk`. The other keys
@@ -857,7 +863,8 @@ each documented file names its version explicitly. The compatibility rule:
   additive. The compact cache is derived data, and a reader that finds no
   pointer replays the WAL.
 - The directories `metadata/` and `releases/`, the file `plan.json` and the
-  maintenance operations `migrate`, `adopt` and `release_create` change no
+  maintenance operations `migrate`, `adopt`, `release_create` and
+  `zarr_metadata_consolidate` change no
   `schema_version` of an earlier document. Each new document starts at `v1`.
 - The directory `releases/inventories/` and the key `retention` of a release
   record change no `schema_version`. The key is additive, and a record without

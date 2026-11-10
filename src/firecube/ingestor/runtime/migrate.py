@@ -18,7 +18,8 @@
 claim. It journals the planned documents before the first store write, so an
 interrupted run resumes from the journal. A real run refuses a store with no control
 plane; `adopt_product` gives a store that Firecube did not write one, as a separate step. `apply_metadata_plan` writes planned documents and is
-shared with the release executor.
+shared with the release executor. `consolidate_zarr_metadata` refreshes the root
+consolidated image in a recorded run of its own.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from firecube.core.controlplane.types import (
     LAST_MODIFIER_ATTR,
     MAINTENANCE_OP_ADOPT,
     MAINTENANCE_OP_MIGRATE,
+    MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE,
     RELEASE_ATTR,
     RUN_JOURNAL_FILENAME,
     RUNS_DIRNAME,
@@ -2043,3 +2045,270 @@ def _run(
                     error=_error_text(exc),
                 )
             )
+
+
+# --- zarr metadata consolidate ----------------------------------------------------------
+
+_CONSOLIDATE_RUN_PREFIX: Final = "zarr-metadata-consolidate-"
+_V3_KINDS: Final = frozenset(
+    {
+        MetadataDocumentKind.V3_GROUP,
+        MetadataDocumentKind.V3_ARRAY,
+        MetadataDocumentKind.V3_UNPARSED,
+    }
+)
+_V2_KINDS: Final = frozenset(
+    {
+        MetadataDocumentKind.V2_GROUP,
+        MetadataDocumentKind.V2_ARRAY,
+        MetadataDocumentKind.V2_ATTRS,
+        MetadataDocumentKind.V2_CONSOLIDATED,
+    }
+)
+
+
+class MetadataConsolidationRefusedError(FirecubeError):
+    """A metadata consolidation refuses the product and writes no metadata document."""
+
+
+@dataclass(frozen=True)
+class MetadataConsolidationResult:
+    """What `consolidate_zarr_metadata` did.
+
+    Attributes:
+        outcome: `"consolidated"` when the run wrote an image, `"current"` when every
+            image matched already, `"no-image"` when no group carries one, or `"dry-run"`.
+        run_id: The recorded maintenance run, or `None` when no run was recorded.
+        documents: The paths written, or the paths a dry run would write.
+    """
+
+    outcome: Literal["consolidated", "current", "no-image", "dry-run"]
+    run_id: str | None
+    documents: tuple[str, ...]
+
+
+def _imaged_groups(documents: Mapping[str, MetadataDocument], zarr_format: int) -> list[str]:
+    """Return the path of each group that carries a consolidated image, deepest first, root last."""
+    groups: list[str] = []
+    for path, document in documents.items():
+        if path.split("/", 1)[0] == CONTROL_DIRNAME:
+            continue
+        node, name = posixpath.dirname(path), posixpath.basename(path)
+        if zarr_format == 2:
+            if name == _V2_IMAGE:
+                groups.append(node)
+            continue
+        if name != _V3_NODE or document.kind != MetadataDocumentKind.V3_GROUP:
+            continue
+        try:
+            content = json.loads(document.raw)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(content, dict) and isinstance(content.get(_CONSOLIDATED_FIELD), dict):
+            groups.append(node)
+    return sorted(groups, key=lambda node: (-(node.count("/") + 1 if node else 0), node))
+
+
+def _group_image(
+    documents: Mapping[str, MetadataDocument], node: str, zarr_format: int
+) -> PlannedDocument | None:
+    """Return the image of group `node` rebuilt from its subtree, or `None` when its bytes match."""
+    path = posixpath.join(node, _V2_IMAGE if zarr_format == 2 else _V3_NODE)
+    if node:
+        prefix = f"{node}/"
+        subtree = {
+            p.removeprefix(prefix): d.raw for p, d in documents.items() if p.startswith(prefix)
+        }
+        try:
+            data = build_consolidated_image(subtree, zarr_format)
+        except (ValueError, RecursionError) as exc:
+            raise MigrationPlanError(
+                f"the consolidated image of group {node!r} cannot be rebuilt: {exc}"
+            ) from exc
+    else:
+        data = _rebuilt_image(documents, zarr_format)
+    if data == documents[path].raw:
+        return None
+    return PlannedDocument(
+        path=path,
+        before=documents[path].digest,
+        after=metadata_document_digest(data),
+        data=data,
+        image=not node,
+    )
+
+
+def _refreshed_image(
+    product: str, documents: Sequence[MetadataDocument]
+) -> tuple[PlannedDocument, ...] | None:
+    """Return each group image that differs from its rebuilt bytes, child images first.
+
+    Returns `()` when every image is current and `None` when no group carries one.
+
+    Raises:
+        MetadataConsolidationRefusedError: The store holds Zarr v3 and v2 metadata.
+        MigrationPlanError: The store has no root group, or an image cannot be built.
+    """
+    nodes = [doc for doc in documents if doc.path.split("/", 1)[0] != CONTROL_DIRNAME]
+    v3 = next((doc.path for doc in nodes if doc.kind in _V3_KINDS), None)
+    v2 = next((doc.path for doc in nodes if doc.kind in _V2_KINDS), None)
+    if v3 is not None and v2 is not None:
+        raise MetadataConsolidationRefusedError(
+            Message(
+                "The product {product} holds both Zarr v3 and v2 metadata, for example "
+                "{v3_path} and {v2_path}, so its consolidated image is not refreshed. Finish "
+                "or re-run the interrupted {upgrade} first.",
+                product=product,
+                v3_path=v3,
+                v2_path=v2,
+                upgrade=_UPGRADE_COMMAND,
+            )
+        )
+    by_path = {document.path: document for document in documents}
+    zarr_format = _zarr_format(by_path)
+    groups = _imaged_groups(by_path, zarr_format)
+    if not groups:
+        return None
+    planned = (_group_image(by_path, node, zarr_format) for node in groups)
+    return tuple(item for item in planned if item is not None)
+
+
+def consolidate_zarr_metadata(
+    product: Product,
+    *,
+    dry_run: bool = False,
+    report: Callable[[str], None] = _ignore_line,
+    warn: Callable[[str], None] = _ignore_line,
+) -> MetadataConsolidationResult:
+    """Rebuild every consolidated metadata image of the product from the live documents, as one run.
+
+    Each group that carries an image gets it rebuilt from its own subtree; a group without
+    one gets none. The run holds the exclusive maintenance claim and plans again under it.
+    It writes child images before the root image, each only while it holds the bytes the
+    plan read, and writes no other document.
+
+    Args:
+        product: The open product, from `open_product`.
+        dry_run: Report the documents a run would write; take no claim and write nothing.
+        report: Receives progress and plan lines.
+        warn: Receives each bookkeeping warning line, "Warning: " included.
+
+    Returns:
+        The outcome, the run and the documents written. A store without an image, or with
+        a current one, returns before any claim and records no run.
+
+    Raises:
+        MetadataConsolidationRefusedError: The store holds both Zarr formats, or a real
+            run finds no control plane. No metadata document is written.
+        MigrationPlanError: The store has no root group, or an image cannot be built.
+        ClaimConflictError: Another owner holds the exclusive maintenance claim.
+        ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
+        MetadataStateError: A document changed after the plan read it.
+        ProductUnderMaintenanceError: The run lost its claim before the write.
+    """
+    label, manager = product.label, product.manager
+    planned = _refreshed_image(label, manager.enumerate_metadata_documents(label))
+    if planned is None:
+        report(f"product {label} carries no consolidated metadata image; nothing is written")
+        return MetadataConsolidationResult(outcome="no-image", run_id=None, documents=())
+    if not planned:
+        report(
+            f"every consolidated metadata image of product {label} is current; nothing is written"
+        )
+        return MetadataConsolidationResult(outcome="current", run_id=None, documents=())
+    if not manager.has_control_plane(label):
+        if not dry_run:
+            raise MetadataConsolidationRefusedError(
+                Message(
+                    "the store of product {product} has no control plane; adopt it with "
+                    "{adopt} before refreshing its consolidated metadata",
+                    product=label,
+                    adopt=_ADOPT_COMMAND,
+                )
+            )
+        report(
+            Message(
+                "the store of product {product} has no control plane; a real run needs "
+                "{adopt} first",
+                product=label,
+                adopt=_ADOPT_COMMAND,
+            )
+        )
+    paths = tuple(item.path for item in planned)
+    if dry_run:
+        for path in paths:
+            report(f"would write {path}")
+        return MetadataConsolidationResult(outcome="dry-run", run_id=None, documents=paths)
+    return _consolidate_run(product, report=report, warn=warn)
+
+
+def _consolidate_run(
+    product: Product, *, report: Callable[[str], None], warn: Callable[[str], None]
+) -> MetadataConsolidationResult:
+    """Claim, plan again, record the start, write the images, then record the outcome."""
+    label, manager = product.label, product.manager
+    op = MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE
+    run_id = f"{_CONSOLIDATE_RUN_PREFIX}{uuid.uuid4()}"
+    scope_meta: dict[str, Any] = {"run_kind": op}
+    started = False
+
+    def record_failure(error: str) -> None:
+        try:
+            if not started:
+                manager.record_maintenance_started(
+                    product=label, run_id=run_id, op=op, scope_meta=scope_meta
+                )
+            manager.record_maintenance_failed(
+                product=label, run_id=run_id, op=op, scope_meta=scope_meta, error=error
+            )
+        except Exception as exc:
+            warn(
+                Message(
+                    "Warning: consolidation failure not recorded: {error}", error=_error_text(exc)
+                )
+            )
+
+    handle = manager.acquire_exclusive_maintenance(product=label, run_id=run_id)
+    try:
+        try:
+            # Another process may have written since the first read: plan again under the claim.
+            documents = manager.enumerate_metadata_documents(label)
+            planned = _refreshed_image(label, documents)
+            items = planned or ()
+            scope_meta.update(documents=[item.path for item in items])
+            manager.record_maintenance_started(
+                product=label, run_id=run_id, op=op, scope_meta=scope_meta
+            )
+            started = True
+            written: tuple[str, ...] = ()
+            if items:
+                paths = {item.path for item in items}
+                written = apply_metadata_plan(
+                    target=open_metadata_target(session=product.session, manager=manager),
+                    owner_id=run_id,
+                    documents=items,
+                    baseline={d.path: d.digest for d in documents if d.path not in paths},
+                )
+            scope_meta.update(documents_written=len(written))
+            manager.record_maintenance_completed(
+                product=label, run_id=run_id, op=op, scope_meta=scope_meta
+            )
+        except Exception as exc:
+            record_failure(str(exc))
+            raise
+    finally:
+        try:
+            handle.release()
+        except Exception as exc:
+            warn(
+                Message(
+                    "Warning: claim {claim_domain} not released: {error}",
+                    claim_domain=handle.info.domain,
+                    error=_error_text(exc),
+                )
+            )
+    outcome: Literal["consolidated", "current", "no-image"] = (
+        "no-image" if planned is None else "consolidated" if written else "current"
+    )
+    report(f"wrote {', '.join(written) or 'no documents'} in run {run_id}")
+    return MetadataConsolidationResult(outcome=outcome, run_id=run_id, documents=written)

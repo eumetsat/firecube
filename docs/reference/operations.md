@@ -123,6 +123,10 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ::: firecube.operations.UpgradeResult
 
+::: firecube.operations.consolidate_zarr_metadata
+
+::: firecube.operations.MetadataConsolidationResult
+
 ::: firecube.operations.rechunk_product
 
 ::: firecube.operations.RechunkResult

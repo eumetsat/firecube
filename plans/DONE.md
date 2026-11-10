@@ -1,5 +1,18 @@
 # Done
 
+## 2026-11-10 — Stale consolidated image: warning, refresh command and shared codec-chain reader
+
+**Decision.** Step 1 of the release design canon (2026-11-10) closes the stale consolidated image that `zarr upgrade` followed by an append left. An upgraded cube carries an image in the root `zarr.json`. An append grew the arrays and left the image, so the default reader returned the old shape.
+
+- Added: `firecube zarr metadata consolidate` and `consolidate_zarr_metadata` in `firecube.operations`. By decision D7 (2026-11-10) the command rebuilds the image of every group that already has one, the deepest group first and the root last. A cube with no image exits 0 and writes nothing. The run holds the exclusive maintenance claim and is recorded as `zarr_metadata_consolidate`.
+- Added: one ingest warning per run that grows or adds an array under an image it does not refresh. It names the command. The engine reports the growth as data and the ingest command logs the text, because the gate `tests/architecture/test_cli_boundary.py` forbids command text in runtime strings. The warning covers the DirectZarr and the GenericZarr paths.
+- Fixed: `strict_compare.py` and `rechunk.py` read a v3 codec chain through one reader, `read_codec_chain`. A chain with a codec after `sharding_indexed` is now sharded in both. Seven other sites keep their own parse and are in `plans/TODO.md`.
+- Tested: the stale-image warning, the command and the two fixes of the rechunk admission (a denied label read and an unvalidated journaled scratch location).
+- Documented: `docs/operations/zarr-metadata-consolidate.md`, a qualified symlink rule and a command-level scratch statement in `docs/operations/zarr-rechunk.md`, and a warning in the notebook `docs/showcase/zarr-v2-to-v3.ipynb`.
+- Open: `plans/TODO.md` records the review items 5, 11, 12 and 13 of 2026-11-09 by decision D5, and three limits of the new command and warning.
+
+---
+
 ## 2026-11-10 — Layout record and plugin layout profiles removed
 
 **Decision.** The release design canon, section 9 (2026-11-10), removes the layout record and the plugin layout profiles. This supersedes the ledger decision L13 (2026-11-08) and the decision of 2026-11-09 to keep the profiles. The record compared the cube with a copy of itself. The check it wanted exists in `verify_array_spec`.

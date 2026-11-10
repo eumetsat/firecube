@@ -78,6 +78,8 @@ class _DummyDirectIngestor(DirectZarrIngestor):
 
 
 class _Writer:
+    extent_changed = False
+
     def ensure_group(self, group: str, **kwargs) -> None:
         _ = (group, kwargs)
 

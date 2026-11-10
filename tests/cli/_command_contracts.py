@@ -275,6 +275,7 @@ CLI_COMMAND_CONTRACTS: Mapping[tuple[str, ...], ContractEntry] = {
             _row(("archive", "list"), "artifact", "none", None, extra_roles=_ARCHIVE_IN),
             _row(("zarr", "consolidate-time-coord"), "write", "recorded", "product-input-output"),
             _row(("zarr", "upgrade"), "write", "recorded", _RW),
+            _row(("zarr", "metadata", "consolidate"), "write", "recorded", _RW),
             _row(
                 ("zarr", "rechunk"),
                 "write",

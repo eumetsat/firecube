@@ -22,9 +22,10 @@ the source. This page assumes a product on `file://` or `s3://` storage.
 - Choose a target that lies outside every existing product. A target inside
   another product changes the documents of that product and invalidates it as a
   source. Firecube refuses such a target and exits 2 before it writes.
-- Do not reach the source or another product through a symlink. Firecube follows
-  the symlinks of a local path and refuses such a target. The message shows the
-  real path.
+- A symlink to the whole tree of the source is a valid source. Firecube follows
+  the symlinks of a local path and compares the real paths. It refuses a target
+  or scratch location whose real path lies inside the source or inside another
+  product, or holds the source. The message shows the real path.
 - For an `s3://` product, configure credentials as in
   [Configure S3 Access](s3-access.md).
 
@@ -310,8 +311,8 @@ source. Each run keeps its scratch below its run id. The command removes the
 scratch objects when the copy of the array ends. A scratch location cannot lie
 inside the source, the target or any other product. It cannot hold the source.
 A resume checks the scratch location that the journal records in the same way.
-`rechunk_product` still parses and checks a new `scratch` argument on a resume.
-The argument cannot redirect the copy. A resumed copy uses the location that the journal saved.
+The command has no option that sets the scratch location. A resumed copy uses
+the location that the journal saved.
 
 ## Resume After An Interrupt
 
@@ -468,7 +469,7 @@ were.
 | `The target … exists and …` | 1 | The target holds another copy, another layout, other values of `--workers` or `--memory-budget`, or objects with no journal. | Choose a new target. Or run the first command again. |
 | `The target … lies inside the source …` | 2 | The target and the source overlap. Firecube compares a local path by its real path. | Choose a target beside the source. |
 | `The target … lies inside the product …` | 2 | The target lies inside another product. The message shows `(real path …)` when a symlink leads elsewhere. | Choose a target outside every product. |
-| `The scratch location … lies inside the product …` | 2 | The scratch location lies inside a product. A fresh copy derives it from the target. A resume reads it from the journal. | For a fresh copy, choose a new target whose scratch location is safe. A library caller can pass a new `scratch` argument to `rechunk_product`. For a resume, restore a safe saved location, or start a new copy at a new target. |
+| `The scratch location … lies inside the product …` | 2 | The scratch location lies inside a product. A fresh copy derives it from the target. A resume reads it from the journal. | The command derives the scratch location from the target and has no option to change it. For a fresh copy, choose a new target whose scratch location is safe. For a resume, restore a safe saved location, or start a new copy at a new target. |
 | `The scratch location … holds the source …` | 2 | The scratch location contains the source. | Use the same recovery as the row above. |
 | `The location … cannot be resolved` | 2 | Firecube cannot resolve the local path, for example because of a symlink loop. | Fix the path. |
 | `Permission denied` or a transport error | 4 | The check for an enclosing product cannot read a label record. Only a missing record counts as no product. The command stops before it writes. The `obstore` driver exits 70 in this case. | Fix the credentials or the connection. Run the command again. |
@@ -514,5 +515,6 @@ refuses it as a source. Remove the target or choose a new one.
 - [Verify A Release](maintenance/verify-a-release.md)
 - [Adopt A Foreign Store](maintenance/adopt-a-foreign-store.md)
 - [Upgrade A Zarr v2 Store To v3](zarr-upgrade.md)
+- [Refresh The Consolidated Metadata Of A Zarr Product](zarr-metadata-consolidate.md)
 - [Compare Zarr Stores](zarr-compare.md)
 - [Recover Runs And Claims](chunk-manager/recover.md)

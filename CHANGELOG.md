@@ -32,7 +32,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   `read_release_for_product`, `verify_release_for_product`,
   `take_snapshot_for_product`, `rebuild_index_record`,
   `verify_index_record`, `preallocate_product`, `plan_slots`,
-  `consolidate_time_coords`, `upgrade_product`, `rechunk_product` and
+  `consolidate_time_coords`, `upgrade_product`, `consolidate_zarr_metadata`,
+  `rechunk_product` and
   `ZarrMultiresBuilder`.
   - `verify_release_for_product` returns a `ReleaseCheck`.
   - `ZarrMultiresBuilder` is a class. It takes the `Product` in its constructor.
@@ -279,6 +280,25 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     chunk. A time-valued int64 array with a NaT fill keeps its fill.
   - Not every v3 product has a v2 form. A layout with shards, a big-endian
     dtype or a codec outside bytes, zstd, blosc and crc32c exits 2.
+- `firecube zarr metadata consolidate` refreshes the consolidated metadata
+  image of a product. After an append, the default reader of zarr-python and
+  xarray reads the old shapes until you run it. The Python call is
+  `consolidate_zarr_metadata`. It takes `-t/--target`, `--dry-run` and
+  `-f/--format`, and no `--write-mode`.
+  - It rebuilds the image of every group that already has one. It writes the
+    deepest group first and the root last. It writes no chunk and no other
+    document.
+  - The run holds the exclusive maintenance claim. It is recorded as the
+    maintenance operation `zarr_metadata_consolidate`.
+  - A product with no image, or with current images, exits 0 and writes nothing.
+  - A store that holds both Zarr v3 and v2 documents exits 1 and writes nothing.
+  - `--dry-run` lists the documents the command would write.
+  - A store that records no label exits 2. Run `firecube migrate adopt` first.
+- `firecube ingest` logs one warning when a run grows or adds an array. The
+  warning applies if the root `zarr.json` holds a consolidated image that the
+  run does not refresh. It names
+  `firecube zarr metadata consolidate --target <uri>`. Run that command after
+  the ingest. The warning does not cover a stale image of a child group.
 - `firecube zarr compare --strict` compares two stores bit for bit. NaN
   payloads, signed zeros, fill bytes, attributes, dimension names and each
   consolidated metadata image count. A difference exits 1, not 3.

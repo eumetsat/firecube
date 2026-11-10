@@ -63,6 +63,7 @@ from firecube.core.errors import (
     ProductUnderMaintenanceError,
 )
 from firecube.core.storage.uri import StorageUri
+from firecube.core.zarr.codec_pipeline import read_codec_chain
 from firecube.core.zarr.crosswalk import CrosswalkRefusedError, to_v3
 from firecube.core.zarr.layout import (
     SCRATCH_CODECS,
@@ -298,20 +299,11 @@ def _stored_layout_of(path: str, document: Mapping[str, Any]) -> dict[str, Any]:
             ),
             paths=(path,),
         )
-    codecs = document.get("codecs")
-    chain = list(codecs) if isinstance(codecs, list) else []
-    first = chain[0] if chain else None
-    if isinstance(first, dict) and first.get("name") == _SHARDING and len(chain) == 1:
-        sharding = first.get("configuration")
-        sharding = sharding if isinstance(sharding, dict) else {}
-        inner = _sizes(sharding.get("chunk_shape"), "inner chunk shape", path)
-        inner_codecs = sharding.get("codecs")
-        return {
-            "chunks": inner,
-            "shards": outer,
-            "codecs": tuple(inner_codecs) if isinstance(inner_codecs, list) else None,
-        }
-    return {"chunks": outer, "shards": None, "codecs": tuple(chain) if chain else None}
+    facts = read_codec_chain(document.get("codecs"), grid)
+    if facts.sharded:
+        inner = _sizes(facts.chunks, "inner chunk shape", path)
+        return {"chunks": inner, "shards": outer, "codecs": facts.codecs}
+    return {"chunks": outer, "shards": None, "codecs": facts.codecs or None}
 
 
 def _v2_nodes(documents: Sequence[MetadataDocument]) -> dict[str, dict[str, MetadataDocument]]:

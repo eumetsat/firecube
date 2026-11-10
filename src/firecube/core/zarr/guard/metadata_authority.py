@@ -637,6 +637,7 @@ def create_or_open_array(
     grow_to: tuple[int, ...] | None = None,
     default_attrs: Mapping[str, Any] | None = None,
     validate: Callable[[zarr.Array], None] | None = None,
+    on_grow: Callable[[zarr.Array], None] | None = None,
 ) -> tuple[zarr.Array, bool]:
     """Create the array at *path* or open it from the store; grow it; add absent attributes.
 
@@ -660,6 +661,8 @@ def create_or_open_array(
         grow_to: The shape an existing array must at least have.
         default_attrs: Attributes the array must carry, written when absent.
         validate: Check of an existing array, e.g. a schema drift check.
+        on_grow: Called with the returned array after this call grew it,
+            outside the node lock; never called for a new array.
 
     Returns:
         ``(array, created)``; the handle is freshly read, for payload I/O.
@@ -679,6 +682,7 @@ def create_or_open_array(
         raise ValueError(f"create_kwargs must not carry {refused}: the path names the array")
     parent, _, name = node.rpartition("/")
     defaults = dict(default_attrs or {})
+    grew = False
     with _authorized(authority, store, node) as auth, _node_lock(auth, node):
         arr = _open_array_fresh(store, node)
         if arr is None:
@@ -694,6 +698,7 @@ def create_or_open_array(
             and any(cur < req for cur, req in zip(arr.shape, grow_to, strict=True))
         ):
             arr.resize(tuple(max(cur, req) for cur, req in zip(arr.shape, grow_to, strict=True)))
+            grew = True
         if validate is not None:
             validate(arr)
             fresh = _open_array_fresh(store, node)  # keep what validate wrote
@@ -702,7 +707,9 @@ def create_or_open_array(
         missing = {k: v for k, v in defaults.items() if k not in arr.attrs}
         if missing:
             arr = arr.update_attributes(missing)
-        return arr, False
+    if grew and on_grow is not None:
+        on_grow(arr)
+    return arr, False
 
 
 def set_attributes(

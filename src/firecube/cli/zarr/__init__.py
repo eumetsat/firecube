@@ -15,7 +15,8 @@
 """``firecube zarr``: Zarr product maintenance command group.
 
 Commands: validate, compare, multires, slots, preallocate,
-consolidate-time-coord, upgrade, rechunk, and the ``zarr index`` subgroup.
+consolidate-time-coord, upgrade, rechunk, and the ``zarr index`` and ``zarr metadata``
+subgroups.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from firecube.cli.zarr._rechunk import rechunk
 from firecube.cli.zarr._slots import slots
 from firecube.cli.zarr._upgrade import upgrade
 from firecube.cli.zarr._validate import compare, validate
+from firecube.cli.zarr.metadata import metadata as metadata_group
 from firecube.core import observability
 
 
@@ -56,5 +58,6 @@ zarr.add_command(consolidate_time_coord)
 zarr.add_command(upgrade)
 zarr.add_command(rechunk)
 zarr.add_command(index_group, name="index")
+zarr.add_command(metadata_group, name="metadata")
 
 __all__ = ["zarr"]

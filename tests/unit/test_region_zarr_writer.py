@@ -102,6 +102,27 @@ class TestEnsureGroup:
         )
         assert arr1.shape == arr2.shape
 
+    @pytest.mark.parametrize(
+        ("stored", "wanted", "changed"),
+        [(None, 4, True), (4, 8, True), (8, 8, False), (8, 4, False)],
+        ids=["create", "grow", "same-extent", "smaller-request"],
+    )
+    def test_extent_changed_is_true_only_when_ensure_group_creates_or_grows(
+        self, store_path, stored, wanted, changed
+    ):
+        if stored is not None:
+            RegionZarrWriter(store_path).ensure_group(
+                "grp/vals", shape=(stored,), dtype=np.int16, fill_value=0
+            )
+        fresh = RegionZarrWriter(store_path)
+        assert fresh.extent_changed is False
+
+        fresh.ensure_group(
+            "grp/vals", shape=(wanted,), dtype=np.int16, fill_value=0, allow_grow=True
+        )
+
+        assert fresh.extent_changed is changed
+
     def test_missing_shape_dtype_raises(self, writer):
         with pytest.raises(ValueError, match="shape and dtype"):
             writer.ensure_group("grp/arr", shape=(10,))

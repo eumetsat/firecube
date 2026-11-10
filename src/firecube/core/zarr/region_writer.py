@@ -538,6 +538,9 @@ class RegionZarrWriter:
             by another writer goes unseen, and a write may then erase cells
             that writer wrote. `write_1d` and the other methods ignore it.
 
+    Attributes:
+        extent_changed: ``True`` once `ensure_group` of this writer created or grew an array.
+
     Raises:
         ValueError: ``track_units`` is set without ``on_write``.
     """
@@ -575,6 +578,7 @@ class RegionZarrWriter:
         # dropped by this writer's own metadata changes.
         self._handles_lock = threading.Lock()
         self._handles: dict[str, Any] = {}
+        self.extent_changed = False
 
     def _cached_array(self, array_path: str) -> Any:
         """Return this writer's handle of ``array_path``, opening it on first use.
@@ -890,10 +894,17 @@ class RegionZarrWriter:
                 grow_to=tuple(shape) if allow_grow else None,
                 default_attrs={_FILL_VALUE_ATTR: _fv_attr} if _fv_attr is not None else None,
                 validate=_check_dimension_names,
+                on_grow=self._note_extent_changed,
             )
-            if created and on_create is not None:
-                on_create(arr)
+            if created:
+                self.extent_changed = True
+                if on_create is not None:
+                    on_create(arr)
             return arr
+
+    def _note_extent_changed(self, _arr: Any) -> None:
+        """Record that `ensure_group` grew an array, for `extent_changed`."""
+        self.extent_changed = True
 
     def set_group_attrs(
         self,

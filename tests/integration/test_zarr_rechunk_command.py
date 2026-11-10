@@ -35,7 +35,7 @@ import pytest
 import xarray as xr
 import zarr
 from click.testing import CliRunner
-from zarr.codecs import BytesCodec, GzipCodec
+from zarr.codecs import BytesCodec, Crc32cCodec, GzipCodec, ShardingCodec
 
 import firecube.ingestor.runtime.rechunk as rk
 from firecube.cli.main import cli
@@ -401,6 +401,21 @@ def test_resume_with_another_layout_workers_or_budget_refuses(
     assert _tree(dst) == clean(cube0)
 
 
+def test_resume_refuses_a_journal_scratch_edited_into_another_product(cube0, tmp_path, monkeypatch):
+    dst = tmp_path / "t.zarr"
+    outer = _build(tmp_path / "outer", "fsspec", False, releases=())
+    _hook(monkeypatch, rk._Writer, "write", _boom, lambda args, n: n == 3)
+    _rechunk(cube0, dst, CRASH, code=70)
+    monkeypatch.undo()
+    (journal,) = (dst / ".firecube" / "runs").glob("rechunk-*/plan.json")
+    journal.write_text(json.dumps({**json.loads(journal.read_text()), "scratch": (outer / "stash").as_uri()}))  # fmt: skip
+    stopped, outer_before = _tree(dst, control=True), _tree(outer, control=True)
+    out = _rechunk(cube0, dst, CRASH, code=2)
+    assert "scratch" in out.output and "stash" in out.output
+    assert _tree(dst, control=True) == stopped and _tree(outer, control=True) == outer_before
+    assert not (outer / "stash").exists()
+
+
 def _annotate(doc: dict) -> None:
     doc.setdefault("attributes", {})["tamper"] = 1
 
@@ -561,6 +576,33 @@ def test_memory_budget_help_and_dry_run_state_a_plan_figure_not_a_ceiling(cube0,
     text = " ".join(CliRunner().invoke(cli, ["zarr", "rechunk", "--help"]).output.split())
     assert "A plan figure, not a memory ceiling" in text
     assert "plan figure" in _rechunk(cube0, tmp_path / "t.zarr", "--dry-run").output
+
+
+def _trailing_codec_cube(base: Path) -> Path:
+    """A released cube whose array is sharded (shard 4x4, inner chunk 2x2) with a crc32c after the shards."""
+    src = base / "src.zarr"
+    root = zarr.open_group(src, mode="w", zarr_format=3)
+    root.create_array(
+        "v", shape=(8, 8), dtype="f4", chunks=(4, 4), dimension_names=["y", "x"],
+        serializer=ShardingCodec(chunk_shape=(2, 2)), compressors=[Crc32cCodec()],
+    )[...] = np.arange(64, dtype="f4").reshape(8, 8)  # fmt: skip
+    _cli(f"migrate adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
+    _cli(f"release create 1.0 -t {src.as_uri()} --inventory --yes-i-really-mean-it")
+    return src
+
+
+def test_rechunk_without_layout_flags_keeps_trailing_codec_source_sharded(tmp_path):
+    src, dst = _trailing_codec_cube(tmp_path), tmp_path / "t.zarr"
+    _rechunk(src, dst, "--workers 1")
+    array = zarr.open_array(dst / "v", mode="r")
+    assert (array.chunks, array.shards) == ((2, 2), (4, 4))
+
+
+def test_rechunk_recodec_reads_the_inner_chunk_of_a_source_with_a_trailing_codec(tmp_path):
+    src, dst = _trailing_codec_cube(tmp_path), tmp_path / "t.zarr"
+    _rechunk(src, dst, "--codec zstd:level=3 --workers 1")
+    array = zarr.open_array(dst / "v", mode="r")
+    assert (array.chunks, array.shards) == ((2, 2), (4, 4))
 
 
 V2 = "--zarr-format 2 --shards none"
@@ -964,7 +1006,7 @@ def test_pinned_ranged_reads_fetch_only_the_requested_bytes():
 
 @pytest.fixture(scope="module")
 def bucket():
-    """A versioned moto bucket: the boto client, the CLI environment, the fsspec options."""
+    """A versioned moto bucket: the boto client, the CLI environment, the fsspec options, the server."""
     import boto3
     from moto.server import ThreadedMotoServer  # S3 lane only: the default lane needs no moto
 
@@ -980,7 +1022,7 @@ def bucket():
     client.put_bucket_versioning(Bucket="rechunk", VersioningConfiguration={"Status": "Enabled"})
     env = s3_env(endpoint, access_key="testing", secret_key="testing", region="us-east-1")
     try:
-        yield client, env, {"endpoint_url": endpoint, "key": "testing", "secret": "testing"}
+        yield client, env, {"endpoint_url": endpoint, "key": "testing", "secret": "testing"}, server
     finally:
         server.stop()
 
@@ -1014,7 +1056,7 @@ def test_s3_rechunk_copies_bit_exact_or_refuses_versions_on_a_driver_that_cannot
 
 @pytest.mark.s3
 def test_s3_rechunk_refuses_a_target_prefix_inside_another_product(bucket) -> None:
-    client, env, _ = bucket
+    client, env, _, _ = bucket
     src, outer = (
         _s3_cube(bucket, "src-in", "--inventory"),
         _s3_cube(bucket, "outer-in", "--inventory"),
@@ -1033,8 +1075,50 @@ def test_s3_rechunk_refuses_a_target_prefix_inside_another_product(bucket) -> No
 
 
 @pytest.mark.s3
+@pytest.mark.parametrize(("driver", "code"), [("fsspec", 4), ("obstore", 70)])
+def test_s3_rechunk_refuses_when_the_enclosing_product_label_read_is_denied(
+    bucket, driver, code
+) -> None:
+    client, env, _, server = bucket
+    src = _s3_cube(bucket, f"src-denied-{driver}", "--inventory")
+    outer = _s3_cube(bucket, f"outer-denied-{driver}", "--inventory")
+    label = f"/rechunk/outer-denied-{driver}/.firecube/product.json"
+    requests: list[tuple[str, str]] = []
+    wsgi = server._server.app  # a 403 for HEAD and GET of the outer label; every request is logged
+
+    def denying(environ: Any, start_response: Any) -> Any:
+        method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
+        requests.append((method, path))
+        if path == label and method in {"HEAD", "GET"}:
+            start_response("403 Forbidden", [("Content-Length", "0")])
+            return [b""]
+        return wsgi(environ, start_response)
+
+    def etags() -> dict[str, str]:
+        pages = client.get_paginator("list_objects_v2").paginate(
+            Bucket="rechunk", Prefix=f"outer-denied-{driver}/"
+        )
+        return {o["Key"]: o["ETag"] for page in pages for o in page.get("Contents", [])}
+
+    before = etags()
+    server._server.app = denying
+    try:
+        _cli(
+            f"zarr rechunk -i {src} -t {outer}/nested --shards none",
+            driver=driver,
+            env=env,
+            code=code,
+        )
+    finally:
+        server._server.app = wsgi
+    assert [r for r in requests if r[1] == label and r[0] in {"HEAD", "GET"}]
+    assert [r for r in requests if r[0] in {"PUT", "POST", "PATCH", "DELETE"}] == []
+    assert etags() == before
+
+
+@pytest.mark.s3
 def test_version_guarantee_keeps_a_same_size_overwrite_out_of_the_copy(bucket, monkeypatch):
-    client, env, options = bucket
+    client, env, options, _ = bucket
     uri, key = _s3_cube(bucket, "ow", "--retain-versions"), "ow/temp/c/0/0/0"
     body = client.get_object(Bucket="rechunk", Key=key)["Body"].read()
 

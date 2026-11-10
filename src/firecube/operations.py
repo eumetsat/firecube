@@ -17,8 +17,8 @@
 Open a product with `open_product`, then pass the `Product` handle to an operation.
 Each name keeps the name of its defining module, with no alias. The module exports the
 archive, migrate, upgrade, rechunk, release, snapshot, index, preallocate, slot-plan,
-multires and time-coordinate consolidation operations, with the request and result types
-their signatures use. It also exports
+multires, Zarr metadata consolidation and time-coordinate consolidation operations,
+with the request and result types their signatures use. It also exports
 the two marker attribute names that `firecube zarr preallocate` stamps. It does not
 re-export errors. Most are in `firecube.core.errors`; a few live in the runtime module
 that raises them, such as `SlotWindowError` in `firecube.ingestor.runtime.preallocate`.
@@ -78,10 +78,12 @@ from firecube.ingestor.runtime.migrate import (
     AdoptionResult,
     AttributeVerdict,
     InstalledStep,
+    MetadataConsolidationResult,
     MigrationResult,
     MigrationRunInfo,
     ReleaseCreator,
     adopt_product,
+    consolidate_zarr_metadata,
     list_migrations,
     migrate_product,
 )
@@ -126,6 +128,7 @@ __all__ = [
     "KeyEncoding",
     "LayoutProfile",
     "LayoutRule",
+    "MetadataConsolidationResult",
     "MigrationResult",
     "MigrationRunInfo",
     "MultiresConfig",
@@ -151,6 +154,7 @@ __all__ = [
     "ZarrMultiresBuilder",
     "adopt_product",
     "consolidate_time_coords",
+    "consolidate_zarr_metadata",
     "create_archive",
     "create_release_for_product",
     "list_migrations",

@@ -45,6 +45,7 @@ _REQUIRED_OPTIONS: dict[str, list[str]] = {
     "zarr index verify": ["--target"],
     "zarr index rebuild": ["--target", "--plugin", "--product-name"],
     "zarr consolidate-time-coord": ["--target"],
+    "zarr metadata consolidate": ["--target"],
 }
 OPTION_GROUPS.update(
     {
