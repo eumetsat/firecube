@@ -65,9 +65,6 @@ Organization = "https://www.eumetsat.int/"
 [project.scripts]
 firecube = "firecube.cli.main:cli"
 
-[project.entry-points."firecube.zarr.metadata.revisions"]
-"firecube:set-attrs" = "firecube.maintenance.zarr.metadata.set_attrs:SetAttrs"
-
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

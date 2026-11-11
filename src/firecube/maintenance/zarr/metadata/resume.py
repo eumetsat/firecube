@@ -59,7 +59,6 @@ def _already_applied(
         distribution=identity[0],
         version=identity[1],
         before_snapshot=journal.before_snapshot,
-        after_snapshot=None,
         documents=(),
         verdicts=(),
     )

@@ -21,8 +21,9 @@ to be persisted to a Zarr root.
 Firecube-internal writers MUST NOT call this guard. The slot-index service
 (ChunkManager.ensure_slot_index_model._mirror_attrs) is the authoritative writer for the
 reserved index root attrs and writes them DIRECTLY. Drift detection on subsequent runs is handled by
-the precedence matrix in _apply_slot_model_precedence, not by this guard. The migrate and
-release executors are the only writers of `firecube_last_modifier` and `firecube_release`.
+the precedence matrix in _apply_slot_model_precedence, not by this guard. The metadata
+revision executor is the only writer of `firecube_last_modifier`. Nothing writes
+`firecube_release` any more; the name stays reserved because older stores carry it.
 
 In short: "assert no reserved root attrs appear in user/plugin-supplied attrs" — that is the
 entire contract.

@@ -124,10 +124,12 @@ def test_overwrite_restore_keeps_the_targets_stamp_of_the_same_label(tmp_path, f
 @pytest.mark.contract
 def test_restore_refuses_a_backup_chain_member_with_another_label(tmp_path) -> None:
     store, member = _archive(tmp_path)[0], tmp_path / "i.zip"
-    for version, path in (("1.0", tmp_path / "f.zip"), ("1.1", member)):
-        zarr.open_array(store / "a", mode="r+")[0] = float(version[-1]) + 1
-        args = ["--target", store.as_uri(), "--archive", path.as_uri()]
-        assert _run("release", "create", version, *args).exit_code == 0
+    zarr.open_array(store / "a", mode="r+")[0] = 2.0
+    full = ["--target", store.as_uri(), "--output", (tmp_path / "f.zip").as_uri()]
+    assert _run("release", "create", "1.0", *full).exit_code == 0
+    zarr.open_array(store / "a", mode="r+")[0] = 3.0
+    since = ["--target", store.as_uri(), "--archive", member.as_uri(), "--since", "1.0"]
+    assert _run("archive", "create", *since).exit_code == 0
     other = _rewrite(member, lambda n, d: d.replace(b'"product":"LBL"', b'"product":"OTHER"'))
     result = _invoke_restore(["--archive", other.as_uri(), "--target", (tmp_path / "r").as_uri()])
     assert result.exit_code == 1 and "'OTHER'" in result.output

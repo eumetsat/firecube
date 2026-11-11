@@ -27,7 +27,6 @@ from typing import Any, Final
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     LAST_MODIFIER_ATTR,
-    RELEASE_ATTR,
     canonical_json_bytes,
 )
 from firecube.core.errors import Message
@@ -43,7 +42,6 @@ from firecube.core.zarr.migration import (
     AttributePatch,
     NodeView,
     ZarrMetadataPlan,
-    ZarrMetadataRevision,
 )
 from firecube.maintenance.zarr.metadata.attributes import _report_classes
 from firecube.maintenance.zarr.metadata.errors import (
@@ -324,22 +322,18 @@ class _Prepared:
 
 def _compose(
     *,
-    step: ZarrMetadataRevision,
     documents: Sequence[MetadataDocument],
     patches: ZarrMetadataPlan,
     verdicts: tuple[AttributeVerdict, ...],
     stamp: Mapping[str, Any],
 ) -> _Prepared:
-    """Compose the one after-set: the step's patches, the managed stamps, the image last.
+    """Compose the one after-set: the step's patches, the managed stamp, the image last.
 
-    An adopted step keeps its addressed documents and writes the stamps only. Every
+    An adopted step keeps its addressed documents and writes the stamp only. Every
     addressed document is in the after-set, changed or not.
     """
-    managed: dict[str, Any] = {LAST_MODIFIER_ATTR: dict(stamp)}
-    if step.to_release is not None:
-        managed[RELEASE_ATTR] = step.to_release
     adopted = _is_noop(documents, plan_documents(documents, patches))
-    stamped = AttributePatch("", set=managed)
+    stamped = AttributePatch("", set={LAST_MODIFIER_ATTR: dict(stamp)})
     written = plan_documents(documents, (stamped,) if adopted else (*patches, stamped))
     changed = {item.path for item in written}
     by_path = {document.path: document for document in documents}

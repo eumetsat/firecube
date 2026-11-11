@@ -40,7 +40,6 @@ from zarr.codecs import BytesCodec, Crc32cCodec, GzipCodec, ShardingCodec
 import firecube.maintenance.zarr.rechunk.copy as rk_copy
 import firecube.maintenance.zarr.rechunk.plan as rk_plan
 import firecube.maintenance.zarr.rechunk.publish as rk_publish
-import firecube.maintenance.zarr.rechunk.source as rk_source
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
@@ -59,6 +58,7 @@ from firecube.core.zarr.metadata_documents import (
     parse_node_document,
 )
 from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
+from firecube.maintenance.release import pinned_store
 from firecube.operations import STORED, ArrayLayout, LayoutProfile, LayoutRule, rechunk_product
 from tests.integration._staged_helpers import s3_env
 
@@ -1031,7 +1031,7 @@ def test_pinned_ranged_reads_fetch_only_the_requested_bytes():
 
     fs: Any = SimpleNamespace(read_version=read_version)
     root = StorageUri.parse("file:///pinned")
-    store = rk_source._pinned_store(MemoryStore(), fs, root, {"k": ("v1", len(body))})
+    store = pinned_store(MemoryStore(), fs, root, {"k": ("v1", len(body))})
     ranges = [(0, 3), (3, 7), (7, 10)]
     got = [
         asyncio.run(store.get("k", default_buffer_prototype(), RangeByteRequest(a, b)))

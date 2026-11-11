@@ -12,17 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Results, targets and the release-creator protocol that the Zarr metadata engine
-returns and accepts.
-"""
+"""Results and targets that the Zarr metadata engine returns and accepts."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol
-
-from firecube.core.zarr.migration import ReleaseRecord
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from zarr.abc.store import Store
@@ -100,11 +95,11 @@ class ZarrMetadataRevisionResult:
         distribution: The metadata revision's distribution.
         version: The metadata revision's distribution version.
         before_snapshot: The snapshot id before the metadata revision, or `None`.
-        after_snapshot: The snapshot id after the metadata revision, or `None`.
         documents: The paths the plan writes, in write order.
         verdicts: The class of every attribute the metadata revision sets or removes.
         resumed_from: The interrupted run the run resumed, or `None`.
-        release: The release the run created, or `None`.
+        producer_plugin: The name of the plugin that produced the store, or `None`. Only an
+            ad-hoc revision looks it up; the store records no producer when it was adopted.
     """
 
     outcome: Literal["executed", "adopted", "already-applied", "dry-run"]
@@ -113,11 +108,10 @@ class ZarrMetadataRevisionResult:
     distribution: str
     version: str
     before_snapshot: str | None
-    after_snapshot: str | None
     documents: tuple[str, ...]
     verdicts: tuple[AttributeVerdict, ...]
     resumed_from: str | None = None
-    release: ReleaseRecord | None = None
+    producer_plugin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +147,10 @@ class ZarrMetadataRevisionRun:
         version: The metadata revision's distribution version.
         outcome: `"executed"` or `"adopted"`.
         started_at: Unix time in seconds when the run started.
+        ad_hoc: Whether an operator made the change ad hoc rather than a plugin shipping it.
+        note: The free text stored beside the change, or `None`.
+        changed_keys: Each `(node path, key)` the metadata revision sets or removes, sorted.
+            The root is `""`. Firecube's own stamps are not listed.
     """
 
     run_id: str
@@ -162,26 +160,9 @@ class ZarrMetadataRevisionRun:
     version: str
     outcome: str
     started_at: float
-
-
-class ReleaseCreator(Protocol):
-    """Creates the release a step names, inside the migration's claim and run.
-
-    The creator resumes from its own checkpoints. It calls `take_snapshot` only when
-    no record of `version` names a snapshot yet.
-    """
-
-    def __call__(
-        self,
-        *,
-        manager: ChunkManager,
-        product: str,
-        version: str,
-        run_id: str,
-        take_snapshot: Callable[[], str],
-    ) -> ReleaseRecord:
-        """Record release `version` and return it; `take_snapshot` takes the after-snapshot."""
-        ...
+    ad_hoc: bool
+    note: str | None
+    changed_keys: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)

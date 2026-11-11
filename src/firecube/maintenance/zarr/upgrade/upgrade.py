@@ -169,7 +169,6 @@ class UpgradeResult:
             `"dry-run"`.
         run_id: The maintenance run, or `None` for a dry run and an `"already-v3"` store.
         before_snapshot: The snapshot the plan was made from, or `None`.
-        after_snapshot: The snapshot taken after the last delete, or `None`.
         created: The v3 documents the plan writes, in write order, the root last.
         deleted: The v2 documents the plan deletes, in delete order, the root last.
         resumed_from: The interrupted or failed run whose journal the run carried on, or `None`.
@@ -178,7 +177,6 @@ class UpgradeResult:
     outcome: Literal["upgraded", "already-v3", "dry-run"]
     run_id: str | None
     before_snapshot: str | None
-    after_snapshot: str | None
     created: tuple[str, ...]
     deleted: tuple[str, ...]
     resumed_from: str | None = None
@@ -751,7 +749,8 @@ def upgrade_product(
     becomes the consolidated image of the root `zarr.json`. The run journals the plan
     before the first store write, then creates every `zarr.json`. It compares the v2
     view with the v3 view bit for bit. It then deletes every v2 document, the root last,
-    and takes a second snapshot. It never writes a chunk. A failed comparison removes
+    and takes no second snapshot: the journal holds the after state. It never writes a
+    chunk. A failed comparison removes
     the v3 documents the run wrote. An interrupted run resumes from its journal, and so
     does a failed run whose documents remain.
 
@@ -764,7 +763,7 @@ def upgrade_product(
         warn: Receives each bookkeeping warning line, "Warning: " included.
 
     Returns:
-        The outcome, the run, the two snapshots and the planned documents.
+        The outcome, the run, the before snapshot and the planned documents.
 
     Raises:
         ConfigurationError: `write_mode` or `execution` is given.
@@ -808,7 +807,6 @@ def upgrade_product(
             outcome="already-v3",
             run_id=None,
             before_snapshot=None,
-            after_snapshot=None,
             created=(),
             deleted=(),
         )
@@ -843,7 +841,6 @@ def _dry_resume(
         outcome="dry-run",
         run_id=None,
         before_snapshot=journal.before_snapshot,
-        after_snapshot=None,
         created=tuple(item.path for item in journal.create),
         deleted=tuple(item.path for item in journal.delete),
         resumed_from=run.run_id,
@@ -861,7 +858,6 @@ def _dry_plan(plan: _Plan, report: Callable[[str], None]) -> UpgradeResult:
         outcome="dry-run",
         run_id=None,
         before_snapshot=None,
-        after_snapshot=None,
         created=tuple(item.path for item in plan.create),
         deleted=tuple(item.path for item in plan.delete),
     )
@@ -966,7 +962,7 @@ def _run(
     report: Callable[[str], None],
     warn: Callable[[str], None],
 ) -> UpgradeResult:
-    """Admit, journal, write, verify, delete, snapshot and record one upgrade run.
+    """Admit, journal, write, verify, delete and record one upgrade run.
 
     An unfinished or unrecorded run resumes under its own id; a failed one under a new id.
     """
@@ -1038,7 +1034,6 @@ def _run(
                     outcome="already-v3",
                     run_id=None,
                     before_snapshot=None,
-                    after_snapshot=None,
                     created=(),
                     deleted=(),
                 )
@@ -1080,15 +1075,7 @@ def _run(
                 )
                 started = True
             created, deleted = _apply(product, journal, run_id=run_id, report=report)
-            after = manager.take_snapshot(
-                label, run_id=run_id, trigger="upgrade-after", consistency="coherent"
-            )
-            report(f"after snapshot {after.snapshot_id}")
-            scope_meta.update(
-                after_snapshot=after.snapshot_id,
-                documents_written=created,
-                documents_deleted=deleted,
-            )
+            scope_meta.update(documents_written=created, documents_deleted=deleted)
             manager.record_maintenance_completed(
                 product=label, run_id=run_id, op=MAINTENANCE_OP_ZARR_UPGRADE, scope_meta=scope_meta
             )
@@ -1100,7 +1087,6 @@ def _run(
             outcome="upgraded",
             run_id=run_id,
             before_snapshot=journal.before_snapshot,
-            after_snapshot=after.snapshot_id,
             created=tuple(item.path for item in journal.create),
             deleted=tuple(item.path for item in journal.delete),
             resumed_from=journal.resumed_from,

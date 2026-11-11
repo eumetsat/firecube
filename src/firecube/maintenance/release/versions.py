@@ -12,13 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Retain the object versions of a release, and verify them.
+"""Pin the object versions of a release, and verify them.
 
-`versions_retention` builds the step for an S3 product on a versioned bucket: it
-records the version id of every object instead of copying bytes.
-`preflight_version_retention` moves the refusals of that step ahead of the stamp.
-`verify_versions` checks the bucket settings and the listed versions of a release
-that retains them.
+`take_version_inventory` records the version id of every object of an S3 product on
+a versioned bucket instead of copying bytes. `preflight_version_inventory` makes its
+refusals before the run writes. `verify_versions` checks the bucket settings and the
+listed versions of a pinned release.
 """
 
 from __future__ import annotations
@@ -42,7 +41,6 @@ from firecube.maintenance.release.errors import ReleaseRefusedError
 from firecube.maintenance.release.retention import (
     RETENTION_KIND_VERSIONS,
     RetentionVerification,
-    retention_text,
 )
 
 if TYPE_CHECKING:
@@ -201,66 +199,47 @@ def _version_inventory(session: StorageSession, *, version: str) -> Inventory:
     )
 
 
-def preflight_version_retention(session: StorageSession, *, version: str) -> dict[str, Any]:
-    """Refuse a release whose product cannot retain object versions; write nothing.
+def preflight_version_inventory(session: StorageSession, *, version: str) -> int:
+    """Refuse a release whose product cannot pin object versions; write nothing.
 
-    The release run takes its cut again under the claim, so this only moves the
-    refusals ahead of the stamp and the snapshot.
+    The release run lists the versions again under the claim, so this only moves the
+    refusals ahead of the snapshot.
 
     Returns:
-        The retention the cut taken now would record, without an inventory id or run.
+        The number of object versions the listing taken now would pin.
 
     Raises:
         ReleaseRefusedError: See `_version_inventory`.
         ManifestError: A key cannot be recorded literally.
     """
     inventory = _version_inventory(session, version=version)
-    count = sum(1 for item in inventory.objects if not item.delete_marker)
-    return {
-        "kind": RETENTION_KIND_VERSIONS,
-        "bucket_versioning": inventory.bucket_versioning,
-        "object_count": count,
-        "delete_marker_count": len(inventory.objects) - count,
-    }
+    return sum(1 for item in inventory.objects if not item.delete_marker)
 
 
-def versions_retention(
-    *,
+def take_version_inventory(
     session: StorageSession,
     manager: ChunkManager,
     product: str,
+    *,
     version: str,
-    run_id: str,
     report: Callable[[str], None],
-) -> Callable[[str], dict[str, Any]]:
-    """Return the step that retains release `version` as the version ids of its objects.
+) -> str:
+    """Write the `s3-versions` inventory of the product's current objects; return its id.
 
-    The step takes the snapshot id. It lists the versions of the product, writes
-    the `s3-versions` inventory of the current objects and delete markers, and
-    returns the record's `retention` object. It copies no bytes. The inventory is
-    coherent only under the operator stop of every other writer.
+    It lists the versions of the product and records the current objects and delete
+    markers. It copies no bytes. The inventory is coherent only under the operator
+    stop of every other writer.
 
     Raises:
         ReleaseRefusedError: See `_version_inventory`.
+        ManifestError: A key cannot be recorded literally.
     """
-
-    def retain(_snapshot_id: str) -> dict[str, Any]:
-        inventory = _version_inventory(session, version=version)
-        inventory_id = manager.write_inventory(product, inventory)
-        count = sum(1 for item in inventory.objects if not item.delete_marker)
-        markers = len(inventory.objects) - count
-        report(
-            f"inventory {inventory_id} lists {count} object versions and {markers} delete markers"
-        )
-        return {
-            "kind": RETENTION_KIND_VERSIONS,
-            "inventory": inventory_id,
-            "bucket_versioning": inventory.bucket_versioning,
-            "object_count": count,
-            "created_by_run": run_id,
-        }
-
-    return retain
+    inventory = _version_inventory(session, version=version)
+    inventory_id = manager.write_inventory(product, inventory)
+    count = sum(1 for item in inventory.objects if not item.delete_marker)
+    markers = len(inventory.objects) - count
+    report(f"inventory {inventory_id} pins {count} object versions and {markers} delete markers")
+    return inventory_id
 
 
 def _lifecycle_changed(recorded: Any, current: Mapping[str, Any] | None) -> bool:
@@ -277,14 +256,14 @@ def verify_versions(
     release: StoredRelease,
     sample: int | None,
 ) -> RetentionVerification:
-    """Check the bucket settings and the listed versions of a version-retaining release."""
+    """Check the bucket settings and the listed versions of a pinned release."""
     product = session.product.product_name
-    inventory = manager.read_inventory(product, retention_text(release, "inventory"))
+    inventory = manager.read_inventory(product, release.inventory)
     fs = _versioned_filesystem(session, version=release.version)
     product_root = session.product.product_uri
     retention = (
         "unchanged"
-        if fs.bucket_versioning(product_root) == retention_text(release, "bucket_versioning")
+        if fs.bucket_versioning(product_root) == inventory.bucket_versioning
         else "changed"
     )
     lifecycle = (

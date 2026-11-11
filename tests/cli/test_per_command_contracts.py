@@ -194,18 +194,21 @@ def test_contract_help_mentions_declared_flags(path: tuple[str, ...], entry: Con
 @pytest.mark.parametrize(
     ("extra", "refusal"),
     [
-        (["--archive", "/tmp/r.zip"], "Invalid value for '--archive'"),
-        (["--archive", "FILE:///tmp/r.zip"], "Invalid value for '--archive'"),
-        (["--archive", "s3://bucket/r.zip"], "Invalid value for '--archive'"),
-        (["--archive-full"], "--archive-full requires --archive"),
-        (["--archive", "file:///tmp/r.zip", "--retain-versions"], "mutually exclusive"),
+        (["--output", "/tmp/r.zip"], "Invalid value for '--output'"),
+        (["--output", "FILE:///tmp/r.zip"], "Invalid value for '--output'"),
+        (["--output", "s3://bucket/r.zip"], "Invalid value for '--output'"),
+        ([], "Give exactly one of --output and --retain-versions"),
+        (
+            ["--output", "file:///tmp/r.zip", "--retain-versions"],
+            "Give exactly one of --output and --retain-versions",
+        ),
     ],
     ids=[
         "bare-path",
         "uppercase-scheme",
-        "remote-s3",
-        "full-without-archive",
-        "archive-and-versions",
+        "remote-s3-zip",
+        "neither",
+        "output-and-versions",
     ],
 )
 @pytest.mark.contract
@@ -220,14 +223,14 @@ def test_release_create_refuses_misused_retention_options(
 
 
 @pytest.mark.contract
-def test_release_create_admits_a_file_uri_archive(tmp_path: Path) -> None:
+def test_release_create_admits_a_file_uri_output(tmp_path: Path) -> None:
     args = _write_args_without_storage(("release", "create"), tmp_path)
     archive = tmp_path / "r.zip"
-    result = CliRunner().invoke(cli, ["release", "create", *args, "--archive", archive.as_uri()])
+    result = CliRunner().invoke(cli, ["release", "create", *args, "--output", archive.as_uri()])
 
-    # The archive option is admitted; the unlabelled store is then refused by the label read.
+    # The output option is admitted; the unlabelled store is then refused by the label read.
     assert result.exit_code == 2, result.output
-    assert "Invalid value for '--archive'" not in result.output
+    assert "Invalid value for '--output'" not in result.output
     assert "records no product label" in result.output
     assert not archive.exists()
     assert not (tmp_path / "out.zarr").exists()

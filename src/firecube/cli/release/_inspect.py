@@ -61,8 +61,8 @@ def list_cmd(
 ) -> None:
     """list the releases of a product
 
-    prints one line per release, oldest first: version, time, snapshot and
-    producer status. the current release is marked with *. a product with no
+    prints one line per release, oldest first: version, time, kind and
+    snapshot. the current release is marked with *. a product with no
     release prints a notice, or an empty list in json, and exits 0.
     """
     product = open_target(
@@ -110,9 +110,9 @@ def show(
     """show one release of a product
 
     VERSION names the release; without it the current release is shown. prints
-    the version, time, previous release, snapshot, creating run, producer, note
-    and the runs recorded since the previous release. exits 1 when no such
-    release exists.
+    the version, time, kind, snapshot, inventory, artifact, creating run, note
+    and the metadata revisions applied before it. exits 1 when no such release
+    exists.
     """
     product = open_target(
         ctx,
@@ -134,11 +134,11 @@ def show(
     "verify",
     epilog="""\b
 Examples:
-  # compare the metadata of a product with its current release
+  # check the artifact of the current release
   firecube release verify --target file:///data/products/MY_PRODUCT.zarr
 
 \b
-  # compare it with release 1.0.0 and print the result as JSON
+  # check release 1.0.0 and print the result as JSON
   firecube release verify 1.0.0 --target file:///data/products/MY_PRODUCT.zarr -f json
 
 See also: firecube release show, firecube snapshot diff
@@ -167,24 +167,18 @@ def verify(
     output_format: str,
     sample: int | None,
 ) -> None:
-    """compare the metadata of a product with a release
+    """check the artifact or the version pins of a release
 
-    VERSION names the release; without it the current release is used. exits 0
-    when every metadata document equals the release snapshot byte for byte, and
-    1 on any difference, listing the changed, added and removed paths. an edit
-    of chunk bytes is not seen by the metadata comparison. a release that
-    retains its chunk bytes is checked too: a zip release reports whether its
-    archive is present, missing or changed and whether the backup chain below
-    it is intact; a release made with --retain-versions reports whether the
+    VERSION names the release; without it the current release is used. the
+    check never reads the documents or chunks of the product. a zip artifact
+    reports whether it is present, missing or changed, a store artifact
+    whether it is intact; each lists the changed, lost and added keys against
+    the release inventory and its own release documents. an artifact holds
+    nothing else. a release made with --retain-versions reports whether the
     bucket versioning and lifecycle are unchanged and whether the listed
-    object versions still exist, all of them or --sample N. a release made
-    with --inventory hashes every live object in blocks of 8 MiB, so memory
-    use stays bounded, and reports each one changed, added or lost since the
-    release; the bookkeeping files of the store are neither read nor
-    compared. exits 1 also when
-    the archive is missing or changed, the backup chain is broken, a version is lost
-    or a bucket setting changed, an inventoried object differs, and when no
-    such release exists.
+    object versions still exist, all of them or --sample N. exits 0 when the
+    release holds, and 1 when the artifact is missing or differs, a version is
+    lost or a bucket setting changed, and when no such release exists.
     """
     product = open_target(
         ctx,
@@ -197,8 +191,8 @@ def verify(
     )
     result = verify_release_for_product(product, version=version, sample=sample)
     if output_format == "json":
-        echo_json(verification_payload(result.verification, result.retention))
+        echo_json(verification_payload(result))
     else:
-        echo_verification(result.verification, result.retention)
+        echo_verification(result)
     if not result.holds:
         raise click.exceptions.Exit(ExitCode.CHECK_FAILED)

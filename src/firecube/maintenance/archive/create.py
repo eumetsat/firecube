@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -142,8 +142,6 @@ def create_archive(
     since: str | None = ...,
     warn: Callable[[str], None] = ...,
     holder_run_id: str | None = ...,
-    keys: Iterable[str] | None = ...,
-    marker: Mapping[str, Any] | None = ...,
     dry_run: Literal[False] = ...,
 ) -> ArchiveCreateResult: ...
 
@@ -166,8 +164,6 @@ def create_archive(
     since: str | None = ...,
     warn: Callable[[str], None] = ...,
     holder_run_id: str | None = ...,
-    keys: Iterable[str] | None = ...,
-    marker: Mapping[str, Any] | None = ...,
     dry_run: Literal[True],
 ) -> ArchiveCreatePlan: ...
 
@@ -190,8 +186,6 @@ def create_archive(
     since: str | None = ...,
     warn: Callable[[str], None] = ...,
     holder_run_id: str | None = ...,
-    keys: Iterable[str] | None = ...,
-    marker: Mapping[str, Any] | None = ...,
     dry_run: bool,
 ) -> ArchiveCreateResult | ArchiveCreatePlan: ...
 
@@ -213,8 +207,6 @@ def create_archive(
     since: str | None = None,
     warn: Callable[[str], None] = _ignore_line,
     holder_run_id: str | None = None,
-    keys: Iterable[str] | None = None,
-    marker: Mapping[str, Any] | None = None,
     dry_run: bool = False,
 ) -> ArchiveCreateResult | ArchiveCreatePlan:
     """Write the product's store to a local .zip or .tgm archive.
@@ -225,8 +217,7 @@ def create_archive(
     The call releases the claim and closes the control plane before it returns or raises.
     The dry run and the run make the same refusals before the claim.
 
-    Unless the caller passes `keys` or `marker`, a product's run takes a snapshot, then a
-    digest inventory, hashing every object. A zip archive then holds exactly the
+    A product's run takes a snapshot, then a digest inventory, hashing every object. A zip archive then holds exactly the
     inventory's objects and a marker. With `since`, it is an incremental backup: the
     objects new or changed since the base's inventory, every metadata document, and the
     deleted keys in its marker. Its predecessor is the archive that recorded the base's
@@ -253,8 +244,6 @@ def create_archive(
         holder_run_id: The run that holds the product's exclusive maintenance claim. Pass
             it to archive under that claim; the run record names it, and the snapshot is
             coherent. A plain store refuses it.
-        keys: The product keys a zip archive holds; `None` archives every key.
-        marker: The JSON object a zip archive holds at its reserved marker entry.
         dry_run: Make the refusals from reads only and return the plan; take no claim
             and write nothing.
 
@@ -263,8 +252,7 @@ def create_archive(
         predecessor, and the tensogram summary; with `dry_run`, the plan.
 
     Raises:
-        ValueError: `archive_format` is unknown, a tensogram archive gets `keys` or
-            `marker`, or `since` comes with either; the call reads and writes nothing.
+        ValueError: `archive_format` is unknown; the call reads and writes nothing.
         ConfigurationError: A zip archive gets a group, a variable list or a date, or a
             tensogram archive gets `since`; the call reads and writes nothing.
         ArchiveRefusedError: Before the claim, something exists at `archive_path` of an
@@ -299,8 +287,6 @@ def create_archive(
         end_date=end_date,
         compression=compression,
         holder_run_id=holder_run_id,
-        keys=keys,
-        marker=marker,
         since=since,
     )
     if dry_run:
@@ -308,14 +294,8 @@ def create_archive(
     if since is not None:
         # The preflight refused an existing path; the run never clobbers one that appears.
         overwrite = False
-    # A caller that names the keys or the marker scopes the archive; otherwise the run does.
-    self_scoped = plan.is_product and keys is None and marker is None
-    # Only a caller that names a subset or a marker passes them on.
+    # A product's run scopes a zip archive by its inventory; a plain store's holds every key.
     zip_selection: dict[str, Any] = {}
-    if keys is not None:
-        zip_selection["keys"] = list(keys)
-    if marker is not None:
-        zip_selection["marker"] = marker
     # Call-time imports, here and in the zip branch: callers and tests replace the
     # converters on their modules.
     from firecube.core.archive.tensogram.converter import CalendarArchiveError, zarr_to_tgm
@@ -337,16 +317,6 @@ def create_archive(
     }
     if holder_run_id is not None:
         scope_meta["holder_run_id"] = holder_run_id
-    if not self_scoped:
-        # The caller's marker names the inventory and the predecessor; its own record
-        # names the snapshot. Transitional exception to D8 (2026-11-10): snapshot is None
-        # here until release create stops passing keys and marker.
-        scope_meta.update(
-            snapshot=None,
-            inventory=None if marker is None else marker.get("inventory"),
-            mode=None if marker is None else marker.get("mode"),
-            predecessor=None if marker is None else marker.get("previous_backup_uri"),
-        )
     scope: _Scope | None = None
     digest: str | None = None
     # A plain Zarr store stays a pure read: no claim, no record, nothing written to it.
@@ -380,7 +350,7 @@ def create_archive(
             (RuntimeError, OSError) if archive_format == "zip" else ()
         )
         try:
-            if manager is not None and self_scoped:
+            if manager is not None:
                 scope = _take_scope(
                     manager,
                     product_name,

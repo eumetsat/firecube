@@ -76,6 +76,8 @@ OPERATOR_FACING_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("release", "list"),
         ("release", "show"),
         ("release", "verify"),
+        ("release", "diff"),
+        ("release", "export"),
     }
 )
 

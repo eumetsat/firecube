@@ -45,7 +45,6 @@ import firecube.maintenance.zarr.metadata.adopt as adopt_module
 import firecube.maintenance.zarr.metadata.run as run_module
 from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
-from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.types import exclusive_maintenance_domain
 from firecube.core.errors import (
@@ -66,6 +65,8 @@ from tests.integration._staged_helpers import s3_env
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
 
 RETITLE = "cli-test:retitle"
+SET_ATTR = "cli-test:set-attr"
+RETITLE_KEYS = {("", "institution"), ("", "title"), ("temp", "long_name")}  # what RETITLE changes
 DOCUMENT_NAMES = {".zarray", ".zattrs", ".zgroup", ".zmetadata", "zarr.json"}
 FORMATS = pytest.mark.parametrize("fmt", [2, 3], ids=["v2", "v3"])
 BOTH_ALLOWS = ("--allow", "interpretation", "--allow", "unknown")
@@ -108,6 +109,20 @@ def _cli(store: Path, *args: str, exit_code: int = 0):
 
 def _apply(store: Path, step: str, *args: str, exit_code: int = 0):
     return _cli(store, "zarr", "metadata", "apply", step, *args, exit_code=exit_code)
+
+
+def _set(store: Path, *args: str, exit_code: int = 0):
+    return _cli(store, "zarr", "metadata", "set", *args, exit_code=exit_code)
+
+
+def _set_attr(store: Path, *options: str, exit_code: int = 0):
+    """Apply the installed `cli-test:set-attr` with `key=value` options (`node`, `key`, `value`)."""
+    flags = [arg for option in options for arg in ("--option", option)]
+    return _apply(store, SET_ATTR, *flags, exit_code=exit_code)
+
+
+def _list_rows(store: Path) -> list[dict]:
+    return json.loads(_cli(store, "zarr", "metadata", "list", "-f", "json").stdout)
 
 
 def _tree(store: Path, *, firecube: bool = True) -> dict[str, bytes | None]:
@@ -202,16 +217,19 @@ def test_metadata_apply_applies_the_step_once_over_untouched_chunks(tmp_path, fm
         _assert_reads_agree(store, fmt)
     ids = _snapshot_ids(store)
     ((run_id, meta),) = _runs(store).items()
-    with subtests.test("one run records the step, its distribution and two snapshots"):
+    with subtests.test("one run records the step, its distribution and its before snapshot"):
         assert (meta["step_id"], meta["distribution"]) == (RETITLE, "firecube-test-plugins")
         assert meta["version"] == importlib.metadata.version("firecube-test-plugins")
-        assert [meta["before_snapshot"], meta["after_snapshot"]] == ids
+        assert ids == [meta["before_snapshot"]]
         status = json.loads(_cli(store, "zarr", "metadata", "list", "-f", "json").output)
         assert [(r["run_id"], r["step_id"], r["outcome"]) for r in status] == [
             (run_id, RETITLE, "executed")
         ]
     with subtests.test("snapshot diff lists exactly the step's attributes and the managed stamp"):
-        diff = json.loads(_cli(store, "snapshot", "diff", *ids, "-f", "json").output)
+        _cli(store, "snapshot", "take")  # the run took no after snapshot: take one to compare
+        diff = json.loads(
+            _cli(store, "snapshot", "diff", ids[0], _snapshot_ids(store)[-1], "-f", "json").output
+        )
         nodes = {n["path"]: n for n in diff["nodes"]}
         assert set(nodes) == {"", "temp"}
         assert all(
@@ -237,12 +255,18 @@ def test_metadata_apply_applies_the_step_once_over_untouched_chunks(tmp_path, fm
 
 
 @FORMATS
-def test_to_release_step_creates_the_release_inside_the_migration(tmp_path, fmt):
+def test_metadata_revision_creates_no_release_and_takes_no_after_snapshot(tmp_path, fmt):
     store = _store(tmp_path, fmt)
-    _apply(store, "cli-test:release")
-    assert list((store / ".firecube" / "releases").glob("0.1.1.json"))
-    assert _attrs(store)["firecube_release"]
-    assert [m["release"] for m in _runs(store).values()] == ["0.1.1"]
+    result = json.loads(_apply(store, RETITLE, "-f", "json").stdout)
+    ((_, meta),) = _runs(store).items()
+    snapshots = json.loads(_cli(store, "snapshot", "list", "-f", "json").output)
+    assert [(s["trigger"], s["snapshot_id"]) for s in snapshots] == [
+        ("zarr-metadata-revision-before", meta["before_snapshot"])
+    ]
+    assert not {"after_snapshot", "release"} & (meta.keys() | result.keys())
+    assert not list((store / ".firecube" / "releases").glob("*.json"))
+    assert "firecube_release" not in _attrs(store)
+    assert json.loads(_cli(store, "release", "list", "-f", "json").stdout)["releases"] == []
     _assert_reads_agree(store, fmt)
 
 
@@ -253,7 +277,7 @@ def test_to_release_step_creates_the_release_inside_the_migration(tmp_path, fmt)
         "journal",
         "one-document",
         "before-image",
-        "before-after-snapshot",
+        "after-image",
         "hand-edit",
         "claim-swap",
         "claim-gone",
@@ -265,14 +289,18 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
     store = _store(tmp_path, fmt)
     chunks, before = _chunks(store), _tree(store, firecube=False)
     writes = []
-    real_publish, real_snapshot = metadata_authority.publish_raw, ChunkManager.take_snapshot
+    real_publish = metadata_authority.publish_raw
 
     def publish(authority, target, path, *args, **kwargs):
-        # before-image stops at the image write; the others stop at the second write.
-        if path == IMAGE[fmt] if checkpoint == "before-image" else len(writes) == 1:
+        # before-image stops at the image write, after-image right after it; the others stop at
+        # the second write.
+        stops = {"before-image": path == IMAGE[fmt], "after-image": False}
+        if stops.get(checkpoint, len(writes) == 1):
             raise KeyboardInterrupt
         writes.append(path)
         written = real_publish(authority, target, path, *args, **kwargs)
+        if checkpoint == "after-image" and path == IMAGE[fmt]:
+            raise KeyboardInterrupt
         if checkpoint == "claim-swap":  # another owner takes the claim after the first document
             (claim,) = _claim_files(store)
             claim.write_text(json.dumps({**json.loads(claim.read_text()), "owner_id": "other"}))
@@ -281,19 +309,12 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
             claim.unlink()
         return written
 
-    def snapshot(self, product, **kwargs):
-        if kwargs["trigger"] == "zarr-metadata-revision-after":
-            raise KeyboardInterrupt
-        return real_snapshot(self, product, **kwargs)
-
     def no_target(**_kwargs):
         raise KeyboardInterrupt
 
     with monkeypatch.context() as crash:
         if checkpoint == "journal":
             crash.setattr(run_module, "open_metadata_target", no_target)
-        elif checkpoint == "before-after-snapshot":
-            crash.setattr(ChunkManager, "take_snapshot", snapshot)
         else:
             crash.setattr(metadata_authority, "publish_raw", publish)
         # The injected KeyboardInterrupt ends the run with 130; a lost claim is a refusal, 1.
@@ -335,7 +356,7 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
     assert {k: v["status"] for k, v in _runs(store).items()} == {run_id: "complete"}
     assert _attrs(store)["firecube_last_modifier"]["run_id"] == run_id
     assert _attrs(store, "temp")["long_name"] == "Air temperature"
-    assert len(_snapshot_ids(store)) == 2
+    assert len(_snapshot_ids(store)) == 1  # the before snapshot; the resume takes none
     assert _chunks(store) == chunks
     _assert_reads_agree(store, fmt)
 
@@ -397,32 +418,32 @@ def test_crash_left_claim_blocks_the_rerun_until_claims_clear(tmp_path, monkeypa
 @pytest.mark.parametrize(
     ("args", "node", "present", "absent"),
     [
-        (["--set", "title=T", "--set", "summary=S", "--remove", "comment"], "", {"title": "T", "summary": "S", "source": "orig"}, ["comment"]),
-        (["--node", "temp", "--set", "long_name=Air"], "temp", {"long_name": "Air", "units": "K"}, []),
-        (["--option", "set=title=T"], "", {"title": "T", "comment": "old"}, []),
+        (["title=T", "summary=S", "--remove", "comment"], "", {"title": "T", "summary": "S", "source": "orig"}, ["comment"]),
+        (["--node", "temp", "long_name=Air"], "temp", {"long_name": "Air", "units": "K"}, []),
     ],
-    ids=["set-and-remove", "node", "option-singleton"],
+    ids=["set-and-remove", "node"],
 )  # fmt: skip
-def test_set_attrs_applies_its_options_once_per_store(tmp_path, fmt, args, node, present, absent):
+def test_metadata_set_changes_one_node_and_a_repeated_call_is_a_new_revision(
+    tmp_path, fmt, args, node, present, absent
+):
     store = _store(tmp_path, fmt)
-    _apply(store, "firecube:set-attrs", *args)
+    _set(store, *args)
     attrs = _attrs(store, node)
     assert {k: attrs[k] for k in present} == present
     assert not set(absent) & set(attrs)
     _assert_reads_agree(store, fmt)
 
-    # The applied-step identity includes the step options: other options are a new application.
-    again = _apply(store, "firecube:set-attrs", "--set", "title=Other")
-    assert "already applied" not in again.output
-    assert _attrs(store)["title"] == "Other"
+    # An ad-hoc call has a generated id: the same call again is a new application, never applied.
+    again = _set(store, *args)
+    assert "already applied" not in again.output and len(_runs(store)) == 2
 
 
-def test_set_attrs_options_digest_decides_applied_across_a_sequence_of_runs(tmp_path, subtests):
+def test_options_digest_decides_applied_across_a_sequence_of_runs(tmp_path, subtests):
     store = _store(tmp_path, 2)
     sequence = [("A", "executed"), ("B", "executed"), ("A", "executed"), ("A", "already applied")]
     for index, (title, reported) in enumerate(sequence):
         with subtests.test(msg=f"run{index}-title={title}-{reported}"):
-            output = _apply(store, "firecube:set-attrs", "--set", f"title={title}").output
+            output = _set_attr(store, f"value={title}").output
             assert reported in output
             assert _attrs(store)["title"] == title
     assert len(_runs(store)) == 3  # the fourth run, identical to the third, recorded nothing
@@ -432,22 +453,125 @@ def test_set_attrs_options_digest_decides_applied_across_a_sequence_of_runs(tmp_
 def test_metadata_set_sets_a_string_removes_one_and_refuses_interpretation_without_allow(
     tmp_path, fmt
 ):
-    store, units = _store(tmp_path, fmt), ["zarr", "metadata", "set", "--node", "temp"]
-    refused = _cli(store, *units, "--set", "units=C", exit_code=1).output
+    store, units = _store(tmp_path, fmt), ["--node", "temp"]
+    refused = _set(store, *units, "units=C", exit_code=1).output
     assert "--allow interpretation" in refused and _attrs(store, "temp")["units"] == "K"
 
-    _cli(store, "zarr", "metadata", "set", "--set", "title=2", "--remove", "comment")
-    assert _attrs(store)["title"] == "2" and "comment" not in _attrs(store)
-    _cli(store, *units, "--set", "units=C", "--allow", "interpretation")
+    _set(store, "title=Daily", "--remove", "comment")
+    assert _attrs(store)["title"] == "Daily" and "comment" not in _attrs(store)
+    _set(store, *units, "units=C", "--allow", "interpretation")
     assert _attrs(store, "temp")["units"] == "C"
     done = [m for m in _runs(store).values() if m["status"] == "complete"]
-    assert [(m["op"], m["step_id"]) for m in done] == [
-        ("zarr_metadata_revision", "firecube:set-attrs")
+    assert [(m["op"], m["ad_hoc"], m["step_id"].startswith("firecube:ad-hoc-")) for m in done] == [
+        ("zarr_metadata_revision", True, True)
     ] * 2
 
 
-def _apply_hurt(store: Path, monkeypatch, crash: str, step: str, *args: str) -> None:
-    """Run a step that dies after its first document: interrupted (130) or failed (claim gone)."""
+@FORMATS
+def test_metadata_set_stores_json_values_typed_and_anything_else_as_a_string(
+    tmp_path, fmt, subtests
+):
+    store = _store(tmp_path, fmt)
+    cases = {  # key: (the argument value, the value stored)
+        "k_int": ("2", 2),
+        "k_float": ("2.5", 2.5),
+        "k_bool": ("true", True),
+        "k_null": ("null", None),
+        "k_list": ("[1, 2]", [1, 2]),
+        "k_object": ('{"a": "b=c"}', {"a": "b=c"}),
+        "k_quoted": ('"7"', "7"),
+        "k_word": ("Daily", "Daily"),
+        "k_equals": ("a=b", "a=b"),
+        "k_nan": ("NaN", "NaN"),  # NaN is not valid JSON: a string, never a float
+        "k_infinity": ("Infinity", "Infinity"),
+    }
+    _set(store, "--allow", "unknown", *(f"{key}={raw}" for key, (raw, _) in cases.items()))
+    stored = _attrs(store)
+    for key, (_, expected) in cases.items():
+        with subtests.test(msg=key):
+            assert stored[key] == expected and type(stored[key]) is type(expected)
+
+
+def test_metadata_set_stores_its_note_in_the_run_record_and_the_list(tmp_path):
+    store, note = _store(tmp_path, 3), "fix title per ticket 42"
+    _set(store, "title=A", "--note", note)
+    _set(store, "title=B")
+    assert {m["note"] for m in _runs(store).values()} == {note, None}
+    rows = _list_rows(store)
+    assert [r["note"] for r in rows if r["note"] is not None] == [note] and len(rows) == 2
+    assert note in _cli(store, "zarr", "metadata", "list").output
+
+
+@FORMATS
+def test_two_metadata_set_calls_get_distinct_generated_ids(tmp_path, fmt, subtests):
+    store = _store(tmp_path, fmt)
+    # The third call repeats the first: an id derived from the content would clash.
+    for index, title in enumerate(("A", "B", "A")):
+        with subtests.test(msg=f"call{index}-title={title}-is-stored"):
+            assert "executed" in _set(store, f"title={title}").output
+            assert _attrs(store)["title"] == title
+    rows = _list_rows(store)
+    assert len({r["step_id"] for r in rows}) == len({r["run_id"] for r in rows}) == 3
+    assert all(r["step_id"].startswith("firecube:ad-hoc-") for r in rows)
+    assert {(r["distribution"], r["version"], r["outcome"]) for r in rows} == {
+        ("firecube", "ad-hoc", "executed")
+    }
+
+
+def test_list_marks_ad_hoc_rows_in_text_and_json_and_leaves_plugin_rows_unmarked(tmp_path):
+    store = _store(tmp_path, 3)
+    _apply(store, RETITLE)
+    _set(store, "comment=new", "--note", "why")
+    plugin, ad_hoc = _list_rows(store)
+    assert (plugin["step_id"], plugin["ad_hoc"], plugin["note"]) == (RETITLE, False, None)
+    assert (ad_hoc["ad_hoc"], ad_hoc["note"]) == (True, "why")
+    rows = _cli(store, "zarr", "metadata", "list").output.splitlines()
+    (plugin_row,) = [r for r in rows if RETITLE in r]
+    (ad_hoc_row,) = [r for r in rows if ad_hoc["step_id"] in r]
+    assert "ad-hoc" not in plugin_row.split("  ")  # the marker is its own cell of the row
+    assert "ad-hoc" in ad_hoc_row.split("  ") and "why" in ad_hoc_row
+
+
+def test_run_record_names_the_changed_node_and_key_pairs_set_and_removed(tmp_path):
+    store = _store(tmp_path, 3)
+    _apply(store, RETITLE)
+    _set(store, "summary=S", "--remove", "comment")
+    _set(store, "--node", "temp", "long_name=Air")
+    expected = [RETITLE_KEYS, {("", "summary"), ("", "comment")}, {("temp", "long_name")}]
+
+    def pairs(changed_keys):
+        return sorted((c["node_path"], c["key"]) for c in changed_keys)
+
+    wanted = sorted(sorted(e) for e in expected)
+    assert sorted(pairs(m["changed_keys"]) for m in _runs(store).values()) == wanted
+    assert sorted(pairs(r["changed_keys"]) for r in _list_rows(store)) == wanted
+
+
+@pytest.mark.parametrize("produced", [False, True], ids=["adopted-store", "plugin-produced-store"])
+def test_set_warns_once_on_stderr_only_when_a_plugin_produced_the_store(
+    tmp_path, produced, subtests
+):
+    store = _store(tmp_path, 3)
+    if produced:
+        opts = ["--write-mode", "direct", "--input-data", tmp_path.as_uri()]
+        opts += ["--option", "allow_empty_source=true", "--product-name", "p.zarr"]
+        args = ["ingest", "cli_test_plugin", *opts, "--target", store.as_uri()]
+        ingest = CliRunner().invoke(cli, args)
+        assert ingest.exit_code == 0, ingest.output
+    for output_format in ("table", "json"):
+        with subtests.test(msg=f"format={output_format}"):
+            result = _set(store, f"title=T-{output_format}", "-f", output_format)
+            lines = result.stderr.splitlines()
+            warnings = [line for line in lines if line.startswith("Warning:")]
+            assert len(warnings) == int(produced)
+            assert not produced or "cli_test_plugin" in warnings[0]
+            assert "Warning" not in result.stdout  # never in the JSON payload, nor in stdout
+            if output_format == "json":
+                assert json.loads(result.stdout)["step_id"].startswith("firecube:ad-hoc-")
+
+
+def _apply_hurt(store: Path, monkeypatch, crash: str, *command: str) -> None:
+    """Run `zarr metadata <command>` that dies after its first document: interrupted (130) or failed."""
     real_publish, writes = metadata_authority.publish_raw, []
 
     def publish(authority, target, path, *args_, **kwargs):
@@ -462,7 +586,7 @@ def _apply_hurt(store: Path, monkeypatch, crash: str, step: str, *args: str) -> 
 
     with monkeypatch.context() as hurt:
         hurt.setattr(metadata_authority, "publish_raw", publish)
-        _apply(store, step, *args, exit_code=130 if crash == "interrupted" else 1)
+        _cli(store, "zarr", "metadata", *command, exit_code=130 if crash == "interrupted" else 1)
 
 
 @FORMATS
@@ -471,18 +595,18 @@ def test_unfinished_run_with_other_options_is_not_masked_by_an_earlier_completed
     tmp_path, monkeypatch, fmt, crash
 ):
     store = _store(tmp_path, fmt)
-    title_a = ("firecube:set-attrs", "--set", "title=A")
-    other = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=B")
-    _apply(store, *title_a)
-    _apply_hurt(store, monkeypatch, crash, *other)
+    title_a = ("--option", "value=A")
+    other = ("--option", "node=temp", "--option", "key=long_name", "--option", "value=B")
+    _apply(store, SET_ATTR, *title_a)
+    _apply_hurt(store, monkeypatch, crash, "apply", SET_ATTR, *other)
     before, runs = _tree(store), _runs(store)
     assert len(runs) == 2
 
-    assert "options" in _apply(store, *title_a, exit_code=1).output
+    assert "options" in _apply(store, SET_ATTR, *title_a, exit_code=1).output
     assert _tree(store) == before  # the refusal writes no document, run or claim
     assert _runs(store) == runs
 
-    _apply(store, *other)  # the options of the unfinished run resume it
+    _apply(store, SET_ATTR, *other)  # the options of the unfinished run resume it
     assert _attrs(store, "temp")["long_name"] == "B"
     assert _attrs(store)["title"] == "A"
     assert "complete" in {m["status"] for m in _runs(store).values()}
@@ -494,11 +618,11 @@ def test_journal_without_options_digest_still_reads_and_matches_any_options(
     tmp_path, monkeypatch, state, subtests
 ):
     store = _store(tmp_path, 2)
-    title_a = ("firecube:set-attrs", "--set", "title=A")
+    title_a = ("--option", "value=A")
     if state == "completed":
-        _apply(store, *title_a)
+        _apply(store, SET_ATTR, *title_a)
     else:
-        _apply_hurt(store, monkeypatch, state, *title_a)
+        _apply_hurt(store, monkeypatch, state, "apply", SET_ATTR, *title_a)
     ((run_id, _),) = _runs(store).items()
     journal = store / ".firecube" / "runs" / run_id / "plan.json"
     payload = json.loads(journal.read_bytes())
@@ -509,11 +633,11 @@ def test_journal_without_options_digest_still_reads_and_matches_any_options(
         for title in ("A", "B"):
             with subtests.test(msg=f"title={title}-is-already-applied"):
                 before = _tree(store)
-                assert "already applied" in _apply(store, *title_a[:2], f"title={title}").output
+                assert "already applied" in _set_attr(store, f"value={title}").output
                 assert _tree(store) == before
         assert list(_runs(store)) == [run_id]
     else:
-        assert "executed" in _apply(store, *title_a).output
+        assert "executed" in _apply(store, SET_ATTR, *title_a).output
         assert _attrs(store)["title"] == "A"
         statuses = {k: v["status"] for k, v in _runs(store).items()}
         assert statuses.get(run_id) == ("complete" if state == "interrupted" else "failed")
@@ -530,40 +654,93 @@ def test_unfinished_run_refuses_other_step_options_and_resumes_with_its_own(
     tmp_path, monkeypatch, fmt, crash, dry
 ):
     store = _store(tmp_path, fmt)
-    own = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=Own")
-    _apply_hurt(store, monkeypatch, crash, *own)
+    own = ("--option", "node=temp", "--option", "key=long_name", "--option", "value=Own")
+    _apply_hurt(store, monkeypatch, crash, "apply", SET_ATTR, *own)
     ((run_id, meta),) = _runs(store).items()
     assert meta["status"] == ("started" if crash == "interrupted" else "failed")
     before = _tree(store)
 
-    other = ("firecube:set-attrs", "--node", "temp", "--set", "long_name=Other", *dry)
-    assert "options" in _apply(store, *other, exit_code=1).output
+    other = ("--option", "node=temp", "--option", "key=long_name", "--option", "value=Other")
+    assert "options" in _apply(store, SET_ATTR, *other, *dry, exit_code=1).output
     assert _tree(store) == before  # the refusal writes nothing, no run and no claim either
 
-    _apply(store, *own)
+    _apply(store, SET_ATTR, *own)
     statuses = {k: v["status"] for k, v in _runs(store).items()}
     resumed = {run_id: "complete"} if crash == "interrupted" else {run_id: "failed"}
     assert resumed.items() <= statuses.items() and "complete" in statuses.values()
     assert _attrs(store, "temp")["long_name"] == "Own"
 
 
-def test_release_create_refuses_when_its_claim_vanishes_between_documents(tmp_path, monkeypatch):
-    store = _store(tmp_path, 2)  # v2 writes the root .zattrs, then the .zmetadata image
-    real_publish, writes = metadata_authority.publish_raw, []
+@FORMATS
+@pytest.mark.parametrize("crash", ["interrupted", "failed"])
+def test_resumed_run_records_step_distribution_version_and_changed_keys(
+    tmp_path, monkeypatch, fmt, crash
+):
+    store = _store(tmp_path, fmt)
+    _apply_hurt(store, monkeypatch, crash, "apply", RETITLE)
+    _apply(store, RETITLE)
+    (meta,) = [m for m in _runs(store).values() if m["status"] == "complete"]
+    version = importlib.metadata.version("firecube-test-plugins")
+    assert (meta["step_id"], meta["distribution"], meta["version"]) == (
+        RETITLE,
+        "firecube-test-plugins",
+        version,
+    )
+    assert (meta["ad_hoc"], meta["note"]) == (False, None)
+    assert {(c["node_path"], c["key"]) for c in meta["changed_keys"]} == RETITLE_KEYS
+    listed = {r["run_id"]: r["status"] for r in _list_rows(store)}
+    assert listed == {k: v["status"] for k, v in _runs(store).items()}  # the failed run is listed
+    (row,) = [r for r in _list_rows(store) if r["status"] == "complete"]
+    assert (row["step_id"], row["ad_hoc"], row["version"]) == (RETITLE, False, version)
+    assert {(c["node_path"], c["key"]) for c in row["changed_keys"]} == RETITLE_KEYS
 
-    def publish(authority, target, path, *args, **kwargs):
-        writes.append(path)
-        written = real_publish(authority, target, path, *args, **kwargs)
-        (claim,) = _claim_files(store)
-        claim.unlink()
-        return written
 
-    image = (store / IMAGE[2]).read_bytes()
-    monkeypatch.setattr(metadata_authority, "publish_raw", publish)
-    _cli(store, "release", "create", "1.0.0", exit_code=1)
-    assert writes == [".zattrs"]  # the image was refused
-    assert (store / IMAGE[2]).read_bytes() == image
-    assert not list((store / ".firecube" / "releases").glob("1.0.0*"))
+@FORMATS
+def test_interrupted_ad_hoc_run_is_refused_until_abandoned_then_the_rerun_completes(
+    tmp_path, monkeypatch, fmt
+):
+    store = _store(tmp_path, fmt)
+    args = ("--node", "temp", "long_name=Fixed", "--note", "after a crash")
+    _apply_hurt(store, monkeypatch, "interrupted", "set", *args)  # temp's document, then the image
+    ((run_id, meta),) = _runs(store).items()
+    assert meta["status"] == "started"
+    before = _tree(store)
+
+    refused = _set(store, *args, exit_code=1).output  # the unique id never resumes the run
+    assert run_id in refused
+    assert _tree(store) == before  # the refusal writes no document, run or claim
+
+    abandon = ["chunks", "runs", "abandon", "--run-id", run_id, "--reason", "test crash"]
+    _cli(store, *abandon, "--yes-i-really-mean-it")
+    assert _runs(store)[run_id]["status"] == "abandoned"
+    _set(store, *args)
+    statuses = {k: v["status"] for k, v in _runs(store).items()}
+    assert statuses.pop(run_id) == "abandoned" and list(statuses.values()) == ["complete"]
+    listed = {r["run_id"]: r["status"] for r in _list_rows(store)}
+    assert listed == {k: v["status"] for k, v in _runs(store).items()}  # abandoned run listed
+    assert _attrs(store, "temp")["long_name"] == "Fixed"
+    _assert_reads_agree(store, fmt)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [("list",), ("apply", RETITLE), ("set", "title=B")],
+    ids=["list", "apply", "set"],
+)
+def test_journal_written_without_ad_hoc_is_refused_naming_the_run(tmp_path, command):
+    store = _store(tmp_path, 3)
+    _apply(store, RETITLE)
+    ((run_id, _),) = _runs(store).items()
+    journal = store / ".firecube" / "runs" / run_id / "plan.json"
+    payload = json.loads(journal.read_bytes())
+    del payload["ad_hoc"]  # a journal written before metadata revisions were marked
+    journal.write_text(json.dumps(payload))
+    before = _tree(store)
+
+    refused = _cli(store, "zarr", "metadata", *command, exit_code=1).output
+
+    assert run_id in refused and "ad_hoc" in refused
+    assert _tree(store) == before  # nothing is written, no run and no claim either
 
 
 @pytest.mark.parametrize(
@@ -585,14 +762,13 @@ def test_attribute_classes_are_refused_unless_their_allow_flag_is_given(
 ):
     store = _store(tmp_path, 2)
     before = _tree(store, firecube=False)
-    args = ("firecube:set-attrs", "--set", f"{key}=1", *allow)
-    result = _apply(store, *args, exit_code=0 if applied else 1)
+    result = _set(store, f"{key}=1", *allow, exit_code=0 if applied else 1)
     if not applied:
         assert key in result.output
         assert _tree(store, firecube=False) == before
         assert {m["status"] for m in _runs(store).values()} <= {"failed"}  # recorded, not applied
         return
-    assert _attrs(store)[key] == "1"
+    assert _attrs(store)[key] == 1
     ((_, meta),) = _runs(store).items()
     assert [o["key"] for o in meta["overrides"]] == ([] if key == "title" else [key])  # recorded
 
@@ -617,15 +793,16 @@ def test_dry_run_prints_the_plan_and_writes_nothing(tmp_path, fmt):
     [
         (("snapshot", "take"), True),
         (("adopt",), False),
-        (("release", "create", "1.0.0"), True),
-        (("release", "create", "1.0.0", "--archive", "{archive}"), True),
+        (("release", "create", "1.0.0", "--output", "{archive}"), True),
+        (("release", "create", "1.0.0", "--output", "{store_artifact}"), True),
     ],
-    ids=["snapshot-take", "adopt", "release-create", "release-archive"],
+    ids=["snapshot-take", "adopt", "release-zip", "release-store"],
 )
 def test_maintenance_dry_run_leaves_store_claims_runs_and_archive_untouched(
     tmp_path, args, adopted
 ):
     store, archive = _store(tmp_path, 3, adopt=adopted), tmp_path / "a.zip"
+    store_artifact = tmp_path / "artifact"
 
     def state():  # byte map with `.firecube/`, then claims and runs listed through ChunkManager
         if not adopted:  # opening a control plane would itself create `.firecube/`
@@ -640,8 +817,11 @@ def test_maintenance_dry_run_leaves_store_claims_runs_and_archive_untouched(
             manager.close()
 
     before = state()
-    _cli(store, *(a.format(archive=archive.as_uri()) for a in args), "--dry-run")
-    assert state() == before and not archive.exists()
+    shown = (
+        a.format(archive=archive.as_uri(), store_artifact=store_artifact.as_uri()) for a in args
+    )
+    _cli(store, *shown, "--dry-run")
+    assert state() == before and not archive.exists() and not store_artifact.exists()
 
 
 def test_metadata_apply_off_a_tty_without_confirmation_exits_2_and_changes_nothing(tmp_path):
@@ -701,15 +881,10 @@ def test_step_without_a_distribution_is_refused_before_anything_is_written(tmp_p
     assert _tree(store) == before
 
 
-@pytest.mark.parametrize(
-    ("step", "named"),
-    [("cli-test:needs-retitle", RETITLE), ("cli-test:from-release", "9.9.9")],
-    ids=["depends_on", "from_release"],
-)
-def test_unmet_step_precondition_is_refused_naming_what_is_missing(tmp_path, step, named):
+def test_unmet_depends_on_is_refused_naming_the_missing_step(tmp_path):
     store = _store(tmp_path, 2)
     before = _tree(store, firecube=False)
-    assert named in _apply(store, step, exit_code=1).output
+    assert RETITLE in _apply(store, "cli-test:needs-retitle", exit_code=1).output
     assert _tree(store, firecube=False) == before
     assert "complete" not in {m["status"] for m in _runs(store).values()}
 
@@ -1191,6 +1366,18 @@ def test_upgrade_run_records_the_zarr_upgrade_op_not_a_metadata_revision(tmp_pat
     assert not _runs(store)  # no run carries the zarr-metadata-revision prefix
 
 
+def test_upgrade_takes_a_before_snapshot_and_no_after_snapshot(tmp_path):
+    store = _store(tmp_path, 2)
+    payload = json.loads(_upgrade(store, "-f", "json").stdout)
+    ((_, meta),) = _runs(store, "upgrade-").items()
+    snapshots = json.loads(_cli(store, "snapshot", "list", "-f", "json").output)
+    assert [(s["trigger"], s["snapshot_id"]) for s in snapshots] == [
+        ("upgrade-before", meta["before_snapshot"])
+    ]
+    assert payload["before_snapshot"] == meta["before_snapshot"]
+    assert "after_snapshot" not in meta and "after_snapshot" not in payload
+
+
 @pytest.mark.parametrize(
     ("edit", "title", "exit_code", "reported"),
     [
@@ -1201,11 +1388,11 @@ def test_upgrade_run_records_the_zarr_upgrade_op_not_a_metadata_revision(tmp_pat
     ],
     ids=["same-options", "other-options", "v3-title-edited-after", "v2-title-edited-before"],
 )
-def test_set_attrs_step_applied_before_an_upgrade_is_applied_after_it_unless_drifted(
+def test_step_applied_before_an_upgrade_is_applied_after_it_unless_drifted(
     tmp_path, edit, title, exit_code, reported
 ):
     store = _store(tmp_path, 2)
-    _apply(store, "firecube:set-attrs", "--set", "title=A")
+    _set_attr(store, "value=A")
     if edit == "v2-before-the-upgrade":
         _set_title(store, ".zattrs", "Edited")
         (store / ".zmetadata").unlink()  # a stale image would refuse the upgrade itself
@@ -1213,7 +1400,7 @@ def test_set_attrs_step_applied_before_an_upgrade_is_applied_after_it_unless_dri
     if edit == "v3-after-the-upgrade":
         _set_title(store, "zarr.json", "Edited")
     before = _tree(store)
-    again = _apply(store, "firecube:set-attrs", "--set", f"title={title}", exit_code=exit_code)
+    again = _set_attr(store, f"value={title}", exit_code=exit_code)
     assert reported in again.output
     if exit_code:
         assert _tree(store) == before  # the refusal writes nothing

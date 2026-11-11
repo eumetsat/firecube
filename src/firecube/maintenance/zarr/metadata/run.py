@@ -28,7 +28,6 @@ from firecube.core.controlplane.types import MAINTENANCE_OP_ZARR_METADATA_REVISI
 from firecube.core.errors import Message
 from firecube.core.zarr.migration import (
     InstalledZarrMetadataRevision,
-    ReleaseRecord,
     StoreView,
     ZarrMetadataPlan,
     ZarrMetadataRevision,
@@ -64,7 +63,6 @@ from firecube.maintenance.zarr.metadata.installed import (
     _current_release,
     _installed_step,
     _options_digest,
-    _refuse_existing_release,
     _step_plan,
 )
 from firecube.maintenance.zarr.metadata.journal import (
@@ -86,7 +84,6 @@ from firecube.maintenance.zarr.metadata.resume import (
 )
 from firecube.maintenance.zarr.metadata.types import (
     AttributeVerdict,
-    ReleaseCreator,
     ZarrMetadataRevisionResult,
     _ignore_line,
 )
@@ -114,7 +111,6 @@ def apply_zarr_metadata_revision(
     step_options: Mapping[str, Any] | None = None,
     allow: Collection[str] = (),
     dry_run: bool = False,
-    create_release: ReleaseCreator | None = None,
     report: Callable[[str], None] = _ignore_line,
     warn: Callable[[str], None] = _ignore_line,
 ) -> ZarrMetadataRevisionResult:
@@ -122,8 +118,9 @@ def apply_zarr_metadata_revision(
 
     The run holds the product's exclusive maintenance claim. It takes a coherent
     snapshot, plans against it and journals every planned document before the first
-    write. It then writes the documents, the root consolidated image last, verifies
-    the store and takes a second snapshot. A real run refuses a store without a control
+    write. It then writes the documents, the root consolidated image last, and verifies
+    the store. It takes no second snapshot: the journal holds the after bytes. It never
+    creates a release. A real run refuses a store without a control
     plane and writes nothing; `adopt_product` gives it one first. A metadata revision
     whose latest completed run used the same distribution version and options, or
     recorded no options, is not applied again, also after a completed Zarr upgrade. An
@@ -140,24 +137,17 @@ def apply_zarr_metadata_revision(
             `"interpretation"`, `"unknown"`, or both.
         dry_run: Report the plan and the classes, and write nothing: no claim. On a store
             without a control plane, report first that a real run needs adoption.
-        create_release: Records the release the metadata revision names in `to_release`,
-            inside the run's claim. Defaults to `release_in_run` of the release module.
         report: Receives progress and plan lines.
         warn: Receives each bookkeeping warning line, "Warning: " included.
 
     Returns:
-        The outcome, the run, the two snapshots and the documents written.
+        The outcome, the run, the before snapshot and the documents written.
 
     Raises:
         ValueError: `allow` names a class other than interpretation and unknown.
         StepIdentityError: The metadata revision is not installed, has no distribution,
             or ran before at another distribution version.
-        StepPreconditionError: A metadata revision it depends on is not applied, the
-            store is at another release, or the release it creates exists already.
-        ReleaseVersionUnstorableError: A storage driver cannot write, list or read the
-            record of its `to_release`. Nothing is written.
-        ReleaseConflictError: A resumed run's release record exists, and the live
-            metadata differs from its snapshot.
+        StepPreconditionError: A metadata revision it depends on is not applied.
         AttributeClassError: The plan changes an attribute its class refuses.
         MetadataStateError: Planned documents hold a third state.
         MigrationPlanError: The metadata revision refuses its options, JSON cannot encode
@@ -173,22 +163,42 @@ def apply_zarr_metadata_revision(
     unknown = sorted(set(allow) - ALLOWABLE_CLASSES)
     if unknown:
         raise ValueError(f"allow takes 'interpretation' and 'unknown', not {unknown}")
-    allowed = frozenset(allow)
     installed, distribution, version = _installed_step(load_steps, step_id)
-    step = _built_step(installed, step_options or {})
-    options_digest = _options_digest(step_id, step_options or {})
-    if create_release is None:
-        # Function-scope import: the release module imports this one.
-        from firecube.maintenance.release import release_in_run
+    return _apply_step(
+        product,
+        step=_built_step(installed, step_options or {}),
+        identity=(distribution, version),
+        options_digest=_options_digest(step_id, step_options or {}),
+        allow=frozenset(allow),
+        dry_run=dry_run,
+        ad_hoc=False,
+        note=None,
+        report=report,
+        warn=warn,
+    )
 
-        create_release = release_in_run
-    identity = (distribution, version)
+
+def _apply_step(
+    product: Product,
+    *,
+    step: ZarrMetadataRevision,
+    identity: tuple[str, str],
+    options_digest: str,
+    allow: Collection[str],
+    dry_run: bool,
+    ad_hoc: bool,
+    note: str | None,
+    report: Callable[[str], None],
+    warn: Callable[[str], None],
+) -> ZarrMetadataRevisionResult:
+    """Decide from the product's runs whether the built step is applied, resumes or runs.
+
+    An ad-hoc step has a generated id no earlier run carries, so it always starts a new run.
+    """
+    step_id = step.id
     label = product.label
     product_uri = product.identity.product_uri.to_str()
     manager = product.manager
-    if step.to_release is not None:
-        # Before the control-plane refusal, the journal and the dry run: the stamp must never lack its record.
-        manager.check_release_version(label, step.to_release)
     is_product = manager.has_control_plane(label)
     if not is_product:
         if not dry_run:
@@ -230,7 +240,7 @@ def apply_zarr_metadata_revision(
             identity=identity,
             history=history,
             resume=resume,
-            allow=allowed,
+            allow=allow,
             report=report,
         )
     return _run(
@@ -242,8 +252,9 @@ def apply_zarr_metadata_revision(
         identity=identity,
         options_digest=options_digest,
         resume=resume,
-        allow=allowed,
-        create_release=create_release,
+        allow=allow,
+        ad_hoc=ad_hoc,
+        note=note,
         report=report,
         warn=warn,
     )
@@ -280,13 +291,11 @@ def _dry_run(
             distribution=distribution,
             version=version,
             before_snapshot=journal.before_snapshot,
-            after_snapshot=None,
             documents=paths,
             verdicts=(),
             resumed_from=run.run_id,
         )
-    _check_preconditions(step, history, _current_release(manager, product))
-    _refuse_existing_release(manager, product, step)
+    _check_preconditions(step, history)
     documents = manager.enumerate_metadata_documents(product)
     now = datetime.now(UTC)
     view = StoreView(node_views(documents), release=_current_release(manager, product), now=now)
@@ -295,9 +304,7 @@ def _dry_run(
     _report_classes(report, patches, verdicts)
     refused = any(not verdict.allowed for verdict in verdicts)
     try:
-        prepared = _compose(
-            step=step, documents=documents, patches=patches, verdicts=verdicts, stamp=stamp
-        )
+        prepared = _compose(documents=documents, patches=patches, verdicts=verdicts, stamp=stamp)
     except MigrationPlanError:
         # A class refusal comes first, as in a run; the documents are then not reported.
         if not refused:
@@ -314,7 +321,6 @@ def _dry_run(
         distribution=distribution,
         version=version,
         before_snapshot=None,
-        after_snapshot=None,
         documents=tuple(item.path for item in prepared.documents),
         verdicts=prepared.verdicts,
     )
@@ -344,13 +350,15 @@ def _run(
     options_digest: str,
     resume: tuple[Any, _Journal] | None,
     allow: Collection[str],
-    create_release: ReleaseCreator,
+    ad_hoc: bool,
+    note: str | None,
     report: Callable[[str], None],
     warn: Callable[[str], None],
 ) -> ZarrMetadataRevisionResult:
-    """Admit, journal, apply, verify, snapshot and record one migration run.
+    """Admit, journal, apply, verify and record one metadata revision run.
 
     An unfinished or unrecorded run resumes under its own id; a failed one under a new id.
+    A resumed run records the `ad_hoc`, `note` and changed keys of the journal it carries on.
     """
     distribution, version = identity
     # An unrecorded run resumes under its own id too, and its start is recorded now.
@@ -364,6 +372,8 @@ def _run(
         "step_id": step.id,
         "distribution": distribution,
         "version": version,
+        "ad_hoc": ad_hoc if resume is None else resume[1].ad_hoc,
+        "note": note if resume is None else resume[1].note,
         # A resumed run records the digest of the plan it carries on, None for a legacy one.
         "options_digest": options_digest if resume is None else resume[1].options_digest,
         "journal": _journal_path(run_id),
@@ -428,8 +438,7 @@ def _run(
                     _write_journal(manager, product, journal, planned)
                 report(f"resuming the plan of run {resume[1].run_id}")
             else:
-                _check_preconditions(step, history, _current_release(manager, product))
-                _refuse_existing_release(manager, product, step)
+                _check_preconditions(step, history)
                 before = manager.take_snapshot(
                     product,
                     run_id=run_id,
@@ -445,7 +454,7 @@ def _run(
                 patches, verdicts = _classified(step, view, allow)
                 _refuse_classes(step.id, verdicts)
                 prepared = _compose(
-                    step=step, documents=documents, patches=patches, verdicts=verdicts, stamp=stamp
+                    documents=documents, patches=patches, verdicts=verdicts, stamp=stamp
                 )
                 _report_plan(report, prepared)
                 verdicts = prepared.verdicts
@@ -458,7 +467,9 @@ def _run(
                     options_digest=options_digest,
                     outcome=prepared.outcome,
                     before_snapshot=before.snapshot_id,
-                    to_release=step.to_release,
+                    ad_hoc=ad_hoc,
+                    note=note,
+                    changed_keys=tuple((v.node_path, v.key) for v in prepared.verdicts),
                     resumed_from=None,
                     overrides=tuple(
                         {"node_path": v.node_path, "key": v.key, "class": v.attribute_class}
@@ -473,10 +484,10 @@ def _run(
                 report(f"before snapshot {before.snapshot_id}")
                 _write_journal(manager, product, journal, planned)
             scope_meta.update(
+                journal.record(),
                 outcome=journal.outcome,
                 before_snapshot=journal.before_snapshot,
                 overrides=list(journal.overrides),
-                to_release=journal.to_release,
                 resumed_from=journal.resumed_from,
             )
             if not started:
@@ -496,35 +507,7 @@ def _run(
                 baseline=_baseline(manager, product, journal),
             )
             report(f"wrote {len(written)} of {len(planned)} planned documents")
-
-            def take_after() -> str:
-                snapshot = manager.take_snapshot(
-                    product,
-                    run_id=run_id,
-                    trigger="zarr-metadata-revision-after",
-                    consistency="coherent",
-                )
-                report(f"after snapshot {snapshot.snapshot_id}")
-                return snapshot.snapshot_id
-
-            release: ReleaseRecord | None = None
-            if journal.to_release is None:
-                after_snapshot = take_after()
-            else:
-                # The creator keeps the snapshot a checkpoint of the release already names.
-                release = create_release(
-                    manager=manager,
-                    product=product,
-                    version=journal.to_release,
-                    run_id=run_id,
-                    take_snapshot=take_after,
-                )
-                after_snapshot = release.snapshot
-            scope_meta.update(
-                after_snapshot=after_snapshot,
-                release=None if release is None else release.version,
-                documents_written=len(written),
-            )
+            scope_meta.update(documents_written=len(written))
             manager.record_maintenance_completed(
                 product=product,
                 run_id=run_id,
@@ -542,11 +525,9 @@ def _run(
             distribution=distribution,
             version=version,
             before_snapshot=journal.before_snapshot,
-            after_snapshot=after_snapshot,
             documents=tuple(item.path for item in planned),
             verdicts=verdicts,
             resumed_from=resume[1].run_id if resume is not None else None,
-            release=release,
         )
     finally:
         try:

@@ -466,7 +466,7 @@ def test_incremental_chain_restores_the_product_object_for_object(tmp_path: Path
     adopt = ["adopt", *target, "--product-name", "p.zarr", "--yes-i-really-mean-it"]
     assert runner.invoke(cli, adopt).exit_code == 0
     if base == "release":
-        release = ["release", "create", "1.0", *target, "--archive", full.as_uri()]
+        release = ["release", "create", "1.0", *target, "--output", full.as_uri()]
         assert runner.invoke(cli, [*release, "--yes-i-really-mean-it"]).exit_code == 0
         since = "1.0"
     else:

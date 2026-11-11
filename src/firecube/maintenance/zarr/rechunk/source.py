@@ -12,11 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Read the rechunk source's Zarr documents, and its payload pinned to a release."""
+"""Read the rechunk source's Zarr documents."""
 
 from __future__ import annotations
 
-import asyncio
 import itertools
 import math
 import posixpath
@@ -314,67 +313,6 @@ def _memory_handle(documents: Mapping[str, bytes], zarr_format: int) -> Any:
 
 def _handle_dtype(documents: Mapping[str, bytes], zarr_format: int) -> str:
     return np.dtype(_memory_handle(documents, zarr_format).dtype).str
-
-
-def _pinned_store(
-    store: Any, fs: Any, root: StorageUri, versions: Mapping[str, tuple[str, int]]
-) -> Any:
-    """Wrap *store* so every read names the version a release recorded; refuse writes.
-
-    *versions* maps each key to its version id and recorded size. A byte range is
-    clipped to that size and fetched as a ranged request, never as the whole object.
-    """
-    from zarr.abc.store import OffsetByteRequest, RangeByteRequest, SuffixByteRequest
-    from zarr.storage import WrapperStore
-
-    def bounds(byte_range: Any, size: int) -> tuple[int, int]:
-        if isinstance(byte_range, RangeByteRequest):
-            return min(byte_range.start, size), min(byte_range.end, size)
-        if isinstance(byte_range, OffsetByteRequest):
-            return min(byte_range.offset, size), size
-        if isinstance(byte_range, SuffixByteRequest):
-            return max(size - byte_range.suffix, 0), size
-        raise ValueError(f"unknown byte range {byte_range!r}")
-
-    def read(key: str, version: str, size: int, byte_range: Any) -> bytes:
-        uri = root.join(key)
-        if byte_range is None:
-            start, stop = 0, size
-            data = fs.read_version(uri, version)
-        else:
-            start, stop = bounds(byte_range, size)
-            data = fs.read_version(uri, version, start=start, end=stop) if stop > start else b""
-        if len(data) != max(stop - start, 0):
-            raise OSError(
-                f"{uri.to_str()} version {version!r}: bytes {start}-{stop} of the recorded "
-                f"{size} came back as {len(data)} bytes"
-            )
-        return data
-
-    class PinnedStore(WrapperStore[Any]):
-        """Reads each key at its recorded version; a key the release lacks reads as absent."""
-
-        async def get(self, key: str, prototype: Any, byte_range: Any = None) -> Any:
-            recorded = versions.get(key)
-            if recorded is None:
-                return None
-            version, size = recorded
-            data = await asyncio.to_thread(read, key, version, size, byte_range)
-            return prototype.buffer.from_bytes(data)
-
-        async def get_partial_values(self, prototype: Any, key_ranges: Iterable[Any]) -> list[Any]:
-            return [await self.get(key, prototype, byte_range) for key, byte_range in key_ranges]
-
-        async def exists(self, key: str) -> bool:
-            return key in versions
-
-        async def set(self, key: str, value: Any) -> None:
-            raise PermissionError(f"the pinned source store is read-only: {key}")
-
-        async def delete(self, key: str) -> None:
-            raise PermissionError(f"the pinned source store is read-only: {key}")
-
-    return PinnedStore(store)
 
 
 def _require_every_chunk(fs: Any, root: StorageUri, array: _SourceArray) -> None:

@@ -12,156 +12,79 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Plan a release and its root stamp from live reads, writing nothing."""
+"""Plan a release from live reads, writing nothing."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+import posixpath
+from typing import TYPE_CHECKING, Literal
 
 from firecube.core.controlplane.types import (
-    LAST_MODIFIER_ATTR,
-    MAINTENANCE_OP_RELEASE_CREATE,
-    MAINTENANCE_OP_ZARR_METADATA_REVISION,
-    RELEASE_ATTR,
+    CONTROL_DIRNAME,
+    INVENTORIES_DIRNAME,
+    METADATA_DIRNAME,
+    RELEASES_DIRNAME,
 )
-from firecube.core.zarr.metadata_documents import ABSENT
-from firecube.core.zarr.migration import AttributePatch
-from firecube.maintenance.release.errors import _RUN_PREFIX, ReleasePlan, ReleaseRefusedError
+from firecube.core.errors import Message
+from firecube.maintenance.release.errors import ReleasePlan
 
 if TYPE_CHECKING:
-    from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.controlplane.releases import StoredRelease
     from firecube.core.storage.uri import StorageUri
-    from firecube.core.zarr.metadata_documents import MetadataDocument
-    from firecube.maintenance.zarr.metadata import PlannedDocument
+    from firecube.maintenance.release.admission import ArtifactKind
 
 
-def _root_attributes(documents: list[MetadataDocument]) -> Mapping[str, Any]:
-    from firecube.maintenance.zarr.metadata import node_views
+def _kind_name(kind: ArtifactKind) -> str:
+    from firecube.core.controlplane.releases import RELEASE_KIND_COPIED, RELEASE_KIND_PINNED
 
-    for view in node_views(documents):
-        if view.path == "" and isinstance(view.attributes, dict):
-            return view.attributes
-        if view.path == "" and view.attributes is ABSENT:
-            return {}
-    return {}
+    return RELEASE_KIND_PINNED if kind == "pinned" else RELEASE_KIND_COPIED
 
 
-def _planned_stamp(
-    *,
-    manager: ChunkManager,
-    product: str,
-    version: str,
-    run_id: str,
-    report: Callable[[str], None],
-) -> tuple[PlannedDocument, ...]:
-    """Plan the root documents the release stamp writes, from live reads; write nothing.
-
-    Raises:
-        ReleaseRefusedError: A migration that did not complete stamped `version`.
-    """
-    from firecube.maintenance.zarr.metadata import plan_consolidated_image, plan_documents
-
-    documents = manager.enumerate_metadata_documents(product)
-    attrs = _root_attributes(documents)
-    modifier = attrs.get(LAST_MODIFIER_ATTR)
-    if not isinstance(modifier, dict):
-        modifier = {}
-    operation = modifier.get("operation")
-    stamped = attrs.get(RELEASE_ATTR) == version
-    if stamped and operation == MAINTENANCE_OP_ZARR_METADATA_REVISION:
-        raise ReleaseRefusedError(
-            f"migration run {modifier.get('run_id')} of step {modifier.get('step_id')!r} "
-            f"stamped release {version!r} and did not complete; run that step again",
-            version=version,
-        )
-    if (
-        stamped
-        and operation == MAINTENANCE_OP_RELEASE_CREATE
-        and modifier.get("release") == version
-    ):
-        report(
-            f"run {modifier.get('run_id')} stamped release {version!r} before; "
-            "resuming from the snapshot"
-        )
-        planned = plan_consolidated_image(documents)
-    else:
-        stamp = {
-            "operation": MAINTENANCE_OP_RELEASE_CREATE,
-            "run_id": run_id,
-            "release": version,
-            "at": datetime.now(UTC).isoformat(),
-        }
-        patch = AttributePatch("", set={RELEASE_ATTR: version, LAST_MODIFIER_ATTR: stamp})
-        planned = plan_documents(documents, (patch,))
-    return tuple(planned)
-
-
-def _existing_plan(
+def existing_plan(
     existing: StoredRelease, outcome: Literal["resume", "already-current"]
 ) -> ReleasePlan:
     """Return the plan of a release whose record exists; only its ref can be left to write."""
+    from firecube.core.controlplane.releases import CURRENT_REF_KEY
+
     return ReleasePlan(
         version=existing.version,
         outcome=outcome,
-        previous=existing.previous,
+        kind=existing.kind,
+        artifact=existing.artifact,
         note=existing.note,
-        documents=(),
-        retention=existing.retention,
+        version_attribute=None,
+        writes=(CURRENT_REF_KEY,) if outcome == "resume" else (),
+        unmet=(),
     )
 
 
-def _new_plan(
+def new_plan(
     *,
-    manager: ChunkManager,
-    product: str,
     version: str,
+    kind: ArtifactKind,
+    output: StorageUri | None,
     note: str | None,
-    archive: StorageUri | None,
-    archive_full: bool,
-    inventory: bool,
-    retention: Mapping[str, Any] | None,
-    report: Callable[[str], None],
+    version_attribute: str | None,
+    unmet: tuple[Message, ...],
 ) -> ReleasePlan:
-    """Plan a new release from live reads: the stamp, the retention and the previous release.
+    """Return the plan of a new release: what its run would write, in order, and what is unmet."""
+    from firecube.core.controlplane.releases import CURRENT_REF_KEY, record_key
 
-    Raises:
-        ReleaseRefusedError: The stamp, the zip retention or a bound inventory would
-            refuse the run.
-        ManifestError: The digest inventory of a zip or inventory retention would refuse a key.
-    """
-    documents = _planned_stamp(
-        manager=manager,
-        product=product,
-        version=version,
-        run_id=f"{_RUN_PREFIX}dry-run",
-        report=report,
-    )
-    if archive is not None:
-        from firecube.maintenance.release.retention import plan_zip_retention
-
-        retention = plan_zip_retention(
-            manager=manager,
-            product=product,
-            version=version,
-            archive=archive,
-            archive_full=archive_full,
-        )
-    elif inventory:
-        from firecube.maintenance.release.retention import plan_inventory_retention
-
-        retention = plan_inventory_retention(
-            manager=manager, product=product, version=version, run_prefix=_RUN_PREFIX
-        )
-    current = manager.current_release(product)
-    report(f"would record release {version!r} and make it current; nothing is written")
+    releases = posixpath.join(CONTROL_DIRNAME, RELEASES_DIRNAME)
+    writes = [
+        posixpath.join(CONTROL_DIRNAME, METADATA_DIRNAME) + "/",
+        posixpath.join(releases, INVENTORIES_DIRNAME) + "/",
+    ]
+    if output is not None:
+        writes.append(output.to_str())
+    writes += [record_key(version), CURRENT_REF_KEY]
     return ReleasePlan(
         version=version,
         outcome="create",
-        previous=None if current is None else current.version,
+        kind=_kind_name(kind),
+        artifact=None if output is None else output.to_str(),
         note=note,
-        documents=tuple(document.path for document in documents),
-        retention=retention,
+        version_attribute=version_attribute,
+        writes=tuple(writes),
+        unmet=unmet,
     )

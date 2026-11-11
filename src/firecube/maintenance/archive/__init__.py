@@ -21,6 +21,9 @@
 `restore_label` names the label a restore takes.
 `copy_product_store` copies a product's inventoried objects to a plain Zarr store, for
 release code; no archive format names it.
+`write_zip_artifact` and `write_store_artifact` write the checked artifact of a copied
+release; `check_zip_artifact` and `check_store_artifact` compare one with its inventory.
+`export_zip_artifact` and `export_store_artifact` write one from a pinned release's versions.
 Both archive writers hold the product's maintenance claim while they write.
 With `dry_run`, each makes its refusals from reads only and returns its plan.
 Bookkeeping warnings go to the caller's `warn` callable.
@@ -29,6 +32,19 @@ Bookkeeping warnings go to the caller's `warn` callable.
 from __future__ import annotations
 
 from firecube.core.archive.store import StoreCopyResult
+from firecube.maintenance.archive.artifact import (
+    ArtifactCheck,
+    admit_store_artifact,
+    admit_zip_artifact,
+    check_store_artifact,
+    check_zip_artifact,
+    discard_store_artifact,
+    export_store_artifact,
+    export_zip_artifact,
+    full_marker,
+    write_store_artifact,
+    write_zip_artifact,
+)
 from firecube.maintenance.archive.create import ArchiveCreateResult, create_archive
 from firecube.maintenance.archive.create_preflight import ArchiveCreatePlan
 from firecube.maintenance.archive.errors import (
@@ -56,10 +72,21 @@ __all__ = [
     "ArchiveRestorePlan",
     "ArchiveRestoreResult",
     "ArchiveRestoreSource",
+    "ArtifactCheck",
     "StoreCopyResult",
+    "admit_store_artifact",
+    "admit_zip_artifact",
+    "check_store_artifact",
+    "check_zip_artifact",
     "copy_product_store",
     "create_archive",
+    "discard_store_artifact",
+    "export_store_artifact",
+    "export_zip_artifact",
+    "full_marker",
     "read_restore_source",
     "restore_archive",
     "restore_label",
+    "write_store_artifact",
+    "write_zip_artifact",
 ]

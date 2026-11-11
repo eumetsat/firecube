@@ -16,38 +16,54 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import uuid
 from collections.abc import Callable, Mapping
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast, overload
 
 from firecube.core.controlplane.types import MAINTENANCE_OP_RELEASE_CREATE
-from firecube.core.errors import Message
+from firecube.core.errors import CommandName, Message
 from firecube.maintenance.release.admission import (
-    _admit_archive,
-    _admit_retention,
+    ArtifactKind,
+    _admit_artifact,
+    _admit_output,
+    _as_release_refusal,
     _check_version,
     _refuse_held_maintenance,
-    _refuse_mixed_formats,
     _require_match,
-    _require_recorded_retention,
+    _require_recorded,
+    _unmet,
 )
 from firecube.maintenance.release.errors import (
     _RUN_PREFIX,
     OUTCOME_ALREADY_CURRENT,
+    OUTCOME_CREATED,
+    OUTCOME_RESUMED,
     ReleaseCreateResult,
+    ReleaseNotReadyError,
+    ReleaseOutcome,
     ReleasePlan,
     ReleaseRefusedError,
 )
-from firecube.maintenance.release.plan import _existing_plan, _new_plan, _planned_stamp
-from firecube.maintenance.release.records import _checkpoints, _ignore_line, to_release_record
+from firecube.maintenance.release.plan import existing_plan, new_plan
+from firecube.maintenance.release.records import (
+    _ignore_line,
+    applied_metadata_revisions,
+    build_release,
+    to_release_record,
+)
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
+    from firecube.core.controlplane.metadata_snapshots import SnapshotRecord
+    from firecube.core.controlplane.releases import StoredRelease
+    from firecube.core.controlplane.types import Inventory
     from firecube.core.filesystem import StorageFilesystemFull
     from firecube.core.product.open import Product
-    from firecube.core.storage.session import StorageSession
     from firecube.core.storage.uri import StorageUri
+    from firecube.core.zarr.metadata_documents import MetadataDocument
 
 
 _SNAPSHOT_TRIGGER: Final = "release-create"
@@ -59,36 +75,6 @@ def _error_text(exc: BaseException) -> str:
     return first if isinstance(first, Message) else str(exc)
 
 
-def _stamp_release(
-    *,
-    session: StorageSession,
-    manager: ChunkManager,
-    product: str,
-    version: str,
-    run_id: str,
-    report: Callable[[str], None],
-) -> tuple[str, ...]:
-    """Write `firecube_release` and `firecube_last_modifier` on the root group, the image last.
-
-    A root group that a release run of `version` stamped already only gets its stale
-    root image rebuilt. Returns the paths written.
-
-    Raises:
-        ReleaseRefusedError: A migration that did not complete stamped `version`.
-    """
-    from firecube.maintenance.zarr.metadata import apply_metadata_plan, open_metadata_target
-
-    planned = _planned_stamp(
-        manager=manager, product=product, version=version, run_id=run_id, report=report
-    )
-    if not planned:
-        return ()
-    target = open_metadata_target(session=session, manager=manager)
-    written = apply_metadata_plan(target=target, owner_id=run_id, documents=planned)
-    report(f"wrote {', '.join(written) or 'no documents'}")
-    return written
-
-
 def _close(manager: ChunkManager, warn: Callable[[str], None]) -> None:
     try:
         manager.close()
@@ -96,18 +82,24 @@ def _close(manager: ChunkManager, warn: Callable[[str], None]) -> None:
         warn(Message("Warning: control plane not closed: {error}", error=_error_text(exc)))
 
 
+def _not_ready(version: str, unmet: tuple[Message, ...]) -> ReleaseNotReadyError:
+    return ReleaseNotReadyError(
+        Message("{unmet} Nothing is written.", unmet=Message.join(" ", unmet)),
+        version=version,
+        unmet=unmet,
+    )
+
+
 @overload
 def create_release_for_product(
     product: Product,
     *,
     version: str,
+    output: StorageUri | None = ...,
+    retain_versions: bool = ...,
     note: str | None = ...,
     report: Callable[[str], None] = ...,
     warn: Callable[[str], None] = ...,
-    archive: StorageUri | None = ...,
-    archive_full: bool = ...,
-    retain_versions: bool = ...,
-    inventory: bool = ...,
     dry_run: Literal[False] = ...,
 ) -> ReleaseCreateResult: ...
 
@@ -117,13 +109,11 @@ def create_release_for_product(
     product: Product,
     *,
     version: str,
+    output: StorageUri | None = ...,
+    retain_versions: bool = ...,
     note: str | None = ...,
     report: Callable[[str], None] = ...,
     warn: Callable[[str], None] = ...,
-    archive: StorageUri | None = ...,
-    archive_full: bool = ...,
-    retain_versions: bool = ...,
-    inventory: bool = ...,
     dry_run: Literal[True],
 ) -> ReleasePlan: ...
 
@@ -132,55 +122,44 @@ def create_release_for_product(
     product: Product,
     *,
     version: str,
+    output: StorageUri | None = None,
+    retain_versions: bool = False,
     note: str | None = None,
     report: Callable[[str], None] = _ignore_line,
     warn: Callable[[str], None] = _ignore_line,
-    archive: StorageUri | None = None,
-    archive_full: bool = False,
-    retain_versions: bool = False,
-    inventory: bool = False,
     dry_run: bool = False,
 ) -> ReleaseCreateResult | ReleasePlan:
     """Create release `version` of an open product as one recorded maintenance run.
 
-    Under the exclusive maintenance claim, the run writes `firecube_release` and
-    `firecube_last_modifier` on the root group, the root consolidated image last. It
-    then takes a coherent snapshot. With `archive`, it writes the digest inventory and
-    a zip archive of the product's objects. With `retain_versions`, it writes an
-    inventory of the version id of every current object instead. With `inventory`, it
-    writes the digest inventory alone. It then writes the release record and
-    publishes `refs/current.json`. A rerun resumes after the last checkpoint reached.
-    A version names one state: an existing record whose snapshot differs from the
-    live metadata is refused.
+    Under the exclusive maintenance claim, the run takes a coherent snapshot and then
+    an inventory. With `output` it writes a copied release: the digest inventory, and
+    the artifact, a full zip archive when `output` ends in `.zip`, else a plain Zarr
+    store. The artifact holds the inventory's objects, the release record and a
+    `refs/current.json` naming the release, and is checked against them. With
+    `retain_versions` it writes a pinned release: the version id of every object, and
+    no bytes. Only then does it write the release record and publish
+    `refs/current.json`. The run writes nothing into the product's Zarr documents.
 
-    The archive is a full backup when the current release retains no zip archive or
-    `archive_full` is set. Otherwise it is an incremental backup: the objects new or
-    changed since that release, every metadata document, and the deleted keys in its marker.
+    The product must be ready first. When the plugin that produced it declares a
+    version attribute, the root attribute must equal `version`. When no plugin
+    resolves, `report` receives one line saying the attribute is not checked.
+
+    A version names one release. An existing record of the newest release whose
+    snapshot still matches the live metadata is made current; nothing else is rewritten.
 
     Args:
         product: The open product, from `open_product`.
         version: The release name, stored verbatim; only uniqueness is required.
+        output: The artifact to write, `file://` or `s3://`; a `.zip` artifact is local.
+            Nothing may exist there. The zip writer reads each object whole.
+        retain_versions: Pin the version id of every object instead. Experimental. The
+            product must be on s3 with the fsspec driver and a versioned bucket.
         note: Free text kept in the record.
         report: Receives progress lines.
         warn: Receives each bookkeeping warning line, "Warning: " included.
-        archive: The `file://` URI of the zip archive to write; nothing may exist there.
-            The archive reads each object whole, so memory use follows the largest object.
-        archive_full: Write a full backup even when an incremental backup is possible.
-        retain_versions: Record the version ids of the product's objects. The product
-            must be on s3 with the fsspec driver and a bucket with versioning enabled,
-            and every current object needs a version id. Exclusive with `archive`. The
-            listing is coherent only while the operator keeps every other writer stopped.
-        inventory: Record the size and sha256 digest of every object of the product in
-            a digest inventory, and copy no bytes. A product in Zarr v2 is admitted.
-            Exclusive with `archive` and `retain_versions`. The listing is coherent
-            only while the operator keeps every other writer stopped. Each object is
-            hashed in blocks, so memory use stays bounded. A rerun after an
-            interrupted run reuses that run's snapshot and inventory, and never takes
-            a second inventory of `version`.
-        dry_run: Make every refusal the run would make before its first write, from
-            reads only, and return the plan. The call writes no claim, run, stamp,
-            snapshot, inventory, archive or record. A zip or inventory plan hashes
-            every object.
+        dry_run: Make every refusal the run would make from reads only, and return the
+            plan with what the run would write and what the product does not meet.
+            The call writes nothing and hashes no object.
 
     Returns:
         The outcome, the run and the release record; with `dry_run`, the plan.
@@ -190,284 +169,505 @@ def create_release_for_product(
         UnicodeEncodeError: `version` or `note` cannot be encoded as UTF-8.
         ReleaseVersionUnstorableError: A storage driver cannot write, list or read the
             record of `version`. Nothing is written.
-        ReleaseRefusedError: The store has no control plane, a migration that did not
-            complete stamped `version`, `archive` is not local, something exists at it,
-            `archive_full` comes without it, the product is stored in Zarr v2 and `archive`
-            is set, the store holds both Zarr formats, an existing record
-            of `version` retains another archive, or the archived bytes differ from the
-            inventory. Also
-            `retain_versions` comes with `archive`, the driver lists no object
-            versions, the bucket's versioning is not enabled, or a current object has no
-            version id. Also `inventory` comes with `archive` or `retain_versions`, or
-            an existing record of `version` retains other than the option asks. Also
-            an interrupted run bound an inventory to `version`, and the live objects
-            differ from it or it was never written.
-        ManifestError: The digest inventory refuses a listed key or a missing object.
+        ReleaseNotReadyError: The product is not ready; each message names the command to
+            run first. Nothing is written.
+        ReleaseRefusedError: Not exactly one of `output` and `retain_versions` is given,
+            a `.zip` `output` is not local, something exists at `output`, the bucket
+            pins no versions, an existing record names another artifact or is not the
+            newest release, or the artifact differs from the inventory.
         ReleaseConflictError: A record of `version` exists, and the live metadata differs
             from its snapshot.
+        ManifestError: The inventory refuses a key, or the metadata documents changed
+            while it was taken.
+        ArchiveConversionError: The artifact could not be written; it is removed.
         ClaimConflictError: Another owner holds the exclusive maintenance claim.
         ProductUnderMaintenanceError: With `dry_run`, another owner holds the exclusive
-            maintenance claim. Without it, the run lost that claim before a document
-            write, and later documents are not written.
+            maintenance claim.
         ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
-        MetadataStateError: A document changed while the run wrote.
-        ArchiveConversionError: The archive could not be written; the run is recorded failed.
     """
     _check_version(version, note)
-    _admit_retention(version, archive, retain_versions, inventory)
-    archive_path = _admit_archive(version, archive, archive_full)
+    kind = _admit_output(version, output, retain_versions)
     # An operation-local manager, closed in `finally`: the handle's own manager lives on.
     session = product.session
     manager = session.control_plane()
     label = session.product.product_name
-    versions_plan: Mapping[str, Any] | None = None
     try:
-        # Refuse an unstorable record name before a driver reads it or the root is stamped.
+        # Refuse an unstorable record name before a driver reads it.
         manager.check_release_version(label, version)
-        if not manager.has_control_plane(label):
-            raise ReleaseRefusedError(
-                f"the store of product {label} has no control plane; adopt it before "
-                "creating a release",
-                version=version,
-            )
         existing = manager.find_release(label, version)
-        if existing is None:
-            from firecube.core.controlplane.metadata_snapshots import latest_snapshot_id
-
-            # The run's snapshot reads this ref after the stamp; refuse a bad one before it.
-            latest_snapshot_id(
-                cast("StorageFilesystemFull", session.fs()), session.product.product_uri
-            )
-        # A release would keep both formats, and so would the resume of a recorded one;
-        # refused by reads alone before any claim, run, stamp or no-op, dry run included.
-        _refuse_mixed_formats(session, label, version=version)
-        if existing is None and archive_path is not None:
-            from firecube.maintenance.release.retention import (
-                refuse_existing_archive,
-                refuse_v2_archive,
-            )
-
-            # Refused before any claim, run, stamp or inventory; the step checks again under the claim.
-            refuse_existing_archive(archive_path, version=version)
-            refuse_v2_archive(manager, label, version=version)
-        if existing is None and retain_versions:
-            from firecube.maintenance.release.versions import preflight_version_retention
-
-            # Read-only refusals before any claim, run or write; the step lists again under the claim.
-            versions_plan = preflight_version_retention(session, version=version)
         if existing is not None:
-            # Read-only refusal or no-op before any claim or run.
-            _require_match(manager, label, existing)
-            _require_recorded_retention(
-                existing, archive=archive, retain_versions=retain_versions, inventory=inventory
+            return _existing(
+                product,
+                manager,
+                label,
+                existing,
+                output=output,
+                report=report,
+                warn=warn,
+                dry_run=dry_run,
             )
-            current = manager.current_release(label)
-            if current is not None and current.version == version:
-                report(f"release {version!r} is current already")
-                if dry_run:
-                    return _existing_plan(existing, "already-current")
-                return ReleaseCreateResult(
-                    outcome=OUTCOME_ALREADY_CURRENT,
-                    run_id=None,
-                    release=to_release_record(existing),
-                    documents=(),
-                )
+        from firecube.core.controlplane.metadata_snapshots import latest_snapshot_id
+
+        # The run's snapshot reads this ref; refuse a bad one before any write.
+        latest_snapshot_id(cast("StorageFilesystemFull", session.fs()), session.product.product_uri)
+        unmet, attribute = _unmet(
+            session, manager, label, version=version, kind=kind, report=report
+        )
+        if unmet and not dry_run:
+            raise _not_ready(version, unmet)
+        if output is not None:
+            _admit_artifact(product, version=version, kind=kind, output=output)
+        else:
+            from firecube.maintenance.release.versions import preflight_version_inventory
+
+            count = preflight_version_inventory(session, version=version)
+            report(f"the bucket holds a version id for each of {count} current objects")
         if dry_run:
             _refuse_held_maintenance(manager, label)
-            if existing is not None:
-                report(f"would make release {version!r} current; no other file is written")
-                return _existing_plan(existing, "resume")
-            return _new_plan(
-                manager=manager,
-                product=label,
+            report(f"would record release {version!r} and make it current; nothing is written")
+            return new_plan(
                 version=version,
+                kind=kind,
+                output=output,
                 note=note,
-                archive=archive,
-                archive_full=archive_full,
-                inventory=inventory,
-                retention=versions_plan,
-                report=report,
+                version_attribute=attribute,
+                unmet=unmet,
             )
         run_id = f"{_RUN_PREFIX}{uuid.uuid4()}"
         handle = manager.acquire_exclusive_maintenance(product=label, run_id=run_id)
         try:
             return _run(
-                opened=product,
-                manager=manager,
-                product=label,
+                product,
+                manager,
+                label,
                 version=version,
+                kind=kind,
+                output=output,
                 note=note,
                 run_id=run_id,
                 report=report,
                 warn=warn,
-                archive=archive,
-                archive_full=archive_full,
-                retain_versions=retain_versions,
-                inventory=inventory,
             )
         finally:
-            try:
-                handle.release()
-            except Exception as exc:
-                warn(
-                    Message(
-                        "Warning: claim {claim_domain} not released: {error}",
-                        claim_domain=handle.info.domain,
-                        error=_error_text(exc),
-                    )
-                )
+            _release_claim(handle, warn)
     finally:
         _close(manager, warn)
 
 
-def _run(
-    *,
-    opened: Product,
+def _release_claim(handle: Any, warn: Callable[[str], None]) -> None:
+    try:
+        handle.release()
+    except Exception as exc:
+        warn(
+            Message(
+                "Warning: claim {claim_domain} not released: {error}",
+                claim_domain=handle.info.domain,
+                error=_error_text(exc),
+            )
+        )
+
+
+def _resume_state(
+    manager: ChunkManager, label: str, existing: StoredRelease
+) -> Literal["already-current", "resume"]:
+    """Return whether an existing record is current already or can be made current.
+
+    Raises:
+        ReleaseConflictError: The live metadata differs from the record's snapshot.
+        ReleaseRefusedError: Another release was recorded after it.
+    """
+    version = existing.version
+    _require_match(manager, label, existing)
+    current = manager.current_release(label)
+    if current is not None and current.version == version:
+        return "already-current"
+    newest = manager.list_releases(label)[-1]
+    if newest.version != version:
+        raise ReleaseRefusedError(
+            Message(
+                "Release {version!r} exists, and release {newest!r} was recorded after it. "
+                "A record is never rewritten and the current release never moves back, so "
+                "choose another version.",
+                version=version,
+                newest=newest.version,
+            ),
+            version=version,
+        )
+    return "resume"
+
+
+def _require_artifact(
+    product: Product, manager: ChunkManager, label: str, existing: StoredRelease
+) -> None:
+    """Refuse to resume a copied release whose artifact differs from its inventory.
+
+    Raises:
+        ReleaseRefusedError: The artifact is missing or holds other objects than recorded.
+    """
+    from firecube.core.controlplane.releases import RELEASE_KIND_COPIED
+    from firecube.maintenance.release.retention import _verify_artifact
+
+    if existing.kind != RELEASE_KIND_COPIED:
+        return
+    check = _verify_artifact(product, manager, label, existing)
+    if check.holds:
+        return
+    raise ReleaseRefusedError(
+        Message(
+            "Release {version!r} is recorded, and its artifact {artifact} does not hold what "
+            "its inventory records: {state}, {lost} lost, {changed} changed, {added} added. "
+            "A record is never rewritten, so it is not made current; choose another version.",
+            version=existing.version,
+            artifact=existing.artifact,
+            state=check.archive or check.inventory,
+            lost=len(check.lost_keys),
+            changed=len(check.changed_keys),
+            added=len(check.added_keys),
+        ),
+        version=existing.version,
+    )
+
+
+def _existing(
+    product: Product,
     manager: ChunkManager,
-    product: str,
+    label: str,
+    existing: StoredRelease,
+    *,
+    output: StorageUri | None,
+    report: Callable[[str], None],
+    warn: Callable[[str], None],
+    dry_run: bool,
+) -> ReleaseCreateResult | ReleasePlan:
+    """Make the newest recorded release current, or report it current; write nothing else.
+
+    The checks run again under the claim, and the artifact is checked against its
+    inventory, immediately before the ref is published.
+
+    Raises:
+        ReleaseConflictError: The live metadata differs from the record's snapshot.
+        ReleaseRefusedError: The record names another artifact, is not the newest release,
+            or its artifact differs from its inventory.
+    """
+    version = existing.version
+    _require_recorded(existing, output=output)
+    already = ReleaseCreateResult(
+        outcome=OUTCOME_ALREADY_CURRENT, run_id=None, release=to_release_record(existing)
+    )
+    if _resume_state(manager, label, existing) == "already-current":
+        report(f"release {version!r} is current already")
+        return existing_plan(existing, "already-current") if dry_run else already
+    if dry_run:
+        _refuse_held_maintenance(manager, label)
+        report(f"would make release {version!r} current; no other file is written")
+        return existing_plan(existing, "resume")
+    run_id = f"{_RUN_PREFIX}{uuid.uuid4()}"
+    handle = manager.acquire_exclusive_maintenance(product=label, run_id=run_id)
+    scope_meta: dict[str, Any] = {
+        "run_kind": MAINTENANCE_OP_RELEASE_CREATE,
+        "version": version,
+        "kind": existing.kind,
+        "artifact": existing.artifact,
+    }
+    try:
+        # Read again under the claim: another release may have been recorded or made current.
+        if _resume_state(manager, label, existing) == "already-current":
+            report(f"release {version!r} is current already")
+            return already
+        try:
+            _require_artifact(product, manager, label, existing)
+            manager.publish_current_release(label, version, run_id=run_id)
+        except Exception as exc:
+            _record(manager, label, run_id, scope_meta, warn, error=str(exc))
+            raise
+        report(f"release {version!r} recorded before; made it current")
+        scope_meta.update(outcome=OUTCOME_RESUMED, snapshot=existing.snapshot)
+        _record(manager, label, run_id, scope_meta, warn)
+    finally:
+        _release_claim(handle, warn)
+    report(f"release {version!r} {OUTCOME_RESUMED} in run {run_id}")
+    return ReleaseCreateResult(
+        outcome=OUTCOME_RESUMED, run_id=run_id, release=to_release_record(existing)
+    )
+
+
+def _record(
+    manager: ChunkManager,
+    label: str,
+    run_id: str,
+    scope_meta: Mapping[str, Any],
+    warn: Callable[[str], None],
+    *,
+    error: str | None = None,
+) -> None:
+    """Record the finished run, after its writes, so no artifact holds it; warn on a failure."""
+    op = MAINTENANCE_OP_RELEASE_CREATE
+    meta = dict(scope_meta)
+    try:
+        manager.record_maintenance_started(product=label, run_id=run_id, op=op, scope_meta=meta)
+        if error is None:
+            manager.record_maintenance_completed(
+                product=label, run_id=run_id, op=op, scope_meta=meta
+            )
+        else:
+            manager.record_maintenance_failed(
+                product=label, run_id=run_id, op=op, scope_meta=meta, error=error
+            )
+    except Exception as exc:
+        warn(
+            Message(
+                "Warning: release run {run_id} not recorded: {error}",
+                run_id=run_id,
+                error=_error_text(exc),
+            )
+        )
+
+
+def _take_inventory(
+    product: Product,
+    manager: ChunkManager,
+    label: str,
+    *,
     version: str,
+    kind: ArtifactKind,
+    documents: list[MetadataDocument],
+    report: Callable[[str], None],
+) -> tuple[str, Inventory | None]:
+    """Write the release's inventory; return its id and, for a copied release, the inventory.
+
+    A digest inventory is paired with the metadata documents captured before the snapshot.
+
+    Raises:
+        ManifestError: The inventory refuses a key, or a metadata document changed while
+            it was taken.
+        ReleaseRefusedError: The bucket pins no versions.
+    """
+    if kind == "pinned":
+        from firecube.maintenance.release.versions import take_version_inventory
+
+        inventory_id = take_version_inventory(
+            product.session, manager, label, version=version, report=report
+        )
+        return inventory_id, None
+    from firecube.core.controlplane.snapshot_inventory import take_paired_inventory
+
+    inventory = take_paired_inventory(
+        documents,
+        partial(manager.take_digest_inventory, label),
+        partial(manager.enumerate_metadata_documents, label),
+    )
+    inventory_id = manager.write_inventory(label, inventory)
+    report(f"inventory {inventory_id} lists {len(inventory.objects)} objects")
+    return inventory_id, inventory
+
+
+def _write_artifact(
+    product: Product,
+    release: StoredRelease,
+    inventory: Inventory,
+    *,
+    kind: ArtifactKind,
+    output: StorageUri,
+    snapshot: SnapshotRecord,
+    report: Callable[[str], None],
+) -> Mapping[str, bytes]:
+    """Write the copied release's artifact and check it; return the documents it adds.
+
+    Raises:
+        ReleaseRefusedError: The artifact differs from the inventory and the documents.
+        ArchiveConversionError: The artifact could not be written; nothing is left of it.
+    """
+    from firecube.core.controlplane.releases import artifact_documents
+    from firecube.maintenance.archive import full_marker, write_store_artifact, write_zip_artifact
+
+    documents = artifact_documents(release, inventory)
+    count = len({item.key for item in inventory.objects} | documents.keys())
+    with _as_release_refusal(release.version):
+        if kind == "zip":
+            marker = full_marker(
+                version=release.version, inventory=release.inventory, manifest=snapshot.manifest
+            )
+            size = write_zip_artifact(
+                product.session, inventory, path=output.path, documents=documents, marker=marker
+            )
+        else:
+            size = write_store_artifact(
+                product, inventory, destination=output, documents=documents
+            ).bytes_copied
+    report(f"artifact {output.to_str()} holds {count} objects, checked; {size} bytes")
+    return documents
+
+
+def _no_record_committed(
+    manager: ChunkManager, label: str, release: StoredRelease, *, warn: Callable[[str], None]
+) -> bool:
+    """Return whether a fresh read establishes that no record of `release`'s version exists.
+
+    Any other answer keeps the artifact: a record of this run commits the release, and an
+    unreadable or foreign record leaves it undecided. Each such case warns.
+    """
+    keeps = Message(
+        "The artifact {artifact} is kept; run {release_create} again to finish the release or "
+        "to see why it is refused.",
+        artifact=release.artifact,
+        release_create=CommandName(("release", "create"), library="create_release_for_product"),
+    )
+    try:
+        found = manager.find_release(label, release.version)
+    except Exception as exc:
+        warn(
+            Message(
+                "Warning: whether release {version!r} was recorded cannot be read: {error}. "
+                "{keeps}",
+                version=release.version,
+                error=_error_text(exc),
+                keeps=keeps,
+            )
+        )
+        return False
+    if found is None:
+        return True
+    ours = (found.created_by_run, found.snapshot, found.inventory) == (
+        release.created_by_run,
+        release.snapshot,
+        release.inventory,
+    )
+    warn(
+        Message(
+            "Warning: release {version!r} {state}. {keeps}",
+            version=release.version,
+            state="was recorded before the failure" if ours else "has a record of another run",
+            keeps=keeps,
+        )
+    )
+    return False
+
+
+def _discard_artifact(
+    product: Product,
+    *,
+    kind: ArtifactKind,
+    output: StorageUri,
+    inventory: Inventory,
+    documents: Mapping[str, bytes],
+    warn: Callable[[str], None],
+) -> None:
+    """Remove the artifact of a release that failed before its record; warn on a failure."""
+    from firecube.maintenance.archive import discard_store_artifact
+
+    if kind == "zip":
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(output.path)
+        except OSError as exc:
+            warn(
+                Message(
+                    "Warning: artifact {artifact} not removed: {error}",
+                    artifact=output.to_str(),
+                    error=str(exc),
+                )
+            )
+        return
+    for failure in discard_store_artifact(product, output, inventory, documents):
+        warn(
+            Message(
+                "Warning: artifact {artifact} not removed: {error}",
+                artifact=output.to_str(),
+                error=failure,
+            )
+        )
+
+
+def _run(
+    product: Product,
+    manager: ChunkManager,
+    label: str,
+    *,
+    version: str,
+    kind: ArtifactKind,
+    output: StorageUri | None,
     note: str | None,
     run_id: str,
     report: Callable[[str], None],
     warn: Callable[[str], None],
-    archive: StorageUri | None,
-    archive_full: bool,
-    retain_versions: bool = False,
-    inventory: bool = False,
 ) -> ReleaseCreateResult:
-    """Record the run, finish the release from its checkpoints, and record the outcome."""
-    session = opened.session
+    """Take the snapshot and the inventory, write and check the artifact, then the record."""
+    from firecube.core.controlplane.releases import RELEASE_KIND_COPIED, RELEASE_KIND_PINNED
+
+    release_kind = RELEASE_KIND_PINNED if output is None else RELEASE_KIND_COPIED
+    artifact = None if output is None else output.to_str()
+    # Admitted before the claim; read again under it, so a change in between refuses.
+    unmet, _attribute = _unmet(
+        product.session, manager, label, version=version, kind=kind, report=None
+    )
+    if unmet:
+        raise _not_ready(version, unmet)
     scope_meta: dict[str, Any] = {
         "run_kind": MAINTENANCE_OP_RELEASE_CREATE,
         "version": version,
         "note": note,
+        "kind": release_kind,
+        "artifact": artifact,
     }
-    retain: Callable[[str], Mapping[str, Any]] | None = None
-    resume: Callable[[], tuple[str, Mapping[str, Any]] | None] | None = None
-    if archive is not None:
-        from firecube.maintenance.release.retention import zip_retention
-
-        scope_meta.update(archive=archive.to_str(), archive_full=archive_full)
-        retain = zip_retention(
-            opened=opened,
-            manager=manager,
-            product=product,
-            version=version,
-            run_id=run_id,
-            archive=archive,
-            archive_full=archive_full,
-            report=report,
-            warn=warn,
-        )
-    elif retain_versions:
-        from firecube.maintenance.release.versions import versions_retention
-
-        scope_meta.update(retain_versions=True)
-        retain = versions_retention(
-            session=session,
-            manager=manager,
-            product=product,
-            version=version,
-            run_id=run_id,
-            report=report,
-        )
-    elif inventory:
-        from firecube.maintenance.release.retention import (
-            inventory_retention,
-            resume_inventory_retention,
-        )
-
-        scope_meta.update(inventory=True)
-        retain = inventory_retention(
-            manager=manager, product=product, version=version, run_id=run_id, report=report
-        )
-        resume = partial(
-            resume_inventory_retention,
-            manager=manager,
-            product=product,
-            version=version,
-            run_prefix=_RUN_PREFIX,
-            report=report,
-        )
-    started = False
+    written: tuple[StoredRelease, Inventory, Mapping[str, bytes]] | None = None
+    recorded = False
     try:
-        manager.record_maintenance_started(
-            product=product, run_id=run_id, op=MAINTENANCE_OP_RELEASE_CREATE, scope_meta=scope_meta
+        documents = manager.enumerate_metadata_documents(label)
+        snapshot = manager.take_snapshot(
+            label, run_id=run_id, trigger=_SNAPSHOT_TRIGGER, consistency="coherent"
         )
-        started = True
-        written: list[str] = []
-
-        def stamp() -> None:
-            written.extend(
-                _stamp_release(
-                    session=session,
-                    manager=manager,
-                    product=product,
-                    version=version,
-                    run_id=run_id,
-                    report=report,
-                )
-            )
-
-        def take_snapshot() -> str:
-            snapshot = manager.take_snapshot(
-                product, run_id=run_id, trigger=_SNAPSHOT_TRIGGER, consistency="coherent"
-            )
-            report(f"snapshot {snapshot.snapshot_id}")
-            return snapshot.snapshot_id
-
-        stored, outcome = _checkpoints(
-            manager=manager,
-            product=product,
+        report(f"snapshot {snapshot.snapshot_id}")
+        scope_meta["snapshot"] = snapshot.snapshot_id
+        inventory_id, inventory = _take_inventory(
+            product, manager, label, version=version, kind=kind, documents=documents, report=report
+        )
+        scope_meta["inventory"] = inventory_id
+        release = build_release(
             version=version,
-            run_id=run_id,
+            kind=release_kind,
+            snapshot=snapshot.snapshot_id,
+            inventory=inventory_id,
+            artifact=artifact,
+            metadata_revisions=applied_metadata_revisions(product),
             note=note,
-            take_snapshot=take_snapshot,
-            stamp=stamp,
-            report=report,
-            retain=retain,
-            archive=archive,
-            retain_versions=retain_versions,
-            inventory=inventory,
-            resume=resume,
+            run_id=run_id,
         )
-        scope_meta.update(
-            outcome=outcome,
-            snapshot=stored.snapshot,
-            previous=stored.previous,
-            documents_written=len(written),
-        )
-        manager.record_maintenance_completed(
-            product=product, run_id=run_id, op=MAINTENANCE_OP_RELEASE_CREATE, scope_meta=scope_meta
-        )
-    except Exception as exc:
-        try:
-            if not started:
-                manager.record_maintenance_started(
-                    product=product,
-                    run_id=run_id,
-                    op=MAINTENANCE_OP_RELEASE_CREATE,
-                    scope_meta=scope_meta,
-                )
-            manager.record_maintenance_failed(
-                product=product,
-                run_id=run_id,
-                op=MAINTENANCE_OP_RELEASE_CREATE,
-                scope_meta=scope_meta,
-                error=str(exc),
+        if output is not None and inventory is not None:
+            added = _write_artifact(
+                product,
+                release,
+                inventory,
+                kind=kind,
+                output=output,
+                snapshot=snapshot,
+                report=report,
             )
-        except Exception as record_exc:
-            warn(
-                Message(
-                    "Warning: release failure not recorded: {error}",
-                    error=_error_text(record_exc),
-                )
+            written = (release, inventory, added)
+        manager.create_release(label, release)
+        recorded = True
+        report(f"recorded release {version!r} at snapshot {snapshot.snapshot_id}")
+        manager.publish_current_release(label, version, run_id=run_id)
+        report(f"release {version!r} is current")
+    except BaseException as exc:
+        if (
+            written is not None
+            and not recorded
+            and output is not None
+            and _no_record_committed(manager, label, written[0], warn=warn)
+        ):
+            _discard_artifact(
+                product,
+                kind=kind,
+                output=output,
+                inventory=written[1],
+                documents=written[2],
+                warn=warn,
             )
+        if isinstance(exc, Exception):
+            _record(manager, label, run_id, scope_meta, warn, error=str(exc))
         raise
+    outcome: ReleaseOutcome = OUTCOME_CREATED
+    scope_meta["outcome"] = outcome
+    _record(manager, label, run_id, scope_meta, warn)
     report(f"release {version!r} {outcome} in run {run_id}")
-    return ReleaseCreateResult(
-        outcome=outcome,
-        run_id=run_id,
-        release=to_release_record(stored),
-        documents=tuple(written),
-    )
+    return ReleaseCreateResult(outcome=outcome, run_id=run_id, release=to_release_record(release))

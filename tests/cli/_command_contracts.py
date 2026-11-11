@@ -329,12 +329,19 @@ CLI_COMMAND_CONTRACTS: Mapping[tuple[str, ...], ContractEntry] = {
                 "write",
                 "recorded",
                 _RW,
-                extra_roles={"--archive": "artifact-output"},
-                extra_options=("--archive-full", "--inventory", "--retain-versions"),
+                extra_roles={"--output": "artifact-output"},
+                extra_options=("--retain-versions",),
             ),
             _row(("release", "list"), "control-plane", "recorded"),
             _row(("release", "show"), "control-plane", "recorded"),
             _row(("release", "verify"), "control-plane", "recorded", extra_options=("--sample",)),
+            _row(("release", "diff"), "control-plane", "recorded"),
+            _row(
+                ("release", "export"),
+                "control-plane",
+                "recorded",
+                extra_roles={"--output": "artifact-output"},
+            ),
         ]
     ),
 }

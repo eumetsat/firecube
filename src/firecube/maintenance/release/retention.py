@@ -12,99 +12,70 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Retain the objects of a release, and verify what a release retains.
+"""Verify the artifact or the version pins of a release.
 
-`zip_retention` builds the step a release run calls after its snapshot. The step
-writes the digest inventory, then a full or incremental backup of the inventoried
-keys, and returns the record's `retention` object. `inventory_retention` builds the
-step that writes the digest inventory alone. `verify_retention` checks a release's
-backup and the backup chain below it, its listed object versions, or the live
-objects against its digest inventory. Backup files are local ZIP archives and read
-directly, outside the product's storage session. Version retention is in
-`release_versions`.
+`verify_retention` checks a copied release's artifact against its inventory and the
+documents its release adds, through the archive engine, or a pinned release's listed
+object versions. The pins are checked in `versions`.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+import zipfile
 from dataclasses import dataclass
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
-from firecube.core.archive.zip.marker import MODE_FULL, MODE_INCREMENTAL
-from firecube.core.controlplane.types import (
-    CONTROL_DIRNAME,
-    INVENTORY_KIND_S3_VERSIONS,
-    canonical_json_bytes,
-)
-from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message, Param
+from firecube.core.controlplane.types import INVENTORY_KIND_S3_VERSIONS
+from firecube.core.errors import ControlPlaneCorruptionError
 from firecube.core.storage.uri import StorageUri
-from firecube.maintenance.archive.errors import ArchiveRefusedError
-from firecube.maintenance.archive.incremental import (
-    _backup_scope,
-    _chain_length,
-    _require_inventory_bytes,
-)
-from firecube.maintenance.release.errors import ReleaseRefusedError
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.controlplane.releases import StoredRelease
-    from firecube.core.controlplane.types import Inventory
     from firecube.core.product.open import Product
+    from firecube.maintenance.archive import ArtifactCheck
 
 RETENTION_KIND_ZIP: Final = "zip"
+RETENTION_KIND_STORE: Final = "store"
 RETENTION_KIND_VERSIONS: Final = INVENTORY_KIND_S3_VERSIONS
-RETENTION_KIND_INVENTORY: Final = "inventory"
-# The kind of the run journal that binds a release version to its snapshot and inventory.
-_BINDING_KIND: Final = "release-inventory"
 ArchiveState = Literal["present", "missing", "changed"]
-"""Whether a release's archive file exists and still has the recorded digest."""
+"""Whether a release's zip artifact exists and still holds what its inventory records."""
 BackupChainState = Literal["intact", "broken"]
-"""Whether every previous backup below an incremental backup exists and has its digest."""
+"""Whether every previous backup below a zip artifact is intact; a full artifact has none."""
 RecordedState = Literal["unchanged", "changed"]
 """Whether a bucket setting still equals the value the release recorded."""
 InventoryState = Literal["intact", "lost", "changed"]
-"""Whether the listed object versions still exist, or the live objects match a digest inventory."""
+"""Whether the pinned versions still exist, or a store artifact matches its inventory."""
 CheckedScope = Literal["all", "sample"]
 """Whether every listed object version was checked, or a random sample."""
 
 
 @dataclass(frozen=True)
 class RetentionVerification:
-    """What a release retains, and whether its backups still hold it.
+    """Whether a release's artifact or version pins still hold what its inventory records.
 
     Attributes:
         version: The release version.
-        kind: `"zip"`, `"s3-versions"`, `"inventory"`, or `None` when the release
-            retains nothing.
-        archive: `"present"`, `"missing"` or `"changed"` for the release's own archive,
-            or `None` when it retains no zip archive.
-        backup_chain: `"intact"` when every previous backup below this one is present
-            and unchanged, `"broken"` otherwise, or `None` when it retains no zip
-            archive. A full backup has no previous backup, so its backup chain is intact.
-        broken_at: The version of the first release, newest first, whose record or
-            backup fails, or `None`.
+        kind: `"zip"` or `"store"` for a copied release, `"s3-versions"` for a pinned one.
+        archive: `"present"`, `"missing"` or `"changed"` for a zip artifact, else `None`.
+        backup_chain: `"intact"` for a zip artifact, which is a full backup, else `None`.
+        broken_at: The version of the first broken backup, or `None`.
         retention: For `"s3-versions"`, `"changed"` when the bucket's versioning state
             differs from the recorded one, else `"unchanged"`; otherwise `None`.
         lifecycle: For `"s3-versions"`, `"changed"` when the bucket's lifecycle
             configuration differs from the recorded one, else `"unchanged"`; otherwise `None`.
         inventory: For `"s3-versions"`, `"lost"` when a checked version is gone or no
-            longer an object, else `"intact"`. For `"inventory"`, `"changed"` when a live
-            object outside the control plane is lost, changed or added, else `"intact"`.
-            Otherwise `None`.
-        lost: The number of checked versions or inventoried objects that are lost, or `None`.
+            longer an object, else `"intact"`. For `"store"`, `"changed"` when an object
+            is lost, changed or added, else `"intact"`. Otherwise `None`.
+        lost: The number of checked versions or objects that are lost, or `None`.
         lost_keys: The keys of the lost versions or objects, sorted.
         checked: `"all"` when every listed version or object was checked, `"sample"` when
-            a random sample was; `None` for a release without an inventory.
+            a random sample was.
         checked_count: The number of versions or objects checked, or `None`.
-        changed_keys: For `"inventory"`, the keys whose live bytes differ from the
-            inventory, sorted.
-        added_keys: For `"inventory"`, the live keys the inventory does not list, sorted.
+        changed_keys: The keys whose artifact bytes differ, sorted.
+        added_keys: The keys an artifact holds beyond its inventory and its release
+            documents, sorted.
     """
 
     version: str
@@ -125,7 +96,7 @@ class RetentionVerification:
 
     @property
     def holds(self) -> bool:
-        """Whether nothing is retained, or what the release retains is intact."""
+        """Whether the artifact or the version pins are intact."""
         if self.kind is None:
             return True
         if self.kind == RETENTION_KIND_VERSIONS:
@@ -134,625 +105,129 @@ class RetentionVerification:
                 and self.lifecycle == "unchanged"
                 and self.inventory == "intact"
             )
-        if self.kind == RETENTION_KIND_INVENTORY:
+        if self.kind == RETENTION_KIND_STORE:
             return self.inventory == "intact"
         return self.archive == "present" and self.backup_chain == "intact"
 
 
-def require_local_archive(archive: StorageUri, *, version: str) -> str:
-    """Return the literal local path of `archive`.
+def _artifact_uri(release: StoredRelease) -> StorageUri:
+    """Return the parsed artifact URI of a copied release.
 
     Raises:
-        ReleaseRefusedError: `archive` is not a `file://` URI.
-    """
-    if archive.protocol != "file":
-        raise ReleaseRefusedError(
-            Message(
-                "The archive {archive_uri} given as {archive} is not a local file. A release "
-                "archive is written to a file:// URI; the product itself may be remote.",
-                archive_uri=archive.to_str(),
-                archive=Param("archive"),
-            ),
-            version=version,
-        )
-    return archive.path
-
-
-def refuse_v2_archive(manager: ChunkManager, product: str, *, version: str) -> None:
-    """Refuse a ZIP archive of a product stored in Zarr v2, from reads only.
-
-    Raises:
-        ReleaseRefusedError: The root group document is a Zarr v2 `.zgroup`.
-    """
-    from firecube.core.zarr.metadata_documents import MetadataDocumentKind
-
-    for document in manager.enumerate_metadata_documents(product):
-        if document.path == ".zgroup" and document.kind == MetadataDocumentKind.V2_GROUP:
-            raise ReleaseRefusedError(
-                Message(
-                    "The product {product} is stored in Zarr v2, and a ZIP archive holds only a "
-                    "v3 product. Upgrade the product to Zarr v3 first, then run again.",
-                    product=product,
-                ),
-                version=version,
-            )
-
-
-def refuse_existing_archive(archive_path: str, *, version: str) -> None:
-    """Refuse a release archive path that something exists at.
-
-    A release never reuses or overwrites an archive, so its archive, inventory and
-    record always come from one run.
-
-    Raises:
-        ReleaseRefusedError: A file, directory or link exists at `archive_path`.
-    """
-    if os.path.lexists(archive_path):
-        raise ReleaseRefusedError(
-            Message(
-                "Something exists at {archive_path}, the path given as {archive}. A release "
-                "never reuses or overwrites an archive: remove it or pick another path, then "
-                "run again.",
-                archive_path=archive_path,
-                archive=Param("archive"),
-            ),
-            version=version,
-        )
-
-
-def retention_text(release: StoredRelease, name: str) -> str:
-    """Return a text field of a release's retention object.
-
-    Raises:
-        ControlPlaneCorruptionError: The release retains nothing, or the field is not text.
-    """
-    value = None if release.retention is None else release.retention.get(name)
-    if not isinstance(value, str) or not value:
-        raise ControlPlaneCorruptionError(
-            f"the retention of release {release.version!r} has no {name}"
-        )
-    return value
-
-
-def _is_zip_retention(release: StoredRelease | None) -> bool:
-    return (
-        release is not None
-        and release.retention is not None
-        and release.retention.get("kind") == RETENTION_KIND_ZIP
-    )
-
-
-@contextmanager
-def _as_release_refusal(version: str) -> Iterator[None]:
-    """Raise an archive engine refusal as the release's refusal, its message kept."""
-    try:
-        yield
-    except ArchiveRefusedError as exc:
-        raise ReleaseRefusedError(exc.message or str(exc), version=version) from exc
-
-
-def _release_backup_scope(
-    manager: ChunkManager,
-    product: str,
-    digests: Mapping[str, str],
-    *,
-    version: str,
-    archive_full: bool,
-) -> tuple[StoredRelease | None, list[str], list[str]]:
-    """Return the previous backup's release, the keys to archive and the deleted keys.
-
-    The previous release is `None` for a full backup.
-
-    Raises:
-        ReleaseRefusedError: The product has no `zarr.json`, or an incremental backup
-            would delete a key a backup chain restore refuses.
-    """
-    current = manager.current_release(product)
-    previous = current if not archive_full and _is_zip_retention(current) else None
-    base = (
-        None
-        if previous is None
-        else manager.read_inventory(product, retention_text(previous, "inventory"))
-    )
-    with _as_release_refusal(version):
-        keys, deleted_keys = _backup_scope(
-            product,
-            digests,
-            base,
-            base_name="" if previous is None else f"release {previous.version!r}",
-            full=Param("archive_full"),
-        )
-    return previous, keys, deleted_keys
-
-
-def _next_chain_length(previous: StoredRelease | None) -> int:
-    """Return the chain length of a backup whose previous backup is `previous`'s archive."""
-    if previous is None:
-        return 1
-    return _chain_length(previous.retention, f"release {previous.version!r}") + 1
-
-
-def plan_zip_retention(
-    *,
-    manager: ChunkManager,
-    product: str,
-    version: str,
-    archive: StorageUri,
-    archive_full: bool,
-) -> dict[str, Any]:
-    """Return the retention a zip archive of release `version` would record; write nothing.
-
-    The plan reads and hashes every object of the product now. The run archives the
-    documents and records it writes too, so its counts can be higher.
-
-    Raises:
-        ReleaseRefusedError: As `zip_retention` and its step refuse, before any write.
-    """
-    archive_path = require_local_archive(archive, version=version)
-    refuse_existing_archive(archive_path, version=version)
-    inventory = manager.take_digest_inventory(product)
-    digests = {item.key: str(item.digest) for item in inventory.objects}
-    previous, keys, deleted_keys = _release_backup_scope(
-        manager, product, digests, version=version, archive_full=archive_full
-    )
-    return {
-        "kind": RETENTION_KIND_ZIP,
-        "uri": archive.to_str(),
-        "format": "zip",
-        "mode": MODE_FULL if previous is None else MODE_INCREMENTAL,
-        "previous_release": None if previous is None else previous.version,
-        "chain_length": _next_chain_length(previous),
-        "deleted_key_count": len(deleted_keys),
-        "object_count": len(keys),
-    }
-
-
-def zip_retention(
-    *,
-    opened: Product,
-    manager: ChunkManager,
-    product: str,
-    version: str,
-    run_id: str,
-    archive: StorageUri,
-    archive_full: bool,
-    report: Callable[[str], None],
-    warn: Callable[[str], None],
-) -> Callable[[str], dict[str, Any]]:
-    """Return the step that retains release `version` in a zip archive at `archive`.
-
-    The step takes the snapshot id. It refuses an existing file at the archive path,
-    then takes the digest inventory. It refuses an incremental backup that deletes a key
-    a backup chain restore refuses, and otherwise writes the inventory. It writes a full
-    backup of every inventoried key when the current release retains no zip archive or
-    `archive_full` is set. Otherwise it writes an incremental backup of the keys that are
-    new or changed since that release's inventory, plus every metadata document. The
-    archive is written as its own run, with `run_id` as the holder of the exclusive
-    claim. Each entry is checked against the inventory.
-
-    Returns:
-        The step; it returns the record's `retention` object.
-
-    Raises:
-        ReleaseRefusedError: `archive` is not a `file://` URI.
-    """
-    archive_path = require_local_archive(archive, version=version)
-
-    def retain(snapshot_id: str) -> dict[str, Any]:
-        from firecube.maintenance.archive import create_archive
-
-        refuse_existing_archive(archive_path, version=version)
-        inventory = manager.take_digest_inventory(product)
-        digests = {item.key: str(item.digest) for item in inventory.objects}
-        previous, keys, deleted_keys = _release_backup_scope(
-            manager, product, digests, version=version, archive_full=archive_full
-        )
-        inventory_id = manager.write_inventory(product, inventory)
-        report(f"inventory {inventory_id} lists {len(digests)} objects")
-        mode = MODE_FULL if previous is None else MODE_INCREMENTAL
-        marker: dict[str, Any] = {
-            "version": version,
-            "mode": mode,
-            "previous_release": None if previous is None else previous.version,
-            "previous_backup_uri": None if previous is None else retention_text(previous, "uri"),
-            "previous_backup_digest": (
-                None if previous is None else retention_text(previous, "digest")
-            ),
-            "inventory": inventory_id,
-            "metadata_manifest": manager.read_snapshot(product, snapshot_id).record.manifest,
-            "deleted_keys": deleted_keys,
-        }
-        # create_archive builds and closes its own manager, so the caller's handle serves.
-        created = create_archive(
-            opened,
-            archive=archive.to_str(),
-            archive_path=archive_path,
-            archive_format="zip",
-            warn=warn,
-            holder_run_id=run_id,
-            keys=keys,
-            marker=marker,
-        )
-        with _as_release_refusal(version):
-            _require_inventory_bytes(archive_path, digests, keys)
-        # The archive run hashed the file it wrote; a product's archive always has a digest.
-        size, digest = created.file_size_bytes, created.digest
-        assert digest is not None
-        report(f"{mode} backup {archive_path} holds {len(keys)} objects, {size} bytes")
-        return {
-            "kind": RETENTION_KIND_ZIP,
-            "uri": archive.to_str(),
-            "format": "zip",
-            "size_bytes": size,
-            "digest": digest,
-            "mode": mode,
-            "previous_release": marker["previous_release"],
-            "chain_length": _next_chain_length(previous),
-            "deleted_key_count": len(deleted_keys),
-            "inventory": inventory_id,
-            "created_by_run": created.run_id,
-        }
-
-    return retain
-
-
-@dataclass(frozen=True)
-class _InventoryBinding:
-    """The snapshot and digest inventory that an earlier run of a release version took.
-
-    Attributes:
-        run_id: The run that took them and wrote the binding as its journal.
-        snapshot: The coherent snapshot id.
-        inventory: The digest inventory id.
-    """
-
-    run_id: str
-    snapshot: str
-    inventory: str
-
-
-def _inventory_id(inventory: Inventory) -> str:
-    """Return the id `ChunkManager.write_inventory` gives `inventory`, before writing it."""
-    from firecube.core.controlplane.inventories import inventory_payload
-
-    return hashlib.sha256(canonical_json_bytes(inventory_payload(inventory))).hexdigest()
-
-
-def _find_binding(
-    manager: ChunkManager, product: str, version: str, run_prefix: str
-) -> _InventoryBinding | None:
-    """Return the binding an earlier run journaled for release `version`, or `None`.
-
-    Raises:
-        ControlPlaneCorruptionError: A binding does not parse, or two bind the version.
-    """
-    found: list[_InventoryBinding] = []
-    for run_id in manager.list_run_journals(product, prefix=run_prefix):
-        data = manager.read_run_journal(product, run_id)
-        if data is None:
-            continue
-        try:
-            payload = json.loads(data)
-        except ValueError as exc:
-            raise ControlPlaneCorruptionError(
-                f"the journal of release run {run_id} does not parse: {exc}"
-            ) from exc
-        if not isinstance(payload, dict) or payload.get("kind") != _BINDING_KIND:
-            raise ControlPlaneCorruptionError(
-                f"the journal of release run {run_id} is not a digest inventory binding"
-            )
-        if payload.get("version") != version:
-            continue
-        snapshot, inventory = payload.get("snapshot"), payload.get("inventory")
-        if not isinstance(snapshot, str) or not isinstance(inventory, str):
-            raise ControlPlaneCorruptionError(
-                f"the journal of release run {run_id} names no snapshot or inventory"
-            )
-        found.append(_InventoryBinding(run_id=run_id, snapshot=snapshot, inventory=inventory))
-    if len(found) > 1:
-        runs = ", ".join(binding.run_id for binding in found)
-        raise ControlPlaneCorruptionError(
-            f"release runs {runs} each bind a digest inventory to release {version!r}"
-        )
-    return found[0] if found else None
-
-
-def _require_bound_cut(
-    manager: ChunkManager, product: str, version: str, binding: _InventoryBinding
-) -> Inventory:
-    """Return the bound inventory when the live objects outside the control plane still match it.
-
-    Raises:
-        ReleaseRefusedError: The bound inventory was never written, or the live objects
-            differ from it; the version then names no state a run can record.
-        ControlPlaneCorruptionError: The bound inventory's bytes do not match its id.
+        ControlPlaneCorruptionError: The record names no artifact, or not a URI.
     """
     try:
-        recorded = manager.read_inventory(product, binding.inventory)
-    except ControlPlaneCorruptionError:
-        raise
-    except ManifestError:
-        raise ReleaseRefusedError(
-            Message(
-                "Run {run_id} of release {version!r} bound the digest inventory {inventory} "
-                "and stopped before writing it, so no run can record that cut. Choose another "
-                "version.",
-                run_id=binding.run_id,
-                version=version,
-                inventory=binding.inventory,
-            ),
-            version=version,
-        ) from None
-    live = manager.take_digest_inventory(product, control_plane=False)
-    lost, changed, added = _differences(_product_objects(recorded), _product_objects(live))
-    if lost or changed or added:
-        raise ReleaseRefusedError(
-            Message(
-                "Run {run_id} of release {version!r} wrote the digest inventory {inventory} at "
-                "snapshot {snapshot} and stopped before recording the release. The live bytes "
-                "changed since that attempt, first at {key!r}: {changed} changed, {added} added, "
-                "{lost} lost. A version names one state of the store, so choose another version.",
-                run_id=binding.run_id,
-                version=version,
-                inventory=binding.inventory,
-                snapshot=binding.snapshot,
-                key=min((*lost, *changed, *added)),
-                changed=len(changed),
-                added=len(added),
-                lost=len(lost),
-            ),
-            version=version,
-        )
-    return recorded
-
-
-def _bound_retention(binding: _InventoryBinding, recorded: Inventory) -> dict[str, Any]:
-    """Return the record's `retention` object for the bound inventory."""
-    return {
-        "kind": RETENTION_KIND_INVENTORY,
-        "inventory": binding.inventory,
-        "object_count": len(recorded.objects),
-        "created_by_run": binding.run_id,
-    }
-
-
-def plan_inventory_retention(
-    *, manager: ChunkManager, product: str, version: str, run_prefix: str
-) -> dict[str, Any]:
-    """Return the retention a digest inventory of the product would record; write nothing.
-
-    The plan hashes every object of the product now, each in blocks, so memory use
-    stays bounded. The run also lists the documents and records
-    it writes, so its count can be higher. A plan resuming an interrupted run names that
-    run's inventory.
-
-    Raises:
-        ReleaseRefusedError: As `resume_inventory_retention` refuses.
-        ManifestError: As `inventory_retention`'s step refuses, before any write.
-    """
-    binding = _find_binding(manager, product, version, run_prefix)
-    if binding is not None:
-        return _bound_retention(binding, _require_bound_cut(manager, product, version, binding))
-    inventory = manager.take_digest_inventory(product)
-    return {"kind": RETENTION_KIND_INVENTORY, "object_count": len(inventory.objects)}
-
-
-def resume_inventory_retention(
-    *,
-    manager: ChunkManager,
-    product: str,
-    version: str,
-    run_prefix: str,
-    report: Callable[[str], None],
-) -> tuple[str, dict[str, Any]] | None:
-    """Return the snapshot and retention an interrupted run bound to `version`, or `None`.
-
-    A bound inventory is reused only while the live objects outside the control plane
-    still match it; a rerun never takes a second inventory of the version.
-
-    Raises:
-        ReleaseRefusedError: The bound inventory was never written, or the live objects
-            differ from it.
-        ControlPlaneCorruptionError: A binding or the bound inventory is malformed.
-    """
-    binding = _find_binding(manager, product, version, run_prefix)
-    if binding is None:
-        return None
-    recorded = _require_bound_cut(manager, product, version, binding)
-    report(
-        f"run {binding.run_id} took inventory {binding.inventory} at snapshot "
-        f"{binding.snapshot}; the live objects still match it, resuming from it"
-    )
-    return binding.snapshot, _bound_retention(binding, recorded)
-
-
-def inventory_retention(
-    *,
-    manager: ChunkManager,
-    product: str,
-    version: str,
-    run_id: str,
-    report: Callable[[str], None],
-) -> Callable[[str], dict[str, Any]]:
-    """Return the step that records the sha256 digest of every object of the product.
-
-    The step takes the snapshot id and hashes each object in blocks, so memory use stays
-    bounded. It journals the snapshot and inventory ids for `version`, then
-    writes the inventory and returns the record's `retention` object. It copies no
-    bytes and needs no `zarr.json`, so a product stored in Zarr v2 is admitted.
-
-    Returns:
-        The step; it returns the record's `retention` object.
-    """
-
-    def retain(snapshot_id: str) -> dict[str, Any]:
-        inventory = manager.take_digest_inventory(product)
-        inventory_id = _inventory_id(inventory)
-        # The binding precedes the inventory, so a rerun finds every cut this run publishes.
-        binding = {
-            "kind": _BINDING_KIND,
-            "version": version,
-            "snapshot": snapshot_id,
-            "inventory": inventory_id,
-        }
-        manager.write_run_journal(product, run_id, canonical_json_bytes(binding))
-        written = manager.write_inventory(product, inventory)
-        if written != inventory_id:
-            raise ControlPlaneCorruptionError(
-                f"the digest inventory of release {version!r} was written as {written}, "
-                f"not as {inventory_id}, the id its run journal binds"
-            )
-        report(f"inventory {inventory_id} lists {len(inventory.objects)} objects")
-        return {
-            "kind": RETENTION_KIND_INVENTORY,
-            "inventory": inventory_id,
-            "object_count": len(inventory.objects),
-            "created_by_run": run_id,
-        }
-
-    return retain
-
-
-def _product_objects(inventory: Inventory) -> dict[str, tuple[int, str | None]]:
-    """Return the size and digest of each inventoried key outside the control plane."""
-    control = f"{CONTROL_DIRNAME}/"
-    return {
-        item.key: (item.size, item.digest)
-        for item in inventory.objects
-        if not item.key.startswith(control)
-    }
-
-
-def _differences(
-    recorded: Mapping[str, tuple[int, str | None]], live: Mapping[str, tuple[int, str | None]]
-) -> tuple[list[str], list[str], list[str]]:
-    """Return the lost, changed and added keys of `live` against `recorded`, each sorted."""
-    lost = sorted(set(recorded).difference(live))
-    changed = sorted(key for key in recorded.keys() & live.keys() if recorded[key] != live[key])
-    added = sorted(set(live).difference(recorded))
-    return lost, changed, added
-
-
-def _verify_inventory(
-    manager: ChunkManager, product: str, release: StoredRelease
-) -> RetentionVerification:
-    """Compare the live objects outside the control plane with a release's digest inventory.
-
-    The control plane changes after every run, so its objects are neither read nor
-    compared. Each live object is hashed in blocks, so memory use stays bounded.
-
-    Raises:
-        ManifestError: The inventory is missing, or the live listing refuses a key.
-        ControlPlaneCorruptionError: The inventory's bytes do not match its id.
-    """
-    recorded = _product_objects(
-        manager.read_inventory(product, retention_text(release, "inventory"))
-    )
-    live = _product_objects(manager.take_digest_inventory(product, control_plane=False))
-    lost, changed, added = _differences(recorded, live)
-    return RetentionVerification(
-        version=release.version,
-        kind=RETENTION_KIND_INVENTORY,
-        inventory="changed" if lost or added or changed else "intact",
-        lost=len(lost),
-        lost_keys=tuple(lost),
-        changed_keys=tuple(changed),
-        added_keys=tuple(added),
-        checked="all",
-        checked_count=len(recorded),
-    )
-
-
-def _archive_state(release: StoredRelease) -> ArchiveState:
-    """Return whether the archive a release records exists and has the recorded digest.
-
-    Raises:
-        ControlPlaneCorruptionError: The retention lacks its URI or digest, or the URI
-            is not a `file://` URI.
-    """
-    uri = retention_text(release, "uri")
-    expected = retention_text(release, "digest")
-    try:
-        parsed = StorageUri.parse(uri)
+        return StorageUri.parse(str(release.artifact))
     except ValueError as exc:
         raise ControlPlaneCorruptionError(
-            f"the retention of release {release.version!r} names {uri!r}, not a URI: {exc}"
+            f"release {release.version!r} names {release.artifact!r}, not a URI: {exc}"
         ) from exc
-    if parsed.protocol != "file":
-        raise ControlPlaneCorruptionError(
-            f"the retention of release {release.version!r} names {uri!r}, not a local file"
+
+
+def _verified(release: StoredRelease, kind: str, check: ArtifactCheck) -> RetentionVerification:
+    """Return the verification of a copied release from its artifact check."""
+    if kind == RETENTION_KIND_ZIP:
+        state: ArchiveState = "present" if check.holds else "changed"
+        return RetentionVerification(
+            version=release.version,
+            kind=kind,
+            archive=state,
+            backup_chain="intact",
+            lost=len(check.lost),
+            lost_keys=check.lost,
+            checked="all",
+            checked_count=check.checked,
+            changed_keys=check.changed,
+            added_keys=check.added,
         )
-    if not os.path.isfile(parsed.path):
-        return "missing"
-    from firecube.core.archive.zip.backup_chain import _file_digest
+    return RetentionVerification(
+        version=release.version,
+        kind=kind,
+        inventory="intact" if check.holds else "changed",
+        lost=len(check.lost),
+        lost_keys=check.lost,
+        checked="all",
+        checked_count=check.checked,
+        changed_keys=check.changed,
+        added_keys=check.added,
+    )
 
-    return "present" if _file_digest(Path(parsed.path)) == expected else "changed"
 
+def _verify_artifact(
+    product: Product, manager: ChunkManager, label: str, release: StoredRelease
+) -> RetentionVerification:
+    """Check a copied release's artifact against its inventory; read the artifact only.
 
-def _first_broken_previous_backup(
-    manager: ChunkManager, product: str, release: StoredRelease
-) -> str | None:
-    """Follow the previous releases of an incremental backup; return the first broken one.
-
-    A release is broken when its record is missing, retains no zip archive, repeats an
-    earlier release, has an unknown mode, or its backup is missing or changed.
+    Raises:
+        ManifestError: The release's inventory is missing.
+        ControlPlaneCorruptionError: The record or the inventory is malformed.
+        OSError: A read of a store artifact failed.
     """
-    seen = {release.version}
-    backup_release = release
-    while True:
-        retention = backup_release.retention
-        mode = None if retention is None else retention.get("mode")
-        if mode == MODE_FULL:
-            return None
-        if mode != MODE_INCREMENTAL:
-            return backup_release.version
-        try:
-            previous_release_version = retention_text(backup_release, "previous_release")
-        except ControlPlaneCorruptionError:
-            return backup_release.version
-        previous_release = (
-            None
-            if previous_release_version in seen
-            else manager.find_release(product, previous_release_version)
+    from firecube.core.controlplane.releases import artifact_documents
+    from firecube.core.storage.transfer import session_for_uri
+    from firecube.maintenance.archive import (
+        check_store_artifact,
+        check_zip_artifact,
+        full_marker,
+    )
+
+    uri = _artifact_uri(release)
+    inventory = manager.read_inventory(label, release.inventory)
+    documents = artifact_documents(release, inventory)
+    if not uri.path.rstrip("/").lower().endswith(".zip"):
+        target = session_for_uri(uri, product.session.driver, format="zarr")
+        check = check_store_artifact(target, inventory, documents)
+        return _verified(release, RETENTION_KIND_STORE, check)
+    if uri.protocol != "file":
+        raise ControlPlaneCorruptionError(
+            f"release {release.version!r} names {release.artifact!r}, not a local zip file"
         )
-        if previous_release is None or not _is_zip_retention(previous_release):
-            return previous_release_version
-        try:
-            if _archive_state(previous_release) != "present":
-                return previous_release_version
-        except ControlPlaneCorruptionError:
-            return previous_release_version
-        seen.add(previous_release_version)
-        backup_release = previous_release
+    if not os.path.isfile(uri.path):
+        return RetentionVerification(
+            version=release.version,
+            kind=RETENTION_KIND_ZIP,
+            archive="missing",
+            backup_chain="intact",
+        )
+    manifest = manager.read_snapshot(label, release.snapshot).record.manifest
+    marker = full_marker(version=release.version, inventory=release.inventory, manifest=manifest)
+    try:
+        check = check_zip_artifact(uri.path, inventory, documents, marker=marker)
+    except zipfile.BadZipFile:
+        return RetentionVerification(
+            version=release.version,
+            kind=RETENTION_KIND_ZIP,
+            archive="changed",
+            backup_chain="intact",
+        )
+    return _verified(release, RETENTION_KIND_ZIP, check)
 
 
 def verify_retention(
     product: Product, version: str | None = None, *, sample: int | None = None
 ) -> RetentionVerification:
-    """Check what a release retains: its backup chain, its object versions or its digests.
+    """Check a release's artifact or its version pins against its inventory.
 
-    For a zip release the call hashes each local archive file whole. For a
-    version-retaining release it re-reads the bucket's versioning and lifecycle and
-    sends one HEAD per listed object version, or per version of a random sample. A
-    HEAD that fails counts as a lost version. For a digest-inventory release it hashes
-    every live object outside the control plane, each in blocks, and compares them with
-    the inventory. The call writes nothing and takes no claim.
+    For a copied release the call hashes every object of the artifact, through the
+    archive engine. For a pinned release it re-reads the bucket's versioning and
+    lifecycle and sends one HEAD per listed object version, or per version of a random
+    sample. A HEAD that fails counts as a lost version. The call writes nothing and
+    takes no claim.
 
     Args:
         product: The open product, from `open_product`.
         version: The release to check; `None` names the current release.
-        sample: Check this many randomly chosen versions instead of all; a zip or
-            digest-inventory release ignores it.
+        sample: Check this many randomly chosen versions instead of all; a copied
+            release ignores it.
 
     Raises:
         ValueError: `sample` is less than 1.
         ReleaseNotFoundError: No such release, or no current release.
-        ReleaseRefusedError: The release retains object versions and the driver lists none.
-        ManifestError: A digest-inventory release names a missing inventory, or the
-            live listing returns a key an inventory refuses.
-        ControlPlaneCorruptionError: The release's retention object is malformed or of
-            an unknown kind.
+        ReleaseRefusedError: The release pins object versions and the driver lists none.
+        ManifestError: The release's inventory is missing.
+        ControlPlaneCorruptionError: The record or the inventory is malformed.
     """
+    from firecube.core.controlplane.releases import RELEASE_KIND_PINNED
     from firecube.maintenance.release.versions import verify_versions
 
     if sample is not None and sample < 1:
@@ -762,25 +237,8 @@ def verify_retention(
     label = session.product.product_name
     try:
         release = manager.read_release(label, version)
-        if release.retention is None:
-            return RetentionVerification(version=release.version, kind=None)
-        kind = release.retention.get("kind")
-        if kind == RETENTION_KIND_VERSIONS:
+        if release.kind == RELEASE_KIND_PINNED:
             return verify_versions(session, manager, release, sample)
-        if kind == RETENTION_KIND_INVENTORY:
-            return _verify_inventory(manager, label, release)
-        if kind != RETENTION_KIND_ZIP:
-            raise ControlPlaneCorruptionError(
-                f"release {release.version!r} names retention kind {kind!r}, which is not known"
-            )
-        archive = _archive_state(release)
-        broken_at = _first_broken_previous_backup(manager, label, release)
-        return RetentionVerification(
-            version=release.version,
-            kind=kind,
-            archive=archive,
-            backup_chain="intact" if broken_at is None else "broken",
-            broken_at=broken_at,
-        )
+        return _verify_artifact(product, manager, label, release)
     finally:
         manager.close()

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from firecube.core.zarr.migration import InstalledZarrMetadataRevision
+from firecube.maintenance.zarr.metadata.adhoc import apply_ad_hoc_zarr_metadata_revision
 from firecube.maintenance.zarr.metadata.adopt import adopt_product
 from firecube.maintenance.zarr.metadata.apply import (
     apply_metadata_plan,
@@ -37,7 +38,6 @@ from firecube.maintenance.zarr.metadata.types import (
     MetadataConsolidationResult,
     MetadataTarget,
     PlannedDocument,
-    ReleaseCreator,
     ZarrMetadataRevisionResult,
     ZarrMetadataRevisionRun,
 )
@@ -50,10 +50,10 @@ __all__ = [
     "MetadataStateError",
     "MetadataTarget",
     "PlannedDocument",
-    "ReleaseCreator",
     "ZarrMetadataRevisionResult",
     "ZarrMetadataRevisionRun",
     "adopt_product",
+    "apply_ad_hoc_zarr_metadata_revision",
     "apply_metadata_plan",
     "apply_zarr_metadata_revision",
     "consolidate_zarr_metadata",

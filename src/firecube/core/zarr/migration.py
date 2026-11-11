@@ -31,6 +31,7 @@ from firecube.core.zarr.metadata_documents import ABSENT, NodeView
 
 __all__ = [
     "ABSENT",
+    "AppliedMetadataRevision",
     "AttributePatch",
     "NodeView",
     "ReleaseRecord",
@@ -98,32 +99,47 @@ apply one after the other.
 
 
 @dataclass(frozen=True)
+class AppliedMetadataRevision:
+    """A Zarr metadata revision that a completed run applied to the product before a release.
+
+    Attributes:
+        id: The metadata revision id.
+        distribution: The distribution that shipped it.
+        version: The version of that distribution.
+        run: The id of the run that applied it.
+    """
+
+    id: str
+    distribution: str
+    version: str
+    run: str
+
+
+@dataclass(frozen=True)
 class ReleaseRecord:
-    """A named release of a product, bound to one coherent metadata snapshot.
+    """A named release of a product: one snapshot, one inventory and one artifact or set of pins.
 
     Attributes:
         version: The release name, kept verbatim. Firecube only requires it to be unique.
         created_at: Unix time in seconds when the release was created.
-        previous: The version of the release before this one, or `None` for the first.
-        snapshot: The id of the metadata snapshot the release names.
-        runs_since_previous: The ids of the runs recorded since the previous release.
-        producer: The producer identity of the latest run that records one, or `None`.
-        producer_status: `"recorded"` when `producer` is set, `"unknown"` when no run records one.
+        kind: `"copied"` when an artifact holds the bytes, `"pinned"` when object versions do.
+        snapshot: The id of the coherent metadata snapshot the release names.
+        inventory: The id of the inventory the release records.
+        artifact: The URI of the artifact of a copied release, or `None` for a pinned one.
+        metadata_revisions: The metadata revisions applied to the product, oldest first.
         note: The free text given at creation, or `None`.
         created_by_run: The id of the maintenance run that created the release.
-        retention: What the release retains of the chunk bytes, or `None` when it retains none.
     """
 
     version: str
     created_at: float
-    previous: str | None
+    kind: Literal["copied", "pinned"]
     snapshot: str
-    runs_since_previous: tuple[str, ...]
-    producer: Mapping[str, Any] | None
-    producer_status: Literal["recorded", "unknown"]
+    inventory: str
+    artifact: str | None
+    metadata_revisions: tuple[AppliedMetadataRevision, ...]
     note: str | None
     created_by_run: str
-    retention: Mapping[str, Any] | None = None
 
 
 class StoreView:
@@ -199,13 +215,12 @@ class ZarrMetadataRevision(Protocol):
 
     The executor applies a metadata revision once per store under an exclusive claim.
     It refuses to apply the same metadata revision again at another distribution version.
+    Only `depends_on` orders metadata revisions. A metadata revision never creates a release.
 
     Attributes:
         id: The metadata revision's name, unique among installed ones, for example
             `"my-plugin:0.1.0-0.1.1"`.
         depends_on: The ids of metadata revisions the store must have applied first.
-        from_release: The release the store must be at, or `None` for any.
-        to_release: The release the executor creates after the metadata revision, or `None`.
         descriptive_keys: Attribute names the metadata revision declares descriptive, beyond
             the built-in list. They cannot make a reserved or interpretation attribute descriptive.
 
@@ -215,8 +230,6 @@ class ZarrMetadataRevision(Protocol):
             class AddTitle:
                 id = "my-plugin:add-title"
                 depends_on = ()
-                from_release = None
-                to_release = None
                 descriptive_keys = frozenset()
 
                 def plan(self, view):
@@ -225,8 +238,6 @@ class ZarrMetadataRevision(Protocol):
 
     id: str
     depends_on: tuple[str, ...]
-    from_release: str | None
-    to_release: str | None
     descriptive_keys: Collection[str]
 
     def plan(self, view: StoreView) -> ZarrMetadataPlan:

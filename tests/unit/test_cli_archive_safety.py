@@ -319,7 +319,7 @@ def test_create_without_overwrite_requires_no_confirmation(tmp_path, monkeypatch
 
 
 def _release_backup_chain(base):
-    """Full archive of release 1.0 and the incremental of 1.1, which deletes `gone/*` and `a*b`."""
+    """Full archive of release 1.0 and the incremental archive since it, which deletes `gone/*` and `a*b`."""
     store = base / "p.zarr"
     xr.Dataset({"temp": (("x",), np.arange(3.0))}).to_zarr(store, zarr_format=3)
     zarr.open_group(str(store), mode="a").create_array("gone", data=np.arange(3.0))
@@ -332,10 +332,10 @@ def _release_backup_chain(base):
         assert CliRunner().invoke(cli, [*args, *where, "--yes-i-really-mean-it"]).exit_code == 0
 
     run("adopt", "--product-name", "p.zarr")
-    run("release", "create", "1.0", "--archive", full.as_uri())
+    run("release", "create", "1.0", "--output", full.as_uri())
     shutil.rmtree(store / "gone")
     (store / "a*b").unlink()
-    run("release", "create", "1.1", "--archive", incremental.as_uri())
+    run("archive", "create", "--archive", incremental.as_uri(), "--since", "1.0")
     return full, incremental
 
 
@@ -416,6 +416,31 @@ def test_incremental_backup_deleting_a_glob_named_key_keeps_its_sibling(tmp_path
     assert r.exit_code == 0, r.output
     assert (tmp_path / "t.zarr" / "aXb").read_text() == "sibling"
     assert not (tmp_path / "t.zarr" / "a*b").exists()
+
+
+def test_incremental_backup_that_would_delete_a_newline_named_key_is_refused_naming_a_full_archive(
+    tmp_path,
+):
+    store = tmp_path / "p.zarr"
+    xr.Dataset({"temp": (("x",), np.arange(3.0))}).to_zarr(store, zarr_format=3)
+    (store / "line\nbreak").write_text("x")
+    where = ["--target", store.as_uri(), *_LOCAL_STORAGE_FLAGS, "--yes-i-really-mean-it"]
+
+    def run(*args, code=0):
+        result = CliRunner().invoke(cli, [*args, *where])
+        assert result.exit_code == code, result.output
+        return result
+
+    def inventories():
+        return sorted(p.name for p in (store / ".firecube/releases/inventories").glob("*.json"))
+
+    run("adopt", "--product-name", "p.zarr")
+    run("release", "create", "1.0", "--output", (tmp_path / "one.zip").as_uri())
+    (store / "line\nbreak").unlink()
+    before, second = inventories(), tmp_path / "two.zip"
+    refused = run("archive", "create", "--archive", second.as_uri(), "--since", "1.0", code=1)
+    assert "archive create" in refused.output
+    assert inventories() == before and not second.exists()
 
 
 def test_incremental_backup_restore_fails_when_a_key_delete_fails(tmp_path, monkeypatch):

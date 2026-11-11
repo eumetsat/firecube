@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Find and build an installed Zarr metadata revision, and check the preconditions it
-names against the product.
+"""Find and build an installed Zarr metadata revision, and check the revisions it
+depends on against the product.
 """
 
 from __future__ import annotations
@@ -49,21 +49,6 @@ def _current_release(manager: ChunkManager, product: str) -> ReleaseRecord | Non
 
     stored = manager.current_release(product)
     return None if stored is None else to_release_record(stored)
-
-
-def _refuse_existing_release(
-    manager: ChunkManager, product: str, step: ZarrMetadataRevision
-) -> None:
-    """Refuse a fresh run whose `to_release` names a release that exists, before metadata writes."""
-    if step.to_release is None:
-        return
-    existing = manager.find_release(product, step.to_release)
-    if existing is not None:
-        raise StepPreconditionError(
-            f"step {step.id!r} creates release {step.to_release!r}, which exists already "
-            f"and names snapshot {existing.snapshot}",
-            step_id=step.id,
-        )
 
 
 def _installed_step(
@@ -102,9 +87,6 @@ def _built_step(
             f"migration step {installed.id!r} names itself {getattr(step, 'id', None)!r}",
             step_id=installed.id,
         )
-    for name in ("from_release", "to_release"):
-        if not isinstance(getattr(step, name, None), str | None):
-            raise MigrationPlanError(f"{name} of step {installed.id!r} is not a string or None")
     depends_on = getattr(step, "depends_on", ())
     keys = getattr(step, "descriptive_keys", ())
     if isinstance(depends_on, str) or not all(isinstance(item, str) for item in depends_on):
@@ -144,10 +126,9 @@ def _step_plan(step: ZarrMetadataRevision, view: StoreView) -> ZarrMetadataPlan:
 
 
 def _check_preconditions(
-    step: ZarrMetadataRevision,
-    history: Sequence[tuple[Any, _Journal]],
-    current: ReleaseRecord | None,
+    step: ZarrMetadataRevision, history: Sequence[tuple[Any, _Journal]]
 ) -> None:
+    """Refuse a step whose `depends_on` names a step no completed run applied."""
     applied = {journal.step_id for run, journal in history if run.status == "complete"}
     missing = tuple(dep for dep in step.depends_on if dep not in applied)
     if missing:
@@ -155,13 +136,4 @@ def _check_preconditions(
             f"step {step.id!r} needs {', '.join(missing)} applied first",
             step_id=step.id,
             missing=missing,
-        )
-    version = None if current is None else current.version
-    if step.from_release is not None and version != step.from_release:
-        raise StepPreconditionError(
-            f"step {step.id!r} needs the store at release {step.from_release!r}, "
-            f"and it is at {'no release' if version is None else repr(version)}",
-            step_id=step.id,
-            from_release=step.from_release,
-            current_release=version,
         )

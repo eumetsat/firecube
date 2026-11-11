@@ -2611,73 +2611,39 @@ class ChunkManager:
         _fs, root = self._releases_store(product)
         releases.check_storable(root, version)
 
-    def create_release(
-        self,
-        product: str,
-        *,
-        version: str,
-        snapshot_id: str,
-        run_id: str,
-        note: str | None = None,
-        retention: Mapping[str, Any] | None = None,
-    ) -> StoredRelease:
-        """Write the record of release `version` once, naming a coherent snapshot; publish no ref.
+    def create_release(self, product: str, release: StoredRelease) -> None:
+        """Write the record of `release` once; publish no ref.
 
-        `run_id` must hold the exclusive maintenance claim. The record lists the runs
-        started after the current release and the latest `run_started` producer.
-        `retention`, when given, is stored as the record's `retention` object.
+        `release.created_by_run` must hold the exclusive maintenance claim. The record
+        must name a coherent snapshot and an inventory the product holds.
 
         Raises:
-            ManifestError: `run_id` does not hold the claim, the snapshot is missing or
-                not coherent, or a run cannot be read. Nothing is written.
-            ReleaseExistsError: A record of `version` exists. Nothing is written.
+            ManifestError: The run does not hold the claim, the snapshot is missing or
+                not coherent, or the inventory is missing. Nothing is written.
+            ControlPlaneCorruptionError: The snapshot or the inventory does not match its id.
+            ReleaseExistsError: A record of the version exists. Nothing is written.
         """
         from firecube.core.controlplane import releases
 
-        self._require_maintenance_holder(product, run_id, "release create")
+        self._require_maintenance_holder(product, release.created_by_run, "release create")
         self._stamp_label(product)
-        snapshot = self.read_snapshot(product, snapshot_id)
+        snapshot = self.read_snapshot(product, release.snapshot)
         if snapshot.record.consistency != "coherent":
             raise ManifestError(
-                f"snapshot {snapshot_id} is an observation; a release names a coherent snapshot"
+                f"snapshot {release.snapshot} is an observation; a release names a coherent "
+                "snapshot"
             )
+        self.read_inventory(product, release.inventory)
         fs, root = self._releases_store(product)
-        existing = releases.find_release(fs, root, version)
+        existing = releases.find_release(fs, root, release.version)
         if existing is not None:
             raise releases.ReleaseExistsError(
-                f"release {version!r} exists already and names snapshot {existing.snapshot}",
-                version=version,
+                f"release {release.version!r} exists already and names snapshot "
+                f"{existing.snapshot}",
+                version=release.version,
                 snapshot=existing.snapshot,
             )
-        previous_version = releases.read_current_version(fs, root)
-        previous = None
-        if previous_version is not None:
-            previous = releases.find_release(fs, root, previous_version)
-            if previous is None:
-                raise ControlPlaneCorruptionError(
-                    f"the current release {previous_version!r} of product {product} has no record"
-                )
-        runs = releases.runs_since(
-            ((info.run_id, info.started_at) for info, _entry in self._run_entries(product)),
-            None if previous is None else previous.created_at,
-        )
-        found = self.latest_run_producer(product)
-        release = releases.StoredRelease(
-            version=version,
-            created_at=time.time(),
-            previous=previous_version,
-            snapshot=snapshot.record.snapshot_id,
-            runs_since_previous=runs,
-            producer=None if found is None else found[1],
-            producer_status=releases.PRODUCER_UNKNOWN
-            if found is None
-            else releases.PRODUCER_RECORDED,
-            note=note,
-            created_by_run=run_id,
-            retention=retention,
-        )
         releases.create_record(fs, root, release)
-        return release
 
     def publish_current_release(self, product: str, version: str, *, run_id: str) -> None:
         """Publish `.firecube/releases/refs/current.json` naming `version`, replacing it whole.

@@ -29,12 +29,10 @@ if TYPE_CHECKING:
 def verify_release_for_product(
     product: Product, *, version: str | None = None, sample: int | None = None
 ) -> ReleaseCheck:
-    """Compare a release with the live metadata and check what the release retains.
+    """Check the artifact or the version pins of a release against the release's inventory.
 
-    The metadata comparison detects added, removed and changed documents only. An edit of
-    chunk bytes is detected only for a release that retains a digest inventory: its
-    check hashes every live object outside the control plane, each in blocks, so memory
-    use stays bounded. The call writes nothing and takes no claim.
+    The call never reads the live cube's documents or chunks: it reads the release's
+    records and its own artifact or pins. It writes nothing and takes no claim.
 
     Args:
         product: The open product, from `open_product`.
@@ -45,22 +43,14 @@ def verify_release_for_product(
     Raises:
         ValueError: `sample` is less than 1.
         ReleaseNotFoundError: No such release, or no current release.
-        ReleaseRefusedError: The release retains object versions and the driver lists none.
-        ManifestError: The release's digest inventory is missing, or the live listing
-            returns a key an inventory refuses.
-        ControlPlaneCorruptionError: The release's retention object is malformed.
+        ReleaseRefusedError: The release pins object versions and the driver lists none.
+        ManifestError: The release's inventory is missing.
+        ControlPlaneCorruptionError: The release's record or inventory is malformed.
     """
     from firecube.maintenance.release.retention import verify_retention
 
-    # An operation-local manager, closed before `verify_retention` builds its own.
-    session = product.session
-    manager = session.control_plane()
-    try:
-        verification = manager.verify_release(session.product.product_name, version)
-    finally:
-        manager.close()
-    retention = verify_retention(product, verification.version, sample=sample)
-    return ReleaseCheck(verification=verification, retention=retention)
+    retention = verify_retention(product, version, sample=sample)
+    return ReleaseCheck(version=retention.version, retention=retention)
 
 
 def list_releases_for_product(product: Product) -> ReleaseListing:

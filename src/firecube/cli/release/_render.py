@@ -17,52 +17,29 @@
 from __future__ import annotations
 
 import datetime
-import json
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import click
 
+from firecube.cli._errors import render
+from firecube.cli.snapshot._render import diff_payload, echo_diff
 from firecube.operations import (
+    ReleaseCheck,
     ReleaseCreateResult,
+    ReleaseDiff,
+    ReleaseExportResult,
     ReleaseListing,
     ReleasePlan,
-    ReleaseVerification,
 )
 from firecube.sdk import ReleaseRecord
 
 if TYPE_CHECKING:
-    from firecube.operations import RetentionVerification
-
-_RETENTION_FIELDS = (
-    ("kind", "Kind"),
-    ("uri", "Archive"),
-    ("mode", "Mode"),
-    ("previous_release", "Previous release"),
-    ("chain_length", "Chain length"),
-    ("deleted_key_count", "Deleted keys"),
-    ("size_bytes", "Size (bytes)"),
-    ("digest", "Digest"),
-    ("bucket_versioning", "Bucket versioning"),
-    ("object_count", "Objects"),
-    ("delete_marker_count", "Delete markers"),
-    ("inventory", "Inventory"),
-    ("created_by_run", "Run"),
-)
+    from firecube.operations import ExtentChange, RetentionVerification
 
 
 def _iso(timestamp: float) -> str:
     moment = datetime.datetime.fromtimestamp(timestamp, tz=datetime.UTC)
     return moment.isoformat(timespec="seconds")
-
-
-def _plain(value: Any) -> Any:
-    """Return *value* with every mapping, however nested, as a ``dict`` and every sequence as a ``list``."""
-    if isinstance(value, Mapping):
-        return {key: _plain(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_plain(item) for item in value]
-    return value
 
 
 def release_payload(record: ReleaseRecord) -> dict[str, Any]:
@@ -75,14 +52,21 @@ def release_payload(record: ReleaseRecord) -> dict[str, Any]:
         "version": record.version,
         "created_at": record.created_at,
         "created_at_iso": _iso(record.created_at),
-        "previous": record.previous,
+        "kind": record.kind,
         "snapshot": record.snapshot,
-        "runs_since_previous": list(record.runs_since_previous),
-        "producer": None if record.producer is None else _plain(record.producer),
-        "producer_status": record.producer_status,
+        "inventory": record.inventory,
+        "artifact": record.artifact,
+        "metadata_revisions": [
+            {
+                "id": item.id,
+                "distribution": item.distribution,
+                "version": item.version,
+                "run": item.run,
+            }
+            for item in record.metadata_revisions
+        ],
         "note": record.note,
         "created_by_run": record.created_by_run,
-        "retention": None if record.retention is None else _plain(record.retention),
     }
 
 
@@ -92,8 +76,25 @@ def create_payload(result: ReleaseCreateResult) -> dict[str, Any]:
         "outcome": result.outcome,
         "run_id": result.run_id,
         "release": release_payload(result.release),
-        "documents": list(result.documents),
     }
+
+
+def export_payload(result: ReleaseExportResult) -> dict[str, Any]:
+    """Return the JSON-ready fields of a release export result."""
+    return {
+        "version": result.version,
+        "artifact": result.artifact,
+        "objects": result.objects,
+        "bytes_copied": result.bytes_copied,
+    }
+
+
+def echo_export(result: ReleaseExportResult) -> None:
+    """Print the exported release and its artifact, one field per line."""
+    click.echo(f"Release:      {result.version}")
+    click.echo(f"Artifact:     {result.artifact}")
+    click.echo(f"Objects:      {result.objects}, checked")
+    click.echo(f"Bytes copied: {result.bytes_copied}")
 
 
 def plan_payload(plan: ReleasePlan) -> dict[str, Any]:
@@ -102,10 +103,12 @@ def plan_payload(plan: ReleasePlan) -> dict[str, Any]:
         "dry_run": True,
         "outcome": plan.outcome,
         "version": plan.version,
-        "previous": plan.previous,
+        "kind": plan.kind,
+        "artifact": plan.artifact,
         "note": plan.note,
-        "documents": list(plan.documents),
-        "retention": None if plan.retention is None else _plain(plan.retention),
+        "version_attribute": plan.version_attribute,
+        "writes": list(plan.writes),
+        "unmet": [render(line) for line in plan.unmet],
     }
 
 
@@ -117,16 +120,21 @@ _PLAN_OUTCOMES = {
 
 
 def echo_plan(plan: ReleasePlan) -> None:
-    """Print what a release create would write, one field per line."""
+    """Print what a release create would write and what is unmet, one field per line."""
     click.echo("Dry run: nothing is written.")
     click.echo(f"Release:      {plan.version}")
     click.echo(f"Would:        {_PLAN_OUTCOMES[plan.outcome]}")
-    click.echo(f"Previous:     {plan.previous if plan.previous is not None else '-'}")
+    click.echo(f"Kind:         {plan.kind}")
+    click.echo(f"Artifact:     {plan.artifact if plan.artifact is not None else '-'}")
     click.echo(f"Note:         {plan.note if plan.note is not None else '-'}")
-    click.echo(f"Documents:    {', '.join(plan.documents) or '-'}")
-    _echo_retention_fields(plan.retention)
-    if plan.outcome == "create" and plan.retention and "object_count" in plan.retention:
-        click.echo("  (current-cut counts; the run also retains the documents it writes)")
+    attribute = plan.version_attribute
+    click.echo(f"Version attr: {attribute if attribute is not None else '-'}")
+    click.echo("Writes:" if plan.writes else "Writes:       -")
+    for path in plan.writes:
+        click.echo(f"  {path}")
+    click.echo("Unmet:" if plan.unmet else "Unmet:        -")
+    for line in plan.unmet:
+        click.echo(f"  {render(line)}")
 
 
 def listing_payload(listing: ReleaseListing) -> dict[str, Any]:
@@ -165,52 +173,28 @@ def retention_check_payload(check: RetentionVerification) -> dict[str, Any]:
     return payload
 
 
-def verification_payload(
-    verification: ReleaseVerification, check: RetentionVerification
-) -> dict[str, Any]:
-    """Return the JSON-ready fields of a release verification and its retention check."""
+def verification_payload(result: ReleaseCheck) -> dict[str, Any]:
+    """Return the JSON-ready fields of a release verification: the version and its check."""
     return {
-        "version": verification.version,
-        "snapshot": verification.snapshot,
-        "matches": verification.matches,
-        "added": list(verification.added),
-        "removed": list(verification.removed),
-        "changed": list(verification.changed),
-        "retention": retention_check_payload(check),
+        "version": result.version,
+        "holds": result.holds,
+        "retention": retention_check_payload(result.retention),
     }
-
-
-def _producer_text(record: ReleaseRecord) -> str:
-    if record.producer is None:
-        return record.producer_status
-    return f"{record.producer_status} {json.dumps(_plain(record.producer), sort_keys=True)}"
 
 
 def echo_record(record: ReleaseRecord) -> None:
     """Print the fields of a release record, one per line."""
     click.echo(f"Release:      {record.version}")
     click.echo(f"Created:      {_iso(record.created_at)}")
-    click.echo(f"Previous:     {record.previous if record.previous is not None else '-'}")
+    click.echo(f"Kind:         {record.kind}")
     click.echo(f"Snapshot:     {record.snapshot}")
+    click.echo(f"Inventory:    {record.inventory}")
+    click.echo(f"Artifact:     {record.artifact if record.artifact is not None else '-'}")
     click.echo(f"Run:          {record.created_by_run}")
-    click.echo(f"Producer:     {_producer_text(record)}")
     click.echo(f"Note:         {record.note if record.note is not None else '-'}")
-    click.echo(f"Runs since:   {len(record.runs_since_previous)}")
-    for run_id in record.runs_since_previous:
-        click.echo(f"  {run_id}")
-    _echo_retention_fields(record.retention)
-
-
-def _echo_retention_fields(retention: Mapping[str, Any] | None) -> None:
-    """Print the ``Retention:`` block: one line per field the mapping holds, or ``none``."""
-    if retention is None:
-        click.echo("Retention:    none")
-        return
-    click.echo("Retention:")
-    for key, label in _RETENTION_FIELDS:
-        value = retention.get(key)
-        if value is not None:
-            click.echo(f"  {label + ':':<19}{value}")
+    click.echo(f"Metadata revisions: {len(record.metadata_revisions)}")
+    for item in record.metadata_revisions:
+        click.echo(f"  {item.id}  {item.distribution} {item.version}  run={item.run}")
 
 
 def echo_listing(listing: ReleaseListing) -> None:
@@ -222,33 +206,30 @@ def echo_listing(listing: ReleaseListing) -> None:
         marker = "*" if record.version == listing.current else " "
         click.echo(
             f"{marker} {record.version}  {_iso(record.created_at)}  "
-            f"snapshot={record.snapshot}  producer={record.producer_status}"
+            f"kind={record.kind}  snapshot={record.snapshot}"
         )
 
 
-def echo_verification(verification: ReleaseVerification, check: RetentionVerification) -> None:
-    """Print whether the live documents match the release, each differing path, then the retention lines."""
-    if verification.matches:
-        click.echo(
-            f"Release {verification.version}: metadata matches snapshot {verification.snapshot}"
-        )
-    else:
-        click.echo(
-            f"Release {verification.version}: metadata differs from snapshot "
-            f"{verification.snapshot}"
-        )
-        for label, paths in (
-            ("changed", verification.changed),
-            ("added", verification.added),
-            ("removed", verification.removed),
-        ):
-            for path in paths:
-                click.echo(f"  {label}: {path}")
-    _echo_retention_check(check)
+def echo_verification(result: ReleaseCheck) -> None:
+    """Print the release, then the lines of its artifact or version check."""
+    click.echo(f"Release {result.version}: {'intact' if result.holds else 'does not hold'}")
+    _echo_retention_check(result.retention)
+
+
+def _echo_artifact_keys(check: RetentionVerification) -> None:
+    for label, keys in (
+        ("changed", check.changed_keys),
+        ("added", check.added_keys),
+        ("lost", check.lost_keys),
+    ):
+        for key in keys:
+            click.echo(f"  {label}: {key}")
+    if check.checked_count is not None:
+        click.echo(f"checked: {check.checked_count} objects")
 
 
 def _echo_retention_check(check: RetentionVerification) -> None:
-    """Print the archive lines of a zip release, the inventory lines, or the version lines of s3."""
+    """Print the lines of a zip artifact, of a store artifact, or the version lines of s3."""
     if check.kind is None:
         return
     if check.archive is not None:
@@ -257,17 +238,11 @@ def _echo_retention_check(check: RetentionVerification) -> None:
             click.echo(f"backup chain: broken at {check.broken_at}")
         else:
             click.echo(f"backup chain: {check.backup_chain}")
+        _echo_artifact_keys(check)
         return
-    if check.kind == "inventory":
-        click.echo(f"inventory: {check.inventory}")
-        for label, keys in (
-            ("changed", check.changed_keys),
-            ("added", check.added_keys),
-            ("lost", check.lost_keys),
-        ):
-            for key in keys:
-                click.echo(f"  {label}: {key}")
-        click.echo(f"checked: {check.checked_count} objects")
+    if check.kind == "store":
+        click.echo(f"artifact: {check.inventory}")
+        _echo_artifact_keys(check)
         return
     click.echo(f"retention: {check.retention}")
     click.echo(f"lifecycle: {check.lifecycle}")
@@ -275,3 +250,85 @@ def _echo_retention_check(check: RetentionVerification) -> None:
     for key in check.lost_keys:
         click.echo(f"  lost: {key}")
     click.echo("checked: " + ("all" if check.checked == "all" else f"sample {check.checked_count}"))
+
+
+def _revision_payload(item: Any) -> dict[str, str]:
+    return {
+        "id": item.id,
+        "distribution": item.distribution,
+        "version": item.version,
+        "run": item.run,
+    }
+
+
+def _extent_payload(change: ExtentChange) -> dict[str, Any]:
+    return {
+        "path": change.path,
+        "before": None if change.before is None else list(change.before),
+        "after": None if change.after is None else list(change.after),
+    }
+
+
+def release_diff_payload(result: ReleaseDiff) -> dict[str, Any]:
+    """Return the JSON-ready fields of a release diff.
+
+    ``after`` is ``null`` when the later side is the live cube. ``objects`` is ``null``
+    when the data objects were not compared; ``objects_not_compared`` then says why.
+    """
+    objects = result.objects
+    return {
+        "before": result.before,
+        "after": result.after,
+        "metadata": diff_payload(result.metadata),
+        "metadata_revisions": {
+            "added": [_revision_payload(item) for item in result.revisions_added],
+            "removed": [_revision_payload(item) for item in result.revisions_removed],
+        },
+        "extent": [_extent_payload(change) for change in result.extent],
+        "objects": None
+        if objects is None
+        else {
+            "added": list(objects.added),
+            "removed": list(objects.removed),
+            "changed": list(objects.changed),
+        },
+        "objects_not_compared": result.objects_not_compared,
+    }
+
+
+def _shape_text(shape: tuple[int, ...] | None) -> str:
+    return "(absent)" if shape is None else "(" + ", ".join(str(size) for size in shape) + ")"
+
+
+def echo_release_diff(result: ReleaseDiff) -> None:
+    """Print the sections of a release diff: metadata, revisions, extent and data objects."""
+    click.echo(f"Release:  {result.before}")
+    click.echo(
+        f"Compared: {'the live cube' if result.after is None else f'release {result.after}'}"
+    )
+    click.echo("Metadata:")
+    echo_diff(result.metadata)
+    click.echo("Metadata revisions:")
+    if not (result.revisions_added or result.revisions_removed):
+        click.echo("  none")
+    for sign, items in (("+", result.revisions_added), ("-", result.revisions_removed)):
+        for item in items:
+            click.echo(f"  {sign} {item.id}  {item.distribution} {item.version}  run={item.run}")
+    click.echo("Data extent:")
+    if not result.extent:
+        click.echo("  no array changed shape")
+    for change in result.extent:
+        click.echo(
+            f"  {change.path or '(root)'}: {_shape_text(change.before)} -> "
+            f"{_shape_text(change.after)}"
+        )
+    click.echo("Data objects:")
+    objects = result.objects
+    if objects is None:
+        click.echo(f"  not compared: {result.objects_not_compared}")
+        return
+    if not (objects.added or objects.removed or objects.changed):
+        click.echo("  no differences")
+    for sign, keys in (("+", objects.added), ("-", objects.removed), ("~", objects.changed)):
+        for key in keys:
+            click.echo(f"  {sign} {key}")

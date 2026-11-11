@@ -388,16 +388,85 @@ def _journaled_archives(manager: ChunkManager, product: str) -> list[tuple[str, 
     return journals
 
 
-def _release_archive(release: StoredRelease) -> _RecordedArchive:
-    """Return the zip archive a release retains."""
-    retention = release.retention or {}
-    owner = f"release {release.version!r}"
-    return _RecordedArchive(
-        uri=_text(retention, "uri", owner),
-        digest=_text(retention, "digest", owner),
-        version=release.version,
-        chain_length=_chain_length(retention, owner),
-    )
+def _is_zip_release(release: StoredRelease) -> bool:
+    """Return whether a release is copied to a zip artifact."""
+    from firecube.core.controlplane.releases import RELEASE_KIND_COPIED
+
+    artifact = release.artifact
+    return release.kind == RELEASE_KIND_COPIED and artifact is not None and _is_zip_uri(artifact)
+
+
+def _is_zip_uri(uri: str) -> bool:
+    return uri.rstrip("/").lower().endswith(".zip")
+
+
+def _release_archive(
+    manager: ChunkManager, product: str, release: StoredRelease
+) -> _RecordedArchive:
+    """Return the zip artifact of a copied release, after checking it against its inventory.
+
+    The digest is the artifact file's digest now; a full artifact starts its own chain.
+
+    Raises:
+        ArchiveRefusedError: The artifact is not a local file, is missing, or differs from
+            its inventory and the documents its release adds.
+        ManifestError: The release's inventory is missing.
+        ControlPlaneCorruptionError: The inventory does not match its id.
+    """
+    import zipfile
+
+    from firecube.core.archive.zip.backup_chain import _file_digest
+    from firecube.core.controlplane.releases import artifact_documents
+    from firecube.maintenance.archive.artifact import check_zip_artifact, full_marker
+
+    uri = str(release.artifact)
+    try:
+        parsed = StorageUri.parse(uri)
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.protocol != "file":
+        raise ArchiveRefusedError(
+            Message(
+                "The artifact {artifact} of release {version!r} is not a local file:// URI, so "
+                "a backup chain restore cannot read it. Write a full archive with {full}.",
+                artifact=uri,
+                version=release.version,
+                full=_FULL_ARCHIVE,
+            )
+        )
+    inventory = manager.read_inventory(product, release.inventory)
+    manifest = manager.read_snapshot(product, release.snapshot).record.manifest
+    marker = full_marker(version=release.version, inventory=release.inventory, manifest=manifest)
+    try:
+        check = check_zip_artifact(
+            parsed.path, inventory, artifact_documents(release, inventory), marker=marker
+        )
+        digest = _file_digest(Path(parsed.path))
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise ArchiveRefusedError(
+            Message(
+                "The artifact {artifact} of release {version!r} cannot be read: {error}. "
+                "Write a full archive with {full}.",
+                artifact=uri,
+                version=release.version,
+                error=str(exc),
+                full=_FULL_ARCHIVE,
+            )
+        ) from exc
+    if not check.holds:
+        keys = (*check.lost, *check.changed, *check.added)
+        raise ArchiveRefusedError(
+            Message(
+                "The artifact {artifact} of release {version!r} differs from its inventory, "
+                "first at {key!r}, so no incremental archive chains to it. Write a full "
+                "archive with {full}.",
+                artifact=uri,
+                version=release.version,
+                key=keys[0],
+                full=_FULL_ARCHIVE,
+            )
+        )
+    return _RecordedArchive(uri=uri, digest=digest, version=release.version, chain_length=1)
 
 
 def _recorded_archive(
@@ -405,19 +474,15 @@ def _recorded_archive(
 ) -> _RecordedArchive | None:
     """Return the zip archive whose record names `inventory_id`, or `None`.
 
-    A release that retains a zip archive names its own. Otherwise an archive create run
-    journal, or another release's zip retention, names it.
+    A release copied to a zip artifact names its own. Otherwise an archive create run
+    journal, or another release's zip artifact, names it.
 
     Raises:
         ControlPlaneCorruptionError: A record is malformed, or two archives name the inventory.
+        ArchiveRefusedError: A release's zip artifact fails its check.
     """
-    from firecube.maintenance.release.retention import RETENTION_KIND_ZIP
-
-    def is_zip(stored: StoredRelease) -> bool:
-        return stored.retention is not None and stored.retention.get("kind") == RETENTION_KIND_ZIP
-
-    if release is not None and is_zip(release):
-        return _release_archive(release)
+    if release is not None and _is_zip_release(release):
+        return _release_archive(manager, product, release)
     found: list[tuple[str, _RecordedArchive]] = []
     for run_id, journal in _journaled_archives(manager, product):
         if journal.get("inventory") != inventory_id:
@@ -431,9 +496,9 @@ def _recorded_archive(
         )
         found.append((owner, recorded))
     found.extend(
-        (f"release {stored.version!r}", _release_archive(stored))
+        (f"release {stored.version!r}", _release_archive(manager, product, stored))
         for stored in manager.list_releases(product)
-        if is_zip(stored) and (stored.retention or {}).get("inventory") == inventory_id
+        if _is_zip_release(stored) and stored.inventory == inventory_id
     )
     if len(found) > 1:
         owners = ", ".join(owner for owner, _recorded in found)
@@ -455,26 +520,21 @@ def _base_inventory_id(
         ArchiveRefusedError: `since` names neither, or its base has no digest inventory.
         ControlPlaneCorruptionError: A release or snapshot record, or a journal, is malformed.
     """
-    from firecube.maintenance.release.retention import RETENTION_KIND_INVENTORY, RETENTION_KIND_ZIP
+    from firecube.core.controlplane.releases import RELEASE_KIND_COPIED
 
     release = manager.find_release(product, since)
     if release is not None:
-        name = f"release {since!r}"
-        retention = release.retention or {}
-        inventory_id = retention.get("inventory")
-        kind = retention.get("kind")
-        if kind not in (RETENTION_KIND_ZIP, RETENTION_KIND_INVENTORY) or not isinstance(
-            inventory_id, str
-        ):
+        if release.kind != RELEASE_KIND_COPIED:
             raise ArchiveRefusedError(
                 Message(
-                    "Release {since!r} records no digest inventory, so it cannot be the base "
-                    "of an incremental archive. Write a full archive with {full}.",
+                    "Release {since!r} pins object versions and records no digest inventory, "
+                    "so it cannot be the base of an incremental archive. Write a full archive "
+                    "with {full}.",
                     since=since,
                     full=_FULL_ARCHIVE,
                 )
             )
-        return name, inventory_id, release
+        return f"release {since!r}", release.inventory, release
     try:
         record = manager.read_snapshot(product, since).record
     except ControlPlaneCorruptionError:

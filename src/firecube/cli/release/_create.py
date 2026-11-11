@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import click
 
+from firecube.cli._exit_codes import ExitCode
 from firecube.cli._shared_options import dry_run_flag, require_confirmation, yes_flag
-from firecube.cli._uri_policy import parse_and_validate_uri
 from firecube.cli.release._common import (
     echo_json,
     echo_progress,
     echo_warning,
     open_target,
+    parse_output,
     release_options,
 )
 from firecube.cli.release._render import create_payload, echo_plan, echo_record, plan_payload
@@ -35,55 +36,36 @@ from firecube.operations import create_release_for_product
     "create",
     epilog="""\b
 Examples:
-  # name the current state of a product as release 1.0.0
-  firecube release create 1.0.0 --target file:///data/products/MY_PRODUCT.zarr
+  # copy release 1.0.0 to a plain Zarr store and verify the copy
+  firecube release create 1.0.0 --target file:///data/products/MY_PRODUCT.zarr --output s3://bucket/MY_PRODUCT/1.0.0/
 
 \b
-  # add a note and print the new release as JSON
-  firecube release create 1.1.0 --target file:///data/products/MY_PRODUCT.zarr --note "units fixed" -f json
+  # copy release 1.1.0 to one local zip file, with a note, and print it as JSON
+  firecube release create 1.1.0 --target file:///data/products/MY_PRODUCT.zarr --output file:///data/releases/MY_PRODUCT-1.1.0.zip --note "units fixed" -f json
 
 \b
-  # retain the chunk bytes in a zip archive (a full backup first, incremental backups after)
-  firecube release create 1.2.0 --target file:///data/products/MY_PRODUCT.zarr --archive file:///data/archives/MY_PRODUCT-1.2.0.zip
+  # pin the object versions of a product on a versioned bucket (experimental)
+  firecube release create 1.2.0 --target s3://bucket/MY_PRODUCT.zarr --retain-versions
 
 \b
-  # record the sha256 digest of every object, and copy no bytes
-  firecube release create 1.2.0 --target file:///data/products/MY_PRODUCT.zarr --inventory
+  # show what the release would write and what the product does not meet
+  firecube release create 1.2.0 --target file:///data/products/MY_PRODUCT.zarr --output file:///data/releases/MY_PRODUCT-1.2.0.zip --dry-run
 
-\b
-  # show what the release and its archive would write, and write nothing
-  firecube release create 1.2.0 --target file:///data/products/MY_PRODUCT.zarr --archive file:///data/archives/MY_PRODUCT-1.2.0.zip --dry-run
-
-See also: firecube release list, firecube release verify, firecube snapshot list
+See also: firecube release list, firecube release verify, firecube archive create
 """,
 )
 @click.argument("version", metavar="VERSION")
 @release_options(tier="write")
 @click.option(
-    "--note",
-    "note",
-    default=None,
-    help="Free text kept in the release record.",
-)
-@click.option(
-    "--archive",
-    "archive",
+    "--output",
+    "output",
     default=None,
     metavar="URI",
     help=(
-        "Retain the product's objects in a zip archive at this file:// URI. The archive "
-        "is a full backup when the current release retains no zip archive, else an "
-        "incremental backup of what changed since the current release. Nothing may "
-        "exist at the path. Each archived object is read whole, so memory use is the "
-        "size of the largest object."
+        "Copy the release to this new artifact and verify it: a URI ending in .zip "
+        "writes one local zip file, any other URI a plain Zarr store, local or s3. "
+        "Nothing may exist there. Exclusive with --retain-versions."
     ),
-)
-@click.option(
-    "--archive-full",
-    "archive_full",
-    is_flag=True,
-    default=False,
-    help="Write a full backup even when an incremental backup is possible. Requires --archive.",
 )
 @click.option(
     "--retain-versions",
@@ -91,21 +73,15 @@ See also: firecube release list, firecube release verify, firecube snapshot list
     is_flag=True,
     default=False,
     help=(
-        "Record the version id of every object instead of copying bytes. Needs a "
-        "versioned s3 bucket and the fsspec driver. Exclusive with --archive."
+        "Experimental. Pin the version id of every object instead of copying bytes. "
+        "Needs a versioned s3 bucket and the fsspec driver. Exclusive with --output."
     ),
 )
 @click.option(
-    "--inventory",
-    "inventory",
-    is_flag=True,
-    default=False,
-    help=(
-        "Record the size and sha256 digest of every object instead of copying bytes; "
-        "release verify then checks the live objects against them. Each object is "
-        "hashed in blocks of 8 MiB, so memory use stays bounded. Admits a Zarr v2 "
-        "product. Exclusive with --archive, --archive-full and --retain-versions."
-    ),
+    "--note",
+    "note",
+    default=None,
+    help="Free text kept in the release record.",
 )
 @dry_run_flag
 @yes_flag
@@ -118,60 +94,39 @@ def create(
     storage_driver: str | None,
     storage_anonymous: bool | None,
     output_format: str,
-    note: str | None,
-    archive: str | None,
-    archive_full: bool,
+    output: str | None,
     retain_versions: bool,
-    inventory: bool,
+    note: str | None,
     dry_run: bool,
     yes_i_really_mean_it: bool,
 ) -> None:
-    """name the current metadata of a product as a release
+    """build a release of a product and verify it
 
-    VERSION is an opaque name, kept as given, and each name is used once. the
-    run holds the exclusive maintenance claim, stamps the root group, takes a
-    snapshot and makes the new release current. a rerun of an interrupted
-    create resumes. a version whose store changed since is refused. a store
-    without a control plane is refused: use firecube adopt first. with --format
-    json the progress lines go to stderr.
+    VERSION is an opaque name, kept as given, and each name is used once. give
+    exactly one of --output and --retain-versions. the run holds the exclusive
+    maintenance claim, takes a snapshot and an inventory, writes the artifact
+    or the version pins, checks the artifact against the inventory, and only
+    then writes the release record and makes the release current. the artifact
+    holds its own release record, so opening or restoring it shows it as the
+    current release. the run writes nothing into the zarr documents of the
+    product. the zip writer reads each object whole, so memory use is the size
+    of the largest object.
 
-    --archive also retains the chunk bytes of the release in a local zip
-    archive, a full or an incremental backup; it reads each archived object
-    whole, so memory use is the size of the largest object. --retain-versions
-    retains them as the object versions of a versioned s3 bucket. an
-    interrupted create that wrote an archive is
-    refused on rerun until the file is removed. --inventory records the digest
-    of every object and copies none, on a v2 or a v3 product; it hashes each
-    object in blocks of 8 MiB, so memory use stays bounded. a rerun of
-    an interrupted --inventory create reuses its inventory while the live
-    objects still match it, and is refused once they differ. a rerun of a
-    version with another of these options than its record holds is refused.
+    when the plugin that produced the product declares a version attribute,
+    the root attribute must hold VERSION; when no plugin resolves, one line
+    says the attribute is not checked. a product that is not ready is refused,
+    nothing is written, and the command to run first is named. a store
+    without a control plane is refused: use firecube adopt first. with
+    --format json the progress lines go to stderr.
 
-    --dry-run makes the refusals of a run from reads only and prints what it
-    would write, archive and retention included, and writes nothing. a create
-    asks for confirmation in a terminal and needs --yes-i-really-mean-it
-    elsewhere.
+    --dry-run makes the refusals of a run from reads only, prints what it would
+    write and what the product does not meet, writes nothing, hashes no object,
+    and exits 1 when something is unmet. a create asks for confirmation in a
+    terminal and needs --yes-i-really-mean-it elsewhere.
     """
-    if inventory:
-        given = (
-            ("--archive", archive is not None),
-            ("--archive-full", archive_full),
-            ("--retain-versions", retain_versions),
-        )
-        clashing = [flag for flag, set_ in given if set_]
-        if clashing:
-            raise click.UsageError(f"--inventory and {clashing[0]} are mutually exclusive.")
-    if archive_full and archive is None:
-        raise click.UsageError("--archive-full requires --archive.")
-    if archive is not None and retain_versions:
-        raise click.UsageError("--archive and --retain-versions are mutually exclusive.")
-    archive_uri = None
-    if archive is not None:
-        archive_uri = parse_and_validate_uri(archive, param_hint="--archive")
-        if archive_uri.is_remote():
-            raise click.UsageError(
-                "Invalid value for '--archive': a release archive is a local file:// URI."
-            )
+    if (output is None) == (not retain_versions):
+        raise click.UsageError("Give exactly one of --output and --retain-versions.")
+    output_uri = None if output is None else parse_output(output)
     product = open_target(
         ctx,
         command="release create",
@@ -183,34 +138,33 @@ def create(
     )
     require_confirmation("release create", confirmed=yes_i_really_mean_it, dry_run=dry_run)
     json_out = output_format == "json"
+    report = echo_progress if json_out else click.echo
     if dry_run:
         plan = create_release_for_product(
             product,
             version=version,
-            note=note,
-            report=echo_progress if json_out else click.echo,
-            warn=echo_warning,
-            archive=archive_uri,
-            archive_full=archive_full,
+            output=output_uri,
             retain_versions=retain_versions,
-            inventory=inventory,
+            note=note,
+            report=report,
+            warn=echo_warning,
             dry_run=True,
         )
         if json_out:
             echo_json(plan_payload(plan))
-            return
-        echo_plan(plan)
+        else:
+            echo_plan(plan)
+        if plan.unmet:
+            raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
         return
     result = create_release_for_product(
         product,
         version=version,
-        note=note,
-        report=echo_progress if json_out else click.echo,
-        warn=echo_warning,
-        archive=archive_uri,
-        archive_full=archive_full,
+        output=output_uri,
         retain_versions=retain_versions,
-        inventory=inventory,
+        note=note,
+        report=report,
+        warn=echo_warning,
     )
     if json_out:
         echo_json(create_payload(result))

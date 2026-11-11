@@ -16,12 +16,15 @@
 
 `check_store` hashes every inventory key at the store, in blocks, and returns each key
 whose object is missing or differs in size or digest. It reads no other object.
+`unexpected_keys` lists the keys a store holds beyond an inventory, hidden names included.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import os
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from firecube.core.controlplane.types import (
@@ -32,6 +35,7 @@ from firecube.core.controlplane.types import (
 
 if TYPE_CHECKING:
     from firecube.core.storage.session import StorageSession
+    from firecube.core.storage.uri import StorageUri
 
 _SHOWN_KEYS = 20
 """The most keys a refusal names; it counts the rest."""
@@ -108,6 +112,49 @@ def check_store(session: StorageSession, inventory: Inventory) -> tuple[StoreDif
                 )
             )
     return tuple(differences)
+
+
+def _local_entries(root_path: Path) -> Iterator[str]:
+    """Yield the key of every entry but a directory below a local root; follow no symlink below it.
+
+    Nothing is filtered, so reserved temporaries and guard files are yielded too.
+    """
+    pending = [root_path]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+                else:
+                    yield Path(entry.path).relative_to(root_path).as_posix()
+
+
+def listed_keys(session: StorageSession, root: StorageUri) -> Iterator[str]:
+    """Yield the key of every object below the root that the store holds.
+
+    Nothing is filtered: a local root is walked, and the session's driver lists an S3 root
+    with its publication temporaries and claim guard files.
+    """
+    if root.protocol == "file":
+        root_path = Path(root.path)
+        if root_path.is_dir():  # a symlinked root is listed, as the hashing reads through it
+            yield from _local_entries(root_path)
+        return
+    prefix = root.path.rstrip("/") + "/"
+    for uri in session.fs().find(root, hidden=True):
+        if uri.path.startswith(prefix):
+            yield uri.path[len(prefix) :]
+
+
+def unexpected_keys(session: StorageSession, inventory: Inventory) -> tuple[str, ...]:
+    """Return the sorted keys the store holds below its root that the inventory does not list.
+
+    Raises:
+        OSError: The listing failed.
+    """
+    listed = {item.key for item in inventory.objects}
+    root = session.product.product_uri
+    return tuple(sorted(key for key in listed_keys(session, root) if key not in listed))
 
 
 def shown_keys(keys: Sequence[str]) -> str:

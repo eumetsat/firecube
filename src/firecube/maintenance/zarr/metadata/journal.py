@@ -69,7 +69,10 @@ class _Journal:
     options_digest: str | None
     outcome: str
     before_snapshot: str
-    to_release: str | None
+    ad_hoc: bool
+    note: str | None
+    # Sorted (node path, key) pairs the plan sets or removes; the engine's stamps are not listed.
+    changed_keys: tuple[tuple[str, str], ...]
     resumed_from: str | None
     overrides: tuple[dict[str, str], ...]
     entries: tuple[_JournalEntry, ...]
@@ -87,7 +90,9 @@ class _Journal:
             },
             "outcome": self.outcome,
             "before_snapshot": self.before_snapshot,
-            "to_release": self.to_release,
+            "ad_hoc": self.ad_hoc,
+            "note": self.note,
+            "changed_keys": _changed_keys_payload(self.changed_keys),
             "resumed_from": self.resumed_from,
             "overrides": list(self.overrides),
             "documents": [
@@ -95,6 +100,35 @@ class _Journal:
                 for e in self.entries
             ],
         }
+
+    def record(self) -> dict[str, Any]:
+        """Return the record a run of this journal adds to its scope meta.
+
+        The keys are `step_id` (the metadata revision id), `distribution`, `version`,
+        `ad_hoc` (a bool), `note` (a string or `None`) and `changed_keys`: one
+        `{"node_path", "key"}` object for each attribute the plan sets or removes,
+        sorted, adopted runs included. The engine's own stamps are not listed.
+        """
+        return {
+            "step_id": self.step_id,
+            "distribution": self.distribution,
+            "version": self.version,
+            "ad_hoc": self.ad_hoc,
+            "note": self.note,
+            "changed_keys": _changed_keys_payload(self.changed_keys),
+        }
+
+
+def _changed_keys_payload(pairs: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
+    return [{"node_path": node_path, "key": key} for node_path, key in pairs]
+
+
+def _changed_keys_from(items: Any) -> tuple[tuple[str, str], ...]:
+    """Parse journaled `changed_keys`; refuse anything but `{"node_path", "key"}` strings."""
+    pairs = tuple((item["node_path"], item["key"]) for item in items)
+    if not all(isinstance(path, str) and isinstance(key, str) for path, key in pairs):
+        raise TypeError("changed_keys holds a node path or key that is not a string")
+    return pairs
 
 
 def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
@@ -104,6 +138,9 @@ def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
             raise ValueError("schema version or run id does not match")
         step = content["step"]
         digest = step.get("options_digest")
+        ad_hoc, note = content["ad_hoc"], content["note"]
+        if not isinstance(ad_hoc, bool) or not isinstance(note, str | None):
+            raise TypeError("ad_hoc is not a bool, or note is not a string or null")
         return _Journal(
             run_id=run_id,
             step_id=str(step["id"]),
@@ -112,7 +149,9 @@ def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
             options_digest=None if digest is None else str(digest),
             outcome=str(content["outcome"]),
             before_snapshot=str(content["before_snapshot"]),
-            to_release=content["to_release"],
+            ad_hoc=ad_hoc,
+            note=note,
+            changed_keys=_changed_keys_from(content["changed_keys"]),
             resumed_from=content["resumed_from"],
             overrides=tuple(dict(item) for item in content["overrides"]),
             entries=tuple(
@@ -172,8 +211,9 @@ def _history(manager: ChunkManager, product: str) -> list[tuple[Any, _Journal]]:
 def list_applied_zarr_metadata_revisions(product: Product) -> tuple[ZarrMetadataRevisionRun, ...]:
     """Return every recorded Zarr metadata revision run of the product, oldest first.
 
-    A run is listed when it has a journal, whatever its status; `status` tells a
-    completed run from a started, failed or abandoned one.
+    A run is listed when it has a journal and a recorded start, whatever its status;
+    `status` tells a completed run from a started, failed or abandoned one. Each row
+    carries the record the run's journal holds and its scope meta repeats.
 
     Args:
         product: The open product, from `open_product`.
@@ -190,6 +230,9 @@ def list_applied_zarr_metadata_revisions(product: Product) -> tuple[ZarrMetadata
             version=journal.version,
             outcome=journal.outcome,
             started_at=run.started_at,
+            ad_hoc=journal.ad_hoc,
+            note=journal.note,
+            changed_keys=journal.changed_keys,
         )
         for run, journal in _history(product.manager, product.label)
         if not isinstance(run, _JournaledRun)

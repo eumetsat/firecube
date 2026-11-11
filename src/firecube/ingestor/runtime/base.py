@@ -306,6 +306,11 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         ``finalize_pipeline`` — delegates to ``PipelineExecutor``.
 
     Attributes:
+        VERSION_ATTRIBUTE: The name of the root attribute that holds the dataset
+            version, or ``None`` (the default) for a plugin that names none. A
+            release of the product checks that attribute against its version. A
+            subclass that declares anything but ``None`` or a non-empty string
+            fails at class definition with ``TypeError``.
         time_dim_name: The firecube append/index dimension name written into
             the Zarr store. Defaults to ``"timestamp"`` for backward
             compatibility; mirrors the ``PRODUCT_NAME`` pattern. Not a
@@ -330,6 +335,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
     """
 
     PRODUCT_NAME: ClassVar[str]
+    VERSION_ATTRIBUTE: ClassVar[str | None] = None
     time_dim_name: ClassVar[str] = "timestamp"
     SOURCE_ITEMS: ClassVar[bool] = False
     output_format: ClassVar[str] = "zarr"
@@ -359,6 +365,16 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         super().__init_subclass__(**kwargs)
 
         validate_product_name_contract(cls)
+
+        version_attribute = cls.VERSION_ATTRIBUTE
+        if version_attribute is not None and not (
+            isinstance(version_attribute, str) and version_attribute
+        ):
+            raise TypeError(
+                f"{cls.__module__}.{cls.__name__} declares VERSION_ATTRIBUTE = "
+                f"{version_attribute!r}; it must be None or a non-empty string naming the "
+                "root attribute that holds the dataset version."
+            )
 
         e_keys = config_keys(EngineConfig)
         t_keys = config_keys(cls.template_config_class) if cls.template_config_class else set()

@@ -42,9 +42,6 @@ from firecube.sdk import ExecutionParams, PluginContext
 
 logger = logging.getLogger("firecube.cli.zarr")
 
-SET_ATTRS_ID = "firecube:set-attrs"
-"""The built-in Zarr metadata revision that ``zarr metadata set`` applies."""
-
 
 def echo_json(payload: Any) -> None:
     """Print *payload* as JSON with sorted keys."""
@@ -152,52 +149,19 @@ def _split_pair(item: str, flag: str) -> tuple[str, str]:
     return key, value
 
 
-def merge_step_options(
-    step_id: str,
-    *,
-    options: Iterable[str],
-    sets: Sequence[str],
-    removes: Sequence[str],
-    node: str | None,
-) -> dict[str, Any]:
-    """Merge ``--option``, ``--set``, ``--remove`` and ``--node`` into one mapping.
+def merge_step_options(options: Iterable[str]) -> dict[str, Any]:
+    """Merge ``--option`` items into one mapping.
 
-    A key given once by ``--option`` is a string; a key given more than once is a list in
-    the order given. ``--set`` and ``--remove`` fill the keys ``set`` and ``remove`` as
-    lists, appended to any ``--option`` values of those keys. ``--node`` fills ``node``.
-    For the built-in metadata revision, ``set`` and ``remove`` are lists even when
-    ``--option`` gives them once, and ``node`` is a string.
+    A key given once is a string; a key given more than once is a list in the order given.
 
     Raises:
         click.BadParameter: An ``--option`` item is not ``KEY=VALUE``.
-        click.UsageError: A set-attrs flag is given for another metadata revision, or
-            ``node`` is given both by ``--node`` and by ``--option``.
     """
     pairs: dict[str, list[str]] = {}
     for item in options:
         key, value = _split_pair(item, "--option")
         pairs.setdefault(key, []).append(value)
-    merged: dict[str, Any] = {k: v[0] if len(v) == 1 else v for k, v in pairs.items()}
-
-    flagged = bool(sets or removes or node is not None)
-    if flagged and step_id != SET_ATTRS_ID:
-        raise click.UsageError(
-            f"--set, --remove and --node apply to the metadata revision {SET_ATTRS_ID} only; "
-            "pass options of another metadata revision with --option KEY=VALUE."
-        )
-    if step_id == SET_ATTRS_ID:
-        if len(pairs.get("node", [])) > 1:
-            raise click.UsageError(
-                f"give --option node=PATH once for the metadata revision {SET_ATTRS_ID}."
-            )
-        for key, values in (("set", sets), ("remove", removes)):
-            if values or key in pairs:
-                merged[key] = [*pairs.get(key, []), *values]
-    if node is not None:
-        if "node" in merged:
-            raise click.UsageError("give the node with --node or --option node=PATH, not both.")
-        merged["node"] = node
-    return merged
+    return {k: v[0] if len(v) == 1 else v for k, v in pairs.items()}
 
 
 def _configure_ingestor_for_cli(

@@ -38,7 +38,6 @@ def _payload(result: UpgradeResult) -> dict[str, Any]:
         "run_id": result.run_id,
         "resumed_from": result.resumed_from,
         "before_snapshot": result.before_snapshot,
-        "after_snapshot": result.after_snapshot,
         "created": list(result.created),
         "deleted": list(result.deleted),
     }
@@ -85,8 +84,8 @@ def upgrade(
     document, the root last. A comparison that fails removes the new documents and
     exits 1.
 
-    The run holds the exclusive maintenance claim and takes a snapshot before and
-    after. An interrupted upgrade resumes when the command runs again. A store that
+    The run holds the exclusive maintenance claim and takes a snapshot before it
+    writes. An interrupted upgrade resumes when the command runs again. A store that
     records no product label is refused: run firecube adopt first. A Zarr v3 store
     exits 0 with nothing to do. A store that holds both formats outside an
     unfinished upgrade is refused, and so is a node that has no v3 form (exit 2).

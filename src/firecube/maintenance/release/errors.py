@@ -16,15 +16,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
-from firecube.core.errors import FirecubeError
+from firecube.core.errors import FirecubeError, Message
 from firecube.core.zarr.migration import ReleaseRecord
 
 if TYPE_CHECKING:
-    from firecube.core.controlplane.releases import ReleaseVerification
     from firecube.maintenance.release.retention import RetentionVerification
 
 
@@ -47,6 +45,34 @@ class ReleaseRefusedError(FirecubeError):
     def __init__(self, message: str, *, version: str) -> None:
         self.version = version
         super().__init__(message)
+
+
+class ReleaseNotPinnedError(ReleaseRefusedError):
+    """The release records no object versions: it is copied, and its artifact holds its bytes.
+
+    Attributes:
+        kind: The kind the release records, `"copied"`.
+        artifact: The URI of the release's artifact, or `None` when the caller gave none.
+    """
+
+    def __init__(
+        self, message: str, *, version: str, kind: str | None, artifact: str | None = None
+    ) -> None:
+        self.kind = kind
+        self.artifact = artifact
+        super().__init__(message, version=version)
+
+
+class ReleaseNotReadyError(ReleaseRefusedError):
+    """The product is not ready for the release; each unmet condition names the command to run.
+
+    Attributes:
+        unmet: One message per unmet condition.
+    """
+
+    def __init__(self, message: str, *, version: str, unmet: tuple[Message, ...]) -> None:
+        self.unmet = unmet
+        super().__init__(message, version=version)
 
 
 class ReleaseConflictError(ReleaseRefusedError):
@@ -76,13 +102,11 @@ class ReleaseCreateResult:
             existing record current, `"already-current"` when nothing was left to do.
         run_id: The maintenance run, or `None` when the release was already current.
         release: The release record.
-        documents: The metadata documents the run wrote, in write order.
     """
 
     outcome: ReleaseOutcome
     run_id: str | None
     release: ReleaseRecord
-    documents: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -93,19 +117,42 @@ class ReleasePlan:
         version: The release version.
         outcome: `"create"` when it would write the record, `"resume"` when it would make
             an existing record current, `"already-current"` when nothing is left to do.
-        previous: The version the record names as previous, or `None` for the first.
+        kind: `"copied"` or `"pinned"`.
+        artifact: The URI of the artifact a copied release writes, or `None`.
         note: The note the record would keep.
-        documents: The root documents the stamp would write, in write order.
-        retention: The retention the record would carry, without the ids and digests
-            only the run can know, or `None` when it retains nothing.
+        version_attribute: The root attribute checked against the version, or `None`.
+        writes: What the run would write, in write order: product-relative paths and the
+            artifact URI.
+        unmet: One message per condition the product does not meet; each names the
+            command to run first. A run with any refuses and writes nothing.
     """
 
     version: str
     outcome: Literal["create", "resume", "already-current"]
-    previous: str | None
+    kind: str
+    artifact: str | None
     note: str | None
-    documents: tuple[str, ...]
-    retention: Mapping[str, Any] | None
+    version_attribute: str | None
+    writes: tuple[str, ...]
+    unmet: tuple[Message, ...]
+
+
+@dataclass(frozen=True)
+class ReleaseExportResult:
+    """What `export_release_for_product` wrote.
+
+    Attributes:
+        version: The exported release.
+        artifact: The URI of the artifact written.
+        objects: The number of objects the artifact holds and was checked for, its
+            release documents included.
+        bytes_copied: The bytes read at the recorded versions and written.
+    """
+
+    version: str
+    artifact: str
+    objects: int
+    bytes_copied: int
 
 
 @dataclass(frozen=True)
@@ -126,14 +173,14 @@ class ReleaseCheck:
     """The result of `verify_release_for_product`.
 
     Attributes:
-        verification: The comparison of the live metadata with the release snapshot.
-        retention: The check of what the release retains.
+        version: The release that was checked.
+        retention: The check of the release's artifact or version pins.
     """
 
-    verification: ReleaseVerification
+    version: str
     retention: RetentionVerification
 
     @property
     def holds(self) -> bool:
-        """Whether the metadata matches the snapshot and the retention holds."""
-        return self.verification.matches and self.retention.holds
+        """Whether the artifact or the version pins are intact."""
+        return self.retention.holds

@@ -19,8 +19,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, cast
 
+from firecube.core.controlplane.releases import RELEASE_KIND_PINNED
 from firecube.core.controlplane.types import CONTROL_DIRNAME
-from firecube.core.errors import CommandName, Message, Param
+from firecube.core.errors import CommandName, Message
 from firecube.maintenance.zarr.rechunk.errors import RechunkRefusedError, RechunkVerificationError
 from firecube.maintenance.zarr.rechunk.journal import (
     COMPLETENESS_PREFIX,
@@ -37,10 +38,6 @@ if TYPE_CHECKING:
 
 _GUARANTEE_INVENTORY: Final = "inventory"
 _GUARANTEE_VERSIONS: Final = "versions"
-# Release retention kinds (release_retention.py) and the guarantee each gives.
-_KIND_INVENTORY: Final = "inventory"
-_KIND_ZIP: Final = "zip"
-_KIND_VERSIONS: Final = "s3-versions"
 
 
 @dataclass(frozen=True)
@@ -66,12 +63,10 @@ def _refuse_no_guarantee(product_uri: str, detail: str | Message) -> RechunkRefu
         Message(
             "The source {product_uri} cannot be read under a stated guarantee: {detail} A "
             "rechunk reads a source whose current release records a digest inventory or "
-            "object versions: run {release} with {inventory} or {retain_versions} first.",
+            "object versions, as every release does: run {release} first.",
             product_uri=product_uri,
             detail=detail,
             release=CommandName(("release", "create"), "create_release_for_product"),
-            inventory=Param("inventory"),
-            retain_versions=Param("retain_versions"),
         )
     )
 
@@ -80,9 +75,8 @@ def _guarantee(source: Product) -> _Guarantee:
     """Return the source's current release and what it holds the source to; refuse otherwise.
 
     Raises:
-        RechunkRefusedError: No current release, a release without an inventory or object
-            versions, object versions on a driver that cannot read them, or live metadata
-            that differs from the release's snapshot.
+        RechunkRefusedError: No current release, object versions on a driver that cannot
+            read them, or live metadata that differs from the release's snapshot.
     """
     from firecube.core.filesystem.protocol import ObjectVersions
 
@@ -91,19 +85,9 @@ def _guarantee(source: Product) -> _Guarantee:
     release = manager.current_release(label)
     if release is None:
         raise _refuse_no_guarantee(product_uri, "it has no current release.")
-    retention = release.retention or {}
-    kind = retention.get("kind")
-    inventory_id = retention.get("inventory")
-    if kind not in (_KIND_INVENTORY, _KIND_ZIP, _KIND_VERSIONS) or not isinstance(
-        inventory_id, str
-    ):
-        raise _refuse_no_guarantee(
-            product_uri,
-            Message(
-                "its current release {version!r} records no inventory.", version=release.version
-            ),
-        )
-    guarantee = _GUARANTEE_VERSIONS if kind == _KIND_VERSIONS else _GUARANTEE_INVENTORY
+    inventory_id = release.inventory
+    pinned = release.kind == RELEASE_KIND_PINNED
+    guarantee = _GUARANTEE_VERSIONS if pinned else _GUARANTEE_INVENTORY
     if (
         guarantee == _GUARANTEE_VERSIONS
         and ObjectVersions not in source.session.fs().capabilities()

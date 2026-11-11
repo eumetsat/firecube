@@ -16,9 +16,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from firecube.core.controlplane.types import CONTROL_DIRNAME, SCHEMA_FILENAME
 from firecube.core.errors import ConfigurationError, Message, Param
@@ -84,8 +83,6 @@ def _preflight_create(
     end_date: str | None,
     compression: str,
     holder_run_id: str | None,
-    keys: Iterable[str] | None,
-    marker: Mapping[str, Any] | None,
     since: str | None,
 ) -> tuple[ArchiveCreatePlan, _ArchiveBase | None]:
     """Make each refusal of `create_archive` that reads can make, and return its plan.
@@ -98,8 +95,7 @@ def _preflight_create(
         The plan, and the base of an incremental archive or `None`.
 
     Raises:
-        ValueError: `archive_format` is unknown, a tensogram archive gets `keys` or
-            `marker`, or `since` comes with `keys` or `marker`.
+        ValueError: `archive_format` is unknown.
         ConfigurationError: A zip archive gets a group, a variable list or a date, or a
             tensogram archive gets `since`.
         ArchiveClaimError: `holder_run_id` names a store that is not a product, or the
@@ -120,8 +116,6 @@ def _preflight_create(
                 archive_format=Param("archive_format", "zip"),
             )
         )
-    if since is not None and (keys is not None or marker is not None):
-        raise ValueError("since scopes the archive itself; it does not combine with keys or marker")
     if archive_format == "zip" and (group or start_date or end_date or variables):
         raise ConfigurationError(
             Message(
@@ -132,8 +126,6 @@ def _preflight_create(
                 variables=Param("variables"),
             )
         )
-    if archive_format == "tensogram" and (keys is not None or marker is not None):
-        raise ValueError("Tensogram archive does not support keys or marker")
     source_uri = product.identity.product_uri
     is_product = product.session.exists(source_uri.join(CONTROL_DIRNAME, SCHEMA_FILENAME))
     if not is_product and holder_run_id is not None:
@@ -171,7 +163,6 @@ def _preflight_create(
             archive_path=archive_path,
             archive_format=archive_format,
             overwrite=overwrite,
-            keys=keys,
         )
     except (FileExistsError, ValueError, ImportError) as exc:
         # The run wraps the writer's refusals the same way.

@@ -12,37 +12,54 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Release engine: create, list, read and verify releases, and retain their data."""
+"""Release engine: create, list, read, verify, compare and export releases."""
 
 from __future__ import annotations
 
 from firecube.maintenance.release.create import create_release_for_product
+from firecube.maintenance.release.diff import (
+    ExtentChange,
+    ObjectDiff,
+    ReleaseDiff,
+    diff_release_for_product,
+)
 from firecube.maintenance.release.errors import (
     ReleaseCheck,
     ReleaseCreateResult,
+    ReleaseExportResult,
     ReleaseListing,
     ReleasePlan,
 )
+from firecube.maintenance.release.export import export_release_for_product
+from firecube.maintenance.release.pinned import open_release_store, pinned_store, pinned_versions
 from firecube.maintenance.release.read import (
     list_releases_for_product,
     read_release_for_product,
     verify_release_for_product,
 )
-from firecube.maintenance.release.records import release_in_run, to_release_record
+from firecube.maintenance.release.records import to_release_record
 from firecube.maintenance.release.retention import (
     RetentionVerification,
 )
 
 __all__ = [
+    "ExtentChange",
+    "ObjectDiff",
     "ReleaseCheck",
     "ReleaseCreateResult",
+    "ReleaseDiff",
+    "ReleaseExportResult",
     "ReleaseListing",
     "ReleasePlan",
     "RetentionVerification",
     "create_release_for_product",
+    "diff_release_for_product",
+    "export_release_for_product",
     "list_releases_for_product",
+    "open_release_store",
+    "pinned_store",
+    "pinned_versions",
     "read_release_for_product",
-    "release_in_run",
     "to_release_record",
     "verify_release_for_product",
 ]

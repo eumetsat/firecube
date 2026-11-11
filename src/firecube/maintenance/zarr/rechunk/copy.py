@@ -37,9 +37,10 @@ from firecube.core.zarr.layout import (
     worker_of,
     worker_units,
 )
-from firecube.maintenance.zarr.rechunk.guarantee import _GUARANTEE_VERSIONS, _product_objects
+from firecube.maintenance.release import pinned_store, pinned_versions
+from firecube.maintenance.zarr.rechunk.guarantee import _GUARANTEE_VERSIONS
 from firecube.maintenance.zarr.rechunk.plan import _dump, _target_array_document, _thaw
-from firecube.maintenance.zarr.rechunk.source import _V3_NODE, _memory_handle, _pinned_store
+from firecube.maintenance.zarr.rechunk.source import _V3_NODE, _memory_handle
 from firecube.maintenance.zarr.rechunk.workers import _run_workers
 
 if TYPE_CHECKING:
@@ -232,13 +233,11 @@ def _copy_payload(
     target_id = _store_identity(target_uri.to_str(), target_store)
     read_store = _zarr_store(source.session, source.identity.product_uri, mode="r")
     if guarantee.kind == _GUARANTEE_VERSIONS:
-        versions = {
-            key: (str(version), size)
-            for key, (size, _digest, version) in _product_objects(guarantee.inventory).items()
-            if version is not None
-        }
-        read_store = _pinned_store(
-            read_store, source.session.fs(), source.identity.product_uri, versions
+        read_store = pinned_store(
+            read_store,
+            source.session.fs(),
+            source.identity.product_uri,
+            pinned_versions(guarantee.inventory),
         )
     documents = {item.path: item for item in journal.documents}
     plans = {plan.path: plan for plan in planned.plan.arrays}

@@ -513,7 +513,7 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
 
     import zarr
 
-    from firecube.maintenance.archive import restore_archive
+    from firecube.maintenance.archive import create_archive, restore_archive
     from firecube.maintenance.release import create_release_for_product
     from firecube.maintenance.zarr.metadata import adopt_product
 
@@ -535,7 +535,7 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
     ) as product:
         adopt_product(product)
         create_release_for_product(
-            product, version="1.0", archive=StorageUri.from_local_path(archives[0])
+            product, version="1.0", output=StorageUri.from_local_path(archives[0])
         )
         shutil.rmtree(source / "gone")
         (source / "counts" / "c" / "0").write_bytes(b"changed chunk")
@@ -545,14 +545,16 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
         group = zarr.open_group(str(source), mode="a")
         group.create_array("grow", data=np.ones((3, 2)))
         group.create_array("shrink", data=np.arange(3.0))
-        second = create_release_for_product(
-            product, version="1.1", archive=StorageUri.from_local_path(archives[1])
-        ).release
-    assert second.retention is not None and second.retention["mode"] == "incremental"
+        second = create_archive(
+            product,
+            archive=archives[1].as_uri(),
+            archive_path=str(archives[1]),
+            archive_format="zip",
+            since="1.0",
+        )
+    assert second.predecessor == archives[0].as_uri() and second.inventory is not None
     inventory = json.loads(
-        (
-            source / f".firecube/releases/inventories/{second.retention['inventory']}.json"
-        ).read_text()
+        (source / f".firecube/releases/inventories/{second.inventory}.json").read_text()
     )
     target = tmp_path / "restored.zarr"
     with open_product(

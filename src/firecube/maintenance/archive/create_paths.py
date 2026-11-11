@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from firecube.core.uris import is_remote_target, local_path_from_target
@@ -45,12 +44,10 @@ def _admit_create_paths(
     archive_path: str,
     archive_format: str,
     overwrite: bool,
-    keys: Iterable[str] | None,
 ) -> None:
     """Refuse the archive path and the source as the format's writer does first; read only.
 
     Mirrors the checks `zarr_to_zip` and `zarr_to_tgm` make before they write, in their order.
-    The zip writer's check of each named key is not mirrored.
 
     Raises:
         ValueError: The archive path is remote, a directory or inside the source, or the
@@ -75,7 +72,7 @@ def _admit_create_paths(
                 raise ValueError(f"Target must not be inside the source store: {archive_path}")
         if not session.exists(source_uri.join("zarr.json")):
             raise ValueError(f"No Zarr v3 root metadata found at {source_uri.to_str()}")
-        if keys is None and session.exists(source_uri.join(MARKER_ENTRY)):
+        if session.exists(source_uri.join(MARKER_ENTRY)):
             raise ValueError(f"Keys not in the product or reserved for the archive: {MARKER_ENTRY}")
         return
     from firecube.core.archive.tensogram._compat import require_tensogram

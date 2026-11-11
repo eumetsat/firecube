@@ -63,26 +63,14 @@ class StepIdentityError(MigrationRefusedError):
 
 
 class StepPreconditionError(MigrationRefusedError):
-    """The store has not applied a step this one depends on, or is at another release.
+    """The store has not applied a step this one depends on.
 
     Attributes:
         missing: The ids of required steps the store has not applied.
-        from_release: The release the step requires, or `None`.
-        current_release: The store's current release, or `None`.
     """
 
-    def __init__(
-        self,
-        message: str,
-        *,
-        step_id: str,
-        missing: tuple[str, ...] = (),
-        from_release: str | None = None,
-        current_release: str | None = None,
-    ) -> None:
+    def __init__(self, message: str, *, step_id: str, missing: tuple[str, ...] = ()) -> None:
         self.missing = missing
-        self.from_release = from_release
-        self.current_release = current_release
         super().__init__(message, step_id=step_id)
 
 

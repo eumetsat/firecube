@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 
 import click
 
@@ -90,9 +91,11 @@ def list_cmd(
 ) -> None:
     """List the Zarr metadata revisions applied to a product.
 
-    Prints each recorded run, oldest first: the metadata revision id, its distribution
-    and version, the outcome (executed or adopted) and the run status. Reads the
-    maintenance records and changes nothing.
+    Prints one row per recorded run, oldest first: the metadata revision id, its
+    distribution and version, the outcome (executed or adopted) and the run status. An
+    ad-hoc change made with zarr metadata set ends its row with ad-hoc and its note.
+    --format json adds ad_hoc, note and changed_keys, the (node path, key) pairs it
+    changed. Reads the maintenance records and changes nothing.
     """
     product = open_target(
         ctx,
@@ -116,6 +119,11 @@ def list_cmd(
                     "version": run.version,
                     "outcome": run.outcome,
                     "started_at": run.started_at,
+                    "ad_hoc": run.ad_hoc,
+                    "note": run.note,
+                    "changed_keys": [
+                        {"node_path": node_path, "key": key} for node_path, key in run.changed_keys
+                    ],
                 }
                 for run in runs
             ]
@@ -125,7 +133,10 @@ def list_cmd(
         click.echo("no Zarr metadata revisions applied")
         return
     for run in runs:
+        marker = "" if not run.ad_hoc else "  ad-hoc"
+        if run.note is not None:
+            marker += f"  note={json.dumps(run.note)}"
         click.echo(
             f"{_iso(run.started_at)}  {run.run_id}  {run.step_id}  "
-            f"{run.distribution} {run.version}  {run.outcome}  {run.status}"
+            f"{run.distribution} {run.version}  {run.outcome}  {run.status}{marker}"
         )
