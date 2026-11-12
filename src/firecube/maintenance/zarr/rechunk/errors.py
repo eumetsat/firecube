@@ -42,7 +42,7 @@ class RechunkRefusedError(FirecubeError):
 
 
 class RechunkVerificationError(RechunkRefusedError):
-    """The target differs from the source, or the source left its release; no record is written.
+    """The target differs from the source, or the source left its pin; no record is written.
 
     Attributes:
         details: One sentence per difference, in path order.
@@ -63,9 +63,10 @@ class RechunkResult:
         run_id: The run that wrote or completed the target, or `None` for a dry run.
         target_uri: The target product URI.
         product: The target's product label.
-        source_release: The source release the copy reads.
-        source_snapshot: The snapshot that release names.
-        guarantee: `"inventory"` or `"versions"`: how the source is held to its release.
+        source_release: The pinned release the copy reads, or an empty string when an
+            inventoried snapshot pins the source.
+        source_snapshot: The snapshot that pins the source.
+        guarantee: `"inventory"` or `"versions"`: how the source is held to its pin.
         layout_digest: The resolved-layout digest of the target.
         plan: The copy plan.
         resumed_from: The interrupted or failed run whose journal the run carried on, or `None`.

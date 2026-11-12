@@ -38,20 +38,20 @@ from firecube.maintenance.release.read import (
     verify_release_for_product,
 )
 from firecube.maintenance.release.records import to_release_record
-from firecube.maintenance.release.retention import (
-    RetentionVerification,
+from firecube.maintenance.release.verify import (
+    ObjectVerification,
 )
 
 __all__ = [
     "ExtentChange",
     "ObjectDiff",
+    "ObjectVerification",
     "ReleaseCheck",
     "ReleaseCreateResult",
     "ReleaseDiff",
     "ReleaseExportResult",
     "ReleaseListing",
     "ReleasePlan",
-    "RetentionVerification",
     "create_release_for_product",
     "diff_release_for_product",
     "export_release_for_product",

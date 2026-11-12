@@ -2744,12 +2744,15 @@ class ChunkManager:
             ),
         )
 
-    def take_digest_inventory(self, product: str, *, control_plane: bool = True) -> Inventory:
+    def take_digest_inventory(
+        self, product: str, *, control_plane: bool = True, exclude_run: str | None = None
+    ) -> Inventory:
         """List every object of the product with its size and sha256 digest; write nothing.
 
         `.firecube/claims/` and writer temporaries are left out. Each object is hashed in
         blocks. The listing is not atomic, so the inventory is a coherent cut only while
         no other writer runs. False `control_plane` leaves out every `.firecube/` key unread.
+        `exclude_run` leaves out the records of that run, the run taking the inventory.
 
         Raises:
             ManifestError: A listed object is missing, lies outside the product, or has a
@@ -2758,7 +2761,9 @@ class ChunkManager:
         from firecube.core.controlplane import inventories
 
         fs, product_root = self._metadata_store(product)
-        return inventories.build_digest_inventory(fs, product_root, control_plane=control_plane)
+        return inventories.build_digest_inventory(
+            fs, product_root, control_plane=control_plane, exclude_run=exclude_run
+        )
 
     def write_inventory(self, product: str, inventory: Inventory) -> str:
         """Create `.firecube/releases/inventories/<id>.json` once and return the id, its sha256 hex.

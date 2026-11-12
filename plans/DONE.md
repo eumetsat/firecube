@@ -1,5 +1,105 @@
 # Done
 
+## 2026-11-12 — The ingest attribute check is withdrawn and reversed
+
+**Decision.** Section 7.4 of the release design canon, as revised on 2026-11-11, withdraws the check that refused an ingest which gave an owned attribute another value. The maintainer decided D1 on 2026-11-11. Ingest and `zarr preallocate` keep the attribute behaviour of `v0.1.8`. The entry of 2026-11-11 stays as history.
+
+- Removed: `attribute_ownership.py`, its hooks in the ingest path, the control-plane reads that only the check used, and the ad-hoc line of an ingest. Commit `af3b3ab6` ("revert(ingest): withdraw the ingest attribute-ownership check") reverses `54d36822`.
+- Removed: the tests of the check. Commit `9a333436` ("test(ingest): withdraw the ingest attribute-ownership tests") reverses `d249bf32` and `6681d1ea`.
+- Withdrawn: the ownership text in `plans/DESIGN.md`, `plans/TODO.md` and `CHANGELOG.md`. The pages under `docs/` follow.
+- Kept: the undone state of a Zarr metadata revision, in the entry "A snapshot restore marks the metadata revisions it undid". Only `zarr metadata apply` and `zarr metadata list` read it.
+
+---
+
+## 2026-11-12 — A GenericZarr first write to a root group keeps its attributes
+
+**Decision.** D2 (2026-11-11). A GenericZarr first write to an existing root group keeps the attributes already there, as the append path does. Commit `b6fcf06e` ("fix(zarr): keep root group attributes on a GenericZarr first write") writes the arrays with mode `a` and restores the group attributes read before the write. Commit `467c0764` adds the test. The crash window between the write and the restore is open in `plans/TODO.md`.
+
+---
+
+## 2026-11-12 — A snapshot restore marks the metadata revisions it undid
+
+**Decision.** D2a (2026-11-11), section 7.7 of the release design canon. A completed Zarr metadata revision records a digest of the value it wrote for each changed key. A completed snapshot restore records the keys it rewrote to another value, with the digest it wrote. The latest write per key decides. Commit `e8de64e4` ("feat(metadata): list and re-apply a revision a snapshot restore undid") adds `revision_history.py` in `src/firecube/maintenance/zarr/metadata/`.
+
+- `zarr metadata list` shows an undone metadata revision as `undone`, with the keys the restore rewrote.
+- `zarr metadata apply` accepts an undone metadata revision again. Before, it refused with "neither the planned before nor after state".
+- Only `apply` and `list` read the state. `depends_on`, release records and ingest do not.
+- Limit: the order of the records is wall clock (decision D7, 2026-11-11). `plans/TODO.md` records it.
+- Commit `3f2878a0` ("refactor(metadata): name the Zarr metadata revision in messages") replaces "migration step" in the refusal texts.
+
+---
+
+## 2026-11-12 — A killed `release create` is recoverable
+
+**Decision.** D4 (2026-11-11). Commit `b2dcff58` records the run as started under the exclusive claim, before the snapshot. Its subject is "fix(release): record a release run as started so a killed create is recoverable". The inventory leaves out the records of the run that takes it. After a kill, `chunks runs abandon` frees the claim. A rerun can then proceed. A rerun of a pinned release checks its pins before it makes the release current (D10).
+
+- Commits `ef5dd435` and `3b8355ff` add the tests.
+- Open: a kill between the claim and the start record. `plans/TODO.md` records it.
+
+---
+
+## 2026-11-12 — A pinned release refuses an expiring or unreadable lifecycle
+
+**Decision.** D17 and D18 (2026-11-11). Commit `eb5a5274` ("fix(release): refuse a pinned release on an expiring or unreadable lifecycle") makes `release create --retain-versions` refuse in two cases. The refusals write nothing.
+
+- An enabled lifecycle rule expires noncurrent versions and covers the prefix of the product.
+- The lifecycle of the bucket cannot be read. The message names the permission `s3:GetLifecycleConfiguration`.
+
+---
+
+## 2026-11-12 — The release verification result says `objects` and `versioning`
+
+**Decision.** D6 and D11 (2026-11-11). Commit `a2efb6a2` ("refactor(release): rename the retention check to the objects check") renames the module `retention.py` to `verify.py`, `RetentionVerification` to `ObjectVerification` and `verify_retention` to `verify_objects`. The JSON key `retention` is now `objects`. The nested field `retention` is now `versioning`, and the text line `retention:` is now `versioning:`. No alias exists. `--retain-versions` keeps its name. The fields `backup_chain` and `broken_at` are gone, because nothing produced a broken chain. Commit `d877e35c` moves the tests.
+
+---
+
+## 2026-11-12 — The layout types leave `firecube.sdk` for `firecube.operations`
+
+**Decision.** Commit `a211f799` ("refactor(sdk): the layout types leave firecube.sdk for firecube.operations") moves `StoredLayout` and `LayoutDifference` to `firecube.operations`. No alias stays in `firecube.sdk`. The test is commit `43be1ef2`.
+
+---
+
+## 2026-11-12 — Every command that starts observability also shuts it down
+
+**Decision.** D13 and D20 (2026-11-11). A command that starts observability also shuts it down when its Click context closes. Commit `4f01f88e` ("fix(cli): shut observability down when a command's context closes") adds `start_observability` in `src/firecube/cli/_observability.py`, and each command group calls it. Before, the flag of the process stayed set. The next command in the same process kept the log stream of the first one.
+
+- The tests are in `tests/cli/test_observability_lifecycle.py` (commit `840b38b1`).
+- `tests/architecture/test_cli_boundary.py` gains one row for the helper and loses eight stale rows (commit `1f745ab9`).
+- Closed with it: `tests/integration/test_slots_auto_input_data.py::test_slots_auto_uses_input_data`, which parsed output that held the log stream of an earlier runner. It passes alone on 2026-11-12 (ran).
+- Open: a second `init_observability` in one process keeps the first `service.name`. `plans/TODO.md` records it.
+
+---
+
+## 2026-11-11 — Release, archive, snapshot and attribute ownership reworked (canon step 5)
+
+**Decision.** Step 5 of the release design canon (2026-11-10) reworks release, archive, snapshot and ad-hoc Zarr metadata revisions, and adds the ownership rule for attributes. The canon wins over every earlier record. Firecube offers no ACID, branches or time travel, and `plans/DESIGN.md` states the goal.
+
+- Release: `release create` takes exactly one of `--output` and `--retain-versions`. A copied release writes a ZIP archive or a plain Zarr store and verifies it against the inventory before it writes the record. A pinned release records the S3 version id of each object. The record is schema `v2`, create-only, and holds the snapshot, the inventory, the artifact and the applied Zarr metadata revisions (P12, 2026-11-10). A release writes no Zarr document and no root attribute.
+- Release: `release verify` reads only the artifact or the pins. `release diff` compares a release with the live cube or with another release. `release export` copies a pinned release to a store or a ZIP file. `open_release_store` in `firecube.operations` reads a pinned release.
+- Release: the plugin names a version attribute in the class variable `VERSION_ATTRIBUTE`. The release refuses a version that differs from it, and writes nothing into it.
+- Archive: zip is the default format. Tensogram creation is deprecated and v0.2.0 removes it. `archive create --since` writes an incremental archive. Every create of a product records its snapshot, inventory, archive URI, archive digest and predecessor (D8, 2026-11-10). The store-to-store container in `src/firecube/core/archive/store/` serves releases.
+- Snapshot: `snapshot take --inventory` adds a digest inventory. `snapshot restore` puts the metadata documents back, as the recorded operation `snapshot_restore`. It refuses the alias `latest` and a changed data layout. The source of `zarr rechunk` must be pinned by an inventoried snapshot or a pinned release, and the refusal names `snapshot take --inventory`.
+- Zarr metadata revision: `zarr metadata set` makes an ad-hoc metadata revision with a generated id, `KEY=JSON` values and `--note`. The built-in `firecube:set-attrs` is gone. A metadata revision takes a snapshot before it writes and none after. The contract has no `from_release` and no `to_release`.
+- Ownership: the store owns every attribute key that a completed Zarr metadata revision changed, and an ingest that gives another value refuses. DirectZarr checks once at run start. GenericZarr checks each batch after its build, as canon section 7.6 sets (2026-11-11). The check adds no storage request and no second build. A `snapshot restore` releases the keys of metadata revisions that its snapshot predates.
+- Structure: the import cycles among the maintenance packages are cut. `tests/architecture` fails on a new one.
+- Removed: `release create --archive`, `--archive-full` and `--inventory`, the `retention` object of the record, the root attributes written by a release, and the export `ReleaseCreator`.
+- Documented: the control-plane specification, `plans/DESIGN.md`, the operator pages for release, archive, snapshot and Zarr metadata revisions, and the guide for plugin authors.
+- Open: `plans/TODO.md` records the gaps. The local `os.link` publication runs outside the storage driver. An owned NaN attribute is refused falsely. A Zarr metadata revision refuses a re-apply after `snapshot restore`. Two commands in one process can lose the ad-hoc line.
+
+---
+
+## 2026-11-10 — Maintenance engines split into single-purpose modules (canon step 4)
+
+**Decision.** Step 4 of the release design canon (2026-11-10) splits the four large maintenance files. The rule is one responsibility per module, with a ceiling of about 700 lines. The splits are commits apart from the move of step 3.
+
+- Split: `rechunk.py`, `migrate.py`, `archive.py` and `release.py` became the packages `maintenance/zarr/rechunk/`, `maintenance/zarr/metadata/`, `maintenance/archive/` and `maintenance/release/`. Each package `__init__.py` re-exports the names that other packages import.
+- Cut: the archive engine no longer imports `SpanRecorder`, `IngestResult` or `OutputPaths` from the ingest side. The type of an installed Zarr metadata revision moved beside the contract in `src/firecube/core/zarr/migration.py`, so the registry loader no longer imports an engine.
+- Left whole: `maintenance/zarr/upgrade/upgrade.py` has 1183 lines. `plans/TODO.md` records it.
+- Tested: the architecture gates and the unit tests follow the new module paths. Behaviour is unchanged except for one recorded consequence of the edge cut. The archive engine lost the main-thread guard of the run registration and one DEBUG line.
+- Note: `git log --follow` stops at the split commit for a split module, because no new module keeps half of the old file. `git blame -C -C -C` recovers the line history.
+
+---
+
 ## 2026-11-10 — Maintenance engines moved to `src/firecube/maintenance/`
 
 **Decision.** The release design canon, section 10 (2026-11-10), moves the maintenance engines out of `src/firecube/ingestor/runtime/`. This supersedes question Q1 of 2026-11-07, which kept the code where it was and put the facade over it. The move is a set of renames. Behaviour does not change.
@@ -10,6 +110,19 @@
 - Unchanged: `firecube.operations` stays the one door for the CLI and for library callers. No old path keeps an alias.
 - Edited: the lines of `AGENTS.md` that name a moved path, by decision D6 (2026-11-10). `plans/DESIGN.md` and `plans/TODO.md` name the new paths.
 - Older entries that name an old path stay as history.
+
+---
+
+## 2026-11-10 — Command tree and names for Zarr metadata revisions (canon step 2)
+
+**Decision.** Step 2 of the release design canon (2026-11-10) replaces the `migrate` group, applies the flag standard, and renames the metadata revision contract. None of the old names shipped in tag `v0.1.8`, so no alias remains.
+
+- Commands: `migrate adopt` is `firecube adopt`. `migrate run` is `zarr metadata apply`. `migrate list` is `zarr metadata revisions`. `migrate status` is `zarr metadata list`. `zarr metadata set` is the ad-hoc door. `adopt` records its observability through the root callback, so it adds no gate row.
+- Flags: `-t/--target` names the existing product and `--output` names the new one. `zarr rechunk` takes `--output` and no `-i/--input-data`. Its JSON key `target` is now `output`.
+- Names: `MigrationStep` is `ZarrMetadataRevision`, `MetadataPlan` is `ZarrMetadataPlan`, and the entry-point group is `firecube.zarr.metadata.revisions`. `migrate_product` is `apply_zarr_metadata_revision`. `list_migrations` is `list_applied_zarr_metadata_revisions`, and `load_migration_steps` is `load_zarr_metadata_revisions`.
+- Stored values: decision D4 (2026-11-10) gives each command its own operation. The operations are `zarr_metadata_revision`, `zarr_upgrade` and `zarr_rechunk`, with the run id prefixes `zarr-metadata-revision-`, `upgrade-` and `rechunk-`. One constant for all three would have labelled an upgrade as a metadata revision.
+- Vocabulary: the docs policy writes "metadata revision" or "Zarr metadata revision" and never the bare word "revision" for that meaning.
+- Documented: the pages `migrate.md`, `migrate-an-adopted-store.md`, `write-a-migration-step.md` and `migration.md` are now `zarr-metadata.md`, `change-metadata-of-an-adopted-store.md`, `write-a-zarr-metadata-revision.md` and `zarr-metadata-revision.md`.
 
 ---
 
@@ -794,7 +907,7 @@ The exception covers these two setups only. A new test does not inherit it.
 - Citations to `plans/DONE.md:97-103` and `:99` for the coordinate-materializer precedent were wrong; the precedent is the 2026-09-01 entry below.
 - The three advice texts that name `firecube zarr index rebuild` for states the command refuses stay untouched: `plan_slots` in `slot_plan.py` and the two attrs-drift messages in `src/firecube/cli/index.py` (`ensure_resolved_index` refuses a root attribute without a record, a matching record with a diverging attribute, and a hash mismatch).
 - Strings that name a CLI command or flag and moved below `cli/` verbatim: the `--time-dim` refusals in `core/zarr/coord_consolidation.py` (`consolidate_time_coords`, `_resolve_time_dim_for_group`). They are `UNTIL structured-errors` rows of the gate. The index move took none.
-- Two failures found while executing, not fixed. The first is present without this work; the second is a load-sensitive candidate with no clean-base reproduction: `tests/integration/test_slots_auto_input_data.py::test_slots_auto_uses_input_data` fails alone on the clean branch (it parses `CliRunner` `result.output`, which mixes stderr; `init_observability` binds the log handler to the first runner's stderr per process, `src/firecube/core/observability/logging.py:112`), and `tests/integration/test_concurrent_preallocate_race.py::test_two_concurrent_preallocates_with_slot_group_env_share_a_single_claim_and_never_overlap` failed once under load with `ControlPlaneCorruptionError` on a `.firecube-atomic-*.tmp` claim file and passed twice alone. Both are open in `plans/TODO.md`.
+- Two failures found while executing, not fixed. The first is present without this work; the second is a load-sensitive candidate with no clean-base reproduction: `tests/integration/test_slots_auto_input_data.py::test_slots_auto_uses_input_data` fails alone on the clean branch (it parses `CliRunner` `result.output`, which mixes stderr; `init_observability` binds the log handler to the first runner's stderr per process, `src/firecube/core/observability/logging.py`), and `tests/integration/test_concurrent_preallocate_race.py::test_two_concurrent_preallocates_with_slot_group_env_share_a_single_claim_and_never_overlap` failed once under load with `ControlPlaneCorruptionError` on a `.firecube-atomic-*.tmp` claim file and passed twice alone. Both are open in `plans/TODO.md`.
 
 ## 2026-10-18 — `zarr preallocate` and `zarr slots` run below the CLI (fix/parallel-chunk-ownership)
 

@@ -23,13 +23,14 @@ from pathlib import Path
 import click
 
 from firecube.cli._ctx import get_storage_config
+from firecube.cli._observability import start_observability
 from firecube.cli._shared_options import (
     storage_driver_option,
     storage_type_option,
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.core import observability
+from firecube.core import observability  # noqa: F401  (tests patch observability.init_observability here)
 from firecube.core.intake import (
     build_catalog_source_specs,
     build_intake_catalog,
@@ -108,7 +109,7 @@ def intake(
     source specs and optional storage_options placeholders. Requires
     --target, --output, and --collection-id.
     """
-    observability.init_observability("firecube-catalog-intake")
+    start_observability(ctx, "firecube-catalog-intake")
 
     # Ensure plugins are discovered before we try to instantiate the ingestor.
     plugins = discover_ingestors()

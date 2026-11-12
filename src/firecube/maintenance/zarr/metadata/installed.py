@@ -31,6 +31,7 @@ from firecube.core.zarr.migration import (
     ZarrMetadataPlan,
     ZarrMetadataRevision,
 )
+from firecube.maintenance._release_record import to_release_record
 from firecube.maintenance.zarr.metadata.errors import (
     MigrationPlanError,
     StepIdentityError,
@@ -44,9 +45,6 @@ if TYPE_CHECKING:
 
 def _current_release(manager: ChunkManager, product: str) -> ReleaseRecord | None:
     """Return the release that `.firecube/releases/refs/current.json` names, or `None`."""
-    # Function-scope import: the release module imports this one.
-    from firecube.maintenance.release import to_release_record
-
     stored = manager.current_release(product)
     return None if stored is None else to_release_record(stored)
 
@@ -57,16 +55,17 @@ def _installed_step(
     matches = [installed for installed in load_steps() if installed.id == step_id]
     if not matches:
         raise StepIdentityError(
-            f"no installed migration step has the id {step_id!r}", step_id=step_id
+            f"no installed Zarr metadata revision has the id {step_id!r}", step_id=step_id
         )
     if len(matches) > 1:
         raise StepIdentityError(
-            f"{len(matches)} installed migration steps have the id {step_id!r}", step_id=step_id
+            f"{len(matches)} installed Zarr metadata revisions have the id {step_id!r}",
+            step_id=step_id,
         )
     installed = matches[0]
     if not installed.distribution or not installed.version:
         raise StepIdentityError(
-            f"migration step {step_id!r} has no distribution and version, so its run "
+            f"Zarr metadata revision {step_id!r} has no distribution and version, so its run "
             "would have no identity",
             step_id=step_id,
         )
@@ -80,11 +79,12 @@ def _built_step(
         step = installed.create(dict(options))
     except Exception as exc:
         raise MigrationPlanError(
-            f"migration step {installed.id!r} refuses its options: {exc}", step_id=installed.id
+            f"Zarr metadata revision {installed.id!r} refuses its options: {exc}",
+            step_id=installed.id,
         ) from exc
     if getattr(step, "id", None) != installed.id:
         raise MigrationPlanError(
-            f"migration step {installed.id!r} names itself {getattr(step, 'id', None)!r}",
+            f"Zarr metadata revision {installed.id!r} names itself {getattr(step, 'id', None)!r}",
             step_id=installed.id,
         )
     depends_on = getattr(step, "depends_on", ())
@@ -106,7 +106,8 @@ def _options_digest(step_id: str, options: Mapping[str, Any]) -> str:
         encoded = canonical_json_bytes(dict(options))
     except (TypeError, ValueError) as exc:
         raise MigrationPlanError(
-            f"the options of migration step {step_id!r} are not JSON: {exc}", step_id=step_id
+            f"the options of Zarr metadata revision {step_id!r} are not JSON: {exc}",
+            step_id=step_id,
         ) from exc
     return f"{_DIGEST_PREFIX}{hashlib.sha256(encoded).hexdigest()}"
 

@@ -69,7 +69,8 @@ def _target_array_document(source: _SourceArray, layout: ResolvedArrayLayout) ->
                     "index_codecs": [_thaw(codec) for codec in layout.index_codecs or ()],
                     "index_location": "end",
                 },
-            }
+            },
+            *(_thaw(codec) for codec in layout.codecs_after_sharding),
         ]
     document = dict(source.v3_document)
     document["chunk_grid"] = {"name": "regular", "configuration": {"chunk_shape": grid}}
@@ -112,6 +113,8 @@ def _expected_layout(
                 "index_codecs": [_thaw(codec) for codec in array.index_codecs or ()],
                 "index_location": "end",
             }
+            if array.codecs_after_sharding:
+                shard_index["codecs_after_sharding"] = _thaw(array.codecs_after_sharding)
         expected[array.path] = StoredLayout(
             zarr_format=3,
             chunks=tuple(array.chunks),

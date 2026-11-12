@@ -26,13 +26,13 @@ import duckdb
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import render
 from firecube.cli._exit_codes import ExitCode
+from firecube.cli._observability import start_observability
 from firecube.cli._shared_options import (
     storage_driver_option,
     storage_type_option,
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.core import observability
 from firecube.core.filesystem import StorageFilesystem
 from firecube.operations import StorageDriverConfig, StorageUri, open_product
 
@@ -46,7 +46,7 @@ def parquet(ctx: click.Context) -> None:
     check file integrity and parquet consolidate to merge scattered files into
     a single optimized file.
     """
-    observability.init_observability("firecube-parquet")
+    start_observability(ctx, "firecube-parquet")
     ctx.ensure_object(dict)
 
 

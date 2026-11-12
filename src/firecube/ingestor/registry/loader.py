@@ -191,7 +191,7 @@ def _step_factory(ep: EntryPoint) -> Callable[[Mapping[str, Any]], Any]:
         try:
             step_cls = ep.load()
         except Exception as exc:
-            raise ImportError(f"Failed to load migration step '{ep.name}': {exc}") from exc
+            raise ImportError(f"Failed to load Zarr metadata revision '{ep.name}': {exc}") from exc
         return step_cls(options)
 
     return create

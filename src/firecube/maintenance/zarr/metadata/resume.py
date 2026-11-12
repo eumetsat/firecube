@@ -18,7 +18,7 @@ or starts a new one.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -167,10 +167,12 @@ def _prior_runs(
     options_digest: str,
     product_uri: str,
     upgrades: Callable[[], Sequence[UpgradeMap]] = _no_upgrades,
+    undone: Container[str] = (),
 ) -> tuple[tuple[Any, _Journal] | None, tuple[Any, _Journal] | None]:
     """Decide from the step's journaled runs: already applied, a run to resume, or neither.
 
-    The runs after the latest completed run decide first: a started or failed one with
+    A run in `undone`, a snapshot restore rewrote its keys, counts as not applied, but the
+    identity check still reads it. The runs after the latest completed run decide first: a started or failed one with
     other options refuses. Then the latest completed run, with the same options and its
     after state still in the store, means applied. A completed upgrade after that run
     carries its after state into v3 documents, read from `upgrades` only when the
@@ -204,7 +206,9 @@ def _prior_runs(
     same = [
         (run, journal)
         for run, journal in own
-        if (journal.distribution, journal.version) == identity and run.status != "abandoned"
+        if (journal.distribution, journal.version) == identity
+        and run.status != "abandoned"
+        and run.run_id not in undone
     ]
     last = max((i for i, item in enumerate(same) if item[0].status == "complete"), default=-1)
     # A run before the latest completed one was carried on or superseded by a later run.

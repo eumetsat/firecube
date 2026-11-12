@@ -428,13 +428,21 @@ def test_remote_grouped_restore_refreshes_existing_root_snapshot(tmp_path):
 
 
 @pytest.mark.integration
-def test_archive_without_controlplane_warns_and_succeeds(
-    tmp_path,
-    caplog: pytest.LogCaptureFixture,
-):
+def test_archive_without_controlplane_warns_and_succeeds(tmp_path):
     import zarr
 
-    caplog.set_level(logging.WARNING, logger="firecube.core.archive.tensogram.converter")
+    # The command rebuilds the root handlers (observability/logging.py), which
+    # removes pytest's caplog handler. Attach a handler to the converter's own
+    # logger instead; a logger's handlers survive a root reconfiguration.
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    converter_logger = logging.getLogger("firecube.core.archive.tensogram.converter")
+    collector = _Collect(level=logging.WARNING)
+    converter_logger.addHandler(collector)
     src = str(tmp_path / "nocp.zarr")
     src_uri = f"file://{src}"
     store = zarr.open_group(src, mode="w")
@@ -444,26 +452,29 @@ def test_archive_without_controlplane_warns_and_succeeds(
     tgm = str(tmp_path / "nocp.tgm")
     runner = CliRunner()
     env = _local_env(tmp_path)
-    result = runner.invoke(
-        cli,
-        [
-            "archive",
-            "create",
-            "--target",
-            src_uri,
-            "--archive",
-            f"file://{tgm}",
-            *_TGM_CREATE_FLAGS,
-        ],
-        env=env,
-    )
+    try:
+        result = runner.invoke(
+            cli,
+            [
+                "archive",
+                "create",
+                "--target",
+                src_uri,
+                "--archive",
+                f"file://{tgm}",
+                *_TGM_CREATE_FLAGS,
+            ],
+            env=env,
+        )
+    finally:
+        converter_logger.removeHandler(collector)
 
     assert result.exit_code == 0, result.output
     assert (tmp_path / "nocp.tgm").exists()
     assert any(
         "No .firecube/ found" in record.getMessage()
         and "archiving data only" in record.getMessage()
-        for record in caplog.records
+        for record in records
     )
 
     info = runner.invoke(cli, ["archive", "info", "--archive", f"file://{tgm}"], env=env)

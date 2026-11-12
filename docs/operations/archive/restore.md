@@ -1,7 +1,8 @@
 # Restore Archives
 
-Use `firecube archive restore` to restore a `.tgm` or `.zip` archive back into
-a Zarr store.
+Use `firecube archive restore` to restore a `.zip` or `.tgm` archive back into
+a Zarr store. Restore of an existing `.tgm` archive stays after v0.2.0 removes
+the creation of `.tgm` archives.
 
 ```bash
 ARCHIVE_URI="file:///data/archives/MY_PRODUCT.tgm"
@@ -50,8 +51,9 @@ A `.tgm` archive carries the spans, the runs and the claims of the product. A
 restore replays the spans and the runs that own them. It writes a record of the
 restore itself and a `schema.json`. It does not restore the claims, the metadata
 snapshots or the release records. A product restored from a `.tgm` has no
-release. To keep a release, retain it in a zip archive. See
-[Create A Release](../maintenance/create-a-release.md#retain-the-chunk-bytes).
+release. To keep a release, copy it to a zip file with
+`release create <version> --output <file>.zip`. See
+[Create A Copied Release](../maintenance/create-a-release.md#create-a-copied-release).
 
 ## Restore A Zip Archive
 
@@ -78,14 +80,16 @@ metadata snapshots and the release records come back with the data.
 
 ## Restore An Incremental Backup Chain
 
-A release made with `--archive` writes a full backup first. Each later release
-writes an incremental backup. The full backup and the incremental backups above
-it form a backup chain. To restore a release, restore its newest backup. Name
-the newest incremental backup, not the full backup:
+A full zip archive, or a release copied to a zip file, starts a chain. Each
+`archive create --since` writes an incremental backup on top of it. The full
+backup and the incremental backups above it form a backup chain. See
+[Create An Incremental Archive](create.md#create-an-incremental-archive). To
+restore the newest state, restore the newest backup. Name the newest incremental
+backup, not the full backup:
 
 ```bash
 firecube archive restore \
-  --archive "file:///data/archives/MY_PRODUCT-1.2.0.zip" \
+  --archive "file:///data/archives/MY_PRODUCT-3.zip" \
   --target "file:///data/restored/MY_PRODUCT.zarr"
 ```
 
@@ -117,15 +121,11 @@ Keep every backup of a chain at the path that the marker names. A moved backup
 breaks the chain. To inspect a marker, run
 `firecube archive info --archive "<uri>"`.
 
-The restored product equals the inventory of the release, and not the live
-product at the end of the release. Firecube writes the record of the release, the
-pointer to the current release and the completed run after the inventory. They
-are not in the backup. They arrive with the next incremental backup. After the
-restore, the current release of the product is the previous release, and the
-record of the restored release is absent. `release verify` of the previous
-release can report changed metadata, because the restored `zarr.json` is the one
-of the newer release. To name the restored state, create a new release after the
-steps in [Name The Restored State](#name-the-restored-state).
+The restored product equals the state of the inventory that the newest backup
+records. It does not equal the live product at the end of the archive. The
+records of the control plane that the chain holds come back with the data. They
+are the snapshots, the inventories, the runs and the release record of a release
+copy.
 
 The restore uses the target rules of a zip restore. A target that exists is
 refused without `--overwrite`. Firecube refuses a local target that holds a
@@ -137,58 +137,6 @@ Firecube does not roll it back. Delete the target and run the command again.
 
 Each incremental backup applies its deletions before its objects. A Zarr array
 that changed its rank between two releases therefore restores.
-
-### Name The Restored State
-
-A restore copies the runs of the archived product. The inventory of a release
-holds the run of that release as `started`, because Firecube completes the run
-after it takes the inventory. The copy is not a live process. While it stays
-`started`, `release create` on the restored product exits 1.
-
-1. Check that the original writer has stopped. If the release process of the
-   original product still runs, do not abandon a run.
-2. List the runs of the restored product that are still `started`:
-
-   ```bash
-   firecube chunks runs list --target "$RESTORED_URI" --status started
-   ```
-
-   The run to abandon has an ID that starts with `release-`. It is the run of
-   the newest archived release. Expected output resembles:
-
-   ```text
-   Run ID                               Status     State    Parts Events
-   --------------------------------------------------------------------------------
-   release-af838c6e-a5bb-4a7a-adcc-69d250497292 started    active   1     1
-   ```
-
-3. Abandon the copied run:
-
-   ```bash
-   firecube chunks runs abandon \
-     --target "$RESTORED_URI" \
-     --run-id "<run-id>" \
-     --reason "copied from the archive; original writer stopped" \
-     --yes-i-really-mean-it
-   ```
-
-   The command prints `Abandoned run <run-id> for` and the name of the target.
-4. Create the release. Use a version that no record of the product uses:
-
-   ```bash
-   firecube release create "restored-1.2.0" \
-     --target "$RESTORED_URI" \
-     --yes-i-really-mean-it
-   ```
-
-To check the result, run `firecube release show --target "$RESTORED_URI"`. The
-current release is the new version.
-
-If you skip steps 1 to 3, the create command exits 1 and names the run:
-
-```text
-Error: Cannot run exclusive maintenance for product MY_PRODUCT: non-terminal or unreadable run(s) exist: release-af838c6e-a5bb-4a7a-adcc-69d250497292 (status=started).
-```
 
 ## Verify The Restored Product
 
@@ -311,10 +259,9 @@ The target can hold a partial restore until step 3 ends.
 | `requires the tensogram extras` | Archive support is not installed. | Install `firecube[tensogram]` in the active environment. |
 | `Restoring a .zip archive to a remote target is not yet supported` | Zip restores write locally only. | Restore to a local target, then copy it to S3. |
 | `Unsafe entry '<name>' in archive <path>` | The zip holds an entry that leaves the target. Firecube refused it before it restored any entry. | Do not restore this archive. Create a new archive from the source product. |
-| `Cannot restore the backup chain of …: it breaks at …: the archive file does not exist` | A previous backup is not at the path that the marker names. | Put the backup back at that path. If no copy exists, restore an older release or a full backup. |
-| `Cannot restore the backup chain of …: … the file has digest …, not the … its incremental backup records` | A previous backup changed after Firecube wrote it. | Replace it with the good copy. Run `firecube release verify` to find the broken link. |
+| `Cannot restore the backup chain of …: it breaks at …: the archive file does not exist` | A previous backup is not at the path that the marker names. | Put the backup back at that path. If no copy exists, restore an older backup of the chain. |
+| `Cannot restore the backup chain of …: … the file has digest …, not the … its incremental backup records` | A previous backup changed after Firecube wrote it. | Replace it with the good copy. The error names the file and both digests. |
 | `Cannot restore the backup chain of …: it breaks at …: the target holds a symlink at …` | A local target has a symlink on the path of a key that the chain puts or deletes. | Delete the symlink or restore to another target. |
-| `release create` on a restored product: `non-terminal or unreadable run(s) exist` | The restore copied the `started` run of an archived release. | Follow [Name The Restored State](#name-the-restored-state). |
 | Restore of an incremental backup stops with an error after it started | The target is partly restored. | Delete the target. Run the command again. |
 | Restored product has no expected variables | The archive is missing expected content. | Run `archive info` and `archive list`. |
 

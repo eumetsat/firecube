@@ -82,6 +82,7 @@ from firecube.maintenance.zarr.metadata.resume import (
     _completed_upgrades,
     _prior_runs,
 )
+from firecube.maintenance.zarr.metadata.revision_history import undone_revisions, written_digests
 from firecube.maintenance.zarr.metadata.types import (
     AttributeVerdict,
     ZarrMetadataRevisionResult,
@@ -123,7 +124,8 @@ def apply_zarr_metadata_revision(
     creates a release. A real run refuses a store without a control
     plane and writes nothing; `adopt_product` gives it one first. A metadata revision
     whose latest completed run used the same distribution version and options, or
-    recorded no options, is not applied again, also after a completed Zarr upgrade. An
+    recorded no options, is not applied again, also after a completed Zarr upgrade, unless
+    a completed snapshot restore rewrote a key of that run to another value. An
     interrupted, unrecorded or failed run of it with the same options, or with none
     recorded, resumes from its journal.
 
@@ -229,6 +231,7 @@ def _apply_step(
         options_digest,
         product_uri,
         upgrades=_completed_upgrades(manager, label),
+        undone=undone_revisions(manager, label, history) if is_product and not ad_hoc else (),
     )
     if applied is not None:
         return _already_applied(applied, step_id=step_id, identity=identity, report=report)
@@ -417,6 +420,7 @@ def _run(
             options_digest,
             product_uri,
             upgrades=_completed_upgrades(manager, product),
+            undone=() if ad_hoc else undone_revisions(manager, product, history),
         )
         if applied is not None:
             return _already_applied(applied, step_id=step.id, identity=identity, report=report)
@@ -459,6 +463,7 @@ def _run(
                 _report_plan(report, prepared)
                 verdicts = prepared.verdicts
                 planned = list(prepared.documents)
+                digests = written_digests(prepared.patches)
                 journal = _Journal(
                     run_id=run_id,
                     step_id=step.id,
@@ -469,7 +474,10 @@ def _run(
                     before_snapshot=before.snapshot_id,
                     ad_hoc=ad_hoc,
                     note=note,
-                    changed_keys=tuple((v.node_path, v.key) for v in prepared.verdicts),
+                    changed_keys=tuple(
+                        (v.node_path, v.key, digests[(v.node_path, v.key)])
+                        for v in prepared.verdicts
+                    ),
                     resumed_from=None,
                     overrides=tuple(
                         {"node_path": v.node_path, "key": v.key, "class": v.attribute_class}

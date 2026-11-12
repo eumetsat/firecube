@@ -44,6 +44,7 @@ OPERATIONS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "delete_span": ("chunks", "delete-span"),
         "preallocate": ("zarr", "preallocate"),
         "rebuild_index": ("zarr", "index", "rebuild"),
+        "take_snapshot": ("snapshot", "take"),
         "validate": ("zarr", "validate"),
     }
 )

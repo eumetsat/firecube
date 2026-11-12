@@ -229,7 +229,8 @@ def zarr_schema(self, ctx: PluginContext) -> list[ZarrGroupSpec]:
 
 The root group can carry attributes. Firecube refuses these six names,
 because the root document also holds the index mirror and the maintenance
-stamps:
+stamp. Firecube writes `firecube_release` in no run. It stays reserved because
+older stores carry it.
 
 - `firecube_resolved_index`
 - `firecube_resolved_index_identity_hash`
@@ -238,9 +239,13 @@ stamps:
 - `firecube_last_modifier`
 - `firecube_release`
 
-`firecube zarr preallocate` writes the attributes of each declared group, the
-root group included. If a cube has no attributes, run `firecube zarr
-preallocate` again to add them.
+A DirectZarr ingest without a slot range and `firecube zarr preallocate` write
+the attributes of each declared group, the root group included. They write the
+declared value over the stored one. This includes a value that an operator
+changed with a Zarr metadata revision. An ingest with `--slot-start` and
+`--slot-end` on an existing cube keeps the stored group attributes. If a cube
+has no attributes, run `firecube zarr preallocate` again to add them. See
+[Write A Zarr Metadata Revision](write-a-zarr-metadata-revision.md#know-what-an-ingest-does-to-changed-attributes).
 
 ### Pick Chunks For Pod-Written Arrays
 

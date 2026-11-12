@@ -21,9 +21,9 @@ and either the sha256 of its bytes or its S3 version. Layout below
   inventories/<hex>.json   one inventory; <hex> is the sha256 of the file
 
 An inventory file is created once and never rewritten, and a read checks its
-bytes against its name. An inventory leaves out `.firecube/claims/` and the
-temporaries of firecube's own writers, and refuses a key it cannot record
-literally. Only the ChunkManager facade calls the I/O functions here.
+bytes against its name. An inventory leaves out `.firecube/claims/`, the
+temporaries of firecube's own writers and, when asked, the records of the run
+taking it. It refuses a key it cannot record literally. Only the ChunkManager facade calls the I/O functions here.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     INVENTORIES_DIRNAME,
     INVENTORY_KIND_DIGEST,
+    RUNS_DIRNAME,
     Inventory,
     InventoryObject,
     canonical_json_bytes,
@@ -100,11 +101,19 @@ def _is_writer_temporary(key: str) -> bool:
     return key.startswith(_CONTROL_PREFIX) and _ATOMIC_WRITER_TEMP.fullmatch(name) is not None
 
 
-def excluded_from_inventory(product_root: StorageUri, key: str) -> bool:
+def _run_records_prefix(run_id: str) -> str:
+    """Return the key prefix of the records of run *run_id*."""
+    return f"{CONTROL_DIRNAME}/{RUNS_DIRNAME}/{run_id}/"
+
+
+def excluded_from_inventory(
+    product_root: StorageUri, key: str, *, exclude_run: str | None = None
+) -> bool:
     """Return whether an inventory of *product_root* leaves *key* out, or refuse the key.
 
     Claims, local publication temporaries and atomic-writer temporaries below
-    `.firecube/` are left out.
+    `.firecube/` are left out. With *exclude_run*, so are the keys under
+    `.firecube/runs/<exclude_run>/`.
 
     Raises:
         ManifestError: On s3 the key contains `?versionId=`; on a remote product its
@@ -136,6 +145,8 @@ def excluded_from_inventory(product_root: StorageUri, key: str) -> bool:
             )
         )
     if key.startswith(_CLAIMS_PREFIX) or _is_writer_temporary(key):
+        return True
+    if exclude_run is not None and key.startswith(_run_records_prefix(exclude_run)):
         return True
     if product_root.protocol == "file" and _LOCAL_STAGING_SUFFIX.search(key.rsplit("/", 1)[-1]):
         raise ManifestError(
@@ -226,7 +237,11 @@ def _refuse_unlisted_local_files(product_root: StorageUri, listed: set[str]) -> 
 
 
 def build_digest_inventory(
-    fs: StorageFilesystemFull, product_root: StorageUri, *, control_plane: bool = True
+    fs: StorageFilesystemFull,
+    product_root: StorageUri,
+    *,
+    control_plane: bool = True,
+    exclude_run: str | None = None,
 ) -> Inventory:
     """List every object of the product and record its size and sha256 digest.
 
@@ -239,6 +254,8 @@ def build_digest_inventory(
         product_root: The product's root directory.
         control_plane: False leaves out every `.firecube/` key. The listing checks
             still apply to those keys, but none of them is read.
+        exclude_run: Leave out the records of this run, the run taking the inventory, as
+            `excluded_from_inventory` does.
 
     Raises:
         ManifestError: The listing returned an object outside the product, a key twice,
@@ -263,7 +280,7 @@ def build_digest_inventory(
                 )
             )
         seen.add(key)
-        excluded = excluded_from_inventory(product_root, key)
+        excluded = excluded_from_inventory(product_root, key, exclude_run=exclude_run)
         if not control_plane and key.startswith(_CONTROL_PREFIX):
             continue
         if excluded:

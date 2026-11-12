@@ -432,6 +432,14 @@ def _group_image(
     )
 
 
+def _mixed_formats(documents: Iterable[MetadataDocument]) -> tuple[str, str] | None:
+    """Return one v3 and one v2 document path when the documents hold both formats, else `None`."""
+    nodes = [doc for doc in documents if doc.path.split("/", 1)[0] != CONTROL_DIRNAME]
+    v3 = next((doc.path for doc in nodes if doc.kind in _V3_KINDS), None)
+    v2 = next((doc.path for doc in nodes if doc.kind in _V2_KINDS), None)
+    return None if v3 is None or v2 is None else (v3, v2)
+
+
 def _refreshed_image(
     product: str, documents: Sequence[MetadataDocument]
 ) -> tuple[PlannedDocument, ...] | None:
@@ -443,10 +451,9 @@ def _refreshed_image(
         MetadataConsolidationRefusedError: The store holds Zarr v3 and v2 metadata.
         MigrationPlanError: The store has no root group, or an image cannot be built.
     """
-    nodes = [doc for doc in documents if doc.path.split("/", 1)[0] != CONTROL_DIRNAME]
-    v3 = next((doc.path for doc in nodes if doc.kind in _V3_KINDS), None)
-    v2 = next((doc.path for doc in nodes if doc.kind in _V2_KINDS), None)
-    if v3 is not None and v2 is not None:
+    mixed = _mixed_formats(documents)
+    if mixed is not None:
+        v3, v2 = mixed
         raise MetadataConsolidationRefusedError(
             Message(
                 "The product {product} holds both Zarr v3 and v2 metadata, for example "

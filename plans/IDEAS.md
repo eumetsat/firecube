@@ -340,6 +340,24 @@ File upstream at `https://github.com/ecmwf/tensogram` if Phase 1 implementation 
 - **Blocked on:** The schema-version and dual-acceptance mechanism does not exist. Build it in general form first, not for this one field.
 - **Cross-links:** The calendar follow-ups in TODO.md.
 
+### §45 Tell the plugin author when the plugin and the store disagree
+
+- UNDECIDED
+
+- **Origin:** The canon decision of 2026-11-11 withdrew the ingest check that refused an owned attribute (`plans/DONE.md`, 2026-11-12). Ingest and `zarr preallocate` keep the attribute behaviour of `v0.1.8`.
+- **Goal:** After an ingest, someone can change an attribute of the cube. A Zarr metadata revision or `zarr metadata set` does it. The plugin keeps emitting its own value. The plugin author should learn that the plugin and the store now disagree.
+- **Not the goal:** A refusal of the ingest. The first design refused, and the maintainer withdrew it. A signal that leaves the ingest running is the open question.
+- **Questions a design must answer:**
+  - A value that changes every run, such as a `history` or a timestamp. It disagrees on every ingest. The design must tell a deliberate difference from a run-time value.
+  - A key that the store does not have. The design must say whether an absent key is a disagreement.
+  - The first ingest into an adopted store. The store holds values that no plugin wrote.
+  - `zarr preallocate` on an existing store. It writes group attributes and is not an ingest.
+  - The dry run. The design must say whether a dry run reports the disagreement.
+  - A change that lands during an ingest. The design must say which value counts as the stored one.
+  - The cost. Section 7.6 of the release design canon sets a cost rule for anything added to ingest. The design must meet it. An example is no extra storage request for an ingest whose values equal the stored ones.
+- **Blocked on:** Two decisions. The first is where the signal appears: the ingest log, a report command or the release record. The second is what counts as a disagreement.
+- **Cross-links:** `plans/DONE.md`, 2026-11-12, "The ingest attribute check is withdrawn and reversed".
+
 ## Notes
 
 Move an idea to [TODO.md](TODO.md) only after the workflow, constraints, and tradeoffs are agreed and the decision is recorded in [DONE.md](DONE.md) with a date.

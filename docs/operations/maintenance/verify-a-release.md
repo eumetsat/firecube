@@ -1,204 +1,201 @@
 # Verify A Release
 
-Use `firecube release verify` to find out whether the metadata of a product
-still equals a release.
+Use `firecube release verify` to find out whether the artifact or the version pins
+of a release still equal the inventory of the release.
 
-The command compares the live metadata documents with the snapshot of the
-release. This comparison of metadata does not see an edit of chunk bytes. Firecube
-detects drift and does not prevent it. Content protection is the policy of the
-storage bucket.
-
-If the release retains its chunk bytes, the command also tests that retention.
-For a zip archive, it tests the archive file and the
-[backup chain](create-a-release.md#retain-the-chunk-bytes) below it. For object
-versions, it tests the bucket settings and the listed versions. For a digest
-inventory, it hashes every live object, so it sees an edit of chunk bytes. The
-command exits 1 when the metadata differs or the retention does not hold.
+The command reads the artifact of a copied release, or the bucket versions of a
+pinned release. It never reads the live cube. A change of the live metadata or of
+a live chunk does not change the result. To see what changed in the live cube
+since a release, see
+[Compare Releases](create-a-release.md#compare-releases).
 
 ## Prerequisites
 
-- Make sure that the release exists. List the releases with
-  `firecube release list`. See
+- Make sure that the release exists. Run `firecube release list`. See
   [List And Show Releases](create-a-release.md#list-and-show-releases).
+- Make sure that you can read the artifact. For a pinned release, use an S3
+  product and `--storage-driver fsspec`.
 
-## Verify The Metadata
+## Verify The Release
 
 ```bash
 firecube release verify 1.0.0 \
   --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
-The command re-reads the live metadata documents. It compares them byte for
-byte with the snapshot of the release. Without a version, it uses the current
-release. The command takes no claim and writes nothing.
+Without a version, the command verifies the current release. The command takes no
+claim and writes nothing.
 
-If the metadata matches and the retention of the release holds, the command exits
-0. A release without retention has nothing more to hold:
+For a copied release, the command hashes every object of the artifact. The run
+time follows the size of the artifact. For a pinned release, the command sends
+one HEAD request for each pinned version.
 
-```text
-Release 1.0.0: metadata matches snapshot dadfa2e8c110e0fd…
-```
+The command exits 0 when the release holds. It exits 1 when the artifact is
+missing or differs, a pinned version is lost, or a bucket setting changed. It also
+exits 1 when the release does not exist.
 
-If any document differs, the command exits 1 and names the paths:
+## Read The Result
 
-```text
-Release 1.0.0: metadata differs from snapshot dadfa2e8c110e0fd…
-  changed: temperature/.zattrs
-  removed: .zmetadata
-```
+The first line names the release and says `intact` or `does not hold`. The other
+lines depend on the kind of the release.
 
-Add `-f json` for a machine-readable result with the keys `added`, `changed`,
-`removed`, `matches`, `retention`, `snapshot` and `version`.
-
-## Verify A Zip Archive Release
-
-For a release made with `--archive`, the command prints two more lines after the
-metadata line:
+### A Zip Artifact
 
 ```text
-Release 1.2.0: metadata matches snapshot f4ca8645…
+Release 1.0.0: intact
 archive: present
-backup chain: intact
+checked: 23 objects
 ```
 
-The `archive:` line describes the archive file of this release:
+The `archive:` line has one of three values:
 
-- `present`: the file exists and has the recorded digest.
-- `missing`: no file exists at the recorded path.
-- `changed`: the file exists and has another digest.
+- `present`: the file exists and holds what the inventory records.
+- `missing`: no file exists at the path that the release records.
+- `changed`: the file exists, and an object differs, is absent or is extra.
 
-The `backup chain:` line describes the previous backups below an incremental
-backup. The command follows the previous backup of each link through the release
-records. It tests that each previous backup exists and has its recorded digest.
-If a link fails, the line names the version of the first failing link, counted
-from the newest:
+Below `archive: changed`, the command lists each key as `changed`, `lost` or
+`added`:
 
 ```text
-archive: present
-backup chain: broken at 1.1.0
+Release 1.0.0: does not hold
+archive: changed
+  changed: t/c/0/0
+checked: 23 objects
 ```
 
-A full backup has no previous backup, so its backup chain is `intact`. The command
-hashes every archive file of the backup chain, so a long chain of large files
-takes time.
+A missing file prints no key lines and no `checked:` line.
 
-The JSON result holds the same facts in a `retention` object:
-
-```json
-{
-  "retention": {
-    "archive": "present",
-    "backup_chain": "broken",
-    "broken_at": "1.1.0",
-    "holds": false,
-    "kind": "zip"
-  }
-}
-```
-
-The `holds` key is `true` when the retained bytes are intact. A release without
-retention has `"kind": null` and `"holds": true`, and the text output has no
-extra lines.
-
-## Verify A Release With Object Versions
-
-For a release made with `--retain-versions`, the command prints four lines after
-the metadata line:
+### A Zarr Store Artifact
 
 ```text
-Release 2.0.0: metadata matches snapshot 803de3fb…
-retention: unchanged
+Release 1.1.0: intact
+artifact: intact
+checked: 29 objects
+```
+
+The `artifact:` line is `intact` or `changed`. The command lists the whole store,
+also the objects that Firecube hides from a normal listing. An object that the
+inventory does not list is a foreign object. The command reports it as `added`
+and sets the line to `changed`:
+
+```text
+Release 1.1.0: does not hold
+artifact: changed
+  changed: t/c/0/0
+  added: foreign.bin
+  lost: x/c/0
+checked: 29 objects
+```
+
+### A Pinned Release
+
+```text
+Release 3.0.0: intact
+versioning: unchanged
 lifecycle: unchanged
 inventory: intact
 checked: all
 ```
 
-- `retention:` is `changed` when the versioning state of the bucket differs from
+- `versioning:` is `changed` when the versioning state of the bucket differs from
   the state that the release recorded.
-- `lifecycle:` is `changed` when the lifecycle configuration of the bucket
-  differs from the recorded one. A recorded value `unavailable` compares equal
-  only to an unreadable configuration.
-- `inventory:` is `lost N` when N tested versions are gone, are delete markers,
-  have another size or cannot be reached. The command lists each lost key below the line as
+- `lifecycle:` is `changed` when the lifecycle configuration of the bucket differs
+  from the recorded one.
+- `inventory:` is `lost N` when N pinned versions are gone, are delete markers,
+  have another size or cannot be reached. The command lists each lost key as
   `  lost: <key>`.
 - `checked:` is `all` or `sample N`.
 
-By default, the command sends one HEAD request for each listed version. On a large
-product this takes time and costs requests. To test a random subset, add
-`--sample`:
+## Test A Sample
+
+On a large pinned release, the HEAD requests take time and cost requests. Add
+`--sample` to test a random subset of the versions:
 
 ```bash
-firecube release verify 2.0.0 \
+firecube release verify 3.0.0 \
   --target "s3://my-bucket/products/MY_PRODUCT.zarr" \
-  --storage-type s3 \
   --storage-driver fsspec \
   --sample 100
 ```
 
-The line `checked: sample 100` shows that the command tested a subset. A sample
-that is larger than the number of versions tests all of them and prints
-`checked: all`. A sample does not prove that every version exists. `--sample`
-applies to a release made with `--retain-versions` only. For a zip release the
-command ignores it.
+The line `checked: sample 100` shows that the command tested a subset. A sample that
+is larger than the number of versions tests all of them and prints
+`checked: all`. A sample does not prove that every version exists. The option
+applies to a pinned release only. For a copied release, the command ignores it.
 
-The JSON result holds `kind`, `holds`, `retention`, `lifecycle`, `inventory`,
-`lost`, `checked` and `checked_count`, and a `lost_keys` list when a version is
-lost.
+## Read The Result As JSON
 
-## Verify A Digest Inventory Release
+Add `-f json` for a machine-readable result. The top-level keys are `version`,
+`holds` and `objects`. The `objects` object always holds `kind` and `holds`.
+The `kind` is `zip`, `store` or `s3-versions`.
 
-For a release made with `--inventory`, the command hashes every live object
-outside the control files, in blocks of 8 MiB. It compares the digests with the
-inventory of the release. The run time follows the size of the product. Example
-for a product with one changed, one added and one lost object:
-
-```text
-Release 1.0.0: metadata matches snapshot 9741fb8770aa8ca98d4250cc9a610292eecf49b4b9e30a410e29d256348be347
-inventory: changed
-  changed: temp/c/0/0/0
-  added: extra.bin
-  lost: count/c/0/0/0
-checked: 23 objects
+```json
+{
+  "holds": false,
+  "objects": {
+    "archive": "changed",
+    "changed_keys": ["t/c/0/0"],
+    "checked": "all",
+    "checked_count": 23,
+    "holds": false,
+    "kind": "zip",
+    "lost": 0
+  },
+  "version": "1.0.0"
+}
 ```
 
-The command exits 1 when any object differs. With no difference, the line reads
-`inventory: intact` and the command exits 0. The JSON result has the keys
-`changed_keys`, `added_keys` and `lost_keys` in its `retention` object. See
-[Record A Digest Inventory](create-a-release.md#record-a-digest-inventory).
-
-## See What Changed
-
-To see what changed inside a document, compare the snapshot of the release
-with a new snapshot:
-
-```bash
-firecube snapshot take \
-  --target "file:///data/products/MY_PRODUCT.zarr"
-firecube snapshot diff <release-snapshot-id> latest \
-  --target "file:///data/products/MY_PRODUCT.zarr"
-```
-
-The identifier of the release snapshot is in the output of
-`firecube release show`. See [Snapshot Metadata](snapshot.md).
+The other keys of `objects` appear when the verification reports them: `archive`,
+`versioning`, `lifecycle`, `inventory`, `lost`, `checked`, `checked_count`,
+`lost_keys`, `changed_keys` and `added_keys`. The key lists appear only when they
+are not empty. For a missing zip file, the object holds `archive`, `kind` and
+`holds`. The keys `versioning` and `lifecycle` appear for a pinned release only.
+Each holds `changed` or `unchanged`. The value is `changed` when the setting of the
+bucket differs from the setting that the release recorded. The key `inventory`
+holds `intact` or `lost` for a pinned release, and `intact` or `changed` for a store
+artifact.
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `release verify` exits 1 and lists paths | The metadata differs from the release. | Compare with `snapshot diff`. Restore the documents or create a new release. |
-| `release verify` exits 0 but the data is wrong | A release without a digest inventory does not read the chunk bytes of the live product. | Protect the chunks with the bucket policy. Compare them with your own checksums. Or create a release with `--inventory`. |
-| `inventory: changed` and exit 1 | A live object differs from the inventory, or a key appears or disappears. | Read the `changed:`, `added:` and `lost:` keys. Restore the objects from a copy. |
-| `product … has no release '…'` | The version does not exist. | Run `firecube release list`. |
-| `archive: missing` and exit 1 | No file exists at the archive path of the release. | Put the file back at the path in `Archive:` of `release show`. If you lost the file, create a new release with `--archive-full`. |
-| `archive: changed` and exit 1 | The file has another digest than the record. | Replace the file with a good copy. Do not restore from the changed file. |
-| `backup chain: broken at <version>` and exit 1 | A previous backup of an incremental backup is missing or changed, or its record is missing. | Put back the good copy of the archive of that version. If no copy exists, the newer incremental backups cannot be restored. Create a new release with `--archive-full`. |
-| `retention: changed` and exit 1 | The versioning state of the bucket is not the recorded one. | Enable versioning again. If the change is intended, create a new release. |
-| `lifecycle: changed` and exit 1 | A lifecycle rule of the bucket changed. | Make sure that no rule expires the retained versions. Delete such a rule, or create a new release. |
-| `inventory: lost N` and exit 1 | N listed object versions are gone or unreachable. | Read the `lost:` keys. Restore the versions from a copy. If you cannot, the release no longer holds those bytes. |
-| `… needs an s3 product on the fsspec storage driver` | The release lists object versions, and the command used the `obstore` driver. | Run the command with `--storage-driver fsspec`. |
+| `archive: missing` and exit 1 | No file exists at the path of the zip artifact. | Put the file back at the path in `Artifact:` of `release show`. If you lost the file, create a new release. |
+| `archive: changed` and exit 1 | The zip file differs from the inventory. | Read the listed keys. Replace the file with a good copy. Do not restore from the changed file. |
+| `artifact: changed` and exit 1 | An object of the store artifact differs, is absent or is extra. | Read the listed keys. Restore the store from a good copy, or delete the foreign object. |
+| `versioning: changed` and exit 1 | The versioning state of the bucket is not the recorded one. | Enable versioning again. If the change is intended, create a new release. |
+| `lifecycle: changed` and exit 1 | The lifecycle configuration of the bucket changed. | Make sure that no rule expires the pinned versions. Delete such a rule, or create a new release. |
+| `inventory: lost N` and exit 1, and the version exists | The request for a pinned version failed, for example for lack of access or a network fault. | Read the `lost:` keys. Restore the access. Run the command again. |
+| `inventory: lost N` and exit 1, and the version is deleted | A person or a lifecycle rule deleted the pinned version for good. | Follow [Replace A Deleted Version](#replace-a-deleted-version). |
+| `A pinned release needs an s3 product on the fsspec storage driver` (exit 1) | The release pins object versions, and the command used the `obstore` driver. | Run the command with `--storage-driver fsspec`. |
+| `product … has no release '…'` or `has no current release` | The version does not exist, or the product has no release. | Run `firecube release list`. |
+
+## Replace A Deleted Version
+
+Copying the bytes of a deleted version back into the bucket does not repair the
+release. The bucket gives the copy a new version identifier. The release pins the
+old identifier, so `release verify` still prints `inventory: lost N`.
+
+The release no longer holds those bytes. To keep the data, recover the bytes from
+a copy and write them to the same key. Then create a new release over the
+recovered objects. Give the new release a new version:
+
+```bash
+firecube release create 3.1.0 \
+  --target "s3://my-bucket/products/MY_PRODUCT.zarr" \
+  --storage-driver fsspec \
+  --retain-versions \
+  --yes-i-really-mean-it
+```
+
+Verify the new release with `firecube release verify 3.1.0`. The old release stays
+in the record and keeps failing. See
+[Retain As Object Versions](create-a-release.md#retain-as-object-versions) for the
+requirements of the command. To stop the loss in future, delete any lifecycle rule
+that expires old versions, or run `release export` before the rule acts. See
+[Export A Pinned Release](create-a-release.md#export-a-pinned-release).
 
 ## Next Steps
 
-- **[Create A Release](create-a-release.md)** — name a new state of the metadata
-- **[Snapshot Metadata](snapshot.md)** — compare the snapshot of a release with the live store
-- **[Maintenance Operations](index.md)** — overview of the command groups
+- **[Create A Release](create-a-release.md)**: build a release and read its limits
+- **[Export A Pinned Release](create-a-release.md#export-a-pinned-release)**: copy the bytes of a pinned release before a bucket rule destroys them
+- **[Maintenance Operations](index.md)**: overview of the command groups

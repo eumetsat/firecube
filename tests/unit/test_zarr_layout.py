@@ -49,6 +49,7 @@ from firecube.core.zarr.layout import (
     ResolvedArrayLayout,
     ResolvedLayout,
     Strategy,
+    _check_codecs_after_sharding,
     plan_array,
     plan_rechunk,
     region_units,
@@ -267,6 +268,7 @@ def test_resolved_digest_changes_with_every_resolved_field() -> None:
         "shards": {"shards": (8,)},
         "codecs": {"codecs": (BYTES, CRC)},
         "index_codecs": {"index_codecs": (BYTES,)},
+        "codecs_after_sharding": {"codecs_after_sharding": (CRC,)},
         "chunk_key_encoding": {"chunk_key_encoding": KeyEncoding("default", ".")},
         "zarr_format": {"zarr_format": 2},
     }
@@ -276,6 +278,34 @@ def test_resolved_digest_changes_with_every_resolved_field() -> None:
     }
     assert plain.digest not in digests.values()
     assert len(set(digests.values())) == len(variants)
+
+
+def test_codecs_after_sharding_without_shards_are_refused_by_both_layout_types() -> None:
+    with pytest.raises(ValueError, match="codecs follow sharding, but it has no shards"):
+        _array(codecs_after_sharding=(CRC,))
+    unsharded = _resolved_array((8,), "float32", (2,), None)
+    with pytest.raises(ValueError, match="codecs follow sharding, but it has no shards"):
+        dataclasses.replace(unsharded, codecs_after_sharding=(CRC,))
+
+
+@pytest.mark.parametrize(
+    ("codec", "refused"),
+    [
+        ({"name": "zstd", "configuration": {"level": 1}}, False),
+        ({"name": "blosc", "configuration": {}}, False),
+        (CRC, False),
+        ({"name": "gzip", "configuration": {"level": 1}}, True),
+        (BYTES, True),
+    ],
+    ids=["zstd", "blosc", "crc32c", "gzip", "bytes"],
+)
+def test_only_zstd_blosc_and_crc32c_may_follow_sharding(
+    codec: dict[str, Any], refused: bool
+) -> None:
+    message = _check_codecs_after_sharding("a", (codec,), np.dtype("float32"))
+    assert (message is not None) is refused
+    if message is not None:
+        assert f"codecs {codec['name']} after sharding_indexed are outside zstd" in message
 
 
 def test_hours_and_step_recipes_differ_in_recipe_digest_but_share_the_resolved_digest() -> None:
@@ -505,6 +535,25 @@ def test_plan_rechunk_gives_each_array_its_unit_and_the_worker_count() -> None:
     assert str(caught.value) == tight
     with pytest.raises(ConfigurationError):
         plan_rechunk(layout, [_array(shape=(10,))], memory_budget=10**6, workers=0)
+
+
+def test_a_codec_after_sharding_is_counted_on_the_joined_shard() -> None:
+    stored = _array(
+        shape=(8, 8), dimension_names=("x", "y"), chunks=(2, 2), shards=(4, 4),
+        codecs_after_sharding=(CRC,),
+    )  # fmt: skip
+    layout = _resolve(ArrayLayout(STORED, STORED), stored)
+    assert layout.arrays[0].codecs_after_sharding == (CRC,)
+    # Hand count, float32 chunks (2, 2) in shards (4, 4): a chunk is 4 * 4 = 16 bytes, a shard
+    # holds 4 chunks, the index is 4 entries of 16 bytes and a 4 byte crc32c: 68. The joined shard
+    # is 4 * 16 + 68 = 132 and the crc32c after it adds 4: 136.
+    encoding = unit_encoding(layout.arrays[0])
+    assert (encoding.joined, encoding.after_growth, encoding.encoded) == (132, 4, 136)
+    # Per worker: target unit 64. Chunk stages 4 * 16 = 64; index stages 64 + 64 = 128. The codec
+    # after the shards holds the joined shard, 132; the shard codec holds its encoded chunks, 132;
+    # the encoded unit is 136. Source chunk 16. Sum 64 + 192 + 132 + 132 + 136 + 16 = 672.
+    plan = plan_rechunk(layout, [stored], memory_budget=10**6, workers=1)
+    assert plan.arrays[0].expected_rss == 672
 
 
 # --- encoding bound against real zarr objects -----------------------------------

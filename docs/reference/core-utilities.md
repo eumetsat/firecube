@@ -155,10 +155,6 @@ materializes; `firecube zarr consolidate-time-coord` stamps
 
 ::: firecube.sdk.StrictDifferenceKind
 
-::: firecube.sdk.LayoutDifference
-
-::: firecube.sdk.StoredLayout
-
 ## See Also
 
 - [Index Specification](parallelism.md)

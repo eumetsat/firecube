@@ -21,24 +21,14 @@ from __future__ import annotations
 from typing import Final
 
 from firecube.core.errors import CommandName, FirecubeError, Message
+from firecube.maintenance.zarr._refusal import MetadataStateError as MetadataStateError
+from firecube.maintenance.zarr._refusal import MigrationRefusedError as MigrationRefusedError
 from firecube.maintenance.zarr.metadata.types import AttributeVerdict
 
 _ADOPT_COMMAND: Final = CommandName(("adopt",), library="adopt_product")
 
 
 _UPGRADE_COMMAND: Final = CommandName(("zarr", "upgrade"), library="upgrade_product")
-
-
-class MigrationRefusedError(FirecubeError):
-    """The executor refuses the migration.
-
-    Attributes:
-        step_id: The step the refusal concerns, or `None` when it concerns no step.
-    """
-
-    def __init__(self, message: str, *, step_id: str | None = None) -> None:
-        self.step_id = step_id
-        super().__init__(message)
 
 
 class StepIdentityError(MigrationRefusedError):
@@ -90,27 +80,6 @@ class AttributeClassError(MigrationRefusedError):
         super().__init__(message, step_id=step_id)
 
 
-class MetadataStateError(MigrationRefusedError):
-    """Documents of the store hold bytes that neither the plan's before nor its after state has.
-
-    Attributes:
-        run_id: The run whose plan the documents are compared with, or `None`.
-        paths: The store-relative paths of those documents.
-    """
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        paths: tuple[str, ...],
-        run_id: str | None = None,
-        step_id: str | None = None,
-    ) -> None:
-        self.run_id = run_id
-        self.paths = paths
-        super().__init__(message, step_id=step_id)
-
-
 def _error_text(exc: BaseException) -> str:
     """Return the `Message` an exception was raised with, else its text."""
     first = exc.args[0] if exc.args else None
@@ -119,3 +88,18 @@ def _error_text(exc: BaseException) -> str:
 
 class MetadataConsolidationRefusedError(FirecubeError):
     """A metadata consolidation refuses the product and writes no metadata document."""
+
+
+class SnapshotRestoreRefusedError(FirecubeError):
+    """A snapshot restore refuses the product and writes no metadata document.
+
+    Attributes:
+        snapshot_id: The snapshot as the caller named it.
+        nodes: The node paths the refusal names, sorted; `""` is the root. Empty when the
+            refusal concerns no node.
+    """
+
+    def __init__(self, message: Message, *, snapshot_id: str, nodes: tuple[str, ...] = ()) -> None:
+        self.snapshot_id = snapshot_id
+        self.nodes = nodes
+        super().__init__(message)

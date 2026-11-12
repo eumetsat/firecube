@@ -58,7 +58,8 @@ from firecube.core.zarr.metadata_documents import (
     metadata_document_digest,
     parse_node_document,
 )
-from firecube.maintenance.zarr.metadata import MetadataStateError, open_metadata_target
+from firecube.maintenance.zarr._refusal import MetadataStateError
+from firecube.maintenance.zarr._target import open_metadata_target
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
@@ -67,7 +68,7 @@ if TYPE_CHECKING:
     from firecube.core.storage.uri import StorageUri
     from firecube.core.zarr.strict_compare import StrictCompareReport
     from firecube.ingestor.types.context import ExecutionParams
-    from firecube.maintenance.zarr.metadata import MetadataTarget
+    from firecube.maintenance.zarr._target import MetadataTarget
 
 __all__ = [
     "UPGRADE_RUN_PREFIX",

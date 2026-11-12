@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""``firecube zarr rechunk`` on small released cubes. New module: the rechunk moves data and needs
-its own fixtures (released cubes, injected crashes and kills, a moto bucket for versions)."""
+"""``firecube zarr rechunk`` on small pinned cubes. New module: the rechunk moves data and needs
+its own fixtures (cubes pinned by an inventoried snapshot or a release, injected crashes and kills,
+a moto bucket for versions)."""
 
 from __future__ import annotations
 
@@ -35,7 +36,9 @@ import pytest
 import xarray as xr
 import zarr
 from click.testing import CliRunner
-from zarr.codecs import BytesCodec, Crc32cCodec, GzipCodec, ShardingCodec
+from zarr.codecs import BytesCodec, Crc32cCodec, GzipCodec, ShardingCodec, ZstdCodec
+from zarr.core.metadata import ArrayV3Metadata
+from zarr.core.metadata.v3 import RegularChunkGridMetadata
 
 import firecube.maintenance.zarr.rechunk.copy as rk_copy
 import firecube.maintenance.zarr.rechunk.plan as rk_plan
@@ -126,14 +129,19 @@ def _cli(line: str, *, driver: str = "fsspec", env: dict | None = None, code: in
     return out
 
 
-def _build(base: Path, driver: str, sharded: bool, releases=("--inventory",), plain=False) -> Path:
-    """An adopted cube at base/src.zarr, then one `release create` per entry of `releases`."""
+def _pin(src: Path | str, driver: str = "fsspec", env: dict | None = None) -> str:
+    """Pin a source the way a rechunk reads it: an inventoried snapshot. Returns the snapshot id."""
+    taken = _cli(f"snapshot take -t {src if isinstance(src, str) else src.as_uri()} --inventory -f json", driver=driver, env=env)  # fmt: skip
+    return json.loads(taken.stdout)["snapshot_id"]
+
+
+def _build(base: Path, driver: str, sharded: bool, pin: bool = True, plain: bool = False) -> Path:
+    """An adopted cube at base/src.zarr, pinned by an inventoried snapshot unless `pin` is False."""
     src = base / "src.zarr"
     _populate(src, sharded=sharded, plain=plain)
     _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it", driver=driver)
-    for number, options in enumerate(releases):
-        create = f"release create {number + 1}.0 -t {src.as_uri()} --yes-i-really-mean-it {options}"
-        _cli(create, driver=driver)
+    if pin:
+        _pin(src, driver)
     return src
 
 
@@ -209,7 +217,7 @@ def cube0(cubes) -> Path:
 
 @pytest.fixture(scope="module")
 def clean(tmp_path_factory):
-    """The tree of an uninterrupted CRASH copy of a cube; the cube's release stamp is in it."""
+    """The tree of an uninterrupted CRASH copy of a cube."""
     made: dict[tuple[Path, str], dict[str, bytes]] = {}
 
     def get(src: Path, driver: str = "fsspec", flags: str = CRASH) -> dict[str, bytes]:
@@ -293,22 +301,153 @@ def test_rechunk_run_records_the_zarr_rechunk_op_not_a_metadata_revision(cube0, 
 
 
 @pytest.mark.parametrize(
-    ("releases", "refusal"),
-    [((), "release create"), (("--archive {zip}",), None), ((" ",), "inventory")],
-    ids=["no-release", "zip-release", "release-without-versions-or-inventory"],
-)
-def test_source_needs_a_release_with_an_inventory_or_versions(tmp_path, releases, refusal):
-    src = _build(
-        tmp_path / "s",
-        "fsspec",
-        False,
-        [r.format(zip=(tmp_path / "a.zip").as_uri()) for r in releases],
-    )
-    out = _rechunk(src, tmp_path / "t.zarr", "-f json", code=0 if refusal is None else 1)
-    if refusal is None:  # a zip release holds a full digest inventory: the inventory guarantee
-        assert json.loads(out.stdout)["guarantee"] == "inventory"
+    ("zarr_format", "held"),
+    [  # a zip holds only v3
+        (3, "nothing"), (3, "a plain snapshot"), (3, "a zip release"), (3, "a store release"),
+        (2, "nothing"), (2, "a plain snapshot"), (2, "a store release"),
+    ],
+)  # fmt: skip
+def test_source_without_an_inventoried_snapshot_or_a_pinned_release_exits_2_and_names_the_pin(
+    v2cube, tmp_path, zarr_format, held
+):
+    if zarr_format == 3:
+        src = _build(tmp_path / "s", "fsspec", False, pin=False)
+    else:  # an export holds a completeness record and a snapshot of its own, and pins nothing
+        src = shutil.copytree(v2cube()[1], tmp_path / "s.zarr")
+    uri = src.as_uri()
+    if held == "a plain snapshot":
+        _cli(f"snapshot take -t {uri}")
+    elif held != "nothing":  # a copied release holds its bytes in the artifact, not in the source
+        artifact = tmp_path / ("r.zip" if held == "a zip release" else "r.zarr")
+        _cli(f"release create 1.0 -t {uri} --output {artifact.as_uri()} --yes-i-really-mean-it")
+    before, dst = _tree(tmp_path, control=True), tmp_path / "t.zarr"
+    out = _rechunk(src, dst, "--shards none -f json", code=2)
+    assert f"firecube snapshot take --target {uri} --inventory" in " ".join(out.output.split())
+    assert not dst.exists() and _tree(tmp_path, control=True) == before
+
+
+def test_inventoried_snapshot_pins_the_source_and_a_later_plain_snapshot_does_not_unpin_it(
+    tmp_path,
+):
+    src, dst = _build(tmp_path / "s", "fsspec", False, pin=False), tmp_path / "t.zarr"
+    pinned = _pin(src)
+    _cli(f"snapshot take -t {src.as_uri()}")  # newer than the pin, and without an inventory
+    result = json.loads(_rechunk(src, dst, "--shards none -f json").stdout)
+    assert (result["guarantee"], result["source_release"]) == ("inventory", "")
+    assert result["source_snapshot"] == pinned
+    assert _digests(dst) == EXPECTED and _compare(src, dst, 3, 3).equal
+    (record,) = (dst / ".firecube" / "runs").glob("rechunked-*/plan.json")
+    kept = json.loads(record.read_text())["source"]
+    assert (kept["guarantee"], kept["release"], kept["snapshot"]) == ("inventory", "", pinned)
+
+
+def _edit_attributes(store: Path) -> None:
+    document = json.loads((store / "temp/zarr.json").read_text())
+    document["attributes"] = {"edited": True}
+    (store / "temp/zarr.json").write_text(json.dumps(document))
+
+
+def _flip_a_chunk_byte(store: Path) -> None:
+    chunk = store / "temp/c/0/0/0"
+    saved = chunk.read_bytes()
+    chunk.write_bytes(saved[:-1] + bytes([saved[-1] ^ 0xFF]))
+
+
+CHANGES = {  # what moves in a pinned source: the object it names, and the edit
+    "metadata edited": ("temp/zarr.json", _edit_attributes),
+    "chunk byte flipped": ("temp/c/0/0/0", _flip_a_chunk_byte),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_source_changed_after_its_pin_is_refused_with_no_completeness_record(tmp_path, change):
+    culprit, edit = CHANGES[change]
+    src, dst = _build(tmp_path / "s", "fsspec", False, pin=False, plain=True), tmp_path / "t.zarr"
+    pinned = _pin(src)
+    edit(src)
+    out = _rechunk(src, dst, f"{CRASH} --workers 1", code=1)
+    assert culprit in out.output and pinned in out.output and not _records(dst)
+    if change == "metadata edited":  # the metadata is compared before the copy starts
+        assert not dst.exists()
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_resume_refuses_a_source_changed_after_the_journals_pin_even_after_a_new_snapshot(
+    tmp_path, monkeypatch, change
+):
+    culprit, edit = CHANGES[change]
+    src, dst = _build(tmp_path / "s", "fsspec", False, pin=False, plain=True), tmp_path / "t.zarr"
+    pinned, (owner, attr, when) = _pin(src), PHASES["mid-payload"]
+    with monkeypatch.context() as hurt:
+        _hook(hurt, owner, attr, _boom, when)
+        _rechunk(src, dst, CRASH, code=70)
+    edit(src)
+    _pin(src)  # records the changed source: it must not replace the pin the journal recorded
+    out = _rechunk(src, dst, CRASH, code=1)
+    assert culprit in out.output and pinned in out.output and not _records(dst)
+
+
+@pytest.mark.parametrize("state", ["stopped after the array documents", "complete"])
+def test_rerun_after_a_newer_snapshot_of_unchanged_bytes_keeps_the_pin_the_journal_recorded(
+    clean, tmp_path, monkeypatch, state
+):
+    src, dst = _build(tmp_path / "s", "fsspec", False, pin=False), tmp_path / "t.zarr"
+    first, (owner, attr, when) = _pin(src), PHASES["after-array-documents"]
+    if state == "complete":
+        _rechunk(src, dst, CRASH)
     else:
-        assert refusal in out.output and not (tmp_path / "t.zarr").exists()
+        with monkeypatch.context() as hurt:
+            _hook(hurt, owner, attr, _boom, when)
+            _rechunk(src, dst, CRASH, code=70)
+    assert _pin(src) != first  # the same bytes, a newer pin
+    before = _tree(dst, control=True)
+    again = json.loads(_rechunk(src, dst, f"{CRASH} -f json").stdout)
+    assert again["outcome"] == ("already-complete" if state == "complete" else "rechunked")
+    assert (again["source_snapshot"], again["source_release"]) == (first, "")
+    (record,) = (dst / ".firecube" / "runs").glob("rechunked-*/plan.json")
+    assert json.loads(record.read_text())["source"]["snapshot"] == first
+    assert _tree(dst) == clean(src)
+    assert state != "complete" or _tree(dst, control=True) == before
+
+
+def test_resume_refuses_a_journal_that_recorded_a_copied_release_as_its_pin(tmp_path, monkeypatch):
+    src, dst = _build(tmp_path / "s", "fsspec", False, pin=False), tmp_path / "t.zarr"
+    _pin(src)
+    owner, attr, when = PHASES["mid-payload"]
+    with monkeypatch.context() as hurt:
+        _hook(hurt, owner, attr, _boom, when)
+        _rechunk(src, dst, CRASH, code=70)
+    artifact = (tmp_path / "r.zip").as_uri()
+    made = _cli(f"release create 1.0 -t {src.as_uri()} --output {artifact} --yes-i-really-mean-it -f json")  # fmt: skip
+    release = json.loads(made.stdout)["release"]
+    (journal,) = (dst / ".firecube" / "runs").glob("rechunk-*/plan.json")
+    document = json.loads(journal.read_text())  # the shape an older run wrote: the copied release
+    pin = {"release": "1.0", "snapshot": release["snapshot"], "inventory": release["inventory"]}
+    journal.write_text(json.dumps({**document, "source": {**document["source"], **pin}}))
+    stopped = _tree(dst, control=True)
+    out = _rechunk(src, dst, CRASH, code=1)
+    assert "not this source, pin and layout" in " ".join(out.output.split())
+    assert _tree(dst, control=True) == stopped and not _records(dst)
+
+
+@pytest.mark.parametrize("edit", ["none", "before its upgrade", "after its upgrade"])
+def test_upgraded_export_is_a_source_unless_it_was_edited_and_then_refused_as_completeness(
+    v2cube, tmp_path, edit
+):
+    store, out = shutil.copytree(v2cube()[1], tmp_path / "e.zarr"), tmp_path / "t.zarr"
+    if edit == "before its upgrade":
+        (store / "temp/.zattrs").write_text(json.dumps({"edited": True}))
+        zarr.consolidate_metadata(store)  # the edit then agrees with the consolidated image
+    _cli(f"zarr upgrade -t {store.as_uri()} --yes-i-really-mean-it", driver="")
+    if edit == "after its upgrade":
+        _edit_attributes(store)
+    _pin(store)
+    result = _rechunk(store, out, "--shards none -f json", code=0 if edit == "none" else 1)
+    if edit == "none":
+        assert json.loads(result.stdout)["guarantee"] == "inventory"
+        assert _hex(out) == HEX and _compare(store, out, 3, 3).equal
+    else:
+        assert "completeness" in result.output and not out.exists()
 
 
 def test_same_size_source_overwrite_mid_copy_fails_the_inventory_check(tmp_path, monkeypatch):
@@ -438,7 +577,7 @@ def test_resume_with_another_layout_workers_or_budget_refuses(
 
 def test_resume_refuses_a_journal_scratch_edited_into_another_product(cube0, tmp_path, monkeypatch):
     dst = tmp_path / "t.zarr"
-    outer = _build(tmp_path / "outer", "fsspec", False, releases=())
+    outer = _build(tmp_path / "outer", "fsspec", False, pin=False)
     _hook(monkeypatch, rk_copy._Writer, "write", _boom, lambda args, n: n == 3)
     _rechunk(cube0, dst, CRASH, code=70)
     monkeypatch.undo()
@@ -512,8 +651,7 @@ def test_target_without_a_matching_completeness_record_is_refused_as_a_source(
         _hook(hurt, rk_publish, "_verify", _boom)
         _rechunk(cube0, unfinished, CRASH, code=70)
     _rechunk(cube0, done, CRASH)
-    # The release number is the source's: a release that stamped another would change the root.
-    _cli(f"release create 1.0 -t {done.as_uri()} --inventory --yes-i-really-mean-it")
+    _pin(done)
     _rechunk(done, tmp_path / "ok.zarr", flags)  # admitted before any damage
     (record,) = (done / ".firecube" / "runs").glob("rechunked-*/plan.json")
     document = done / "temp" / "zarr.json"
@@ -545,7 +683,7 @@ def test_unsupported_invocation_exits_2_and_writes_nothing(cube0, tmp_path, line
 
 
 def test_rechunk_refuses_a_target_inside_another_product(cube0: Path, tmp_path: Path) -> None:
-    outer = _build(tmp_path / "outer", "fsspec", False, releases=())
+    outer = _build(tmp_path / "outer", "fsspec", False, pin=False)
     nested, before = outer / "nested.zarr", _tree(outer, control=True)
     refusal = " ".join(_rechunk(cube0, nested, code=2).output.split())
     assert f"The output {nested.as_uri()} lies inside the product" in refusal
@@ -580,7 +718,7 @@ def _rechunk_with_scratch(src: Path, dst: Path, scratch: Path) -> None:
 
 
 def test_rechunk_refuses_a_scratch_inside_another_product(cube0: Path, tmp_path: Path) -> None:
-    outer = _build(tmp_path / "outer", "fsspec", False, releases=())
+    outer = _build(tmp_path / "outer", "fsspec", False, pin=False)
     before, source_before = _tree(outer, control=True), _tree(cube0, control=True)
     _rechunk_with_scratch(cube0, tmp_path / "t.zarr", outer / "stash")
     assert not (outer / "stash").exists() and _tree(outer, control=True) == before
@@ -615,31 +753,100 @@ def test_memory_budget_help_and_dry_run_state_a_plan_figure_not_a_ceiling(cube0,
     assert "plan figure" in _rechunk(cube0, tmp_path / "t.zarr", "--dry-run").output
 
 
-def _trailing_codec_cube(base: Path) -> Path:
-    """A released cube whose array is sharded (shard 4x4, inner chunk 2x2) with a crc32c after the shards."""
+def _trailing_codec_cube(base: Path, outer: tuple[Any, ...] = (Crc32cCodec(),)) -> Path:
+    """A pinned cube whose array is sharded (shard 4x4, inner chunk 2x2) with `outer` after the shards."""
     src = base / "src.zarr"
     root = zarr.open_group(src, mode="w", zarr_format=3)
     root.create_array(
         "v", shape=(8, 8), dtype="f4", chunks=(4, 4), dimension_names=["y", "x"],
-        serializer=ShardingCodec(chunk_shape=(2, 2)), compressors=[Crc32cCodec()],
+        serializer=ShardingCodec(chunk_shape=(2, 2)), compressors=list(outer),
     )[...] = np.arange(64, dtype="f4").reshape(8, 8)  # fmt: skip
     _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
-    _cli(f"release create 1.0 -t {src.as_uri()} --inventory --yes-i-really-mean-it")
+    _pin(src)
     return src
+
+
+def _v3_meta(store: Path) -> ArrayV3Metadata:
+    meta = zarr.open_array(store / "v", mode="r").metadata
+    assert isinstance(meta, ArrayV3Metadata)
+    return meta
+
+
+def _inner_and_shard(store: Path) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Inner chunk and shard shape of `v`; zarr reports `.shards` only for a chain without outer codecs."""
+    meta = _v3_meta(store)
+    sharding, grid = meta.codecs[0], meta.chunk_grid
+    assert isinstance(sharding, ShardingCodec) and isinstance(grid, RegularChunkGridMetadata)
+    return tuple(sharding.chunk_shape), tuple(grid.chunk_shape)
 
 
 def test_rechunk_without_layout_flags_keeps_trailing_codec_source_sharded(tmp_path):
     src, dst = _trailing_codec_cube(tmp_path), tmp_path / "t.zarr"
     _rechunk(src, dst, "--workers 1")
-    array = zarr.open_array(dst / "v", mode="r")
-    assert (array.chunks, array.shards) == ((2, 2), (4, 4))
+    assert _inner_and_shard(dst) == ((2, 2), (4, 4))
+    assert _v3_meta(src).codecs[-1] == Crc32cCodec()
+    assert (
+        _v3_meta(dst).codecs == _v3_meta(src).codecs
+    )  # codec objects: names, configurations, order
+
+
+def test_rechunk_changing_only_the_inner_chunk_keeps_the_trailing_codec(tmp_path):
+    src, dst = _trailing_codec_cube(tmp_path), tmp_path / "t.zarr"
+    _rechunk(src, dst, "--chunks y=2,x=4 --workers 1")
+    assert _inner_and_shard(dst) == ((2, 4), (4, 4))
+    chain, source_chain = _v3_meta(dst), _v3_meta(src)
+    assert chain.codecs[1:] == source_chain.codecs[1:] == (Crc32cCodec(),)  # the trailing crc32c
+    shards, source_shards = chain.codecs[0], source_chain.codecs[0]
+    assert isinstance(shards, ShardingCodec) and isinstance(source_shards, ShardingCodec)
+    assert shards.codecs == source_shards.codecs  # the inner chain is kept
 
 
 def test_rechunk_recodec_reads_the_inner_chunk_of_a_source_with_a_trailing_codec(tmp_path):
     src, dst = _trailing_codec_cube(tmp_path), tmp_path / "t.zarr"
     _rechunk(src, dst, "--codec zstd:level=3 --workers 1")
-    array = zarr.open_array(dst / "v", mode="r")
-    assert (array.chunks, array.shards) == ((2, 2), (4, 4))
+    assert _inner_and_shard(dst) == ((2, 2), (4, 4))
+    # Decision of the B1 repair, which the maintainer may reverse: --codec replaces the whole chain.
+    chain = _v3_meta(dst).codecs
+    assert len(chain) == 1 and isinstance(chain[0], ShardingCodec)
+    assert chain[0].codecs == (BytesCodec(endian="little"), ZstdCodec(level=3))
+    assert np.array_equal(zarr.open_array(dst / "v")[...], np.arange(64).reshape(8, 8))
+
+
+@pytest.mark.parametrize("flags", ["--shards none", "--zarr-format 2 --shards none"])
+def test_rechunk_refuses_unsharding_a_source_with_a_trailing_codec_and_writes_nothing(
+    tmp_path, flags
+):
+    src, dst = _trailing_codec_cube(tmp_path), tmp_path / "t.zarr"
+    before = _tree(src, control=True)
+    text = " ".join(_rechunk(src, dst, f"{flags} --workers 1", code=2).output.split())
+    assert not dst.exists() and _tree(src, control=True) == before
+    assert "Array 'v'" in text and "crc32c" in text and "sharding_indexed" in text
+
+
+def test_rechunk_unsharding_with_a_declared_crc32c_keeps_the_checksum_and_the_data(tmp_path):
+    src, dst = _trailing_codec_cube(tmp_path), tmp_path / "t.zarr"
+    _rechunk(src, dst, "--shards none --codec crc32c --workers 1")
+    assert _v3_meta(dst).codecs == (BytesCodec(endian="little"), Crc32cCodec())
+    assert np.array_equal(zarr.open_array(dst / "v")[...], zarr.open_array(src / "v")[...])
+
+
+def test_rechunk_refuses_a_gzip_after_sharding_and_names_the_admitted_codecs(tmp_path):
+    src, dst = _trailing_codec_cube(tmp_path, (GzipCodec(),)), tmp_path / "t.zarr"
+    before = _tree(src, control=True)
+    text = " ".join(_rechunk(src, dst, "--workers 1", code=2).output.split())
+    assert not dst.exists() and _tree(src, control=True) == before
+    assert "gzip" in text and "outside zstd, blosc and crc32c" in text
+
+
+@pytest.mark.parametrize(
+    "outer", [(ZstdCodec(level=3),), (Crc32cCodec(), Crc32cCodec())], ids=["zstd", "two-crc32c"]
+)
+def test_rechunk_keeps_an_outer_zstd_and_a_repeated_outer_crc32c(tmp_path, outer):
+    src, dst = _trailing_codec_cube(tmp_path, outer), tmp_path / "t.zarr"
+    _rechunk(src, dst, "--workers 1")
+    assert _v3_meta(src).codecs[1:] == outer
+    assert _v3_meta(dst).codecs == _v3_meta(src).codecs
+    assert np.array_equal(zarr.open_array(dst / "v")[...], np.arange(64).reshape(8, 8))
 
 
 V2 = "--zarr-format 2 --shards none"
@@ -666,7 +873,7 @@ FILL_ROWS = {  # the fill row each array crosses by
 
 @pytest.fixture(scope="module")
 def v2cube(tmp_path_factory):
-    """(released v3 source of INTS, its v2 export) per driver; all-fill chunks are not stored in the source."""
+    """(pinned v3 source of INTS, its v2 export) per driver; all-fill chunks are not stored in the source."""
     made: dict[str, tuple[Path, Path]] = {}
 
     def get(driver: str = "fsspec") -> tuple[Path, Path]:
@@ -681,7 +888,7 @@ def v2cube(tmp_path_factory):
                 )[...] = values  # fmt: skip
             zarr.consolidate_metadata(root.store)
             _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it", driver=driver)  # fmt: skip
-            _cli(f"release create 1.0 -t {src.as_uri()} --inventory --yes-i-really-mean-it", driver=driver)  # fmt: skip
+            _pin(src, driver)
             _rechunk(src, dst, V2, driver)
             made[driver] = (src, dst)
         return made[driver]
@@ -820,7 +1027,7 @@ def test_v2_export_refuses_what_a_v2_reader_would_misread_before_creating_a_targ
         document = json.loads((src / "a/zarr.json").read_text())
         (src / "a/zarr.json").write_text(json.dumps({**document, "fill_value": fill}))
     _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
-    _cli(f"release create 1.0 -t {src.as_uri()} --inventory --yes-i-really-mean-it")
+    _pin(src)
     before = _tree(src, control=True)
     out = _rechunk(src, dst, f"{flags} --zarr-format 2", code=2)
     assert text in " ".join(out.output.split()) and not dst.exists()
@@ -850,7 +1057,7 @@ def test_v2_export_is_a_source_again_until_its_completeness_loses_the_v2_mark(
     src, _ = v2cube()
     export = tmp_path / "e.zarr"
     _rechunk(src, export, V2)
-    _cli(f"release create 1.0 -t {export.as_uri()} --inventory --yes-i-really-mean-it")
+    _pin(export)
     with subtests.test("into v3, and into v2 again"):
         _rechunk(export, tmp_path / "v3.zarr", "--shards none")
         _rechunk(export, tmp_path / "v2.zarr", V2)
@@ -880,9 +1087,14 @@ WRITERS = {  # the five data writers, ingest also as a dry run
 }  # fmt: skip
 
 
-def _stores(src: Path, export: Path, kind: str, into: Path) -> Path:
-    """A copy of the v3 source or the v2 export at `into`, made dual or given a v2-only child group."""
+def _stores(src: Path, export: Path, kind: str, into: Path, release: Path | None = None) -> Path:
+    """A copy of the v3 source or the v2 export at `into`, made dual or given a v2-only child group.
+
+    With `release`, release 1.0 is created into that directory before the copy is made mixed.
+    """
     shutil.copytree(export if kind == "export" else src, into)
+    if release is not None:
+        _cli(f"release create 1.0 -t {into.as_uri()} --output {release.as_uri()} --yes-i-really-mean-it", driver="")  # fmt: skip
     where = {"dual": into / ".zgroup", "nested v2 child": into / "legacy" / ".zgroup"}.get(kind)
     if where:
         where.parent.mkdir(exist_ok=True)
@@ -929,7 +1141,7 @@ def test_adopt_release_and_snapshot_still_work_on_a_v2_export(v2cube, tmp_path):
     shutil.copytree(v2cube()[1], store, ignore=shutil.ignore_patterns(".firecube"))
     uri = store.as_uri()
     _cli(f"adopt -t {uri} --product-name p --yes-i-really-mean-it", driver="")
-    _cli(f"release create 1.0 -t {uri} --inventory --yes-i-really-mean-it", driver="")
+    _cli(f"release create 1.0 -t {uri} --output {(tmp_path / 'r.zarr').as_uri()} --yes-i-really-mean-it", driver="")  # fmt: skip
     listed = lambda: {s["snapshot_id"] for s in json.loads(_cli(f"snapshot list -t {uri} -f json", driver="").stdout)}  # noqa: E731  # fmt: skip
     before = listed()
     _cli(f"snapshot take -t {uri}", driver="")
@@ -954,14 +1166,20 @@ def test_release_create_refuses_a_mixed_store_new_or_recorded_and_leaves_it_unch
     v2cube, tmp_path, kind, record
 ):
     src, export = v2cube()
-    store = _stores(src, export, kind, tmp_path / "s.zarr")
+    store = _stores(src, export, kind, tmp_path / "s.zarr", release=tmp_path / "first.zarr")
     if record == "current ref removed":
         (store / ".firecube/releases/refs/current.json").unlink()
     before = _fingerprint(tmp_path)
     version = "2.0" if record == "new version" else "1.0"
-    line = f"release create {version} -t {store.as_uri()} --inventory --yes-i-really-mean-it"
+    # A rerun of the recorded release names its recorded artifact; only a new version names a new one.
+    artifact = (tmp_path / ("again.zarr" if record == "new version" else "first.zarr")).as_uri()
+    line = (
+        f"release create {version} -t {store.as_uri()} --output {artifact} --yes-i-really-mean-it"
+    )
     out = _cli(line, driver="", code=1)
-    assert "zarr upgrade" in " ".join(out.output.split()) and _fingerprint(tmp_path) == before
+    # A new version is refused by the format check; a recorded one, whose snapshot the mixed store no longer matches, by the match check.
+    refusal = "zarr upgrade" if record == "new version" else "metadata no longer matches it at"
+    assert refusal in " ".join(out.output.split()) and _fingerprint(tmp_path) == before
 
 
 def _hours_cube(base: Path, cadences: dict[str, int]) -> Path:
@@ -989,7 +1207,7 @@ def _hours_cube(base: Path, cadences: dict[str, int]) -> Path:
     )  # fmt: skip
     with open_product(src.as_uri(), format="zarr") as product:
         product.manager.ensure_resolved_index(product=product.label, record=record)
-    _cli(f"release create 1.0 -t {src.as_uri()} --inventory --yes-i-really-mean-it")
+    _pin(src)
     return src
 
 
@@ -1064,12 +1282,17 @@ def bucket():
         server.stop()
 
 
-def _s3_cube(bucket, name: str, retention: str) -> str:
-    """An uncompressed cube in the bucket, adopted and released with `retention`."""
+def _s3_cube(bucket, name: str, *pins: str) -> str:
+    """An uncompressed cube in the bucket, adopted, then pinned in order: `--inventory` is an
+    inventoried snapshot, `--retain-versions` a pinned release (named 1.0, 2.0 by position)."""
     uri = f"s3://rechunk/{name}"
     _populate(uri, sharded=False, plain=True, **bucket[2])
     _cli(f"adopt -t {uri} --product-name p --yes-i-really-mean-it", env=bucket[1])
-    _cli(f"release create 1.0 -t {uri} {retention} --yes-i-really-mean-it", env=bucket[1])
+    for number, pin in enumerate(pins, 1):
+        if pin == "--inventory":
+            _pin(uri, env=bucket[1])
+        else:
+            _cli(f"release create {number}.0 -t {uri} {pin} --yes-i-really-mean-it", env=bucket[1])
     return uri
 
 
@@ -1169,3 +1392,40 @@ def test_version_guarantee_keeps_a_same_size_overwrite_out_of_the_copy(bucket, m
     runs = client.list_objects_v2(Bucket="rechunk", Prefix="ow-out/.firecube/runs/rechunked-")
     assert runs["KeyCount"] == 0
     assert _digests("s3://rechunk/ow-out", **options) == EXPECTED
+
+
+@pytest.mark.s3
+@pytest.mark.parametrize("newer", ["snapshot", "release"])
+def test_s3_rechunk_is_pinned_by_the_newer_of_an_inventoried_snapshot_and_a_pinned_release(
+    bucket, newer
+):
+    _, env, options, _ = bucket
+    uri = _s3_cube(bucket, f"newest-{newer}")
+    release = f"release create 1.0 -t {uri} --retain-versions --yes-i-really-mean-it"
+    if newer == "snapshot":
+        _cli(release, env=env)
+        snapshot = _pin(uri, env=env)
+    else:
+        _pin(uri, env=env)
+        _cli(release, env=env)
+        snapshot = json.loads(_cli(f"release show -t {uri} -f json", env=env).stdout)["snapshot"]
+    out = f"s3://rechunk/newest-{newer}-out"
+    got = json.loads(_cli(f"zarr rechunk -t {uri} --output {out} --shards none -f json", env=env).stdout)  # fmt: skip
+    expected = ("inventory", "") if newer == "snapshot" else ("versions", "1.0")
+    assert (got["guarantee"], got["source_release"], got["source_snapshot"]) == (
+        *expected,
+        snapshot,
+    )
+    assert _digests(out, **options) == EXPECTED
+
+
+@pytest.mark.s3
+def test_s3_rechunk_refuses_a_pinned_release_whose_snapshot_record_is_missing(bucket):
+    client, env, _, _ = bucket
+    # A newer inventoried snapshot is at hand: the refusal must not fall back to it.
+    uri = _s3_cube(bucket, "no-record", "--retain-versions", "--inventory")
+    snapshot = json.loads(_cli(f"release show 1.0 -t {uri} -f json", env=env).stdout)["snapshot"]
+    client.delete_object(Bucket="rechunk", Key=f"no-record/.firecube/metadata/records/{snapshot}.json")  # fmt: skip
+    out = _cli(f"zarr rechunk -t {uri} --output s3://rechunk/no-record-out --shards none", env=env, code=1)  # fmt: skip
+    assert snapshot in out.output
+    assert client.list_objects_v2(Bucket="rechunk", Prefix="no-record-out/")["KeyCount"] == 0

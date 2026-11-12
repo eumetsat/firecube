@@ -872,6 +872,13 @@ def test_step_rerun_at_another_distribution_version_is_refused_naming_both(tmp_p
     assert recorded in refused and "9.9.9" in refused
     assert len(_runs(store)) == 1
 
+    ((_, revision),) = _runs(store).items()  # a restore that undoes the run keeps the refusal
+    _snapshot_restore(store, revision["before_snapshot"])
+    assert "title" not in _attrs(store)
+    refused = _apply(store, RETITLE, exit_code=1).output
+    assert recorded in refused and "9.9.9" in refused
+    assert len(_runs(store)) == 1 and "title" not in _attrs(store)
+
 
 def test_step_without_a_distribution_is_refused_before_anything_is_written(tmp_path, monkeypatch):
     store = _store(tmp_path, 2)
@@ -1443,7 +1450,7 @@ def _upgraded_cube_and_append_args(tmp_path: Path) -> tuple[Path, list[str]]:
                     "lat": lat,
                     "lon": lon,
                 },
-            ).to_netcdf(directory / f"day{day}.nc")
+            ).to_netcdf(directory / f"day{day}.nc", engine="h5netcdf")
 
     write_days(tmp_path / "first", range(1, 4))
     write_days(tmp_path / "second", range(4, 7))
@@ -1741,5 +1748,396 @@ def test_upgrade_through_a_configured_s3_endpoint_leaves_the_tree_of_a_local_upg
             a_format=3, b_format=3,
         )  # fmt: skip
         assert report.equal and len(report.arrays) == 2 * len(ARRAYS)
+    finally:
+        server.stop()
+
+
+RESTORE_RUNS = "snapshot-restore-"
+
+
+def _snapshot_restore(store: Path, snapshot_id: str, *args: str, exit_code: int = 0):
+    confirm = [] if "--dry-run" in args else ["--yes-i-really-mean-it"]
+    command = ["snapshot", "restore", snapshot_id, "--target", store.as_uri(), *args, *confirm]
+    result = CliRunner().invoke(cli, command)
+    assert result.exit_code == exit_code, result.output
+    return result
+
+
+def _revised_store(base: Path, fmt: int) -> tuple[Path, str, dict[str, bytes | None]]:
+    """An adopted store, retitled by a metadata revision: the store, the id of the revision's
+    before snapshot and the tree the store had before the revision (`.firecube/` left out)."""
+    store = _store(base, fmt)
+    original = _tree(store, firecube=False)
+    _apply(store, RETITLE)
+    ((_, revision),) = _runs(store).items()
+    assert _tree(store, firecube=False) != original
+    return store, revision["before_snapshot"], original
+
+
+@FORMATS
+@DRIVERS
+def test_restore_of_a_revisions_before_snapshot_brings_back_every_document_and_records_the_run(
+    tmp_path, fmt, driver
+):
+    store, before_id, original = _revised_store(tmp_path, fmt)
+
+    payload = json.loads(
+        _snapshot_restore(store, before_id, "--storage-driver", driver, "-f", "json").stdout
+    )
+
+    assert _tree(store, firecube=False) == original
+    ((run_id, meta),) = _runs(store, RESTORE_RUNS).items()
+    assert (payload["outcome"], payload["run_id"], payload["snapshot"]) == (
+        "restored",
+        run_id,
+        before_id,
+    )
+    assert (meta["op"], meta["status"], meta["snapshot"]) == ("snapshot_restore", "complete", before_id)  # fmt: skip
+    assert meta["before_snapshot"] == payload["before_snapshot"]
+    snapshots = json.loads(_cli(store, "snapshot", "list", "-f", "json").output)
+    assert [(s["trigger"], s["snapshot_id"]) for s in snapshots] == [
+        ("zarr-metadata-revision-before", before_id),
+        ("snapshot-restore-before", payload["before_snapshot"]),
+    ]  # no after snapshot
+    assert not _claim_files(store)
+
+
+UNKNOWN = ("--allow", "unknown")
+
+
+def _list_row(store: Path, step_id: str) -> dict:
+    (row,) = [r for r in _list_rows(store) if r["step_id"] == step_id]
+    return row
+
+
+def _undone_keys(row: dict) -> set[tuple[str, str]]:
+    """The rewritten keys of an undone list row: JSON field `rewritten_keys`, as `changed_keys`."""
+    assert row.get("state") == "undone", row
+    return {(k["node_path"], k["key"]) for k in row["rewritten_keys"]}
+
+
+def _hand_set_root(store: Path, **attrs: Any) -> None:
+    """Set root attributes of a v3 store by hand: a change no revision made."""
+    path = store / "zarr.json"
+    doc = json.loads(path.read_text())
+    doc["attributes"].update(attrs)
+    path.write_text(json.dumps(doc))
+
+
+@FORMATS
+def test_revision_undone_by_a_restore_can_be_applied_again(tmp_path, fmt):
+    store, before_id, _ = _revised_store(tmp_path, fmt)
+    _snapshot_restore(store, before_id)
+    assert "title" not in _attrs(store)
+
+    _apply(store, RETITLE)  # today: exit 1, neither the planned before nor after state
+
+    assert _attrs(store)["title"] == "Retitled"
+    assert _attrs(store, "temp")["long_name"] == "Air temperature"
+
+
+@FORMATS
+def test_metadata_list_marks_a_revision_undone_by_a_restore(tmp_path, fmt):
+    store, before_id, _ = _revised_store(tmp_path, fmt)
+    _snapshot_restore(store, before_id)
+
+    row = _list_row(store, RETITLE)
+    text = _cli(store, "zarr", "metadata", "list").output.splitlines()
+
+    assert _undone_keys(row) == RETITLE_KEYS
+    (text_row,) = [line for line in text if RETITLE in line]
+    assert "undone" in text_row.split("  ")  # the state is its own cell of the row
+    assert all(key in text_row for key in ("title", "institution", "long_name"))
+
+
+def test_ad_hoc_set_does_not_read_the_restore_records(tmp_path):
+    store, before_id, _ = _revised_store(tmp_path, 3)
+    _snapshot_restore(store, before_id)
+    ((run_id, _),) = _runs(store, RESTORE_RUNS).items()
+    journal = store / ".firecube" / "runs" / run_id / "plan.json"
+    assert journal.is_file(), "a completed restore writes its run journal plan.json"
+    document = json.loads(journal.read_text())
+    document["rewritten_keys"] = "unreadable"  # valid JSON, but the keys cannot be read
+    journal.write_text(json.dumps(document))
+    assert "cannot be read" in _apply(store, RETITLE, exit_code=1).output  # the fault is live
+
+    _set(store, "title=Ad hoc")
+
+    assert _attrs(store)["title"] == "Ad hoc"
+
+
+def test_unreadable_restore_run_is_refused_not_dropped_from_the_undone_state(tmp_path):
+    store, before_id, _ = _revised_store(tmp_path, 3)
+    _snapshot_restore(store, before_id)
+    ((run_id, _),) = _runs(store, RESTORE_RUNS).items()
+    run_dir = store / ".firecube" / "runs" / run_id
+    assert (run_dir / "plan.json").is_file(), "the restore's journal stays readable"
+    for segment in run_dir.glob("*.jsonl"):
+        segment.unlink()
+    (run_dir / "run.json").write_text("{not json")  # the run record cannot be read
+
+    for command in (("list",), ("apply", RETITLE)):
+        result = _cli(store, "zarr", "metadata", *command, exit_code=1)
+        assert run_id in result.output and "cannot be read" in result.output
+
+
+def test_restore_that_writes_the_revisions_value_back_keeps_it_applied(tmp_path):
+    store, before_id, _ = _revised_store(tmp_path, 3)
+    ids = set(_snapshot_ids(store))
+    _cli(store, "snapshot", "take")
+    (in_effect,) = set(_snapshot_ids(store)) - ids
+    _snapshot_restore(store, before_id)
+
+    _snapshot_restore(store, in_effect)
+
+    row = _list_row(store, RETITLE)
+    assert row["status"] == "complete" and row.get("state") != "undone"
+    assert "already applied" in _apply(store, RETITLE).output
+    assert _attrs(store)["title"] == "Retitled"
+
+
+def test_restore_that_puts_back_a_removed_key_undoes_the_revision(tmp_path, monkeypatch):
+    monkeypatch.setattr(  # no installed step removes a key
+        cli_test_plugin.SetAttrStep,
+        "plan",
+        lambda self, view: (cli_test_plugin.AttributePatch("", remove=("comment",)),),
+    )
+    store = _store(tmp_path, 3)
+    _apply(store, SET_ATTR)
+    ((_, run),) = _runs(store).items()
+    assert "comment" not in _attrs(store)
+
+    _snapshot_restore(store, run["before_snapshot"])
+
+    assert _attrs(store)["comment"] == "old"
+    (row,) = _list_rows(store)
+    assert _undone_keys(row) == {("", "comment")}
+    _apply(store, SET_ATTR)
+    assert "comment" not in _attrs(store)
+
+
+def test_partial_restore_lists_the_revision_undone_and_a_reapply_succeeds(tmp_path):
+    store = _store(tmp_path, 3)
+    _apply(store, RETITLE)
+    _hand_set_root(store, title="Edited")  # an ad-hoc change of title alone
+    ids = set(_snapshot_ids(store))
+    _cli(store, "snapshot", "take")
+    (taken,) = set(_snapshot_ids(store)) - ids
+    _hand_set_root(store, title="Changed")
+
+    _snapshot_restore(store, taken)  # rewrites title only: institution and long_name are as taken
+
+    assert _attrs(store)["title"] == "Edited"
+    assert _undone_keys(_list_row(store, RETITLE)) == {("", "title")}
+    _apply(store, RETITLE)
+    assert _attrs(store)["title"] == "Retitled"
+
+
+def test_undone_state_compares_canonical_json_values(tmp_path, monkeypatch, subtests):
+    """A restore decides by the canonical JSON of the value, not by Python equality."""
+
+    def restored_row(name: str, make_revision, written: Any) -> dict:
+        """The one list row of a store whose revision wrote `probe`, then a restore wrote `written`."""
+        (tmp_path / name).mkdir()
+        store = _store(tmp_path / name, 3)
+        make_revision(store)
+        _hand_set_root(store, probe=written)
+        ids = set(_snapshot_ids(store))
+        _cli(store, "snapshot", "take")
+        (taken,) = set(_snapshot_ids(store)) - ids
+        _hand_set_root(store, probe="other")
+        _snapshot_restore(store, taken)
+        (row,) = _list_rows(store)
+        return row
+
+    with subtests.test(msg="true over 1 is undone"):
+        row = restored_row("bool", lambda s: _set(s, *UNKNOWN, "probe=1"), True)
+        assert _undone_keys(row) == {("", "probe")}
+
+    with subtests.test(msg="a NaN written back stays applied"):
+        monkeypatch.setattr(
+            cli_test_plugin.SetAttrStep,
+            "plan",
+            lambda self, view: (cli_test_plugin.AttributePatch("", set={"probe": float("nan")}),),
+        )
+        row = restored_row("nan", lambda s: _apply(s, SET_ATTR, *UNKNOWN), float("nan"))
+        assert row["status"] == "complete" and row.get("state") != "undone"
+
+    with subtests.test(msg="an object in another key order stays applied"):
+        row = restored_row(
+            "order", lambda s: _set(s, *UNKNOWN, 'probe={"a": 1, "b": 2}'), {"b": 2, "a": 1}
+        )
+        assert row["status"] == "complete" and row.get("state") != "undone"
+
+
+@FORMATS
+def test_restore_dry_run_names_the_documents_of_the_real_run_and_writes_nothing(tmp_path, fmt):
+    store, before_id, _ = _revised_store(tmp_path, fmt)
+    tree = _tree(store)
+
+    preview = json.loads(_snapshot_restore(store, before_id, "--dry-run", "-f", "json").stdout)
+    table = _snapshot_restore(store, before_id, "--dry-run").output
+
+    assert _tree(store) == tree  # no document, run, snapshot or claim
+    real = json.loads(_snapshot_restore(store, before_id, "-f", "json").stdout)
+    assert preview["outcome"] == "dry-run" and preview["run_id"] is None
+    assert real["documents"] and preview["documents"] == real["documents"]
+    assert {p for p in real["documents"] if f"would write {p}" not in table} == set()
+
+
+@FORMATS
+def test_restore_after_an_append_grew_an_array_and_restore_of_latest_exit_1_and_write_nothing(
+    tmp_path, fmt, subtests
+):
+    store = _store(tmp_path, fmt)
+    _cli(store, "snapshot", "take")
+    (snapshot_id,) = _snapshot_ids(store)
+    zarr.open_array(store, path="temp", mode="r+", zarr_format=fmt).resize((6, 3))  # an append
+    tree = _tree(store)
+    for name, given, args, reason in [
+        ("grown-run", snapshot_id, [], "temp: shape changed"),
+        ("grown-dry-run", snapshot_id, ["--dry-run"], "temp: shape changed"),
+        ("latest", "latest", [], "latest"),
+    ]:
+        with subtests.test(msg=name):
+            refusal = _snapshot_restore(store, given, *args, exit_code=1).output
+            assert reason in refusal
+            assert _tree(store) == tree
+
+
+@FORMATS
+@DRIVERS
+# Exit 70: an OSError that no command classifies is an internal error.
+@pytest.mark.parametrize(
+    ("failure", "exit_code"),
+    [(KeyboardInterrupt, 130), (OSError, 70)],
+    ids=["interrupt", "oserror"],
+)
+def test_interrupted_restore_records_the_run_failed_frees_the_claim_and_a_rerun_converges(
+    tmp_path, monkeypatch, fmt, driver, failure, exit_code
+):
+    store, before_id, original = _revised_store(tmp_path, fmt)
+    revised = _tree(store, firecube=False)
+    real_publish, published = metadata_authority.publish_raw, []
+
+    def publish(authority, target, path, *args, **kwargs):
+        if published:  # the second publication fails
+            raise failure("injected")
+        published.append(path)
+        return real_publish(authority, target, path, *args, **kwargs)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(metadata_authority, "publish_raw", publish)
+        _snapshot_restore(store, before_id, "--storage-driver", driver, exit_code=exit_code)
+    ((run_id, meta),) = _runs(store, RESTORE_RUNS).items()
+    assert meta["status"] == "failed" and not _claim_files(store)
+    partial = _tree(store, firecube=False)
+    assert len(published) == 1  # the first publication went through, the second failed
+    assert {p for p in partial if partial[p] != revised[p]} == set(published)
+
+    _snapshot_restore(store, before_id, "--storage-driver", driver)
+
+    assert _tree(store, firecube=False) == original
+    statuses = {r: m["status"] for r, m in _runs(store, RESTORE_RUNS).items()}
+    assert sorted(statuses.values()) == ["complete", "failed"] and statuses[run_id] == "failed"
+
+
+HARD_EXIT = """
+import os, sys
+from firecube.core.controlplane import ChunkManager
+from firecube.core.product.open import open_product
+from firecube.operations import restore_snapshot_for_product
+
+real = ChunkManager.take_snapshot
+def take_then_die(self, *args, **kwargs):
+    real(self, *args, **kwargs)
+    os._exit(99)
+ChunkManager.take_snapshot = take_then_die
+with open_product(sys.argv[1], format="zarr") as product:
+    restore_snapshot_for_product(product, sys.argv[2])
+"""
+
+
+@FORMATS
+def test_killed_restore_is_recovered_by_runs_abandon_and_the_rerun_converges(tmp_path, fmt):
+    store, before_id, original = _revised_store(tmp_path, fmt)
+    revised = _tree(store, firecube=False)
+
+    child = subprocess.run(
+        [sys.executable, "-c", HARD_EXIT, store.as_uri(), before_id],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert child.returncode == 99, child.stderr
+
+    ((run_id, meta),) = _runs(store, RESTORE_RUNS).items()
+    assert meta["status"] == "started" and len(_claim_files(store)) == 1
+    assert _tree(store, firecube=False) == revised  # no document was written
+    held = _tree(store)
+    _snapshot_restore(store, before_id, exit_code=1)  # the dead owner's claim still holds
+    assert _tree(store) == held
+    abandon = ["chunks", "runs", "abandon", "--target", store.as_uri(), "--run-id", run_id]
+    result = CliRunner().invoke(cli, [*abandon, "--reason", "killed", "--yes-i-really-mean-it"])
+    assert result.exit_code == 0, result.output
+    assert not _claim_files(store) and _runs(store, RESTORE_RUNS)[run_id]["status"] == "abandoned"
+
+    _snapshot_restore(store, before_id)
+
+    assert _tree(store, firecube=False) == original
+
+
+@pytest.mark.s3
+@FORMATS
+@DRIVERS
+def test_restore_on_s3_brings_back_the_bytes_of_a_revision_and_a_dry_run_writes_nothing(
+    tmp_path, fmt, driver
+):
+    import boto3  # S3 lane only: the default lane needs neither moto nor boto3
+    from moto.server import ThreadedMotoServer
+
+    source = _store(tmp_path, fmt, adopt=False)
+    server = ThreadedMotoServer(port=0)
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        endpoint = f"http://{host}:{port}"
+        keys = {"aws_access_key_id": "testing", "aws_secret_access_key": "testing"}
+        client = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1", **keys)
+        bucket, uri = f"restore-{fmt}-{driver}", f"s3://restore-{fmt}-{driver}/p.zarr"
+        client.create_bucket(Bucket=bucket)
+        for key, data in _tree(source).items():
+            if data is not None:
+                client.put_object(Bucket=bucket, Key=f"p.zarr/{key}", Body=data)
+        env = s3_env(endpoint, access_key="testing", secret_key="testing", region="us-east-1")
+
+        def run(*args: str, confirm: bool = True):
+            target = ["--target", uri, "--storage-driver", driver]
+            result = CliRunner().invoke(
+                cli, [*args, *target, *(["--yes-i-really-mean-it"] if confirm else [])], env=env
+            )
+            assert result.exit_code == 0, result.output
+            return result
+
+        def everything() -> dict[str, bytes]:
+            pages = client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
+            return {
+                o["Key"]: client.get_object(Bucket=bucket, Key=o["Key"])["Body"].read()
+                for page in pages
+                for o in page.get("Contents", [])
+            }
+
+        run("adopt", "--product-name", "p.zarr")
+        original = _bucket_files(client, bucket)
+        run("zarr", "metadata", "set", "title=BAD")
+        assert _bucket_files(client, bucket) != original
+        listed = json.loads(run("snapshot", "list", "-f", "json", confirm=False).stdout)
+        before_id = listed[0]["snapshot_id"]
+
+        held = everything()
+        run("snapshot", "restore", before_id, "--dry-run", confirm=False)
+        assert everything() == held  # a dry run writes no key of the bucket
+
+        run("snapshot", "restore", before_id)
+        assert _bucket_files(client, bucket) == original
+        assert any(k.startswith(f"p.zarr/.firecube/runs/{RESTORE_RUNS}") for k in everything())
     finally:
         server.stop()

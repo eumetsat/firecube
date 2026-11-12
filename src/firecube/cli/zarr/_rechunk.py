@@ -331,15 +331,18 @@ def rechunk(
 
     Rewrites the chunks, shards, codecs or chunk key encoding of every array of the
     product at --target into a new product at --output, and never writes the source.
-    The source must record its product label (run firecube adopt first) and have a
-    current release that records a digest inventory or object versions (release create
-    --inventory or --retain-versions). With object versions, the payload reads during
-    the copy name the recorded version and the final comparison reads the live source.
-    With an inventory, the source is hashed against it after the copy.
+    The source must record its product label (run firecube adopt first) and be pinned,
+    by its newest metadata snapshot with an inventory (snapshot take --inventory) or by
+    a pinned release (release create --retain-versions). When both exist, the pin whose
+    snapshot was taken last holds the source. A release is not needed. With a pinned
+    release, the payload reads during the copy name the recorded version and the final
+    comparison reads the live source. With a snapshot inventory, the source is hashed
+    against it after the copy. A source that changed since its pin is refused: take a
+    new snapshot with --inventory.
 
     The copy writes the chunks first, then every array and group document, the root
     last. It then compares the whole new product with the source bit for bit, checks
-    the source against its release, and writes a completeness record last. A check that
+    the source against its pin, and writes a completeness record last. A check that
     fails writes no record and exits 1, and such a product is refused as a source. An
     interrupted copy resumes when the same command runs again; an --output that holds
     anything else is refused. --dry-run prints the plan and writes nothing. With

@@ -11,8 +11,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 - The module `firecube.sdk` holds every Firecube name a plugin imports:
   templates, hooks, context and result types, array specs, errors, and the
-  storage and time helpers. It carries 108 names. 102 come from the two modules
-  `firecube.ingestor.api` and `firecube.core.api`. 6 are the strict-compare
+  storage and time helpers. It carries 106 names. 102 come from the two modules
+  `firecube.ingestor.api` and `firecube.core.api`. 4 are the strict-compare
   names. It loads no Click and no CLI module. Import the Firecube
   names that your plugin uses from `firecube.sdk`. The page `docs/reference/plugin-sdk.md`
   lists them.
@@ -20,23 +20,31 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   The commands below call it, and so can your code. `ingest` and the other
   deferred commands do not run through it yet. The module keeps the original
   name of each function and defines no alias. It also exports the marker
-  constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED`.
+  constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED`, and the layout types
+  `StoredLayout` and `LayoutDifference` of a strict comparison. Import these two
+  from `firecube.operations`. `firecube.sdk` does not export them.
 - `open_product` in `firecube.operations` opens a product store. Use it as a
   context manager. It yields a `Product` and reads the recorded label. It
   refuses a store that records a label other than the one you pass. By default,
   it also refuses a store that records no label. It closes the manager it built
   on exit.
-- Each operation takes a `Product` first. The operations are
-  `apply_zarr_metadata_revision`, `adopt_product`,
-  `list_applied_zarr_metadata_revisions`, `create_archive`, `restore_archive`,
-  `create_release_for_product`, `list_releases_for_product`,
-  `read_release_for_product`, `verify_release_for_product`,
-  `take_snapshot_for_product`, `rebuild_index_record`,
-  `verify_index_record`, `preallocate_product`, `plan_slots`,
-  `consolidate_time_coords`, `upgrade_product`, `consolidate_zarr_metadata`,
-  `rechunk_product` and
-  `ZarrMultiresBuilder`.
+- Each operation takes a `Product` first. These are the operations:
+  - Metadata: `apply_zarr_metadata_revision`,
+    `apply_ad_hoc_zarr_metadata_revision`, `adopt_product`,
+    `list_applied_zarr_metadata_revisions` and `consolidate_zarr_metadata`.
+  - Archive: `create_archive` and `restore_archive`.
+  - Release: `create_release_for_product`, `list_releases_for_product`,
+    `read_release_for_product`, `verify_release_for_product`,
+    `diff_release_for_product`, `export_release_for_product` and
+    `open_release_store`.
+  - Snapshot: `take_snapshot_for_product` and `restore_snapshot_for_product`.
+  - Index and slots: `rebuild_index_record`, `verify_index_record`,
+    `preallocate_product` and `plan_slots`.
+  - Zarr layout: `consolidate_time_coords`, `upgrade_product`,
+    `rechunk_product` and `ZarrMultiresBuilder`.
   - `verify_release_for_product` returns a `ReleaseCheck`.
+  - `open_release_store` returns a read-only Zarr store. Every key of the store
+    reads at the object version that a pinned release records.
   - `ZarrMultiresBuilder` is a class. It takes the `Product` in its constructor.
   - `preallocate_product` mints the run id `preallocate:<16 hex>` when the
     caller gives none.
@@ -72,14 +80,28 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     its run before its first write. It checks the exclusive claim at that
     point.
 - The command group `firecube snapshot` captures the metadata documents of a
-  product. The commands are `take`, `list`, `show` and `diff`. A snapshot holds
-  the exact bytes of every Zarr metadata document and of the control-plane
-  documents. A Zarr v2 document that sits beside a `zarr.json` is a metadata
-  document. It holds no chunk. Snapshots live in the new directory
+  product. The commands are `take`, `list`, `show`, `diff` and `restore`. A
+  snapshot holds the exact bytes of every Zarr metadata document and of the
+  control-plane documents. A Zarr v2 document that sits beside a `zarr.json` is
+  a metadata document. It holds no chunk. Snapshots live in the new directory
   `.firecube/metadata/`.
   - `firecube snapshot take` makes an `observation` snapshot and takes no claim.
   - A maintenance run makes a `coherent` snapshot while it holds the exclusive
     maintenance claim.
+  - `firecube snapshot take --inventory` also records the size and the sha256
+    digest of every object in a digest inventory, and names it in the snapshot.
+    It reads every chunk, in blocks. It refuses, and writes nothing, if a
+    metadata document changes meanwhile. Without the flag no chunk is read.
+  - `firecube snapshot restore <record hash>` puts the metadata documents of a
+    snapshot back onto a product. It is the undo of a bad Zarr metadata
+    revision. It takes the exclusive maintenance claim, takes a snapshot first,
+    and is recorded as the maintenance operation `snapshot_restore`. Restore
+    the snapshot that it takes to undo the restore. The command refuses the
+    alias `latest`.
+  - `snapshot restore` writes no chunk. It refuses and writes nothing if the
+    data layout changed since the snapshot. A layout change is an array or group
+    that appeared or went, or a new shape, chunk grid, codec, data type or fill
+    value. It refuses a snapshot or a product that holds both Zarr formats.
 - The command group `firecube zarr metadata` changes attributes in the metadata
   documents of a product with a recorded Zarr metadata revision. The commands
   are `revisions`, `list`, `apply`, `set` and `consolidate`. There is no
@@ -87,13 +109,15 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - `revisions` lists the Zarr metadata revisions that installed packages
     register. `list` lists the ones that a product records.
   - A run of `set` or `apply` takes the exclusive maintenance claim and writes
-    its plan before its first write. It takes a coherent snapshot before and
-    after the change. A run of `consolidate` takes the claim and records a run.
-    It writes no plan and takes no snapshot.
+    its plan before its first write. It takes a coherent snapshot before the
+    change and no snapshot after it, because the plan holds the new bytes. A run
+    of `consolidate` that has an image to refresh takes the claim and records a
+    run. It writes no plan and takes no snapshot.
   - A real run needs a control plane. On a store that has none, it exits 1 and
     writes nothing. Run `firecube adopt` first. `--dry-run` prints the
     plan and writes nothing.
-  - Run the same command again to resume an interrupted run.
+  - Run the same `apply` command again to resume an interrupted run. A run of
+    `set` is not resumed: abandon it and call `set` again.
   - The latest completed run of a metadata revision decides. If you give the
     options of that run, the command writes nothing. If you give other options,
     including those of an earlier run, the command applies them. Firecube
@@ -109,79 +133,139 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     stderr. The warning says that Firecube cannot append to the store and that
     ingest and preallocate do not support it. A Zarr format 3 store prints no
     warning.
-- The built-in Zarr metadata revision `firecube:set-attrs` changes the
-  attributes of one node. Run it as `firecube zarr metadata set` or as
-  `firecube zarr metadata apply firecube:set-attrs`, with `--set`, `--remove`
-  and `--node`.
+- `firecube zarr metadata set KEY=JSON...` changes the attributes of one node.
+  Pass `--remove KEY` to take an attribute away, and `--node` to name the node.
+  The root group is the default. A value that is not valid JSON is a plain
+  string, so `title=Daily` sets `"Daily"` and `product_version=2` sets the
+  number 2.
+  - Each call is an ad-hoc Zarr metadata revision. Firecube generates its id,
+    `firecube:ad-hoc-<uuid4>`, and you never choose it. `--note TEXT` keeps free
+    text in the record of the change.
+  - A rebuild from plugin code does not reproduce an ad-hoc change. The command
+    warns once on stderr if a plugin produced the store. It warns on a dry run
+    too. `firecube zarr metadata list` marks ad-hoc runs.
+  - There is no built-in metadata revision `firecube:set-attrs` and no
+    `--set` option of `apply`. `apply` takes `--option KEY=VALUE` for a plugin
+    metadata revision.
+  - An interrupted ad-hoc run is not resumed. Abandon it with
+    `firecube chunks runs abandon`, then call `set` again.
+- A plugin can name the root attribute that holds the version of its dataset.
+  Declare the class variable `VERSION_ATTRIBUTE` on the ingestor, for example
+  `VERSION_ATTRIBUTE = "dataset_version"`. A value that is not a non-empty
+  string raises `TypeError` when Python defines the class. `firecube release
+  create` reads the attribute and refuses a version that differs from it. The
+  Zarr metadata revision code writes the attribute, and a release never does.
+  A plugin without the class variable gets no check.
 - A plugin can register its own Zarr metadata revision in the entry-point group
   `firecube.zarr.metadata.revisions`. The public contract is
   `ZarrMetadataRevision`, `StoreView`, `AttributePatch`, `ZarrMetadataPlan`,
   `ReleaseRecord`, `NodeView` and `ABSENT`, all in `firecube.sdk`. The guide
   "Write A Zarr Metadata Revision" explains the contract.
+  - A Zarr metadata revision never creates a release. The contract has no
+    `from_release` and no `to_release`.
   - Firecube sorts the attributes of a plan into physical, interpretation,
     descriptive and unknown classes.
   - A run changes interpretation attributes only with `--allow interpretation`.
     It changes unknown attributes only with `--allow unknown`.
   - A run never changes a physical attribute.
-- A run of a Zarr metadata revision and a release create set the root attribute
-  `firecube_last_modifier`. It names the operation, the run and the time. The
-  operation is `zarr_metadata_revision` or `release_create`. The run id of a
-  Zarr metadata revision starts with `zarr-metadata-revision-`. Its snapshots
-  carry the triggers `zarr-metadata-revision-before` and
-  `zarr-metadata-revision-after`. The runs of `zarr upgrade` and `zarr rechunk`
-  record the operations `zarr_upgrade` and `zarr_rechunk`.
-- The command group `firecube release` names a state of the metadata. The
-  commands are `create`, `list`, `show` and `verify`. A release binds a version
-  string to a coherent snapshot. Releases live in the new directory
-  `.firecube/releases/`.
-  - `firecube release verify` detects a change of the metadata documents. It
-    does not see an edit of chunk bytes, except for a release that holds an
-    inventory (`release create --inventory`, below).
-  - A Zarr metadata revision that sets `to_release` creates that release in the
-    same run.
-  - Both commands set the root attribute `firecube_release`.
-- `firecube release create --archive <file URI>` retains the chunk bytes of a
-  release in a local zip archive (issue 135).
-  - The backup is full when the current release retains no zip archive or
-    `--archive-full` is set. Otherwise it is an incremental backup against the
-    previous release. An incremental backup holds the new and changed objects,
-    every Zarr metadata document and the list of deleted keys.
-  - `--archive-full` writes a full backup when an incremental backup is
-    possible. It needs `--archive`.
-  - The record of the release gains the optional key `retention`. For a zip
-    backup it holds `mode`, `previous_release`, `chain_length` and
-    `deleted_key_count`. A record without it reads as before.
-  - If a file exists at the archive path, the command refuses before it writes.
-    After an interruption, delete the file before you run the command again.
-  - The backups of a release form a backup chain. The oldest full backup carries
-    the durability of the chain. Keep every backup of the chain.
-  - `--archive` refuses a Zarr v2 product before it writes anything. Use
-    `--inventory` for a v2 product.
-- `firecube release create --retain-versions` records the S3 version id of every
-  object instead of copying bytes. It needs a versioned S3 bucket and the
-  `fsspec` storage driver. It refuses the `obstore` driver, an unversioned or
-  suspended bucket, and an object without a version id. It cannot be combined
-  with `--archive`. A lifecycle rule that expires versions destroys the retained
-  bytes.
-- `firecube release verify` checks what a release retains. A zip release reports
-  whether its archive is present, missing or changed, and whether its backup
-  chain is intact. The text output prints `backup chain: intact` or
-  `backup chain: broken at <version>`. The JSON output has the key
-  `backup_chain`. A `--retain-versions` release reports the bucket versioning,
-  the lifecycle and the listed versions. `--sample N` checks N random versions
-  instead of all. The command exits 1 when an archive is missing or changed, the
-  backup chain is broken, a version is lost or a bucket setting changed.
+- A run of a Zarr metadata revision sets the root attribute
+  `firecube_last_modifier`. It names the operation `zarr_metadata_revision`, the
+  run and the time. The run id of a Zarr metadata revision starts with
+  `zarr-metadata-revision-`. Its snapshot carries the trigger
+  `zarr-metadata-revision-before`. The runs of `zarr upgrade` and `zarr rechunk`
+  record the operations `zarr_upgrade` and `zarr_rechunk`. A release and a
+  snapshot restore set no root attribute.
+- `firecube zarr metadata list` marks a Zarr metadata revision that a
+  `snapshot restore` undid. The row shows the state `undone` and the keys that
+  the restore rewrote. After the restore, `firecube zarr metadata apply` applies
+  the metadata revision again.
+  - A completed Zarr metadata revision records a digest of each value it wrote.
+    A completed restore records the keys it rewrote to another value. For each
+    key, the latest write decides.
+  - A restore that rewrote only some keys of a metadata revision still marks it
+    undone. A restore that stops before it completes marks nothing.
+  - Only `apply` and `list` read this state. An ingest, a `depends_on` check and
+    a release record do not.
+  - The order of the records is the wall-clock order of their start.
+- The command group `firecube release` names a finished state of a cube. The
+  commands are `create`, `list`, `show`, `verify`, `diff` and `export`. A release
+  binds a version string to a coherent snapshot and an inventory. Releases live
+  in the new directory `.firecube/releases/`. A release is `copied` or `pinned`.
+  A release never writes a Zarr document of the cube. It sets no root
+  attribute. It applies no Zarr metadata revision and runs no upgrade. If the
+  cube is not ready, `release create` refuses, writes nothing and names the
+  command to run first.
+  - `firecube release create VERSION --output URI` copies the release to a new
+    artifact and verifies the copy against the inventory. A URI that ends in
+    `.zip` writes one local ZIP file. Any other URI writes a plain Zarr store,
+    local or on S3. Nothing may exist at the output. Firecube writes the release
+    record only after the check passes.
+  - The artifact holds the objects of the cube, its own release record and a
+    `refs/current.json` that names the release. Opening or restoring the
+    artifact shows its own release as current.
+  - `firecube release create VERSION --retain-versions` records the S3 version
+    id of every object and copies no bytes. It is experimental. It needs a
+    versioned S3 bucket and the `fsspec` storage driver. It refuses the
+    `obstore` driver, an unversioned or suspended bucket, and an object without
+    a version id. A lifecycle rule that expires noncurrent versions destroys the
+    pinned bytes. The command refuses, and writes nothing, if an enabled rule
+    of that kind covers the prefix of the product. It also refuses if it cannot
+    read the lifecycle of the bucket. The message names the permission
+    `s3:GetLifecycleConfiguration`. Grant it, then run the command again.
+  - A rerun of a pinned release checks every pin, the bucket versioning and the
+    lifecycle before it makes the release current. It refuses if one differs
+    from the record.
+  - `--output` and `--retain-versions` exclude each other, and one is required.
+    There is no `--archive`, `--archive-full` or `--inventory` option. Use
+    `firecube archive create --since VERSION` for an incremental backup, and
+    `firecube snapshot take --inventory` for a pin without bytes.
+  - `--dry-run` prints what the release would write and what the cube does not
+    meet. It hashes no object and exits 1 when something is unmet.
+  - `--note TEXT` keeps free text in the release record.
+  - If the plugin that produced the cube declares a version attribute, the root
+    attribute must hold VERSION. Otherwise the command refuses and names
+    `firecube zarr metadata apply`. If no plugin resolves, one line says that
+    Firecube did not check the attribute.
+  - The record lists the Zarr metadata revisions that completed runs applied to
+    the cube. The record is created once and never changes.
+- `firecube release verify` checks the artifact or the version pins of a release
+  against its inventory. It never reads the live cube, so it does not see an
+  edit of a live chunk. A ZIP artifact reports whether it is present, missing or
+  changed. A store artifact reports whether it is intact. Both list the changed,
+  lost and added keys, and an artifact may hold nothing else. A pinned release
+  reports the bucket versioning, the lifecycle and the listed versions. The JSON
+  output holds this check under the key `objects`. Its fields `versioning` and
+  `lifecycle` are `unchanged` when the bucket versioning or lifecycle equals the
+  recorded state, else `changed`. The text line reads `versioning:`.
+  `--sample N` checks N random versions instead of all. The command exits 1 when
+  an artifact is missing or differs, a version is lost, a bucket setting
+  changed, or no such release exists.
+- `firecube release diff VERSION [OTHER]` compares a release with the live cube,
+  or two releases. It reports the metadata documents and nodes that differ. It
+  lists the Zarr metadata revisions applied between the two sides and the arrays
+  whose shape differs. It lists the data objects that one side adds, drops or
+  changes. It compares data objects only when both sides carry an inventory of
+  the same kind. The live cube has none, so a comparison with it says so. The command exits 0 whether
+  or not the sides differ, and 1 when a release does not exist.
+- `firecube release export VERSION --output URI` copies a pinned release to a
+  plain Zarr store or a local ZIP file and verifies the copy. It reads each
+  object at the version that the release pins, so a later delete or overwrite
+  does not change the export. It writes nothing to the cube and does not change
+  the release record. It refuses a release that has an artifact already. A
+  product restored from the artifact is not an independently verifiable copy:
+  its release still pins the version ids of the source.
 - `firecube archive restore` restores an incremental backup. It follows the
   markers down to the full backup, checks every backup before it writes, and
   applies the backup chain oldest first. A broken backup chain writes nothing
   and records no run. If a write fails in the middle of the chain, the target
-  stays partly restored. Release creation refuses an incremental backup that
-  deletes a key whose name holds a control character, such as a newline,
-  because restore cannot restore it. Pass `--archive-full` instead.
-- `firecube release create --archive` refuses a local product that holds a file
-  the storage driver does not list. The `obstore` driver does not list a name
-  that ends in `#<digits>`, such as `payload#12`. Rename such a file. The
-  `fsspec` driver already refused it.
+  stays partly restored. `firecube archive create --since` refuses an
+  incremental archive that deletes a key whose name holds a control character,
+  such as a newline. Restore cannot restore such a key. Write a full archive
+  instead.
+- `firecube release create --output` and `firecube archive create` refuse a
+  local product that holds a file the storage driver does not list. The
+  `obstore` driver does not list a name that ends in `#<digits>`, such as
+  `payload#12`. Rename such a file. The `fsspec` driver already refused it.
 - A zip archive can hold the reserved root entry `firecube-archive.json`, the
   marker of a backup. The marker has the keys `version`, `mode` (`full` or
   `incremental`), `previous_release`, `previous_backup_uri`,
@@ -191,10 +275,27 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   `archive validate` does not count it as a product key.
 - The storage capability `ObjectVersions` lists the versions and delete markers
   of a versioned S3 bucket. The `fsspec` driver reports it on S3 only.
-- Each retained release writes an inventory manifest under
+- Every release, every `firecube archive create` of a product and every
+  `firecube snapshot take --inventory` writes an inventory manifest under
   `.firecube/releases/inventories/`. It lists every object of the product with
   its size and digest, or its S3 version. The inventory is exact only while no
   writer runs, so stop the other writers before you create the release.
+- `firecube archive create --since REF` writes an incremental ZIP archive. REF
+  is a release version, or a snapshot taken with `snapshot take --inventory`
+  whose archive an earlier `archive create` recorded. The archive holds each
+  object that is new or changed since REF, every Zarr metadata document and the
+  list of deleted keys. `archive restore` applies the chain.
+  - Every `archive create` of a product, full or incremental, takes a snapshot
+    and a digest inventory. It records their ids, the archive URI, the archive
+    digest and the predecessor in its run record.
+  - The predecessor is the archive that REF records. If REF has none,
+    the command refuses and names a full `archive create`.
+  - An incremental create refuses any existing output, also with `--overwrite`.
+  - The command does not check the health of the chain of its predecessor.
+  - `archive create` of a ZIP archive to a `.tgm` path is a usage error.
+    Restore picks its reader by the suffix.
+  - A ZIP archive stores its entries uncompressed, because chunks are already
+    compressed. `--compression` applies to a Tensogram archive only.
 - The template option `zarr_unit_write_buffer` (off by default) makes a
   `DirectZarrIngestor` run write each complete stored unit once, instead of once
   per region piece. It needs `zarr_region_write_concurrency` at 1, the default.
@@ -204,7 +305,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `--dry-run` exists on `firecube ingest`, `firecube snapshot take`,
   `firecube release create`, `firecube zarr multires` and
   `firecube zarr index rebuild`. It also exists on `firecube zarr metadata set`,
-  `firecube zarr metadata apply` and `firecube adopt`. A dry run writes
+  `firecube zarr metadata apply`, `firecube snapshot restore` and
+  `firecube adopt`. A dry run writes
   nothing. It makes the refusals of the real run, except the ones listed below.
   - `firecube ingest --dry-run` exits 1 when the resume guard, the index, the
     fresh-target rule or an exclusive maintenance claim would block the run.
@@ -215,10 +317,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - A dry run of `firecube ingest` does not check the staged sparse-window
     refusal. It does not run the pod-startup drift check of a DirectZarr
     product. It does not resolve a remote `AUTO` irregular axis.
-  - `firecube release create --dry-run` also covers `--archive`,
-    `--archive-full` and `--retain-versions`.
-  - The object counts in its retention block are current counts. The real run
-    also retains the documents that it writes.
+  - `firecube release create --dry-run` hashes no object. It prints what the
+    cube does not meet and exits 1 when something is unmet.
+  - `firecube snapshot restore --dry-run` lists the document changes that a
+    restore would make, and writes nothing.
 - The root option `firecube --debug` prints the traceback of an error. The
   variable `FIRECUBE_DEBUG=1` does the same.
 - `firecube zarr compare` reports each differing attribute key on its own line,
@@ -230,7 +332,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   (`static_owner_slot_start` and `suppress_static_emission_for_non_owner`) and
   `dry_run`. A plugin reads it from `IngestContext.execution`.
 - `firecube zarr metadata set`, `firecube zarr metadata apply`,
-  `firecube adopt` and `firecube release create`
+  `firecube snapshot restore`, `firecube adopt` and `firecube release create`
   ask for confirmation on a terminal. Off a terminal, they exit 2 unless you
   pass `--yes-i-really-mean-it`. `--dry-run` skips the question.
 - `firecube zarr upgrade` upgrades a Zarr v2 product to Zarr v3 in place. It
@@ -241,7 +343,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     v2 document and the root document last. If the comparison fails, the command
     deletes the new documents and exits 1.
   - The run holds the exclusive maintenance claim. It takes a coherent snapshot
-    before and after. If the run stops, run the same command again to resume it.
+    before it writes, and none after. If the run stops, run the same command
+    again to resume it.
   - A store that records no label exits 2 and names `firecube adopt`. Run
     that command first.
   - A Zarr v3 store exits 0 and changes nothing.
@@ -264,22 +367,30 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     axis. Otherwise the command exits 2 at planning. Give a count of steps.
   - A layout change admits numeric and datetime dtypes only. A string array
     exits 2 at planning and the command writes nothing.
-  - The source must record a label. It must have a current release that holds a
-    digest inventory or S3 version ids. Run `firecube adopt` and
-    `firecube release create --inventory` first.
-  - With version ids, the payload copy reads the source at the recorded
+  - The source must record a label, and a pin must hold it. A snapshot with an
+    inventory pins the source, and so does a pinned release. The pin whose
+    snapshot was taken last wins. A copied release pins nothing. A release is
+    not needed. Run `firecube adopt` and `firecube snapshot take --inventory`
+    first. A source with no pin exits 2 and names that command.
+  - With a pinned release, the payload copy reads the source at the recorded
     version. This needs the `fsspec` driver. The final comparison
     (`strict_compare_zarr_stores`) reads the live source, values included. With
-    an inventory, the command hashes the source against the inventory after the
-    copy.
+    a snapshot inventory, the command hashes the source against the inventory
+    after the copy. A source that changed since its pin is refused. Take a new
+    snapshot with `--inventory`.
   - The command writes the chunks, then every array and group document with the
     root last. It then compares the new product with the source bit for bit,
-    checks the source against its release, and writes a completeness record.
+    checks the source against its pin, and writes a completeness record.
   - If a check fails, the command writes no record and exits 1. Firecube
     refuses such a product as a source.
   - If the run stops, run the same command again to resume it. Firecube refuses
     an output that holds anything else. It also refuses a resume with another
     layout, `--workers` or `--memory-budget`.
+  - If you omit `--codec`, each array keeps the codecs that follow
+    `sharding_indexed`, such as `crc32c`. `--codec` replaces the whole chain.
+    `--shards none` on a source with such codecs exits 2 and writes nothing.
+    Add `--codec` to declare the chain. A codec after `sharding_indexed` other
+    than `zstd`, `blosc` or `crc32c` exits 2.
   - `--workers N` sets the writer threads. The default is 4. Each thread writes
     only its own output shards.
   - `--memory-budget` sets the bytes that the plan lets all writers hold. The
@@ -325,17 +436,12 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - A store that holds both v2 and v3 metadata exits 2.
   - The Python call is `strict_compare_zarr_stores` in `firecube.sdk`. It returns
     a `StrictCompareReport`.
-- `firecube release create --inventory` records the size and sha256 digest of
-  every object and copies no bytes. It admits a Zarr v2 product. It excludes
-  `--archive`, `--archive-full` and `--retain-versions`. `--dry-run` reports it.
-  - The command hashes each object in blocks of 8 MiB, so memory use stays
-    bounded.
-  - A rerun of a version with other retention options than its record holds is
-    refused.
-  - `firecube release verify` of an inventory release hashes every live object
-    outside the control files. It lists the changed, added and lost objects, and
-    exits 1 if there is one. The JSON output gains the keys `changed_keys` and
-    `added_keys`.
+- The digest inventory of a snapshot, a release or an archive hashes each object
+  in blocks of 8 MiB, so memory use stays bounded.
+  - `firecube release verify` of a copied release hashes the objects of the
+    artifact and lists the changed, added and lost keys. The JSON output has
+    the keys `changed_keys`, `lost_keys` and `added_keys` only when the list is
+    not empty.
 - The storage protocol gains three calls. They matter to you only if you write a
   storage driver.
   - `read_version` of `ObjectVersions` takes the keywords `start` and `end` and
@@ -398,22 +504,16 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   `ConfigurationError`.
 - A claim listing now raises the listing error when the claims directory cannot
   be listed. Before, it returned no claims.
-- `firecube release create --archive` now completes the inventory and the
-  archive before it records the release and makes it current. A failed archive
-  leaves no new release. A release without `--archive` creates neither. With
-  `--retain-versions` it writes an inventory and no archive.
 - `firecube archive validate` on a zip archive now applies the marker checks of
   restore. It reports INVALID for a marker that restore refuses, such as
   `{"mode":"garbage"}`.
 - `firecube archive info` on a zip archive prints the marker, when the archive
   has one. The `--format json` output of a zip archive gains the key `marker`,
   which is `null` without a marker.
-- `firecube release show`, `release list` and `release create` print the
-  `retention` object in the `--format json` output. It is `null` for a release
-  that retains nothing.
-- `firecube release create` and `release show` print a `Retention:` line in
-  text for every release. It reads `Retention:    none` for a release that
-  retains nothing.
+- `firecube archive create` now writes a ZIP archive by default. It wrote a
+  Tensogram archive by default before. Pass `--archive-format tensogram` to keep
+  the old format. Name a `.zip` file in `--archive`. A script that names a `.tgm`
+  path without the flag now exits 2.
 - `firecube archive create --archive-format zip` without `--overwrite` now
   publishes through a hard link, so a lost race cannot replace an archive that
   appeared meanwhile. A filesystem that has no hard links, such as some FUSE
@@ -538,6 +638,11 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ### Deprecated
 
+- Firecube deprecates the creation of Tensogram archives. `firecube archive
+  create --archive-format tensogram` still works and prints a warning. v0.2.0
+  ends the creation of `.tgm` archives. The restore of existing `.tgm` files
+  stays, and so does Tensogram as an ingest output format. Write ZIP archives
+  instead.
 - Firecube deprecates the modules `firecube.ingestor.api` and
   `firecube.core.api`. Import from `firecube.sdk` instead.
   - Every name stays importable until v0.2.0. That release will drop both modules.
@@ -570,9 +675,27 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   scripts.
 - Firecube removes the short options `-n`, `-p` and `-s`, and does not reuse
   them. Use `--target`, or `--product-name` where the command records a label.
+- Firecube removes the export `ReleaseCreator` from `firecube.operations`. Call
+  `create_release_for_product`.
+- Firecube removes the result fields `ZarrMetadataRevisionResult.release`,
+  `ZarrMetadataRevisionResult.after_snapshot` and `UpgradeResult.after_snapshot`.
+  A Zarr metadata revision creates no release and takes no snapshot after its
+  write. Stop reading these fields.
+- Firecube removes the options `--archive`, `--archive-full` and `--inventory`
+  of `release create`. See the entry for `release create` under Added.
+- A release record is schema `v2`. It has no `previous`, `runs_since_previous`,
+  `producer`, `producer_status` or `retention` key. Firecube refuses a `v1`
+  release record and reads no earlier one. Create a release again with
+  `release create`.
 
 ### Fixed
 
+- A GenericZarr first write to a root group that already holds attributes keeps
+  them. Before, the write replaced a stored value with the value of the dataset.
+- `firecube release create` records its run as started before it takes the
+  snapshot and the inventory. After a kill in those steps, run
+  `firecube chunks runs abandon` to free the claim, then create the release
+  again. The inventory leaves out the records of the run that takes it.
 - A claim heartbeat no longer truncates the claim file. A concurrent claim
   listing could fail with `ControlPlaneCorruptionError`.
 - A late heartbeat no longer recreates a claim that was cleared or released.

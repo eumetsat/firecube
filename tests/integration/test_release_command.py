@@ -23,6 +23,8 @@ import dataclasses
 import hashlib
 import json
 import shutil
+import subprocess
+import sys
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -39,6 +41,7 @@ from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.releases import ReleaseNotFoundError
 from firecube.core.errors import ManifestError
 from firecube.core.filesystem import create_filesystem, fsspec_backend, obstore_backend
+from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.core.product.open import open_product
 from firecube.core.storage.uri import StorageUri
@@ -50,7 +53,7 @@ from firecube.maintenance.release.admission import (
     resolve_version_attribute,
 )
 from firecube.maintenance.release.errors import ReleaseNotPinnedError
-from firecube.operations import RetentionVerification, open_release_store
+from firecube.operations import ObjectVerification, open_release_store
 from tests.helpers.storage import make_test_binding, make_test_session
 from tests.integration._staged_helpers import s3_env
 
@@ -535,6 +538,84 @@ def test_paused_resume_of_an_older_version_cannot_move_current_back(tmp_path, mo
     assert (pointer["version"], _current(store)) == ("2.0", "2.0")
 
 
+_HARD_EXIT = """
+import os, sys
+from click.testing import CliRunner
+from firecube.cli.main import cli
+from firecube.core.controlplane import ChunkManager
+
+real = getattr(ChunkManager, sys.argv[3])
+def die(self, *args, **kwargs):
+    if sys.argv[3] == "take_snapshot":
+        real(self, *args, **kwargs)
+    os._exit(99)
+setattr(ChunkManager, sys.argv[3], die)
+args = ["release", "create", "1.0", "--output", sys.argv[2], "--target", sys.argv[1]]
+CliRunner().invoke(cli, [*args, "--yes-i-really-mean-it"])
+"""
+
+
+def _kill_release_create(store: Path, output: Path, patched: str) -> None:
+    """Run `release create 1.0` in a child that dies with exit 99 inside `ChunkManager.<patched>`."""
+    argv = [sys.executable, "-c", _HARD_EXIT, store.as_uri(), output.as_uri(), patched]
+    child = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    assert child.returncode == 99, child.stderr
+
+
+def _release_runs(store: Path) -> dict[str, str]:
+    """Run id to the status of its last event, for every release run recorded in the store."""
+    found = {}
+    for run_dir in sorted((store / ".firecube" / "runs").glob("release-*")):
+        events = [p.read_text().splitlines() for p in sorted(run_dir.glob("events-*.jsonl"))]
+        found[run_dir.name] = json.loads([e for lines in events for e in lines][-1])["record"][
+            "status"
+        ]
+    return found
+
+
+def _abandon_the_killed_run(store: Path) -> str:
+    """Abandon the one release run still `started`; assert it frees the claim. Return its id."""
+    claims = store / ".firecube" / "claims"
+    assert [p for p in claims.iterdir() if p.name != GUARD_FILE_NAME]  # the dead owner's claim
+    started = [r for r, status in _release_runs(store).items() if status == "started"]
+    assert len(started) == 1, f"a killed release run is recorded as started: {_release_runs(store)}"
+    (run_id,) = started
+    abandon = ["chunks", "runs", "abandon", "--target", store.as_uri(), "--run-id", run_id]
+    result = CliRunner().invoke(cli, [*abandon, "--reason", "killed", "--yes-i-really-mean-it"])
+    assert result.exit_code == 0, result.output
+    assert not [p for p in claims.iterdir() if p.name != GUARD_FILE_NAME]
+    return run_id
+
+
+def test_killed_release_create_is_recovered_by_runs_abandon_and_a_rerun_to_a_new_output(tmp_path):
+    store = _store(tmp_path, 3)
+    _kill_release_create(store, tmp_path / "one", "take_snapshot")
+
+    killed = _abandon_the_killed_run(store)  # fails when the run was never recorded
+
+    release = _release(store, "1.0", tmp_path / "two")
+    (rerun,) = set(_release_runs(store)) - {killed}
+    keys = set(_inventory(store, release))
+    assert not any(k.startswith(f".firecube/runs/{rerun}/") for k in keys)  # its own records
+    assert any(k.startswith(f".firecube/runs/{killed}/") for k in keys)
+    assert any(k.startswith(".firecube/runs/adopt-") for k in keys)
+    assert _verify(store)["holds"] is True
+
+
+def test_killed_release_create_resume_is_recovered_by_runs_abandon(tmp_path, monkeypatch):
+    store, artifact = _store(tmp_path, 3), tmp_path / "one"
+    monkeypatch.setattr(ChunkManager, "publish_current_release", Mock(side_effect=RuntimeError))
+    _cli(store, "release", "create", "1.0", "--output", artifact.as_uri(), exit_code=70)
+    monkeypatch.undo()  # the record of 1.0 is stored, its ref is not
+    assert (store / _RELEASES / "1.0.json").is_file()
+
+    _kill_release_create(store, artifact, "publish_current_release")  # dies inside _existing
+    _abandon_the_killed_run(store)  # fails when the resume run was never recorded
+
+    _cli(store, "release", "create", "1.0", "--output", artifact.as_uri())
+    assert _current(store) == "1.0" and _verify(store)["holds"] is True
+
+
 @pytest.mark.parametrize(
     ("case", "field"),
     [
@@ -565,10 +646,10 @@ def test_verify_reports_every_difference_of_a_store_artifact_by_key_and_exits_1(
         (artifact / key).unlink()
     else:
         (artifact / key).write_bytes((artifact / key).read_bytes() + b" ")
-    retention = _verify(store, exit_code=1)["retention"]
-    assert retention["holds"] is False and retention["inventory"] == "changed"
-    assert retention[field] == [key]
-    assert {"changed_keys", "added_keys", "lost_keys"} & retention.keys() == {field}
+    objects = _verify(store, exit_code=1)["objects"]
+    assert objects["holds"] is False and objects["inventory"] == "changed"
+    assert objects[field] == [key]
+    assert {"changed_keys", "added_keys", "lost_keys"} & objects.keys() == {field}
     assert f"  {field.split('_')[0]}: {key}" in _cli(store, "release", "verify", exit_code=1).output
 
 
@@ -579,7 +660,7 @@ def test_verify_lists_a_store_artifact_reached_through_a_symlink(tmp_path):
     artifact.symlink_to(tmp_path / "real")  # the record names the link
     assert _verify(store)["holds"] is True
     (tmp_path / "real" / "foreign").write_bytes(b"x")
-    assert _verify(store, exit_code=1)["retention"]["added_keys"] == ["foreign"]
+    assert _verify(store, exit_code=1)["objects"]["added_keys"] == ["foreign"]
 
 
 def test_verify_reports_a_rewritten_zip_artifact_as_changed(tmp_path):
@@ -604,7 +685,7 @@ def test_verify_never_reads_the_live_cube(tmp_path, name, damage):
             if path.name != ".firecube":
                 shutil.rmtree(path) if path.is_dir() else path.unlink()
     verified = _verify(store)
-    assert verified["holds"] is True and verified["retention"]["holds"] is True
+    assert verified["holds"] is True and verified["objects"]["holds"] is True
 
 
 @pytest.mark.parametrize("damage", ["artifact-deleted", "live-metadata-edited"])
@@ -618,16 +699,31 @@ def test_verify_release_for_product_holds_unless_the_artifact_is_gone(tmp_path, 
         else:
             _hand_edit(store, "temp/zarr.json")
         result = verify_release_for_product(product)
-    assert (clean.retention.holds, clean.holds) == (True, True)
-    assert result.retention.version == "1.0"
-    assert (result.retention.holds, result.holds) == (damage != "artifact-deleted",) * 2
+    assert (clean.objects.holds, clean.holds) == (True, True)
+    assert result.objects.version == "1.0"
+    assert (result.objects.holds, result.holds) == (damage != "artifact-deleted",) * 2
 
 
 def test_verify_reports_a_deleted_zip_artifact_as_missing(tmp_path):
     store, artifact = _store(tmp_path, 3), tmp_path / "a.zip"
     _release(store, "1.0", artifact)
     artifact.unlink()
-    assert _verify(store, exit_code=1)["retention"]["archive"] == "missing"
+    assert _verify(store, exit_code=1)["objects"]["archive"] == "missing"
+
+
+def test_verify_of_a_zip_release_has_no_retention_key_and_no_backup_chain_anywhere(tmp_path):
+    import firecube.operations as operations
+
+    store, artifact = _store(tmp_path, 3), tmp_path / "a.zip"
+    _release(store, "1.0", artifact)
+    verified = _verify(store)
+    assert "retention" not in verified
+    assert not {"backup_chain", "broken_at"} & verified["objects"].keys()
+    text = _cli(store, "release", "verify").output
+    assert "archive: present" in text
+    assert "backup chain" not in text and "broken_at" not in text
+    assert not hasattr(operations, "RetentionVerification")
+    assert not hasattr(operations, "verify_retention")
 
 
 def test_release_record_of_schema_v1_is_refused_and_not_read(tmp_path):
@@ -736,9 +832,9 @@ def test_verify_older_release_passes_after_a_newer_release(tmp_path):
     assert _current(store) == "2.0"
     older = json.loads(_cli(store, "release", "verify", "1.0", "-f", "json", exit_code=0).stdout)
     assert (older["version"], older["holds"]) == ("1.0", True)
-    retention = older["retention"]  # the artifact is present, and no key changed, was lost or added
-    assert (retention["holds"], retention["archive"]) == (True, "present")
-    assert not {"changed_keys", "added_keys", "lost_keys"} & retention.keys()
+    objects = older["objects"]  # the artifact is present, and no key changed, was lost or added
+    assert (objects["holds"], objects["archive"]) == (True, "present")
+    assert not {"changed_keys", "added_keys", "lost_keys"} & objects.keys()
 
 
 _DIFF_KEYS = {
@@ -903,9 +999,9 @@ def test_open_release_store_of_an_unknown_version_raises_release_not_found_with_
     assert missing.value.version == "nope"
 
 
-def test_retention_verification_keeps_its_positional_order_before_the_new_key_lists():
-    check = RetentionVerification(
-        "v", "s3-versions", None, None, None, "unchanged", "unchanged", "intact", 0, (), "all", 8
+def test_object_verification_keeps_its_positional_order_before_the_new_key_lists():
+    check = ObjectVerification(
+        "v", "s3-versions", None, "unchanged", "unchanged", "intact", 0, (), "all", 8
     )
     assert (check.checked, check.checked_count) == ("all", 8)
     assert (check.changed_keys, check.added_keys) == ((), ())
@@ -1007,18 +1103,28 @@ def retained(versioned: Any, monkeypatch) -> tuple[dict[str, tuple[str, bool]], 
     the bucket."""
     monkeypatch.setattr(fsspec_backend, "LIST_VERSIONS_PAGE_SIZE", 4)
     cut: dict[str, tuple[str, bool]] = {}
-    real = ChunkManager.write_inventory
+    real, acquire, runs = (
+        ChunkManager.write_inventory,
+        ChunkManager.acquire_exclusive_maintenance,
+        [],
+    )
+
+    def spy_acquire(self: ChunkManager, *args: Any, **kwargs: Any) -> Any:
+        runs.append(kwargs["run_id"])  # the release run whose own records the inventory leaves out
+        return acquire(self, *args, **kwargs)
 
     def spy(self: ChunkManager, product: str, inventory: Any) -> str:
+        own = f".firecube/runs/{runs[0]}/"
         cut.update(
             {
                 k: v
                 for k, v in _latest(versioned).items()
-                if not k.startswith(".firecube/claims/") and not k.endswith(_TMP)
+                if not k.startswith((".firecube/claims/", own)) and not k.endswith(_TMP)
             }
         )
         return real(self, product, inventory)
 
+    monkeypatch.setattr(ChunkManager, "acquire_exclusive_maintenance", spy_acquire)
     monkeypatch.setattr(ChunkManager, "write_inventory", spy)
     _adopted(versioned)
     superseded = _put(versioned, "c/0", b"one")
@@ -1076,7 +1182,7 @@ def test_retain_versions_records_the_latest_version_of_each_key_and_a_deleted_ke
 @_S3
 def test_verify_reports_every_retained_version_intact_and_all_checked(versioned, retained):
     out = _s3_cli(versioned, "release", "verify").output
-    assert {"retention: unchanged", "inventory: intact", "checked: all"} <= set(out.splitlines())
+    assert {"versioning: unchanged", "inventory: intact", "checked: all"} <= set(out.splitlines())
 
 
 @_S3
@@ -1099,9 +1205,70 @@ def test_verify_reports_a_transport_failure_as_lost_and_still_checks_every_other
 
 
 @_S3
-def test_verify_reports_suspended_bucket_versioning_as_retention_changed(versioned, retained):
+def test_verify_reports_suspended_bucket_versioning_as_versioning_changed(versioned, retained):
     versioned.put_bucket_versioning(Bucket=_BUCKET, VersioningConfiguration={"Status": "Suspended"})
-    assert "retention: changed" in _s3_cli(versioned, "release", "verify", exit_code=1).output
+    assert "versioning: changed" in _s3_cli(versioned, "release", "verify", exit_code=1).output
+
+
+def _verify_a_changed_inventory(client: Any, monkeypatch, change: Any) -> str:
+    """The output of `release verify` (exit 1) when `read_release` names an inventory `change` made."""
+    real = ChunkManager.read_release
+
+    def changed(self: ChunkManager, product: str, version: str) -> Any:
+        release = real(self, product, version)
+        inventory = self.read_inventory(product, release.inventory)
+        objects = tuple(change(o) for o in inventory.objects)
+        stored = self.write_inventory(product, dataclasses.replace(inventory, objects=objects))
+        return dataclasses.replace(release, inventory=stored)
+
+    monkeypatch.setattr(ChunkManager, "read_release", changed)
+    return _s3_cli(client, "release", "verify", exit_code=1).output
+
+
+@_S3
+def test_verify_reports_a_version_whose_stored_size_differs_from_the_inventory_as_lost(
+    versioned, retained, monkeypatch
+):
+    out = _verify_a_changed_inventory(
+        versioned,
+        monkeypatch,
+        lambda o: dataclasses.replace(o, size=o.size + 7) if o.key == "c/0" else o,
+    )
+    assert {"inventory: lost 1", "  lost: c/0"} <= set(out.splitlines())
+
+
+@_S3
+def test_verify_reports_an_entry_pointing_at_a_delete_marker_version_as_lost(
+    versioned, retained, monkeypatch
+):
+    assert retained[0]["c/1"][1]  # the version the inventory entry names is a delete marker
+    out = _verify_a_changed_inventory(
+        versioned,
+        monkeypatch,
+        lambda o: dataclasses.replace(o, delete_marker=False, size=0) if o.key == "c/1" else o,
+    )
+    assert {"inventory: lost 1", "  lost: c/1"} <= set(out.splitlines())
+
+
+@_S3
+def test_verify_reports_a_lifecycle_rule_added_after_create_as_lifecycle_changed(
+    versioned, retained
+):
+    versioned.put_bucket_lifecycle_configuration(
+        Bucket=_BUCKET,
+        LifecycleConfiguration={
+            "Rules": [
+                {
+                    "ID": "later",
+                    "Status": "Enabled",
+                    "Filter": {"Prefix": "elsewhere/"},
+                    "Expiration": {"Days": 30},
+                }
+            ]
+        },
+    )
+    out = _s3_cli(versioned, "release", "verify", exit_code=1).output
+    assert "lifecycle: changed" in out.splitlines()
 
 
 @_S3
@@ -1116,6 +1283,7 @@ def test_verify_sample_checks_the_number_of_versions_asked_for(versioned, retain
     ("case", "text", "exit_code"),
     [
         ("unversioned", "has versioning absent", 1),
+        ("suspended", "has versioning suspended", 1),
         ("null-version", "version id", 1),
         ("obstore", "fsspec", 1),
         ("output", "exactly one of --output and --retain-versions", 2),
@@ -1131,6 +1299,10 @@ def test_retain_versions_refusal_leaves_every_version_and_marker_untouched(
         s3_client.put_bucket_versioning(**on)
     if case != "null-version":
         _adopted(s3_client)
+    if case == "suspended":
+        s3_client.put_bucket_versioning(
+            Bucket=_BUCKET, VersioningConfiguration={"Status": "Suspended"}
+        )
     flags = {"obstore": ["--storage-driver", "obstore"], "output": ["--output", "file:///a.zip"]}
     before = _tree(s3_client)
     out = _s3_cli(
@@ -1144,6 +1316,101 @@ def test_retain_versions_refusal_leaves_every_version_and_marker_untouched(
     )
     assert text in out.output
     assert _tree(s3_client) == before
+
+
+_EXPIRY = {"NoncurrentVersionExpiration": {"NoncurrentDays": 1}}
+_TAG = {"Key": "k", "Value": "v"}
+
+
+@_S3
+@pytest.mark.parametrize(
+    ("rule", "admitted"),
+    [
+        ({"Filter": {"Prefix": ""}}, False),
+        ({"Filter": {"Prefix": "p.zarr/"}}, False),
+        ({"Filter": {"Tag": _TAG}}, False),
+        ({"Filter": {"ObjectSizeGreaterThan": 1}}, False),
+        ({"Filter": {"And": {"Prefix": "p.zarr/", "Tags": [_TAG]}}}, False),
+        ({"Prefix": "p.zarr/"}, False),
+        ({"Status": "Disabled", "Filter": {"Prefix": ""}}, True),
+        ({"Filter": {"Prefix": "other/"}}, True),
+    ],
+    ids=[
+        "whole-bucket",
+        "product-prefix",
+        "tag",
+        "size",
+        "and-prefix",
+        "legacy-prefix",
+        "disabled",
+        "disjoint-prefix",
+    ],
+)
+def test_retain_versions_create_refuses_a_lifecycle_expiring_noncurrent_versions_of_the_product(
+    versioned, rule, admitted
+):
+    _adopted(versioned)
+    full = {"ID": "expire-noncurrent-rule-7", "Status": "Enabled", **_EXPIRY, **rule}
+    versioned.put_bucket_lifecycle_configuration(
+        Bucket=_BUCKET, LifecycleConfiguration={"Rules": [full]}
+    )
+    before = _tree(versioned)
+    out = _s3_cli(
+        versioned, "release", "create", "1.0", "--retain-versions", exit_code=0 if admitted else 1
+    )
+    if not admitted:
+        assert "expire-noncurrent-rule-7" in out.output  # the rule id, not a generic message
+        assert _tree(versioned) == before
+        return
+    release = json.loads(_s3_cli(versioned, "release", "show", "-f", "json").stdout)
+    assert (release["version"], release["kind"]) == ("1.0", "pinned")  # show reads the current ref
+    ref = "p.zarr/.firecube/releases/refs/current.json"
+    assert versioned.list_objects_v2(Bucket=_BUCKET, Prefix=ref).get("Contents")
+
+
+@_S3
+def test_retain_versions_create_refuses_a_lifecycle_it_cannot_read_naming_the_permission(
+    versioned, monkeypatch
+):
+    _adopted(versioned)
+    real = FsspecFilesystem._call_s3_api
+
+    def denied(self: FsspecFilesystem, method: str, **params: Any) -> dict[str, Any]:
+        if method == "get_bucket_lifecycle_configuration":
+            raise PermissionError("Access Denied")  # what s3fs raises for an AccessDenied reply
+        return real(self, method, **params)
+
+    monkeypatch.setattr(FsspecFilesystem, "_call_s3_api", denied)
+    before = _tree(versioned)
+    out = _s3_cli(versioned, "release", "create", "1.0", "--retain-versions", exit_code=1)
+    assert "s3:GetLifecycleConfiguration" in out.output
+    assert _tree(versioned) == before
+
+
+@_S3
+def test_verify_of_a_pinned_release_through_obstore_names_no_retain_versions_flag(
+    versioned, retained
+):
+    out = _s3_cli(versioned, "release", "verify", "--storage-driver", "obstore", exit_code=1)
+    assert "fsspec" in out.output
+    assert "retain-versions" not in out.output.replace("_", "-")
+
+
+@_S3
+def test_rerun_of_a_pinned_release_whose_pinned_version_is_gone_is_refused(versioned, monkeypatch):
+    _adopted(versioned)
+    _put(versioned, "c/0", b"one")
+    lost = _put(versioned, "c/1", b"two")
+    args = ("release", "create", "1.0", "--retain-versions")
+    monkeypatch.setattr(ChunkManager, "publish_current_release", Mock(side_effect=RuntimeError))
+    _s3_cli(versioned, *args, exit_code=70)
+    monkeypatch.undo()  # the record of 1.0 is stored and pins c/1, its ref is not published
+    ref = "p.zarr/.firecube/releases/refs/current.json"
+    versioned.delete_object(Bucket=_BUCKET, Key="p.zarr/c/1", VersionId=lost)
+
+    _s3_cli(versioned, *args, exit_code=1)
+
+    assert "Contents" not in versioned.list_objects_v2(Bucket=_BUCKET, Prefix=ref)  # not current
 
 
 @pytest.fixture

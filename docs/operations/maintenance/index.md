@@ -2,8 +2,8 @@
 
 Use maintenance operations to change the metadata of a finished Zarr product
 and to keep a record of each state you hand over. They do not write a chunk.
-Two options of `release create` read chunk objects: `--archive` reads them to
-archive them, and `--retain-versions` lists their versions.
+Two options of `release create` read chunk objects: `--output` reads them to
+copy them, and `--retain-versions` lists their versions.
 
 Every maintenance command reads the product label back from the store. A store
 that Firecube did not write records no label, and the command exits 2. Run
@@ -48,7 +48,7 @@ If a crash leaves the claim in place, follow
 | `firecube snapshot` | Capture the metadata documents of a product and compare two captures. |
 | `firecube adopt` | Give a foreign store a control plane and a product label. |
 | `firecube zarr metadata` | Change attributes in the metadata documents with a recorded Zarr metadata revision, and list the ones a product records. |
-| `firecube release` | Name one state of the metadata, and detect later whether it changed. Optionally keep the chunk bytes of the state in a zip archive, or as object versions on S3. |
+| `firecube release` | Name one state of the metadata, and detect later whether it changed. Keep the chunk bytes of the state in a copied artifact with `--output`, or as object versions on S3 with `--retain-versions`. |
 
 Every command except `firecube zarr metadata revisions` needs `-t/--target`.
 Only `firecube adopt` also needs `--product-name`, because it records the
@@ -58,8 +58,7 @@ label.
 
 Six maintenance commands take `--dry-run`: `snapshot take`, `zarr metadata set`,
 `zarr metadata apply`, `adopt`, `release create` and `zarr multires`.
-`release create` also takes it together with `--archive`. A dry run writes nothing. It makes the
-refusals that the page of that command lists. `zarr index rebuild` takes
+A dry run writes nothing. It makes the refusals that the page of that command lists. `zarr index rebuild` takes
 `--dry-run` too. See
 [Inspect And Manage The Resolved Index](../firecube-index.md).
 

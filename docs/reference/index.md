@@ -92,8 +92,8 @@ The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`.
     ---
 
     The Python functions that do what the `firecube` commands do on a
-    finished product: archive, snapshot, migrate, release, and maintain
-    its Zarr arrays.
+    finished product: archive, snapshot, release, and maintain its Zarr
+    arrays.
 
     [:octicons-arrow-right-24: Operations](operations.md)
 

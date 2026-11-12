@@ -38,9 +38,9 @@ from firecube.core.errors import ManifestError, Message, Param
 from firecube.core.filesystem.protocol import ObjectVersion, ObjectVersions
 from firecube.core.filesystem.publication import is_publication_temp
 from firecube.maintenance.release.errors import ReleaseRefusedError
-from firecube.maintenance.release.retention import (
-    RETENTION_KIND_VERSIONS,
-    RetentionVerification,
+from firecube.maintenance.release.verify import (
+    KIND_VERSIONS,
+    ObjectVerification,
 )
 
 if TYPE_CHECKING:
@@ -49,19 +49,31 @@ if TYPE_CHECKING:
     from firecube.core.storage.session import StorageSession
 
 
-def _versioned_filesystem(session: StorageSession, *, version: str) -> ObjectVersions:
+def _versioned_filesystem(
+    session: StorageSession, *, version: str, creating: bool = True
+) -> ObjectVersions:
     """Return the session's filesystem when it reports `ObjectVersions`.
 
     Raises:
         ReleaseRefusedError: The driver does not report it: the product is not on s3 or
-            the driver is not fsspec.
+            the driver is not fsspec. The message names the pinning flag only when
+            `creating`.
     """
     fs = session.fs()
     if ObjectVersions not in fs.capabilities():
+        if creating:
+            text = (
+                "{retain_versions} needs an s3 product on the fsspec storage driver, and "
+                "the driver {driver} on {product_uri} does not list object versions."
+            )
+        else:
+            text = (
+                "A pinned release needs an s3 product on the fsspec storage driver, and "
+                "the driver {driver} on {product_uri} does not list object versions."
+            )
         raise ReleaseRefusedError(
             Message(
-                "{retain_versions} needs an s3 product on the fsspec storage driver, and "
-                "the driver {driver} on {product_uri} does not list object versions.",
+                text,
                 retain_versions=Param("retain_versions"),
                 driver=session.driver.driver,
                 product_uri=session.product.product_uri.to_str(),
@@ -71,11 +83,42 @@ def _versioned_filesystem(session: StorageSession, *, version: str) -> ObjectVer
     return cast(ObjectVersions, fs)
 
 
+def _rule_prefix(rule: Mapping[str, Any]) -> str:
+    """Return the key prefix a lifecycle rule is limited to; "" when it covers the bucket.
+
+    A filter by tag or size alone limits no prefix. The legacy top-level `Prefix`
+    counts only when the rule has no `Filter`.
+    """
+    rule_filter = rule.get("Filter")
+    if rule_filter is None:
+        return str(rule.get("Prefix") or "")
+    if "And" in rule_filter:
+        return str(rule_filter["And"].get("Prefix") or "")
+    return str(rule_filter.get("Prefix") or "")
+
+
+def _expiring_noncurrent_rule(lifecycle: Mapping[str, Any], product_prefix: str) -> str | None:
+    """Return the id of the first rule that expires noncurrent versions of the product.
+
+    A rule counts when it is enabled, has `NoncurrentVersionExpiration` and its prefix
+    overlaps `product_prefix`. A tag or size filter overlaps. A rule with no id gives "".
+    """
+    for rule in lifecycle.get("Rules", []):
+        if rule.get("Status") != "Enabled" or "NoncurrentVersionExpiration" not in rule:
+            continue
+        prefix = _rule_prefix(rule)
+        if product_prefix.startswith(prefix) or prefix.startswith(product_prefix):
+            return str(rule.get("ID", ""))
+    return None
+
+
 def _no_usable_id(entry: ObjectVersion) -> bool:
     return entry.version_id is None or entry.version_id in {"", "null"}
 
 
-def _version_inventory(session: StorageSession, *, version: str) -> Inventory:
+def _version_inventory(
+    session: StorageSession, *, version: str, exclude_run: str | None = None
+) -> Inventory:
     """List the versions below the product and return the inventory of its current objects.
 
     The listing is not atomic on any backend, so the inventory is coherent only
@@ -86,7 +129,8 @@ def _version_inventory(session: StorageSession, *, version: str) -> Inventory:
     A key counts when its entry with `is_latest` is an object. A key whose latest
     entry is a delete marker is recorded as a delete marker, not an object. A key
     with only older entries has no latest entry and is not listed: it was deleted
-    at the cut.
+    at the cut. The keys `excluded_from_inventory` leaves out are not listed, the
+    records of run `exclude_run` among them.
 
     Raises:
         ReleaseRefusedError: The driver reports no object versions, the bucket's
@@ -109,6 +153,31 @@ def _version_inventory(session: StorageSession, *, version: str) -> Inventory:
             version=version,
         )
     lifecycle = fs.lifecycle(product_root)
+    if lifecycle is None:
+        raise ReleaseRefusedError(
+            Message(
+                "The lifecycle of the bucket of {product_uri} cannot be read, so {retain_versions} "
+                "cannot tell whether it expires the pinned versions. Grant "
+                "s3:GetLifecycleConfiguration on the bucket, then run again.",
+                product_uri=product_root.to_str(),
+                retain_versions=Param("retain_versions"),
+            ),
+            version=version,
+        )
+    product_prefix = f"{product_root.path.strip('/')}/" if product_root.path.strip("/") else ""
+    expiring = _expiring_noncurrent_rule(lifecycle, product_prefix)
+    if expiring is not None:
+        raise ReleaseRefusedError(
+            Message(
+                "The lifecycle rule {rule_id!r} of the bucket of {product_uri} expires "
+                "noncurrent versions, so the versions {retain_versions} pins would be deleted. "
+                "Disable the rule or limit it to another prefix, then run again.",
+                rule_id=expiring,
+                product_uri=product_root.to_str(),
+                retain_versions=Param("retain_versions"),
+            ),
+            version=version,
+        )
     entries = fs.list_versions(product_root)
     if any(entry.is_latest is None for entry in entries):
         raise ReleaseRefusedError(
@@ -151,7 +220,7 @@ def _version_inventory(session: StorageSession, *, version: str) -> Inventory:
                 ),
                 version=version,
             )
-        if not excluded_from_inventory(product_root, key):
+        if not excluded_from_inventory(product_root, key, exclude_run=exclude_run):
             latest[key] = entry
     unusable = sorted(
         key
@@ -195,7 +264,7 @@ def _version_inventory(session: StorageSession, *, version: str) -> Inventory:
         kind=INVENTORY_KIND_S3_VERSIONS,
         objects=objects,
         bucket_versioning=state,
-        lifecycle=LIFECYCLE_UNAVAILABLE if lifecycle is None else lifecycle,
+        lifecycle=lifecycle,
     )
 
 
@@ -223,18 +292,19 @@ def take_version_inventory(
     *,
     version: str,
     report: Callable[[str], None],
+    exclude_run: str | None = None,
 ) -> str:
     """Write the `s3-versions` inventory of the product's current objects; return its id.
 
     It lists the versions of the product and records the current objects and delete
-    markers. It copies no bytes. The inventory is coherent only under the operator
-    stop of every other writer.
+    markers, leaving out the records of run `exclude_run`. It copies no bytes. The
+    inventory is coherent only under the operator stop of every other writer.
 
     Raises:
         ReleaseRefusedError: See `_version_inventory`.
         ManifestError: A key cannot be recorded literally.
     """
-    inventory = _version_inventory(session, version=version)
+    inventory = _version_inventory(session, version=version, exclude_run=exclude_run)
     inventory_id = manager.write_inventory(product, inventory)
     count = sum(1 for item in inventory.objects if not item.delete_marker)
     markers = len(inventory.objects) - count
@@ -255,13 +325,13 @@ def verify_versions(
     manager: ChunkManager,
     release: StoredRelease,
     sample: int | None,
-) -> RetentionVerification:
+) -> ObjectVerification:
     """Check the bucket settings and the listed versions of a pinned release."""
     product = session.product.product_name
     inventory = manager.read_inventory(product, release.inventory)
-    fs = _versioned_filesystem(session, version=release.version)
+    fs = _versioned_filesystem(session, version=release.version, creating=False)
     product_root = session.product.product_uri
-    retention = (
+    versioning = (
         "unchanged"
         if fs.bucket_versioning(product_root) == inventory.bucket_versioning
         else "changed"
@@ -286,10 +356,10 @@ def verify_versions(
             continue
         if found is None or found.is_delete_marker or found.size != item.size:
             lost.append(item.key)
-    return RetentionVerification(
+    return ObjectVerification(
         version=release.version,
-        kind=RETENTION_KIND_VERSIONS,
-        retention=retention,
+        kind=KIND_VERSIONS,
+        versioning=versioning,
         lifecycle=lifecycle,
         inventory="lost" if lost else "intact",
         lost=len(lost),

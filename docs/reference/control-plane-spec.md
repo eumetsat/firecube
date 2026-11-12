@@ -6,19 +6,20 @@ specification, not a guide: a reader with no Firecube installation can parse
 `.firecube/` from this page alone. The key words MUST, MUST NOT, and MAY are
 normative.
 
-Two format versions apply. Every JSON document carries its own
-`schema_version` field, with one exception. The release inventory binding
-carries no version field.
+Each document type has its own format version. Every JSON document carries its
+own `schema_version` field, with two exceptions. The archive create journal
+and the snapshot restore journal carry no version field.
 
 | Surface | Version |
 |---|---|
 | Control-plane envelope: `schema.json`, run records, WAL events, compact cache, `LATEST.json` | `v2` |
 | Index records: `index/current.json`, `slot_index/current.json` | `v1` |
 | Metadata snapshots: manifests, records and `metadata/refs/latest.json` | `v1` |
-| Release records and the release ref: every document under `releases/` | `v1` |
+| Release records and the release ref `releases/refs/current.json` | `v2` |
 | Inventories: `releases/inventories/<hash>.json` | `v1` |
 | Zarr metadata revision journal: `runs/<run_id>/plan.json` | `v1` |
 | Rechunk completeness record: `runs/rechunked-<uuid>/plan.json` | `v1` |
+| Archive create journal and snapshot restore journal: `runs/<run_id>/plan.json` | None |
 
 ## Layout
 
@@ -30,7 +31,7 @@ The control plane lives inside the product root, in a directory named
     schema.json                  Control-plane format descriptor, written once
     runs/<run_id>/run.json       Run record, one directory per run
     runs/<run_id>/events-NNNNN.jsonl   WAL segments for that run, NNNNN from 00000
-    runs/<run_id>/plan.json      Journal of a maintenance run, see below
+    runs/<run_id>/plan.json      Journal of a Zarr metadata revision run, an archive create run or a snapshot restore run
     runs/rechunked-<uuid>/plan.json    Completeness record of a rechunk run
     claims/<digest>.json         Write claims, one file per claimed write domain
     compact/compact-<generation>.jsonl       Projected chunk records
@@ -52,10 +53,11 @@ Only the directories a product has used exist. A serial ingest without a
 declared index has no `index/` directory. A product with no compact cache
 rebuild has no `compact/` directory. A product with no snapshot has no
 `metadata/` directory. A release run creates the `releases/` directory when it
-first writes a release file. A release run that retains chunk bytes creates the
-`releases/inventories/` directory when it writes the inventory. A run that fails
-or stops after that write can leave an inventory that no release record names.
-That file is harmless, and Firecube does not remove it.
+first writes a release file. A release run, an archive create run and a
+`snapshot take --inventory` run create the `releases/inventories/` directory
+when they write an inventory. A run that fails or stops after that write can
+leave an inventory that no record names. That file is harmless, and Firecube
+does not remove it.
 
 Earlier releases wrote `snapshots/snapshot-<generation>.jsonl`,
 `snapshots/snapshot-<generation>.meta.json` and a `LATEST.json` at the root of
@@ -313,7 +315,7 @@ file. Its `owner_id` is the id of the maintenance run.
   `run_started` event and one `run_failed` event with the refusal text, and no
   other terminal event. If the failure record cannot be written, the run has no `run_failed`
   event.
-- A Zarr metadata revision or a release repeats a stricter check before every
+- A Zarr metadata revision, a snapshot restore or a release repeats a stricter check before every
   document write. The check passes only while the claim file exists and its `owner_id` is
   the id of the writer. An absent claim fails the check, and the run stops.
 - The commands `zarr multires` and `zarr consolidate-time-coord` make the check
@@ -429,36 +431,86 @@ mirrored to store attributes the same way as the resolved index.
 A maintenance event carries the operation as a string in `record.maintenance.op`
 and in `record.meta.op`. The accepted strings are `scrub`, `delete`,
 `archive_create`, `archive_restore`, `zarr_metadata_revision`, `zarr_upgrade`,
-`zarr_rechunk`, `adopt`, `release_create` and `zarr_metadata_consolidate`. The
-last six belong to the metadata maintenance commands:
+`zarr_rechunk`, `adopt`, `release_create`, `zarr_metadata_consolidate` and
+`snapshot_restore`. These operations have the run id prefixes below:
 
 | `op` | Run id prefix |
 |---|---|
+| `archive_create` | `archive-create-` |
 | `zarr_metadata_revision` | `zarr-metadata-revision-` |
 | `zarr_upgrade` | `upgrade-` |
 | `zarr_rechunk` | `rechunk-` |
 | `adopt` | `adopt-` |
 | `release_create` | `release-` |
 | `zarr_metadata_consolidate` | `zarr-metadata-consolidate-` |
+| `snapshot_restore` | `snapshot-restore-` |
 
-The `meta` object of a `zarr_metadata_consolidate` event carries `run_kind`, the
-list `documents` of the planned paths and, after the write, the count
-`documents_written`.
+The `maintenance_started` event of a run of these kinds holds the run keys in
+the object `record.maintenance.scope`. The object `record.meta` repeats them.
+The key `run_kind` is in both, and its value equals the `op`. The other keys
+depend on the kind. A run adds keys to its later events as it learns them.
 
-The `meta` object of the `maintenance_started` event of a `zarr_metadata_revision`,
-`zarr_upgrade` or `zarr_rechunk` run carries `run_kind`. Its value equals the
-`op`. The other keys depend on the kind:
+The key `kind` has two meanings. In `record.meta` and in `record.maintenance`
+the value is always `maintenance`. A `kind` key inside `record.maintenance.scope`
+is a key of the run kind. A reader MUST read the kind of a release at
+`record.maintenance.scope.kind`. This table lists the keys of each run kind:
 
 | `run_kind` | Other keys |
 |---|---|
-| `zarr_metadata_revision` | `step_id`, `distribution`, `version`, `options_digest`, `journal`, `allow`, `outcome`, `before_snapshot`, `overrides`, `to_release` and `resumed_from` |
+| `zarr_metadata_revision` | `step_id`, `distribution`, `version`, `ad_hoc`, `note`, `changed_keys`, `options_digest`, `journal`, `allow`, `outcome`, `before_snapshot`, `overrides`, `resumed_from` and, after the write, `documents_written` |
 | `zarr_upgrade` | `journal`, `before_snapshot` and `resumed_from` |
 | `zarr_rechunk` | `journal`, `source_uri`, `source_label`, `source_release`, `source_snapshot`, `guarantee`, `layout_digest` and `resumed_from` |
+| `archive_create` | `source_product`, `target_archive`, `archive_format`, `group`, `start_date`, `end_date`, `variables`, `since`, `archive_started_at`, and, for a product, `snapshot`, `inventory`, `mode`, `chain_length`, `predecessor`, `archive_digest` and `file_size_bytes` |
+| `release_create` | `version`, `note`, `kind`, `artifact`, `snapshot`, `inventory` and `outcome` |
+| `snapshot_restore` | `snapshot`, `before_snapshot`, `documents`, `removed` and `documents_written` |
+| `zarr_metadata_consolidate` | `documents` and, after the write, `documents_written` |
 
 `journal` is the store-relative path of `plan.json`. `options_digest` is the
 digest of the options of the Zarr metadata revision, as defined for the
 [Zarr metadata revision journal](#zarr-metadata-revision-journal-runsrun_idplanjson). The value is `null`
 for a run that an earlier Firecube release recorded.
+
+The keys of a `zarr_metadata_revision` run mean:
+
+- `ad_hoc` is `true` for a change made with `zarr metadata set`.
+- `note` is the free text of `--note`, else `null`.
+- `changed_keys` lists one `{"node_path", "key", "digest"}` object for each attribute that the run sets or removes. The `digest` is the digest of the written value, or `removed`. See [Value digest](#value-digest).
+- `outcome` is `executed`, or `adopted` when the store already held the planned values.
+
+The keys of an `archive_create` run mean:
+
+- `snapshot` and `inventory` are the ids of the snapshot and the digest inventory that the run took.
+- `mode` is `full` or `incremental`, else `null` for a Tensogram archive.
+- `chain_length` counts the archives in the backup chain, this one included.
+- `predecessor` is the URI of the archive that this archive extends, else `null`.
+- `archive_digest` is `sha256:` followed by the hex digest of the archive file.
+
+The keys of a `release_create` run mean:
+
+- `kind`, read at `record.maintenance.scope.kind`, is `copied` or `pinned`.
+- `artifact` is the URI of the artifact of a copied release, else `null`. The `maintenance_started` event holds it. It names the `--output` of the command.
+- `outcome` is `created` or `resumed`. A release that is current already records no run.
+
+A `release_create` run is recorded as started before its first write. A kill
+therefore leaves a started record that names the artifact. A reader finds the
+partial artifact through that record. The inventory of a release leaves out the
+records of the release run itself.
+
+A rerun of a `pinned` release checks its version pins before it makes the
+release current. It refuses when a pinned version is lost. It refuses when the
+versioning or the lifecycle of the bucket differs from the value that the
+inventory records.
+
+The keys of a `snapshot_restore` run mean:
+
+- `snapshot` is the id of the snapshot that the run restores.
+- `before_snapshot` is the id of the coherent snapshot that the run takes before it writes.
+- `documents` and `removed` list the paths that the run plans to write and to remove.
+- `documents_written` counts the documents that the run wrote or removed.
+
+The keys that the run rewrote are not in the scope. They are in the
+[snapshot restore journal](#snapshot-restore-journal-runsrun_idplanjson), which the
+writer creates just before it records the run as completed.
 
 ## Metadata snapshots: `metadata/`
 
@@ -478,7 +530,8 @@ A reader MUST check that the bytes of a file hash to its id.
 
 A writer MUST NOT rewrite a blob, a manifest or a record. A writer MUST NOT
 delete one, because snapshots share these objects. A writer publishes a snapshot
-in this order: the blobs, the manifest, the record, and last `refs/latest.json`.
+in this order: the blobs, the manifest, the inventory if there is one, the
+record, and last `refs/latest.json`.
 A writer that stops before the last step leaves a valid record that
 `refs/latest.json` does not name.
 
@@ -510,6 +563,15 @@ A record has these keys:
 | `taken_at` | number | Unix timestamp (seconds) at which the capture started |
 | `consistency` | string | `coherent` or `observation` |
 | `scope` | object | `included_kinds`: the sorted list of document kinds that the capture reads |
+| `inventory` | string | Optional. Id of the digest inventory that the writer took with the snapshot. |
+
+The key `inventory` is additive on `v1`. A record without it names no inventory.
+A reader MUST treat a present value that is not a 64-digit lowercase hex id as a
+corrupt record. The inventory file is in `releases/inventories/`, as described
+under [Inventories](#inventories-releasesinventories).
+A writer that takes an inventory with a snapshot captures the metadata documents,
+takes the inventory and captures the documents again. It writes the inventory
+and the record only if all three agree on the digests of the metadata documents.
 
 A writer makes a `coherent` snapshot only while it holds the exclusive
 maintenance claim. It reads the claim before and after the capture. If the owner
@@ -537,62 +599,74 @@ A release record has these keys:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | `"v1"` |
+| `schema_version` | string | `"v2"` |
 | `version` | string | The release name, verbatim |
 | `created_at` | number | Unix timestamp (seconds) |
-| `previous` | string or null | The version that was current when the record was written |
+| `kind` | string | `copied` or `pinned` |
 | `snapshot` | string | Id of the coherent snapshot that the release names |
-| `runs_since_previous` | array of strings | Ids of the runs that started after the previous release was created, oldest first |
-| `producer` | object or null | The `meta.producer` object of the latest run that records one, else `null` |
-| `producer_status` | string | `recorded` when `producer` is an object, else `unknown` |
+| `inventory` | string | Id of the inventory of the release |
+| `artifact` | string or null | URI of the artifact of a `copied` release, `null` for a `pinned` release |
+| `metadata_revisions` | array of objects | The Zarr metadata revisions that completed runs applied to the product, oldest first, see below |
 | `note` | string or null | Free text given when the release was created |
-| `created_by_run` | string | Id of the `release_create` run, or of the `zarr_metadata_revision` run that created the release |
-| `retention` | object | Optional. What the release retains of the objects of the product, see below. A record without the key retains nothing. |
+| `created_by_run` | string | Id of the `release_create` run |
 
-The key `retention` is additive on `v1`. A reader MUST treat a record without it
-as a release that retains nothing. A reader that finds the key with a value that
-is not an object MUST refuse the record. A writer omits the key for a release
-that retains nothing.
+A reader MUST refuse a record with a missing key. A reader MUST refuse a record
+whose `kind` is another value, a `copied` record with no artifact, and a `pinned`
+record with an artifact. A reader MUST refuse a record with another
+`schema_version`. A writer never changes the record of a release.
 
-The object `retention` has the key `kind`. The value is `zip`, `s3-versions` or
-`inventory`. The other keys depend on the kind.
+Each entry of `metadata_revisions` has exactly these string keys: `id`,
+`distribution`, `version` and `run`. They name the Zarr metadata revision, the
+distribution that shipped it, the version of that distribution and the id of the
+run that applied it. An ad-hoc Zarr metadata revision has the distribution
+`firecube` and the version `ad-hoc`.
 
-For the kind `zip`, the release keeps the objects in a ZIP archive on a local
-file system:
+A release writes no Zarr document of the product. It writes no root attribute,
+and it writes no consolidated image. The root attributes `firecube_release` and
+the release use of `firecube_last_modifier` do not exist.
 
-| Key | Type | Meaning |
-|---|---|---|
-| `kind` | string | `"zip"` |
-| `uri` | string | `file://` URI of the archive |
-| `format` | string | `"zip"` |
-| `size_bytes` | integer | Length of the archive in bytes |
-| `digest` | string | `sha256:` followed by the hex digest of the archive file |
-| `mode` | string | `full` when the archive is a full backup of the inventory, `incremental` when it holds the changes since the previous release |
-| `previous_release` | string or null | Version of the release whose archive this archive extends, `null` for a full backup |
-| `chain_length` | integer | Number of archives in the backup chain, from this one down to the full backup, both included. A full backup has the length 1. |
-| `deleted_key_count` | integer | Number of keys of the previous inventory that this inventory no longer lists. A full backup has the count 0. |
-| `inventory` | string | Id of the inventory that the archive was written from |
-| `created_by_run` | string | Id of the `archive_create` run that wrote the archive |
+A `copied` release keeps its objects in an artifact. The artifact is a ZIP
+archive on a local file system or a plain Zarr store on a local file system or
+an object store. The artifact URI is in the key `artifact`. The inventory of a
+copied release has the kind `digest`. The artifact holds these entries and no
+other:
 
-A full backup holds every object of the inventory. An incremental backup holds each
-object that is new or whose digest differs from the previous inventory. It also holds
-every Zarr metadata document (`zarr.json`, `.zgroup`, `.zarray`, `.zattrs`,
-`.zmetadata`), whatever its digest. The names of the deleted keys are in the
-archive, in the reserved root entry `firecube-archive.json`, not in the record.
-That entry also names the previous release, the previous archive and its digest.
+- Every object of the inventory.
+- The release record `.firecube/releases/<key>.json`.
+- The inventory file `.firecube/releases/inventories/<hash>.json`.
+- A `.firecube/releases/refs/current.json` that names the release.
+- For a ZIP archive only, the marker `firecube-archive.json`.
 
-The marker `firecube-archive.json` is a JSON object with exactly these eight keys.
-A reader MUST refuse a marker with a missing key or an extra key:
+A document in the list replaces the object of the inventory with the same key.
+Opening or restoring the artifact therefore shows its own release as current.
+
+The check of a release (`release verify`) reports the key `objects`. The key
+holds `kind` and `holds` for every release. A field with no value is left out.
+When Firecube can read the ZIP artifact of a copied release, the key holds
+`archive`, `lost`, `checked` and `checked_count` too. It adds the key lists
+`lost_keys`, `changed_keys` and `added_keys` when they are not empty.
+
+If the ZIP file is missing, the key holds only `kind`, `holds` (`false`) and
+`archive` (`missing`). If the ZIP file is malformed, the key holds only
+`kind`, `holds` (`false`) and `archive` (`changed`). The check of a copied ZIP
+release has no field for a backup chain. For a `pinned` release the key
+also holds `versioning`, `lifecycle` and `inventory`.
+
+A `pinned` release keeps no bytes. Its inventory has the kind `s3-versions`. The
+inventory records the version of each object, which the bucket must keep.
+
+The marker `firecube-archive.json` of a ZIP archive is a JSON object with exactly
+these eight keys. A reader MUST refuse a marker with a missing key or an extra key:
 
 | Key | Type | Null for a full backup | Meaning |
 |---|---|---|---|
-| `version` | string | No | Version of the release that the archive retains. It is not empty. |
-| `mode` | string | No | `full` or `incremental`. The same value as `retention.mode`. |
+| `version` | string | No | Version of the release that the archive retains, or the id of the `archive_create` run that wrote it. It is not empty. |
+| `mode` | string | No | `full` or `incremental`. A release archive is `full`. |
 | `previous_release` | string or null | Yes, required | Version of the release whose archive this archive extends. An incremental backup needs a non-empty string. |
-| `previous_backup_uri` | string or null | Yes, required | The `retention.uri` of the previous release. An incremental backup needs a non-empty string. |
-| `previous_backup_digest` | string or null | Yes, required | The `retention.digest` of the previous release, in the form `sha256:` and 64 lowercase hex digits. An incremental backup needs this form. |
+| `previous_backup_uri` | string or null | Yes, required | The URI of the archive that this archive extends. An incremental backup needs a non-empty string. |
+| `previous_backup_digest` | string or null | Yes, required | The `sha256:` digest of the archive that this archive extends, in the form `sha256:` and 64 lowercase hex digits. An incremental backup needs this form. |
 | `inventory` | string | No | Id of the inventory that lists the objects of the archive. It has 64 lowercase hex digits. |
-| `metadata_manifest` | string | No | Id of the manifest of the snapshot that the release names. It has 64 lowercase hex digits. |
+| `metadata_manifest` | string | No | Id of the manifest of the snapshot that the archive names. It has 64 lowercase hex digits. |
 | `deleted_keys` | array of strings | No, the array is empty | Keys of the previous inventory that the current inventory no longer lists. The keys are unique. |
 
 A full backup has `null` in the three `previous_*` keys and an empty `deleted_keys`
@@ -600,65 +674,51 @@ array. A key in `deleted_keys` must not be empty or absolute. It must not hold a
 backslash or a character from U+0000 to U+001F or U+007F. It must not have an empty, `.` or `..` segment.
 It must not name a file below `.firecube/claims/` or the entry `firecube-archive.json`.
 
-For the kind `s3-versions`, the release keeps no bytes. It records the version
-of each object, which the bucket must keep:
-
-| Key | Type | Meaning |
-|---|---|---|
-| `kind` | string | `"s3-versions"` |
-| `inventory` | string | Id of the inventory that lists the versions |
-| `bucket_versioning` | string | The versioning state of the bucket at the cut, always `enabled` |
-| `object_count` | integer | Number of objects in the inventory, delete markers not counted |
-| `created_by_run` | string | Id of the `release_create` run |
-
-For the kind `inventory`, the release keeps no bytes and no archive. It records
-the size and the digest of each object, which a later `release verify` compares
-with the live product:
-
-| Key | Type | Meaning |
-|---|---|---|
-| `kind` | string | `"inventory"` |
-| `inventory` | string | Id of the digest inventory |
-| `object_count` | integer | Number of objects in the inventory |
-| `created_by_run` | string | Id of the `release_create` run |
+A full archive holds every object of its inventory. An incremental archive holds
+each object that is new or whose digest differs from the inventory of its
+predecessor. It also holds every Zarr metadata document (`zarr.json`, `.zgroup`,
+`.zarray`, `.zattrs`, `.zmetadata`), whatever its digest. The deleted keys are in
+the marker, not in a record of the control plane.
 
 The pointer `refs/current.json` has the keys `schema_version` and `version`.
-The value of `version` is the version of the current release.
+The value of `schema_version` is `"v2"`. The value of `version` is the version of
+the current release.
 
 A writer MUST NOT rewrite or delete a release record. A writer publishes a
 release in this order:
 
-1. The root attributes `firecube_release` and `firecube_last_modifier`.
-2. The consolidated image, if the store has one.
-3. The snapshot, which therefore contains the stamps and the image.
-4. The inventory binding, only for the kind `inventory`.
-5. The inventory, only for a release that retains objects.
-6. The archive, only for the kind `zip`.
-7. The record.
-8. The pointer `refs/current.json`.
+1. The coherent snapshot.
+2. The inventory.
+3. The artifact, only for a `copied` release. The writer checks it against the inventory.
+4. The record.
+5. The pointer `refs/current.json`.
 
 A record that `refs/current.json` does not name is an earlier release or a
-release whose publication did not finish. An inventory or an archive that no
-record names is the leftover of a release whose publication did not finish.
-A writer MUST NOT reuse a leftover archive. A leftover inventory is harmless.
+release whose publication did not finish. An inventory or an artifact that no
+record names is the leftover of a release whose publication did not finish. A
+leftover inventory is harmless. A hard exit between steps 3 and 4 can leave an
+artifact that no record names. A release run refuses an output location that
+holds an object already.
 
 ### Inventories: `releases/inventories/`
 
-An inventory lists the objects of the product at the cut of one release. The
-file name is `<hash>.json`. `<hash>` is the SHA-256 hex digest of the file, and
-the record names it in `retention.inventory`. The file is canonical JSON: sorted
-keys, no spaces, UTF-8. A writer MUST NOT rewrite or delete an inventory. A
-reader MUST check that the bytes of the file hash to its name.
+An inventory lists the objects of the product at one cut. A release, an archive
+create run and a `snapshot take --inventory` run each write one. The file name
+is `<hash>.json`. `<hash>` is the SHA-256 hex digest of the file. A release
+record, a snapshot record and the marker of an archive name it. The file is
+canonical JSON: sorted keys, no spaces, UTF-8. A writer MUST NOT rewrite or
+delete an inventory. A reader MUST check that the bytes of the file hash to its
+name.
 
 An inventory has these keys:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `schema_version` | string | `"v1"` |
-| `kind` | string | `digest` for the kinds `zip` and `inventory`, `s3-versions` for the kind `s3-versions` |
+| `kind` | string | `digest` for a copied release, an archive and a snapshot. `s3-versions` for a pinned release. |
 | `objects` | array | One entry for each object, sorted by `key`, without a repeated key |
 | `bucket_versioning` | string | Only for `s3-versions`: the versioning state of the bucket, always `enabled` |
-| `lifecycle` | object or string | Only for `s3-versions`: the lifecycle rules of the bucket, `{}` when it has none, or `"unavailable"` when the rules could not be read |
+| `lifecycle` | object or string | Only for `s3-versions`: the lifecycle rules of the bucket, `{}` when it has none. A reader accepts `"unavailable"`, but Firecube writes no pinned inventory with it, because a lifecycle that cannot be read refuses the release |
 
 Each entry of `objects` has these keys:
 
@@ -677,14 +737,13 @@ objects of the writers of Firecube. An `s3-versions` inventory lists the current
 version of each key under the same exclusions. A key whose current version is a
 delete marker has an entry with `delete_marker` set.
 
-The inventory records the product at the cut, before the release run completes.
-A restored backup chain reproduces the inventory. It does not reproduce the completed
-live product. The writer publishes records after the cut. These include the
-inventory of the release, the release record, the new current pointer and the
-completed state of the release run. The archive step also records its own audit
-run. None of them is part of the archive of that release.
-The inventory of the next release includes the release record of the previous
-release.
+The inventory records the product at the cut, before the run completes. The
+writer publishes records after the cut. These include the release record, the new
+current pointer and the completed state of the run. The artifact of a release
+holds its own record, inventory file and current pointer, as described under
+[Releases](#releases-releases). A restored backup chain reproduces the inventory.
+It does not reproduce the completed live product. The inventory of the next
+release includes the release record of the previous release.
 
 A writer refuses a key that it cannot record literally and writes no inventory.
 On a local product, the writer also refuses a regular file that the storage
@@ -692,42 +751,44 @@ driver does not list.
 On `s3-versions` an object with no usable version id also stops the release.
 Such an object was written before the bucket enabled versioning.
 
+A writer of an `s3-versions` inventory also reads the lifecycle of the bucket,
+and it refuses in two cases. It writes no inventory then.
+
+- The lifecycle cannot be read. The refusal names the permission `s3:GetLifecycleConfiguration`.
+- An enabled rule has `NoncurrentVersionExpiration`, and its prefix overlaps the prefix of the product. The refusal names the id of the rule.
+
+A rule with a tag or size filter and no prefix overlaps every prefix.
+
 No storage backend lists a prefix atomically. A write that lands between the
 first and the last listed object makes the inventory incoherent. An inventory is
 coherent only while the operator keeps every other writer of the product stopped.
 The exclusive maintenance claim excludes the writers of Firecube and no other
 process. Firecube does not enforce the stop.
 
-### Inventory binding: `runs/<run_id>/plan.json` of a release run
+## Archive create journal: `runs/<run_id>/plan.json`
 
-A release of the kind `inventory` journals a binding in the directory of its own
-run. The binding names the snapshot and the inventory that the run took for one
-release version. A writer creates the file once. It writes the file after the
-snapshot and before the inventory, so a rerun finds every cut that the first run
-published. The file is canonical JSON with exactly these keys. It has no
-`schema_version`:
+A completed `archive_create` run of a product with a ZIP archive journals the
+archive that it wrote. A later `archive create --since` reads the journal to
+find the archive that its predecessor inventory belongs to. A writer creates the
+file once, before it records the run as completed. The file is canonical JSON
+with exactly these keys. It has no `schema_version`:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `kind` | string | `"release-inventory"` |
-| `version` | string | The release version, verbatim |
-| `snapshot` | string | Id of the coherent snapshot of the run |
-| `inventory` | string | Id of the digest inventory that the run writes next |
+| `kind` | string | `"archive-create"` |
+| `snapshot` | string | Id of the snapshot that the run took |
+| `inventory` | string | Id of the digest inventory that the run took |
+| `archive` | string | The archive location, as the command received it |
+| `digest` | string | `sha256:` followed by the hex digest of the archive file |
+| `version` | string | The `version` of the archive marker, which is the id of the run |
+| `mode` | string | `full` or `incremental` |
+| `chain_length` | integer | Number of archives in the backup chain, this one included. A full archive has the length 1. |
+| `predecessor` | string or null | URI of the archive that this archive extends, `null` for a full archive |
 
-A rerun of the same create command for a version reads the bindings of the
-`release-` runs. It acts on the binding of that version:
-
-- If the inventory file does not exist, the run stopped before it wrote the
-  inventory. No run can record that cut, and the writer MUST refuse the
-  version. The operator chooses another version.
-- If the inventory exists and the live objects outside `.firecube/` equal it,
-  the rerun reuses the snapshot and the inventory. It takes no second
-  inventory.
-- If the inventory exists and a live object differs, the writer MUST refuse the
-  version. A version names one state of the store.
-
-Two bindings for one version are a corruption of the control plane. Firecube also
-refuses a journal under a `release-` run whose `kind` is another value.
+The snapshot of an archive create run is `coherent` when a library caller names
+the holder of the exclusive maintenance claim. Else it is an `observation`. The
+trigger is `archive-create`. A Tensogram archive and an archive of a plain Zarr
+store have no journal.
 
 ## Zarr metadata revision journal: `runs/<run_id>/plan.json`
 
@@ -742,7 +803,9 @@ MUST NOT change it afterwards. The file is canonical JSON with these keys:
 | `step` | object | `id`, `distribution`, `version` and `options_digest` of the Zarr metadata revision |
 | `outcome` | string | `executed`, or `adopted` when the store already holds the planned values |
 | `before_snapshot` | string | Id of the coherent snapshot that the plan was made against |
-| `to_release` | string or null | The release that the run creates after the write |
+| `ad_hoc` | boolean | `true` for a change made with `zarr metadata set` |
+| `note` | string or null | The free text of `--note` |
+| `changed_keys` | array of objects | One `{"node_path", "key", "digest"}` object for each attribute that the run sets or removes. The `digest` is defined under [Value digest](#value-digest). |
 | `resumed_from` | string or null | Id of the failed run whose plan this run carries on |
 | `overrides` | array of objects | One `{"node_path", "key", "class"}` object for each attribute of class `interpretation` or `unknown` that the run was allowed to change |
 | `documents` | array of objects | The planned documents in write order, the root consolidated image last |
@@ -776,6 +839,55 @@ a blob under `metadata/blobs/`, named by its `after` digest, before it creates
 `plan.json`. An entry whose `before` equals its `after` adds no blob, because
 the before-snapshot already holds the bytes.
 
+### Undone Zarr metadata revisions
+
+A completed `snapshot_restore` run can put back a value that a completed Zarr
+metadata revision wrote. Firecube then counts the metadata revision as undone.
+A reader decides this from the keys of the runs, by these rules:
+
+1. Each key is a pair of `node_path` and `key`. Its writes are the completed `zarr_metadata_revision` runs that list it in `changed_keys`. They are also the completed `snapshot_restore` runs that list it in `rewritten_keys`.
+2. The latest write of a key decides. The order is the start time of the run, by the wall clock.
+3. A completed metadata revision is undone when, for any of its keys, the latest write is a restore. The `digest` of that restore must differ from the `digest` of the metadata revision.
+4. A restore that writes back the `digest` of the metadata revision leaves it applied.
+5. A run that is not completed is not a write.
+
+Only `zarr metadata apply` and `zarr metadata list` read the undone state.
+`zarr metadata apply` counts an undone metadata revision as not applied, so it
+applies the metadata revision again. `zarr metadata list` marks it as undone.
+The `depends_on` check, the release records and ingest do not read it.
+
+A `changed_keys` entry without a `digest` makes the journal unreadable.
+Firecube refuses it. A restore journal without a `digest` is refused the same
+way. Firecube reads no earlier form of these journals.
+
+## Snapshot restore journal: `runs/<run_id>/plan.json`
+
+A completed `snapshot_restore` run journals the attribute keys that it rewrote.
+The run id starts with `snapshot-restore-`. The writer creates the file once,
+just before it records the run as completed. A restore that does not complete
+leaves no journal that counts, because a reader skips the journal of a run that
+is not completed. The file is canonical JSON with this one key and no
+`schema_version`:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `rewritten_keys` | array of objects | One `{"node_path", "key", "digest"}` object for each attribute whose value the snapshot holds differently from the live store |
+
+The `digest` is the digest of the value that the restore writes, as defined
+under [Value digest](#value-digest). A key that the snapshot lacks has the
+digest `removed`. The array is sorted. It is empty when the restore changes no
+attribute. The restore compares the attributes in the `zarr.json` and `.zattrs`
+documents.
+
+### Value digest
+
+A `digest` in `changed_keys` and in `rewritten_keys` is `sha256:` followed by the
+hex SHA-256 of the canonical JSON of the value. The canonical JSON has sorted
+keys and the separators `,` and `:`. Two objects with the same members in another
+order have the same digest. A `NaN` equals a `NaN`. A boolean differs from an
+integer. A key that a write removes has the digest `removed`, which no value
+shares.
+
 ## Rechunk completeness record: `runs/rechunked-<uuid>/plan.json`
 
 A `zarr rechunk` run `rechunk-<uuid>` journals its plan at
@@ -792,7 +904,7 @@ JSON with these keys:
 | `record_id` | string | `rechunked-<uuid>`, equal to the directory name |
 | `run_id` | string | Id of the run, `rechunk-<uuid>` |
 | `layout_digest` | string | The `sha256:` digest of the resolved layout of the run |
-| `source` | object | `uri`, `label`, `release`, `snapshot` and `guarantee` of the source. `guarantee` is `inventory` or `versions`. |
+| `source` | object | `uri`, `label`, `release`, `snapshot` and `guarantee` of the source. `release` is the pinned release, or an empty string when a snapshot with an inventory pins the source. `guarantee` is `inventory` or `versions`. |
 | `after_snapshot` | string | Id of the coherent snapshot taken after the copy, with the trigger `rechunk-after` |
 | `documents` | object | The `sha256:` digest of each verified Zarr document of the target, by store-relative path |
 | `zarr_format` | integer | Present only for a v2 export, with the value `2` |
@@ -821,19 +933,19 @@ MUST NOT declare them as root-group attributes.
 | `firecube_resolved_index_identity_hash` | Index resolution |
 | `firecube_slot_index_model` | Slot-index recording |
 | `firecube_slot_index_model_identity_hash` | Slot-index recording |
-| `firecube_last_modifier` | Maintenance operations |
-| `firecube_release` | Maintenance operations |
+| `firecube_last_modifier` | Zarr metadata revision runs |
+| `firecube_release` | Nothing |
 
 `firecube_last_modifier` is an object. The key `operation` is
-`zarr_metadata_revision` or `release_create`. The key `at` is an ISO 8601 timestamp. The other keys depend
-on the operation:
+`zarr_metadata_revision`. The key `at` is an ISO 8601 timestamp. The other keys
+are `run_id`, `step_id`, `distribution` and `version`. The attribute is a stamp
+of the last Zarr metadata revision run.
 
-| `operation` | Other keys |
-|---|---|
-| `zarr_metadata_revision` | `run_id`, `step_id`, `distribution`, `version` |
-| `release_create` | `run_id`, `release` |
-
-`firecube_release` is the release version string.
+No Firecube command writes `firecube_release`. A release writes no root
+attribute. A snapshot restore writes no `firecube_last_modifier`. The restore
+rebuilds a consolidated image of the root `zarr.json` if the image of the
+snapshot is stale. In that case the root document differs from the snapshot in
+the image. The name stays reserved, and a plugin MUST NOT declare it.
 
 ## Reserved Zarr array attributes
 
@@ -867,14 +979,20 @@ each documented file names its version explicitly. The compatibility rule:
 - The directories `metadata/` and `releases/` and the file `plan.json` change
   no `schema_version` of an earlier document. The maintenance operations
   `zarr_metadata_revision`, `zarr_upgrade`, `zarr_rechunk`, `adopt`,
-  `release_create` and `zarr_metadata_consolidate` change none either. Each new
-  document starts at `v1`.
-- The directory `releases/inventories/` and the key `retention` of a release
-  record change no `schema_version`. The key is additive, and a record without
-  it stays valid. An inventory starts at `v1`.
-- The retention kind `inventory` changes no `schema_version` of an earlier
-  document. The key `zarr_format` of the completeness record and the key
+  `release_create`, `zarr_metadata_consolidate` and `snapshot_restore` change
+  none either. Each new document starts at `v1`.
+- The directory `releases/inventories/` changes no `schema_version`. An
+  inventory starts at `v1`. The key `inventory` of a snapshot record is
+  additive, and a record without it stays valid.
+- The release record and the release ref are `v2`. A reader that supports `v2`
+  refuses a `v1` release record.
+- The key `zarr_format` of the completeness record and the key
   `step.options_digest` of the Zarr metadata revision journal are additive.
+- The key `digest` of each `changed_keys` entry and the snapshot restore
+  journal are not additive. Firecube refuses a Zarr metadata revision journal
+  whose `changed_keys` entry has no `digest`. It refuses a snapshot restore
+  journal whose `rewritten_keys` entry has none. No reader accepts the earlier
+  form.
 - A reader MUST refuse a snapshot, release, inventory or journal document whose
   `schema_version` it does not support.
 - Firecube refuses to act on an `index/current.json` whose `schema_version`

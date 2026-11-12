@@ -34,7 +34,7 @@ from firecube.operations import (
 from firecube.sdk import ReleaseRecord
 
 if TYPE_CHECKING:
-    from firecube.operations import ExtentChange, RetentionVerification
+    from firecube.operations import ExtentChange, ObjectVerification
 
 
 def _iso(timestamp: float) -> str:
@@ -145,8 +145,8 @@ def listing_payload(listing: ReleaseListing) -> dict[str, Any]:
     }
 
 
-def retention_check_payload(check: RetentionVerification) -> dict[str, Any]:
-    """Return the JSON-ready fields of a retention check.
+def objects_check_payload(check: ObjectVerification) -> dict[str, Any]:
+    """Return the JSON-ready fields of a objects check.
 
     ``kind`` and ``holds`` are always present; every other field is present only when the
     check of that kind reports it.
@@ -154,9 +154,7 @@ def retention_check_payload(check: RetentionVerification) -> dict[str, Any]:
     payload: dict[str, Any] = {"kind": check.kind, "holds": check.holds}
     for name in (
         "archive",
-        "backup_chain",
-        "broken_at",
-        "retention",
+        "versioning",
         "lifecycle",
         "inventory",
         "lost",
@@ -178,7 +176,7 @@ def verification_payload(result: ReleaseCheck) -> dict[str, Any]:
     return {
         "version": result.version,
         "holds": result.holds,
-        "retention": retention_check_payload(result.retention),
+        "objects": objects_check_payload(result.objects),
     }
 
 
@@ -213,10 +211,10 @@ def echo_listing(listing: ReleaseListing) -> None:
 def echo_verification(result: ReleaseCheck) -> None:
     """Print the release, then the lines of its artifact or version check."""
     click.echo(f"Release {result.version}: {'intact' if result.holds else 'does not hold'}")
-    _echo_retention_check(result.retention)
+    _echo_objects_check(result.objects)
 
 
-def _echo_artifact_keys(check: RetentionVerification) -> None:
+def _echo_artifact_keys(check: ObjectVerification) -> None:
     for label, keys in (
         ("changed", check.changed_keys),
         ("added", check.added_keys),
@@ -228,23 +226,19 @@ def _echo_artifact_keys(check: RetentionVerification) -> None:
         click.echo(f"checked: {check.checked_count} objects")
 
 
-def _echo_retention_check(check: RetentionVerification) -> None:
+def _echo_objects_check(check: ObjectVerification) -> None:
     """Print the lines of a zip artifact, of a store artifact, or the version lines of s3."""
     if check.kind is None:
         return
     if check.archive is not None:
         click.echo(f"archive: {check.archive}")
-        if check.backup_chain == "broken":
-            click.echo(f"backup chain: broken at {check.broken_at}")
-        else:
-            click.echo(f"backup chain: {check.backup_chain}")
         _echo_artifact_keys(check)
         return
     if check.kind == "store":
         click.echo(f"artifact: {check.inventory}")
         _echo_artifact_keys(check)
         return
-    click.echo(f"retention: {check.retention}")
+    click.echo(f"versioning: {check.versioning}")
     click.echo(f"lifecycle: {check.lifecycle}")
     click.echo("inventory: " + (f"lost {check.lost}" if check.inventory == "lost" else "intact"))
     for key in check.lost_keys:
@@ -301,7 +295,7 @@ def _shape_text(shape: tuple[int, ...] | None) -> str:
 
 
 def echo_release_diff(result: ReleaseDiff) -> None:
-    """Print the sections of a release diff: metadata, revisions, extent and data objects."""
+    """Print the release diff sections: metadata, metadata revisions, extent and data objects."""
     click.echo(f"Release:  {result.before}")
     click.echo(
         f"Compared: {'the live cube' if result.after is None else f'release {result.after}'}"

@@ -3,9 +3,9 @@
 The module `firecube.operations` holds the Python functions that do what the `firecube` commands do on a finished product. The operations are:
 
 - Archive and restore a product.
-- Take a metadata snapshot.
-- Adopt a store and apply a Zarr metadata revision to it.
-- Create, list, read and verify releases.
+- Take a metadata snapshot, and restore the metadata of a snapshot.
+- Adopt a store, apply a Zarr metadata revision to it, and refresh its consolidated image.
+- Create, list, read, verify, diff and export releases, and open a pinned release as a read-only store.
 - Rebuild and verify the index record.
 - Preallocate arrays and plan slots.
 - Build multi-resolution levels.
@@ -67,6 +67,8 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ::: firecube.operations.apply_zarr_metadata_revision
 
+::: firecube.operations.apply_ad_hoc_zarr_metadata_revision
+
 ::: firecube.operations.list_applied_zarr_metadata_revisions
 
 ::: firecube.operations.load_zarr_metadata_revisions
@@ -81,8 +83,6 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ::: firecube.operations.InstalledZarrMetadataRevision
 
-::: firecube.operations.ReleaseCreator
-
 ## Release
 
 ::: firecube.operations.create_release_for_product
@@ -92,6 +92,12 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 ::: firecube.operations.read_release_for_product
 
 ::: firecube.operations.verify_release_for_product
+
+::: firecube.operations.diff_release_for_product
+
+::: firecube.operations.export_release_for_product
+
+::: firecube.operations.open_release_store
 
 ::: firecube.operations.ReleasePlan
 
@@ -103,11 +109,23 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ::: firecube.operations.ReleaseVerification
 
-::: firecube.operations.RetentionVerification
+::: firecube.operations.ObjectVerification
+
+::: firecube.operations.ReleaseDiff
+
+::: firecube.operations.ExtentChange
+
+::: firecube.operations.ObjectDiff
+
+::: firecube.operations.ReleaseExportResult
 
 ## Snapshot
 
 ::: firecube.operations.take_snapshot_for_product
+
+::: firecube.operations.restore_snapshot_for_product
+
+::: firecube.operations.SnapshotRestoreResult
 
 ::: firecube.operations.SnapshotPlan
 
@@ -148,6 +166,10 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 ::: firecube.operations.FULL_EXTENT
 
 ::: firecube.operations.STORED
+
+::: firecube.operations.LayoutDifference
+
+::: firecube.operations.StoredLayout
 
 ### Index
 

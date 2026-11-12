@@ -14,11 +14,11 @@
 
 """Copy a Zarr product into a new Zarr product in another layout, as one recorded run.
 
-`rechunk_product` reads a released source under its exclusive maintenance claim and
+`rechunk_product` reads a pinned source under its exclusive maintenance claim and
 writes a fresh target: the payload first, then every metadata document, the root last.
 The target is Zarr v3, or a Zarr v2 export whose documents `rechunk_v2` plans.
 It then compares the whole target with the source bit for bit, checks the source
-against its release, and writes a completeness record last. The source is never
+against its pin, and writes a completeness record last. The source is never
 written. A journal in the target, written before the first payload write, lets an
 interrupted run resume.
 """
@@ -38,13 +38,14 @@ from firecube.maintenance.zarr.rechunk.errors import RechunkRefusedError, Rechun
 from firecube.maintenance.zarr.rechunk.guarantee import (
     _guarantee,
     _require_complete_source,
-    _require_release_documents,
+    _require_pinned_documents,
 )
 from firecube.maintenance.zarr.rechunk.journal import (
     _JOURNALED,
     RECHUNK_RUN_PREFIX,
     _Journal,
     _journal_path,
+    _recorded_pin,
     _target_state,
     _verified_record,
     _with_data,
@@ -105,14 +106,14 @@ def rechunk_product(
     report: Callable[[str], None] = _ignore_line,
     warn: Callable[[str], None] = _ignore_line,
 ) -> RechunkResult:
-    """Copy a released Zarr product into a new Zarr product in the layout of *profile*.
+    """Copy a pinned Zarr product into a new Zarr product in the layout of *profile*.
 
     The run holds the exclusive maintenance claim of the source and of the target. It
     plans every target array and document, journals the plan in the target, then writes
     the payload, each unit by the one worker that owns it. It then writes every array
     document, every group document and the root, each consolidated image included. It
     compares the whole target with the source bit for bit, with the plan as the expected
-    layout, and checks the source against its release. It takes a snapshot of the
+    layout, and checks the source against its pin. It takes a snapshot of the
     target and writes the completeness record last. A failed check
     writes no record. An interrupted run resumes from its journal. Before the documents,
     the run deletes the write temporaries and staging files of planned keys that an
@@ -123,8 +124,9 @@ def rechunk_product(
     completeness record holds ``zarr_format`` 2.
 
     Args:
-        product: The source, from `open_product`. It must record its label and have a
-            current release that records a digest inventory or object versions.
+        product: The source, from `open_product`. It must record its label and be pinned
+            by its newest metadata snapshot with an inventory or by a pinned release; the
+            pin whose snapshot was taken last wins.
         target: The URI of the new product; it must not exist, unless it holds an
             unfinished rechunk of the same source and layout, which the run resumes.
         profile: The target layout. Its format, 3 or 2, is the target's.
@@ -144,22 +146,23 @@ def rechunk_product(
         warn: Receives each bookkeeping warning line, "Warning: " included.
 
     Returns:
-        The outcome, the run, the source release and the plan.
+        The outcome, the run, the source pin and the plan.
 
     Raises:
         ConfigurationError: `write_mode` or `execution` is given, the target lies inside
             the source or another product, holds the source, or uses other storage, or the
             scratch lies inside the source, the target or a product, holds the source, or
-            is on other storage. A local path is compared by its real path. A resume
-            checks the scratch its journal names.
+            is on other storage, or the source has no snapshot with an inventory and no
+            pinned release. A local path is compared by its real path. A resume checks
+            the scratch its journal names.
         LayoutRefusedError: The profile cannot be resolved or planned; a configuration error.
         CrosswalkRefusedError: A node of a v2 export cannot cross into v2, such as a
             NaN-payload or hex fill; a configuration error.
         ProductLabelMissingError: The source records no product label.
-        RechunkRefusedError: The source has no usable release, changed since it, is an
-            unverified rechunk target, or the target exists with another content.
+        RechunkRefusedError: The source changed since its pin, is an unverified rechunk
+            target, or the target exists with another content.
         RechunkVerificationError: The target differs from the source, the source left
-            its release, or the target holds a write temporary or staging file that no
+            its pin, or the target holds a write temporary or staging file that no
             planned unit or document owns.
             No completeness record is written.
         ClaimConflictError: Another owner holds an exclusive maintenance claim.
@@ -192,7 +195,6 @@ def rechunk_product(
     )
     _refuse_scratch(scratch_uri, source_uri, target_uri, driver)
     _require_complete_source(product)
-    guarantee = _guarantee(product)
     planned = _plan(
         product,
         manager.enumerate_metadata_documents(label),
@@ -201,11 +203,6 @@ def rechunk_product(
         workers=workers,
     )
     target_label = product_name or label
-    report(
-        f"source {source_uri.to_str()} at release {guarantee.release} (snapshot "
-        f"{guarantee.snapshot}), held by its {guarantee.kind}; {len(planned.layout.arrays)} "
-        f"arrays, layout {planned.layout.digest}; {workers} workers"
-    )
     with open_product(
         target_uri,
         format="zarr",
@@ -213,6 +210,14 @@ def rechunk_product(
         product_name=target_label,
         require_label=False,
     ) as target_product:
+        # A run that already copies this source resumes under the pin it recorded; a fresh copy takes the newest.
+        guarantee = _guarantee(product, _recorded_pin(target_product, product, planned))
+        report(
+            f"source {source_uri.to_str()} at {guarantee.pin}"
+            f"{f' (snapshot {guarantee.snapshot})' if guarantee.release else ''}, held by its "
+            f"{guarantee.kind}; {len(planned.layout.arrays)} "
+            f"arrays, layout {planned.layout.digest}; {workers} workers"
+        )
         state = _target_state(target_product, product, guarantee, planned, warn)
         if dry_run:
             _report_plan(report, planned.plan)
@@ -316,11 +321,8 @@ def _run(
                 )
             )
         # The source may have changed while the claim was free.
-        _require_release_documents(
-            source.manager,
-            source.label,
-            source.manager.read_release(source.label, guarantee.release),
-            source.identity.product_uri.to_str(),
+        _require_pinned_documents(
+            source.manager, source.label, guarantee, source.identity.product_uri.to_str()
         )
         guard = _Guard(
             (source.manager, source.label, handles[0]),

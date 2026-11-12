@@ -35,8 +35,6 @@ class NameVariables:
 
     id = "my-plugin:0.1.0->0.2.0"
     depends_on: tuple[str, ...] = ()
-    from_release = None
-    to_release = None
     descriptive_keys = frozenset({"processing_level"})
 
     def __init__(self, options: Mapping[str, Any]) -> None:
@@ -55,7 +53,7 @@ class NameVariables:
         return tuple(patches)
 ```
 
-Declare the five class attributes of
+Declare the three class attributes `id`, `depends_on` and `descriptive_keys` of
 [`ZarrMetadataRevision`](../../reference/zarr-metadata-revision.md#firecube.sdk.ZarrMetadataRevision).
 Name the `id` `<namespace>:<from>-><to>`, as in `my-plugin:0.1.0->0.2.0`.
 Firecube enforces one rule on the `id`: it must equal the entry-point name.
@@ -88,7 +86,7 @@ Install the package again after you change the entry points. If the key differs
 from the `id` of the class, Firecube refuses the run:
 
 ```text
-Error: migration step 'my-plugin:other' names itself 'my-plugin:0.1.0->0.2.0'
+Error: Zarr metadata revision 'my-plugin:other' names itself 'my-plugin:0.1.0->0.2.0'
 ```
 
 ## Choose The Attributes A Metadata Revision Changes
@@ -110,16 +108,95 @@ interpretation name stays in its class whatever `descriptive_keys` holds.
 Firecube refuses the whole plan if one attribute is refused. It changes no Zarr
 document.
 
-Firecube sets the root attribute `firecube_last_modifier` in every run. If
-`to_release` is set, it also sets `firecube_release` and creates that release in
-the same run. Do not set either name in a plan.
+Firecube sets the root attribute `firecube_last_modifier` in every run. Do not
+set that name in a plan. A metadata revision never creates a release.
+
+## Order Metadata Revisions
+
+Declare `depends_on` to order your metadata revisions. It is a tuple of the ids
+of the metadata revisions that the store must have applied first. Only
+`depends_on` orders metadata revisions.
+
+```python
+class NeedsNames:
+    id = "my-plugin:0.2.0->0.3.0"
+    depends_on: tuple[str, ...] = ("my-plugin:0.1.0->0.2.0",)
+    descriptive_keys = frozenset()
+```
+
+If the store has not applied a required metadata revision, the operator command
+exits 1 and writes nothing:
+
+```text
+Error: step 'my-plugin:0.2.0->0.3.0' needs my-plugin:0.1.0->0.2.0 applied first
+```
+
+## Write The Dataset Version
+
+A plugin can name the root attribute that holds the dataset version. Declare
+the class variable `VERSION_ATTRIBUTE` on the ingestor:
+
+```python
+class MyIngestor(GenericZarrIngestor):
+    PRODUCT_NAME: ClassVar[str] = "my_plugin"
+    VERSION_ATTRIBUTE: ClassVar[str | None] = "product_version"
+```
+
+The value is `None` or a non-empty string. The default is `None`. Any other
+value raises `TypeError` when Python defines the class.
+
+If the plugin that produced the product declares `VERSION_ATTRIBUTE`,
+`firecube release create` checks that this root attribute holds the string of
+the release version. It refuses the release otherwise and names
+`zarr metadata apply`. Ship a metadata revision that sets the attribute to the
+version string. The name must be in the descriptive class. `product_version` is
+in it. Add any other name to `descriptive_keys`.
+
+```python
+def plan(self, view: StoreView) -> ZarrMetadataPlan:
+    return (AttributePatch("", set={"product_version": "1.0.0"}),)
+```
+
+If the schema of a DirectZarr plugin declares the version attribute, declare the
+version that the metadata revision sets.
+
+## Know What An Ingest Does To Changed Attributes
+
+Firecube records no ownership of an attribute that a metadata revision changed.
+An ingest does not compare the declared value with the metadata revision. The
+schema rules of the write path still apply, and the paths differ.
+
+- With DirectZarr, an ingest without a slot range and `firecube zarr
+  preallocate` write the group attributes that the schema declares over the
+  stored ones. They leave a changed array attribute as it is.
+- With DirectZarr, an ingest with `--slot-start` and `--slot-end` on an
+  existing cube keeps the stored group attributes. It refuses a declared array
+  attribute that differs from the stored one.
+- With GenericZarr, an append keeps the stored group attributes and logs the
+  warning `Group attributes differ from stored; keeping first-write values`. A
+  first write to an existing root group keeps them too.
+
+The refusal of the slot-window ingest has this text:
+
+```text
+Error: Schema drift for group_path='data/data' field="attrs['long_name']": existing='patched' spec='test data'. Use the same attrs when declaring the schema.
+```
+
+To keep the value of a metadata revision, declare that value in the schema.
+Declare it before the next DirectZarr ingest without a slot range, because that
+ingest overwrites a changed group attribute.
+
+An operator can undo a metadata revision with a snapshot restore. The operator
+can then apply the metadata revision again. See
+[Apply A Metadata Revision Again After A Restore](../../operations/maintenance/zarr-metadata.md#apply-a-metadata-revision-again-after-a-restore).
 
 ## Know The Identity Rule
 
 Firecube identifies an applied metadata revision by its id and its options. This
 has three consequences:
 
-- A rerun of the same id with the same options writes nothing.
+- A rerun of the same id with the same options writes nothing. The exception is
+  a metadata revision that a snapshot restore undid. The rerun applies it again.
 - A rerun of the same id with other options applies the metadata revision again.
   A run that stopped part way refuses other options.
 - The same id at another version of the distribution is refused. An upgrade
@@ -214,11 +291,11 @@ write zarr.json
 outcome: executed
 before snapshot 53b6222a58a412d5b6899d87bea59283a7a026319b65b2d52865d4e037387d51
 wrote 2 of 2 planned documents
-after snapshot 2047b9419a35cc78b605adca184ffadf761de7d08330ed596a64067c0995247a
 step my-plugin:0.1.0->0.2.0 executed in run zarr-metadata-revision-a257d5f7-7288-45ff-b6ce-2d8ee95b44fd
 ```
 
-The run ids and the snapshot ids differ on your machine. Run the same command
+The run takes the before snapshot and no other snapshot. The run ids and the
+snapshot ids differ on your machine. Run the same command
 again with the same `--option level=L3`:
 
 ```text
@@ -239,10 +316,11 @@ The root group now holds `processing_level` `L3` and the attribute
 | Setting a name that starts with `firecube_` | Remove it. Firecube never lets a metadata revision change these names. |
 | Fixing a released metadata revision and keeping its `id` | Publish the fix under a new `id`. The same id at a new version is refused. |
 | Reading the clock or a file in `plan` | Use `view.now` and the `StoreView`. |
+| Declaring another value for a key that a metadata revision changed, in a DirectZarr schema | Declare the value of the metadata revision. A DirectZarr ingest writes the declared value over the stored one. |
 
 ## Next Steps
 
 - **[`ZarrMetadataRevision`](../../reference/zarr-metadata-revision.md#firecube.sdk.ZarrMetadataRevision)**: the contract of a metadata revision
 - **[Change Zarr Metadata](../../operations/maintenance/zarr-metadata.md)**: apply, resume and inspect a metadata revision
-- **[Create A Release](../../operations/maintenance/create-a-release.md)**: what `to_release` creates
+- **[Create A Release](../../operations/maintenance/create-a-release.md)**: name the state after a metadata revision
 - **[Declare The Schema And Index](direct-zarr.md)**: the root attributes that a plugin must not declare

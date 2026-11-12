@@ -12,32 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Zarr metadata revision, adoption and consolidation engine."""
+"""Zarr metadata revision, adoption, consolidation and snapshot restore engine."""
 
 from __future__ import annotations
 
 from firecube.core.zarr.migration import InstalledZarrMetadataRevision
+from firecube.maintenance.zarr._refusal import MetadataStateError
+from firecube.maintenance.zarr._target import MetadataTarget, open_metadata_target
 from firecube.maintenance.zarr.metadata.adhoc import apply_ad_hoc_zarr_metadata_revision
 from firecube.maintenance.zarr.metadata.adopt import adopt_product
 from firecube.maintenance.zarr.metadata.apply import (
     apply_metadata_plan,
     consolidate_zarr_metadata,
-    open_metadata_target,
 )
 from firecube.maintenance.zarr.metadata.documents import (
     node_views,
     plan_consolidated_image,
     plan_documents,
 )
-from firecube.maintenance.zarr.metadata.errors import MetadataStateError
 from firecube.maintenance.zarr.metadata.journal import list_applied_zarr_metadata_revisions
+from firecube.maintenance.zarr.metadata.restore import restore_snapshot_for_product
 from firecube.maintenance.zarr.metadata.run import apply_zarr_metadata_revision
 from firecube.maintenance.zarr.metadata.types import (
     AdoptionResult,
     AttributeVerdict,
     MetadataConsolidationResult,
-    MetadataTarget,
     PlannedDocument,
+    SnapshotRestoreResult,
     ZarrMetadataRevisionResult,
     ZarrMetadataRevisionRun,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "MetadataStateError",
     "MetadataTarget",
     "PlannedDocument",
+    "SnapshotRestoreResult",
     "ZarrMetadataRevisionResult",
     "ZarrMetadataRevisionRun",
     "adopt_product",
@@ -62,4 +64,5 @@ __all__ = [
     "open_metadata_target",
     "plan_consolidated_image",
     "plan_documents",
+    "restore_snapshot_for_product",
 ]

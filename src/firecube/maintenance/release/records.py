@@ -19,7 +19,10 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
-from firecube.core.zarr.migration import AppliedMetadataRevision, ReleaseRecord
+from firecube.core.zarr.migration import AppliedMetadataRevision
+from firecube.maintenance._release_record import to_release_record
+
+__all__ = ["applied_metadata_revisions", "build_release", "to_release_record"]
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.releases import ReleaseKind, StoredRelease
@@ -28,21 +31,6 @@ if TYPE_CHECKING:
 
 def _ignore_line(line: str) -> None:
     """Discard a progress or warning line."""
-
-
-def to_release_record(stored: StoredRelease) -> ReleaseRecord:
-    """Return the public release record of a stored one."""
-    return ReleaseRecord(
-        version=stored.version,
-        created_at=stored.created_at,
-        kind=stored.kind,
-        snapshot=stored.snapshot,
-        inventory=stored.inventory,
-        artifact=stored.artifact,
-        metadata_revisions=stored.metadata_revisions,
-        note=stored.note,
-        created_by_run=stored.created_by_run,
-    )
 
 
 def applied_metadata_revisions(product: Product) -> tuple[AppliedMetadataRevision, ...]:

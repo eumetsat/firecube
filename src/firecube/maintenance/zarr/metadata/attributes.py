@@ -132,7 +132,7 @@ def _refuse_classes(step_id: str, verdicts: Sequence[AttributeVerdict]) -> None:
     physical = (
         ""
         if PHYSICAL not in {v.attribute_class for v in refused}
-        else (" A physical attribute is never changed by a migration step.")
+        else (" A physical attribute is never changed by a Zarr metadata revision.")
     )
     raise AttributeClassError(
         Message(

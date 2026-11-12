@@ -55,6 +55,7 @@ from firecube.core.zarr.layout import (
     RechunkPlan,
 )
 from firecube.core.zarr.multires import MultiresConfig, ZarrMultiresBuilder
+from firecube.core.zarr.strict_compare import LayoutDifference, StoredLayout
 from firecube.ingestor.contracts.interfaces import PreallocateHost
 from firecube.ingestor.registry.loader import load_zarr_metadata_revisions
 from firecube.ingestor.runtime.index_record import (
@@ -79,13 +80,13 @@ from firecube.maintenance.archive import (
 from firecube.maintenance.release import (
     ExtentChange,
     ObjectDiff,
+    ObjectVerification,
     ReleaseCheck,
     ReleaseCreateResult,
     ReleaseDiff,
     ReleaseExportResult,
     ReleaseListing,
     ReleasePlan,
-    RetentionVerification,
     create_release_for_product,
     diff_release_for_product,
     export_release_for_product,
@@ -99,6 +100,7 @@ from firecube.maintenance.zarr.metadata import (
     AttributeVerdict,
     InstalledZarrMetadataRevision,
     MetadataConsolidationResult,
+    SnapshotRestoreResult,
     ZarrMetadataRevisionResult,
     ZarrMetadataRevisionRun,
     adopt_product,
@@ -106,6 +108,7 @@ from firecube.maintenance.zarr.metadata import (
     apply_zarr_metadata_revision,
     consolidate_zarr_metadata,
     list_applied_zarr_metadata_revisions,
+    restore_snapshot_for_product,
 )
 from firecube.maintenance.zarr.rechunk import RechunkResult, rechunk_product
 from firecube.maintenance.zarr.upgrade import UpgradeResult, upgrade_product
@@ -134,11 +137,13 @@ __all__ = [
     "IndexVerification",
     "InstalledZarrMetadataRevision",
     "KeyEncoding",
+    "LayoutDifference",
     "LayoutProfile",
     "LayoutRule",
     "MetadataConsolidationResult",
     "MultiresConfig",
     "ObjectDiff",
+    "ObjectVerification",
     "PreallocateDryRunGroup",
     "PreallocateHost",
     "Product",
@@ -151,13 +156,14 @@ __all__ = [
     "ReleaseListing",
     "ReleasePlan",
     "ReleaseVerification",
-    "RetentionVerification",
     "SnapshotConsistency",
     "SnapshotPlan",
     "SnapshotPreview",
     "SnapshotRecord",
+    "SnapshotRestoreResult",
     "StorageDriverConfig",
     "StorageUri",
+    "StoredLayout",
     "UpgradeResult",
     "ZarrMetadataRevisionResult",
     "ZarrMetadataRevisionRun",
@@ -187,6 +193,7 @@ __all__ = [
     "resolve_storage_config",
     "restore_archive",
     "restore_label",
+    "restore_snapshot_for_product",
     "take_snapshot_for_product",
     "upgrade_product",
     "verify_index_record",

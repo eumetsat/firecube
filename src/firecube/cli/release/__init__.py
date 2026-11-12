@@ -22,11 +22,11 @@ from __future__ import annotations
 
 import click
 
+from firecube.cli._observability import start_observability
 from firecube.cli.release._create import create
 from firecube.cli.release._diff import diff
 from firecube.cli.release._export import export
 from firecube.cli.release._inspect import list_cmd, show, verify
-from firecube.core import observability
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -41,7 +41,7 @@ def release(ctx: click.Context) -> None:
     compare it with the live cube or another release, and release export to
     copy a pinned release to an artifact.
     """
-    observability.init_observability("firecube-release")
+    start_observability(ctx, "firecube-release")
     ctx.ensure_object(dict)
 
 

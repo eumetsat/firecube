@@ -28,24 +28,22 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.errors import Message
 from firecube.core.zarr.metadata_documents import ABSENT, MetadataDocument
+from firecube.maintenance.zarr._refusal import MetadataStateError
+from firecube.maintenance.zarr._target import MetadataTarget, open_metadata_target
 from firecube.maintenance.zarr.metadata.documents import _refreshed_image
 from firecube.maintenance.zarr.metadata.errors import (
     _ADOPT_COMMAND,
     MetadataConsolidationRefusedError,
-    MetadataStateError,
     _error_text,
 )
 from firecube.maintenance.zarr.metadata.types import (
     MetadataConsolidationResult,
-    MetadataTarget,
     PlannedDocument,
     _ignore_line,
 )
 
 if TYPE_CHECKING:
-    from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.product.open import Product
-    from firecube.core.storage.session import StorageSession
 
 
 _BEFORE, _AFTER, _THIRD = "before", "after", "third"
@@ -55,7 +53,8 @@ def _digests(documents: Iterable[MetadataDocument]) -> dict[str, str]:
     return {document.path: document.digest for document in documents}
 
 
-def _state(live: Mapping[str, str], path: str, before: str | None, after: str) -> str:
+def _state(live: Mapping[str, str], path: str, before: str | None, after: str | None) -> str:
+    """Classify one document; `None` marks an absent document, before or after."""
     found = live.get(path)
     if found == after:
         return _AFTER
@@ -82,9 +81,14 @@ def _plan_states(
     baseline: Mapping[str, str],
     *,
     owner_id: str,
+    removed: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Classify each planned document; refuse unplanned drift from `baseline` and third states."""
-    planned = {item.path for item in documents}
+    """Classify each planned document and removal; refuse unplanned drift and third states.
+
+    `removed` maps the path of each document to delete to its digest; deleted is its after state.
+    """
+    removed = removed or {}
+    planned = {item.path for item in documents} | removed.keys()
     unplanned = (live.keys() | baseline.keys()) - planned
     drifted = sorted(path for path in unplanned if live.get(path) != baseline.get(path))
     if drifted:
@@ -92,6 +96,7 @@ def _plan_states(
             drifted, run_id=owner_id, step_id=None, what="documents changed since the plan"
         )
     states = {item.path: _state(live, item.path, item.before, item.after) for item in documents}
+    states.update({path: _state(live, path, digest, None) for path, digest in removed.items()})
     third = [path for path, state in states.items() if state == _THIRD]
     if third:
         raise _third_state_error(
@@ -106,13 +111,15 @@ def apply_metadata_plan(
     owner_id: str,
     documents: Sequence[PlannedDocument],
     baseline: Mapping[str, str] | None = None,
+    remove: Sequence[tuple[str, str]] = (),
 ) -> tuple[str, ...]:
     """Write planned documents in order under the exclusive maintenance claim, then verify the store.
 
     Each document is classified first: still in its before state, already in its
     after state, or neither. A document already after is skipped, so a rerun
     resumes. Each write follows a check that `owner_id` holds the exclusive claim, and
-    replaces the document only while it holds its before bytes.
+    replaces the document only while it holds its before bytes. Removals go first, each
+    only while the document holds its digest; an absent one is skipped.
 
     Args:
         target: The product and the store the documents are written to.
@@ -120,11 +127,13 @@ def apply_metadata_plan(
         documents: The planned documents, the root consolidated image last.
         baseline: Path to digest of every document before the plan. Without it, the
             unplanned documents the call reads first are the baseline.
+        remove: `(path, digest)` of each document to delete; none is also in `documents`.
 
     Returns:
-        The paths written, in order.
+        The paths removed, then the paths written, in order.
 
     Raises:
+        ValueError: A path is both removed and written.
         MetadataStateError: A planned document is in neither state, an unplanned one
             differs from the baseline, or the store does not verify after the writes.
         ProductUnderMaintenanceError: The claim is absent, unreadable or another
@@ -133,17 +142,32 @@ def apply_metadata_plan(
     from firecube.core.zarr.guard import metadata_authority
 
     manager, product = target.manager, target.product
+    removed = dict(remove)
+    both = sorted(removed.keys() & {item.path for item in documents})
+    if both:
+        raise ValueError(f"documents both removed and written: {', '.join(both)}")
     live = _digests(manager.enumerate_metadata_documents(product))
-    planned = {item.path for item in documents}
+    planned = {item.path for item in documents} | removed.keys()
     if baseline is None:
         baseline = {path: digest for path, digest in live.items() if path not in planned}
-    states = _plan_states(live, documents, baseline, owner_id=owner_id)
+    states = _plan_states(live, documents, baseline, owner_id=owner_id, removed=removed)
 
     written: list[str] = []
     held = metadata_authority.HeldClaim(
         domain_id=exclusive_maintenance_domain(product).identifier, owner_id=owner_id
     )
     with metadata_authority.adopt_held_claim(target.scope, held) as authority:
+        for path, digest in removed.items():
+            if states[path] != _BEFORE:
+                continue
+            manager.require_exclusive_maintenance(product=product, owner_id=owner_id)
+            try:
+                metadata_authority.delete_raw(authority, target.store, path, expect=digest)
+            except metadata_authority.DocumentPreconditionError as exc:
+                raise _third_state_error(
+                    [path], run_id=owner_id, step_id=None, what="a planned removal changed"
+                ) from exc
+            written.append(path)
         for item in documents:
             if states[item.path] != _BEFORE:
                 continue
@@ -167,6 +191,7 @@ def apply_metadata_plan(
     after = _digests(manager.enumerate_metadata_documents(product))
     wrong = sorted(
         [item.path for item in documents if after.get(item.path) != item.after]
+        + [path for path in removed if path in after]
         + [
             path
             for path in (after.keys() | baseline.keys()) - planned
@@ -178,24 +203,6 @@ def apply_metadata_plan(
             wrong, run_id=owner_id, step_id=None, what="the store does not verify after the plan"
         )
     return tuple(written)
-
-
-def open_metadata_target(*, session: StorageSession, manager: ChunkManager) -> MetadataTarget:
-    """Open the Zarr store of the session's product for document writes, bound to its scope."""
-    from zarr.storage import FsspecStore
-
-    from firecube.core.zarr.guard._unit_locks import _store_identity
-    from firecube.core.zarr.guard.metadata_authority import MetadataScope
-
-    product_uri = session.product.product_uri
-    handle = session.zarr.create_store(product_uri, mode="r+")
-    store = handle.store
-    if isinstance(store, str):
-        store = FsspecStore.from_url(store, storage_options=handle.storage_options, read_only=False)
-    scope = MetadataScope(_store_identity(product_uri.to_str(), store), "", backing=store)
-    return MetadataTarget(
-        manager=manager, product=session.product.product_name, store=store, scope=scope
-    )
 
 
 _CONSOLIDATE_RUN_PREFIX: Final = "zarr-metadata-consolidate-"

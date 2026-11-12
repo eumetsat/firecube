@@ -603,14 +603,20 @@ def write_dataset_to_zarr(
                 "Dask is required for chunked Zarr export. Install dask[array] or disable chunking."
             ) from exc
 
+    # zarr's "w" deletes everything under the group path; under the root group that
+    # path is the whole store, `.firecube/` included. A first write there creates its
+    # arrays with "a" instead, which leaves every other key of the store alone.
+    to_zarr_mode = "a" if mode == "w" and not str(group).strip("/") else mode
+
     ds_to_write = ds
     pre_write_group_attrs: dict[str, Any] | None = None
-    if mode == "a":
+    if mode == "a" or to_zarr_mode != mode:
         pre_write_group_attrs = _snapshot_group_attrs(
             zarr_store=zarr_store,
             group=group,
             zarr_format=zarr_format,
         )
+    if mode == "a":
         if preflight_compare_zarr_store is not None:
             _preflight_compare_static_vars(
                 ds,
@@ -652,10 +658,6 @@ def write_dataset_to_zarr(
             chunk_shape=effective_chunk_shape,
         )
 
-    # zarr's "w" deletes everything under the group path; under the root group that
-    # path is the whole store, `.firecube/` included. A first write there creates its
-    # arrays with "a" instead, which leaves every other key of the store alone.
-    to_zarr_mode = "a" if mode == "w" and not str(group).strip("/") else mode
     to_zarr_common: dict[str, Any] = {
         **zarr_kwargs,
         "group": group,
@@ -678,7 +680,7 @@ def write_dataset_to_zarr(
         else:
             ds_to_write.to_zarr(**to_zarr_common)
 
-    if mode == "a" and pre_write_group_attrs is not None:
+    if pre_write_group_attrs is not None:
         _restore_group_attrs(
             zarr_store=zarr_store,
             group=group,

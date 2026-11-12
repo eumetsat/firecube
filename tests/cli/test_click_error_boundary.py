@@ -284,6 +284,7 @@ SAMPLES = {
     ),
     "validate": ({"target": U, "group_path": "g"}, f"--target {U!r} --group g"),
     "adopt_product": ({"target": U, "product_name": "n"}, f"--target {U!r} --product-name n"),
+    "take_snapshot": ({"target": U, "inventory": True}, f"--target {U!r} --inventory"),
 }
 _ROOT = click.Context(_command(()), info_name="firecube")
 _ZARR = click.Context(_command(("zarr",)), info_name="zarr", parent=_ROOT)

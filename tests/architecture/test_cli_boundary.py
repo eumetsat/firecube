@@ -133,35 +133,28 @@ _errors.py | firecube.ingestor.runtime.preflight | error classes
 _input_filters.py | firecube.core.config | config
 _input_filters.py | firecube.core.discovery | source admission
 _input_sources.py | firecube.core.discovery | source admission
+_observability.py | firecube.core.observability | logging and telemetry setup helper
 _typed_options.py | firecube.core.discovery | source admission
 _typed_options.py | firecube.ingestor.config.coercion | plugin option tooling
 _typed_options.py | firecube.ingestor.config.engine | plugin option tooling
 _typed_options.py | firecube.ingestor.errors | error classes
 _uri_policy.py | firecube.core.discovery | source admission
-advise.py | firecube.core.observability | observability
-archive/__init__.py | firecube.core.observability | observability
 archive/_create.py | firecube.core.config | config
 catalog.py | firecube.core.intake | catalog
 catalog.py | firecube.core.observability | observability
 catalog.py | firecube.ingestor.registry.loader | plugin registry
-chunks/__init__.py | firecube.core.observability | observability
 chunks/_claims.py | firecube.core.controlplane.types | claim rendering types
 chunks/_runs.py | firecube.core.controlplane.types | abandon-sweep rendering
 index.py | firecube.ingestor.registry.loader | plugin registry
 index.py | firecube.ingestor.runtime.index_record | IndexRecordError
-parquet.py | firecube.core.observability | observability
-plugins/commands.py | firecube.core.observability | observability
 plugins/commands.py | firecube.ingestor.devtools.scaffolding | plugin tooling
 plugins/commands.py | firecube.ingestor.registry.metadata | plugin registry
 plugins/introspect.py | firecube.ingestor.registry.metadata | plugin registry
 plugins/mgmt.py | firecube.ingestor.registry.loader | plugin registry
 plugins/registry.py | firecube.ingestor.config.engine | plugin option tooling
 plugins/registry.py | firecube.ingestor.registry.loader | plugin registry
-release/__init__.py | firecube.core.observability | observability
-snapshot/__init__.py | firecube.core.observability | observability
 snapshot/_render.py | firecube.core.controlplane.metadata_snapshots | render types
 snapshot/_render.py | firecube.core.zarr.metadata_documents | render types
-zarr/__init__.py | firecube.core.observability | observability
 zarr/_common.py | firecube.ingestor.errors | error classes
 zarr/_common.py | firecube.ingestor.runtime.configure | configure_ingestor
 zarr/_multires.py | firecube.core.zarr.layers | default multires resolutions

@@ -32,6 +32,7 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.zarr.metadata_documents import MetadataDocument
 from firecube.maintenance.zarr.metadata.errors import MigrationRefusedError
+from firecube.maintenance.zarr.metadata.revision_history import KeyDigest, undone_revisions
 from firecube.maintenance.zarr.metadata.types import PlannedDocument, ZarrMetadataRevisionRun
 
 if TYPE_CHECKING:
@@ -71,8 +72,9 @@ class _Journal:
     before_snapshot: str
     ad_hoc: bool
     note: str | None
-    # Sorted (node path, key) pairs the plan sets or removes; the engine's stamps are not listed.
-    changed_keys: tuple[tuple[str, str], ...]
+    # Sorted (node path, key, value digest) triples the plan sets or removes; the engine's
+    # stamps are not listed.
+    changed_keys: tuple[KeyDigest, ...]
     resumed_from: str | None
     overrides: tuple[dict[str, str], ...]
     entries: tuple[_JournalEntry, ...]
@@ -106,8 +108,9 @@ class _Journal:
 
         The keys are `step_id` (the metadata revision id), `distribution`, `version`,
         `ad_hoc` (a bool), `note` (a string or `None`) and `changed_keys`: one
-        `{"node_path", "key"}` object for each attribute the plan sets or removes,
-        sorted, adopted runs included. The engine's own stamps are not listed.
+        `{"node_path", "key", "digest"}` object for each attribute the plan sets or
+        removes, sorted, adopted runs included. The digest is that of the canonical JSON of
+        the written value, or `"removed"`. The engine's own stamps are not listed.
         """
         return {
             "step_id": self.step_id,
@@ -119,16 +122,18 @@ class _Journal:
         }
 
 
-def _changed_keys_payload(pairs: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
-    return [{"node_path": node_path, "key": key} for node_path, key in pairs]
+def _changed_keys_payload(keys: Sequence[KeyDigest]) -> list[dict[str, str]]:
+    return [
+        {"node_path": node_path, "key": key, "digest": digest} for node_path, key, digest in keys
+    ]
 
 
-def _changed_keys_from(items: Any) -> tuple[tuple[str, str], ...]:
-    """Parse journaled `changed_keys`; refuse anything but `{"node_path", "key"}` strings."""
-    pairs = tuple((item["node_path"], item["key"]) for item in items)
-    if not all(isinstance(path, str) and isinstance(key, str) for path, key in pairs):
-        raise TypeError("changed_keys holds a node path or key that is not a string")
-    return pairs
+def _changed_keys_from(items: Any) -> tuple[KeyDigest, ...]:
+    """Parse journaled `changed_keys`; refuse anything but `{"node_path", "key", "digest"}` strings."""
+    keys = tuple((item["node_path"], item["key"], item["digest"]) for item in items)
+    if not all(isinstance(part, str) for key in keys for part in key):
+        raise TypeError("changed_keys holds a node path, key or digest that is not a string")
+    return keys
 
 
 def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
@@ -208,7 +213,9 @@ def _history(manager: ChunkManager, product: str) -> list[tuple[Any, _Journal]]:
     return sorted(history, key=lambda item: (item[0].started_at, item[0].run_id))
 
 
-def list_applied_zarr_metadata_revisions(product: Product) -> tuple[ZarrMetadataRevisionRun, ...]:
+def list_applied_zarr_metadata_revisions(
+    product: Product, *, mark_undone: bool = False
+) -> tuple[ZarrMetadataRevisionRun, ...]:
     """Return every recorded Zarr metadata revision run of the product, oldest first.
 
     A run is listed when it has a journal and a recorded start, whatever its status;
@@ -217,10 +224,15 @@ def list_applied_zarr_metadata_revisions(product: Product) -> tuple[ZarrMetadata
 
     Args:
         product: The open product, from `open_product`.
+        mark_undone: Replay the completed snapshot restores and mark each completed run
+            whose keys a restore rewrote to other values. Off, no restore is read.
 
     Raises:
-        MigrationRefusedError: A metadata revision run or its journal cannot be read.
+        MigrationRefusedError: A metadata revision run, its journal or a snapshot restore
+            record cannot be read.
     """
+    history = _history(product.manager, product.label)
+    undone = undone_revisions(product.manager, product.label, history) if mark_undone else {}
     return tuple(
         ZarrMetadataRevisionRun(
             run_id=run.run_id,
@@ -232,9 +244,13 @@ def list_applied_zarr_metadata_revisions(product: Product) -> tuple[ZarrMetadata
             started_at=run.started_at,
             ad_hoc=journal.ad_hoc,
             note=journal.note,
-            changed_keys=journal.changed_keys,
+            changed_keys=tuple(
+                (node_path, key) for node_path, key, _digest in journal.changed_keys
+            ),
+            undone=run.run_id in undone,
+            rewritten_keys=undone.get(run.run_id, ()),
         )
-        for run, journal in _history(product.manager, product.label)
+        for run, journal in history
         if not isinstance(run, _JournaledRun)
     )
 

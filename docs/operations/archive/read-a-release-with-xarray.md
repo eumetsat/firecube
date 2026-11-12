@@ -1,8 +1,9 @@
 # Read A Previous Release With Xarray
 
-Use this page to read the data of a release that you backed up as a ZIP archive.
-It assumes that you made the release with `firecube release create --archive` and
-that the archive files are on the machine where you read them.
+Use this page to read the data of a release that you copied to a zip file with
+`firecube release create --output <file>.zip`. The page also covers the incremental
+archives that `firecube archive create --since` writes after it. It assumes that
+the archive files are on the machine where you read them.
 
 ## Prerequisites
 
@@ -18,40 +19,41 @@ that the archive files are on the machine where you read them.
 
 ## 1. Find The Archive And Its Mode
 
-1. Show the release. The `Retention:` block names the archive and its mode:
+1. Show the release. The `Artifact:` line names the zip file of a release copy:
 
    ```bash
-   firecube release show 1.1.0 \
+   firecube release show 1.0.0 \
      --target "file:///data/products/MY_PRODUCT.zarr"
-   ```
-
-   Expected output ends with lines like these:
-
-   ```text
-   Retention:
-     Kind:              zip
-     Archive:           file:///data/archives/MY_PRODUCT-1.1.0.zip
-     Mode:              incremental
-     Previous release:  1.0.0
-   ```
-
-2. Read the mode from the archive file itself:
-
-   ```bash
-   firecube archive info --archive "file:///data/archives/MY_PRODUCT-1.1.0.zip"
    ```
 
    Expected output resembles:
 
    ```text
-   Path:           /data/archives/MY_PRODUCT-1.1.0.zip
+   Release:      1.0.0
+   Kind:         copied
+   Artifact:     file:///data/releases/MY_PRODUCT-1.0.0.zip
+   ```
+
+   A release copy is always a full backup. An archive that `archive create --since`
+   wrote has no release. Go to step 2 with the path of that archive.
+
+2. Read the mode from the archive file itself:
+
+   ```bash
+   firecube archive info --archive "file:///data/archives/MY_PRODUCT-since-1.0.0.zip"
+   ```
+
+   Expected output resembles:
+
+   ```text
+   Path:           /data/archives/MY_PRODUCT-since-1.0.0.zip
    Format:         zip
    Size:           0.02 MB
    Entries:        20
    Mode:           incremental
-   Version:        1.1.0
+   Version:        archive-create-4b1df5d8-3a09-4533-8f55-17518aa91ddc
    Previous release: 1.0.0
-   Previous backup URI: file:///data/archives/MY_PRODUCT-1.0.0.zip
+   Previous backup URI: file:///data/releases/MY_PRODUCT-1.0.0.zip
    Deleted keys:   0
    Groups:         (root)
    Control-plane:  present
@@ -84,7 +86,7 @@ import xarray as xr
 warnings.filterwarnings("ignore", message="Object at")
 
 ds = xr.open_dataset(
-    "zip::/data/archives/MY_PRODUCT-1.0.0.zip",
+    "zip::/data/releases/MY_PRODUCT-1.0.0.zip",
     engine="zarr",
     group="/",
     consolidated=False,
@@ -106,18 +108,17 @@ and the archive marker.
 
 ## 3. Read An Incremental Backup
 
-An incremental backup holds only the changed objects and the metadata. Every release
-is an incremental backup when the current release already retains a ZIP archive. A
-release made with `--archive-full`, or after a release without a ZIP archive, is a
-full backup. Do not open an incremental backup in place. Restore the backup chain
-first, then open the restored copy.
+An incremental backup holds only the changed objects and the metadata. Every archive
+that `archive create --since` writes is an incremental backup. Do not open an
+incremental backup in place. Restore the backup chain first, then open the restored
+copy.
 
-1. Restore the release. Name the incremental backup of the release. The command finds
-   the earlier backups of the backup chain itself:
+1. Restore the backup. Name the incremental backup. The command finds the earlier
+   backups of the backup chain itself:
 
    ```bash
    firecube archive restore \
-     --archive "file:///data/archives/MY_PRODUCT-1.1.0.zip" \
+     --archive "file:///data/archives/MY_PRODUCT-since-1.0.0.zip" \
      --target "file:///data/restored/MY_PRODUCT.zarr"
    ```
 
@@ -161,15 +162,22 @@ The restore rules for a backup chain, a target and a broken backup are in
 1. Compare the sizes that `ds.sizes` prints with the `shape=` values that
    `archive info` printed in step 1. For the example above, `v` has the shape
    `[2, 4]`, and `ds.sizes` shows `t: 2` and `x: 4`.
-2. Read one value that you know from the time of the release:
+2. Read one value that you know from the state that the archive holds:
 
    ```python
    print(ds["v"].values)
    ```
 
-You read the state of the product at the moment Firecube cut the release. You do
-not read the later live state of the product. A write after the release does not
-appear in the archive.
+Each artifact holds one state:
+
+- The copied release, the full zip that `release create --output` writes, holds
+  the state of the release. A write after the release does not appear in it.
+- An incremental archive, restored with `archive restore`, gives the state of the
+  product when Firecube wrote that archive. It includes the writes made after the
+  release.
+
+To read the state of the release, open the release zip as in section 2. Do not
+restore an incremental archive for this.
 
 ## Why The Common Spelling Fails
 
@@ -178,7 +186,7 @@ Many xarray guides open a zipped Zarr store with `consolidated=True` and no
 
 ```python
 xr.open_dataset(
-    "zip::/data/archives/MY_PRODUCT-1.0.0.zip", engine="zarr", group="/", consolidated=True
+    "zip::/data/releases/MY_PRODUCT-1.0.0.zip", engine="zarr", group="/", consolidated=True
 )
 ```
 
@@ -192,7 +200,7 @@ release. If the product had consolidated metadata, `consolidated=True` with
 
 ```python
 ds = xr.open_dataset(
-    "zip::/data/archives/MY_PRODUCT-1.0.0.zip",
+    "zip::/data/releases/MY_PRODUCT-1.0.0.zip",
     engine="zarr",
     group="/",
     consolidated=True,
@@ -226,7 +234,7 @@ archives. This page does not cover archives on a remote object store.
 
 Firecube has no historical-read API. You cannot open release 1.0.0 of the live
 product. You can open only an archive file, or a copy that you restored from it.
-A release made without `--archive` has no ZIP archive for this procedure. See [Create A Release](../maintenance/create-a-release.md#retain-the-chunk-bytes).
+A release made with `--retain-versions` or with a `--output` that is not a zip file has no zip archive for this procedure. See [Create A Release](../maintenance/create-a-release.md).
 
 ## Next Steps
 

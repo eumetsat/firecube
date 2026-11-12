@@ -107,7 +107,7 @@ def _sizes(value: Any, label: str, path: str) -> tuple[int, ...]:
 
 
 def _stored_layout_of(path: str, document: Mapping[str, Any]) -> dict[str, Any]:
-    """Return chunks, shards and codecs of a v3 array document; refuse another grid."""
+    """Return chunks, shards and both codec chains of a v3 array document; refuse another grid."""
     grid = document.get("chunk_grid")
     configuration = grid.get("configuration") if isinstance(grid, dict) else None
     if (
@@ -136,7 +136,12 @@ def _stored_layout_of(path: str, document: Mapping[str, Any]) -> dict[str, Any]:
     facts = read_codec_chain(document.get("codecs"), grid)
     if facts.sharded:
         inner = _sizes(facts.chunks, "inner chunk shape", path)
-        return {"chunks": inner, "shards": outer, "codecs": facts.codecs}
+        return {
+            "chunks": inner,
+            "shards": outer,
+            "codecs": facts.codecs,
+            "codecs_after_sharding": facts.codecs_after_sharding,
+        }
     return {"chunks": outer, "shards": None, "codecs": facts.codecs or None}
 
 
@@ -204,6 +209,7 @@ def _describe(
         chunks=stored["chunks"],
         shards=stored["shards"],
         codecs=stored["codecs"],
+        codecs_after_sharding=stored.get("codecs_after_sharding", ()),
     )
 
 

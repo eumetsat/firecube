@@ -24,6 +24,7 @@ import zarr
 
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._exit_codes import ExitCode
+from firecube.cli._observability import start_observability
 from firecube.cli._shared_options import (
     format_option,
     storage_driver_option,
@@ -31,7 +32,6 @@ from firecube.cli._shared_options import (
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.core import observability
 from firecube.core.cf import CFReport
 from firecube.core.cf.validator import validate_cf18
 from firecube.operations import StorageDriverConfig, open_product
@@ -53,7 +53,7 @@ def advise(ctx: click.Context) -> None:
     Read-only helpers for configuring ingestion. Use advise batch-size to get
     a recommended pipeline_batch_size before running large ingestion jobs.
     """
-    observability.init_observability("firecube-advise")
+    start_observability(ctx, "firecube-advise")
     ctx.ensure_object(dict)
 
 

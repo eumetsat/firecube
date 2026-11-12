@@ -114,3 +114,29 @@ def test_fresh_staged_two_batches_preserves_first_write_attrs(
     )
 
     assert _stored_attrs(workspace_store)["title"] == "first"
+
+
+def test_first_write_to_an_existing_root_group_keeps_its_attributes(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "existing-root.zarr"
+    zarr.open_group(
+        str(store),
+        mode="w",
+        zarr_format=3,
+        attributes={"license": "CC-BY-4.0", "title": "original"},
+    )
+
+    write_dataset_to_zarr(
+        _dataset("2024-01-01", title="incoming"),
+        zarr_store=local_zarr_handle(store, mode="a"),
+        group="",
+        mode="w",
+        time_dim="timestamp",
+        compression=False,
+        logger=logging.getLogger("test.attrs.existing_root"),
+    )
+
+    root = zarr.open_group(str(store), mode="r", zarr_format=3)
+    assert dict(root.attrs) == {"license": "CC-BY-4.0", "title": "original"}
+    assert "dynamic" in root, "the first write must still create its arrays"

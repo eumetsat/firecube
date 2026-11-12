@@ -373,10 +373,13 @@ class ArrayDescription:
         codecs: The stored v3 codec chain of one chunk, without ``sharding_indexed``,
             or ``None`` when not known.
         stored_bytes: The bytes of every stored chunk object together, or ``None``.
+        codecs_after_sharding: The stored codecs that follow ``sharding_indexed``.
+            Empty when the array has none or is unsharded.
 
     Raises:
         TypeError: A field has the wrong type.
-        ValueError: A size is out of range or a rank differs from the shape's.
+        ValueError: A size is out of range, a rank differs from the shape's, or
+            codecs follow sharding on an unsharded array.
     """
 
     path: str
@@ -387,6 +390,7 @@ class ArrayDescription:
     shards: tuple[int, ...] | None = None
     codecs: tuple[Mapping[str, Any], ...] | None = None
     stored_bytes: int | None = None
+    codecs_after_sharding: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.path, str):
@@ -420,6 +424,10 @@ class ArrayDescription:
             raise ValueError(
                 f"array {self.path!r}: stored_bytes must be a count of bytes, got {self.stored_bytes!r}"
             )
+        after = _frozen_codecs(self.codecs_after_sharding, "ArrayDescription.codecs_after_sharding")
+        if after and self.shards is None:
+            raise ValueError(f"array {self.path!r}: codecs follow sharding, but it has no shards")
+        object.__setattr__(self, "codecs_after_sharding", after)
 
 
 @dataclass(frozen=True)
@@ -437,10 +445,13 @@ class ResolvedArrayLayout:
         index_codecs: The codec chain of the shard index, or ``None`` when unsharded.
         chunk_key_encoding: The key encoding.
         zarr_format: ``3`` or ``2``.
+        codecs_after_sharding: The codecs that follow ``sharding_indexed``, normalized.
+            Empty when unsharded.
 
     Raises:
         TypeError: A codec chain is not a sequence of codec mappings of JSON values.
-        ValueError: ``index_codecs`` is given without shards, or missing with them.
+        ValueError: ``index_codecs`` is given without shards, or missing with them, or
+            codecs follow sharding without shards.
     """
 
     path: str
@@ -453,6 +464,7 @@ class ResolvedArrayLayout:
     index_codecs: tuple[Mapping[str, Any], ...] | None
     chunk_key_encoding: KeyEncoding
     zarr_format: int
+    codecs_after_sharding: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "shape", tuple(self.shape))
@@ -471,6 +483,12 @@ class ResolvedArrayLayout:
         if self.index_codecs is not None:
             index = _frozen_codecs(self.index_codecs, "ResolvedArrayLayout.index_codecs")
             object.__setattr__(self, "index_codecs", index)
+        after = _frozen_codecs(
+            self.codecs_after_sharding, "ResolvedArrayLayout.codecs_after_sharding"
+        )
+        if after and self.shards is None:
+            raise ValueError(f"array {self.path!r}: codecs follow sharding, but it has no shards")
+        object.__setattr__(self, "codecs_after_sharding", after)
 
     @property
     def unit(self) -> tuple[int, ...]:
@@ -490,6 +508,7 @@ class ResolvedArrayLayout:
             "shards": None if self.shards is None else list(self.shards),
             "codecs": _thaw(self.codecs),
             "index_codecs": None if self.index_codecs is None else _thaw(self.index_codecs),
+            "codecs_after_sharding": _thaw(self.codecs_after_sharding),
             "chunk_key_encoding": self.chunk_key_encoding.to_json(),
             "zarr_format": self.zarr_format,
         }
@@ -615,6 +634,9 @@ class UnitEncoding:
             one decoded copy and every codec output but the last.
         index_encoded: The bytes of the encoded shard index, or ``0`` when unsharded.
         index_stages: The bytes the index encoding holds besides its output.
+        after_growth: The most bytes the codecs after sharding add to the joined shard.
+        after_stages: The bytes the codecs after sharding hold besides their output:
+            the joined shard and every codec output but the last.
 
     Raises:
         ValueError: A count is not an integer of at least 0, or `chunks` is below 1.
@@ -625,17 +647,24 @@ class UnitEncoding:
     chunk_stages: int
     index_encoded: int
     index_stages: int
+    after_growth: int = 0
+    after_stages: int = 0
 
     def __post_init__(self) -> None:
         counts = (self.chunks, self.chunk_encoded, self.chunk_stages)
-        counts += (self.index_encoded, self.index_stages)
+        counts += (self.index_encoded, self.index_stages, self.after_growth, self.after_stages)
         if not all(_is_int(count) and count >= 0 for count in counts) or self.chunks < 1:
             raise ValueError(f"UnitEncoding counts must be integers of at least 0, got {self!r}")
 
     @property
-    def encoded(self) -> int:
-        """The most bytes the encoded unit takes: every chunk and the index."""
+    def joined(self) -> int:
+        """The most bytes every encoded chunk and the index take together."""
         return self.chunks * self.chunk_encoded + self.index_encoded
+
+    @property
+    def encoded(self) -> int:
+        """The most bytes the encoded unit takes: the joined shard and the codecs after it."""
+        return self.joined + self.after_growth
 
 
 @dataclass(frozen=True)
@@ -781,6 +810,8 @@ class RechunkPlan:
 
 # Decision L10 (2026-11-08): the codecs a target may use; sharding is declared through shards.
 _ADMITTED_CODECS: Final = frozenset({"bytes", "zstd", "blosc", "crc32c"})
+# The bytes-to-bytes codecs of L10, the only ones that can follow sharding_indexed.
+_AFTER_SHARDING: Final = _ADMITTED_CODECS - {"bytes"}
 # Decision L10 (2026-11-08): numeric and datetime dtypes, as the crosswalk admits them.
 _ADMITTED_KINDS: Final = frozenset("biufmM")
 _SECONDS_PER_HOUR: Final = 3600
@@ -1019,6 +1050,30 @@ def _check_codecs(
             array_path=path,
             chain=", ".join(str(name) for name in names),
         )
+    return _invalid_codec(path, codecs, dtype)
+
+
+def _check_codecs_after_sharding(
+    path: str, codecs: Sequence[Mapping[str, Any]], dtype: np.dtype[Any]
+) -> Message | None:
+    """Refuse codecs after ``sharding_indexed`` other than valid zstd, blosc or crc32c."""
+    outside = sorted(
+        {str(codec.get("name")) for codec in codecs if codec.get("name") not in _AFTER_SHARDING}
+    )
+    if outside:
+        return Message(
+            "Array {array_path!r}: codecs {codecs} after sharding_indexed are outside zstd, "
+            "blosc and crc32c.",
+            array_path=path,
+            codecs=", ".join(outside),
+        )
+    return _invalid_codec(path, codecs, dtype)
+
+
+def _invalid_codec(
+    path: str, codecs: Sequence[Mapping[str, Any]], dtype: np.dtype[Any]
+) -> Message | None:
+    """Refuse the first codec whose keys or configuration the installed Zarr refuses."""
     for codec in codecs:
         extra = sorted(set(codec) - {"name", "configuration"})
         configuration = codec.get("configuration", {})
@@ -1080,7 +1135,8 @@ def _v2_refusals(layout: ResolvedArrayLayout, dtype: np.dtype[Any]) -> list[Layo
                     "index_codecs": _thaw(layout.index_codecs),
                     "index_location": "end",
                 },
-            }
+            },
+            *_thaw(layout.codecs_after_sharding),
         ]
     document = {
         "shape": list(layout.shape),
@@ -1197,6 +1253,7 @@ def _resolve_array(
             )
             return None
 
+    after: tuple[Mapping[str, Any], ...] = ()
     if isinstance(layout.codecs, Stored):
         if array.codecs is None:
             refusals.append(
@@ -1206,6 +1263,18 @@ def _resolve_array(
             )
             return None
         codecs = array.codecs
+        # Stored codecs keep the ones after sharding too; declared codecs replace both.
+        after = array.codecs_after_sharding
+        if after and shards is None:
+            refusals.append(
+                _refusal(
+                    path,
+                    "Array {array_path!r} keeps its stored codecs, but its codecs {codecs} after "
+                    "sharding_indexed need shards; declare the codecs or keep shards.",
+                    codecs=", ".join(str(codec.get("name")) for codec in after),
+                )
+            )
+            return None
     else:
         entry = next((e for e in layout.codecs if fnmatchcase(dtype.name, e.dtype)), None)
         if entry is None:
@@ -1220,6 +1289,8 @@ def _resolve_array(
             return None
         codecs = entry.codecs
     problem = _check_codecs(path, codecs, dtype)
+    if problem is None and after:
+        problem = _check_codecs_after_sharding(path, after, dtype)
     if problem is not None:
         refusals.append(LayoutRefusal(path, problem))
         return None
@@ -1238,6 +1309,7 @@ def _resolve_array(
         index_codecs=None if shards is None else _SHARD_INDEX_CODECS,
         chunk_key_encoding=encoding,
         zarr_format=layout.zarr_format,
+        codecs_after_sharding=tuple(normalize_codec_dict(_thaw(codec)) for codec in after),
     )
     if layout.zarr_format == 2:
         refusals.extend(_v2_refusals(resolved, dtype))
@@ -1467,6 +1539,7 @@ def _encoding(
     chunk_bytes: int,
     chunks: int,
     index_codecs: Sequence[Mapping[str, Any]] | None,
+    after_sharding: Sequence[Mapping[str, Any]] = (),
 ) -> UnitEncoding:
     encoded, stages = _chain_bounds(codecs, chunk_bytes)
     index_encoded = index_stages = 0
@@ -1474,7 +1547,14 @@ def _encoding(
         index_bytes = chunks * _INDEX_ENTRY_BYTES
         index_encoded, index_stages = _chain_bounds(index_codecs, index_bytes)
         index_stages += index_bytes
-    return UnitEncoding(chunks, encoded, chunk_bytes + stages, index_encoded, index_stages)
+    growth = after = 0
+    if after_sharding:
+        joined = chunks * encoded + index_encoded
+        final, after = _chain_bounds(after_sharding, joined)
+        growth, after = final - joined, after + joined
+    return UnitEncoding(
+        chunks, encoded, chunk_bytes + stages, index_encoded, index_stages, growth, after
+    )
 
 
 def unit_encoding(layout: ResolvedArrayLayout) -> UnitEncoding:
@@ -1485,7 +1565,9 @@ def unit_encoding(layout: ResolvedArrayLayout) -> UnitEncoding:
     """
     chunk_bytes = math.prod(layout.chunks) * np.dtype(layout.dtype).itemsize
     chunks = 1 if layout.shards is None else unit_count(layout.shards, layout.chunks)
-    return _encoding(layout.codecs, chunk_bytes, chunks, layout.index_codecs)
+    return _encoding(
+        layout.codecs, chunk_bytes, chunks, layout.index_codecs, layout.codecs_after_sharding
+    )
 
 
 def _scratch_encoding(chunk_bytes: int) -> UnitEncoding:
@@ -1496,11 +1578,12 @@ def _encoding_buffers(encoding: UnitEncoding, count: int, label: str) -> list[Bu
     """Return the buffers that *count* workers hold while each encodes one unit."""
     buffers: list[Buffer] = []
     stages = encoding.chunks * encoding.chunk_stages + encoding.index_stages
+    stages += encoding.after_stages
     if stages:
         buffers.append(Buffer(f"{label} codec stages", count, stages))
     if encoding.index_encoded:
         # The shard codec keeps every encoded chunk while it joins them into one object.
-        buffers.append(Buffer(f"{label} encoded chunks", count, encoding.encoded))
+        buffers.append(Buffer(f"{label} encoded chunks", count, encoding.joined))
     buffers.append(Buffer(f"{label} encoded", count, encoding.encoded))
     return buffers
 

@@ -96,8 +96,6 @@ from firecube.core.zarr.migration import (
     ZarrMetadataRevision,
 )
 from firecube.core.zarr.strict_compare import (
-    LayoutDifference,
-    StoredLayout,
     StrictCompareReport,
     StrictDifference,
     StrictDifferenceKind,
@@ -188,7 +186,6 @@ __all__ = [
     "IrregularTimeAxis",
     "ItemInfo",
     "ItemManifestEntry",
-    "LayoutDifference",
     "ManifestError",
     "MissingIrregularCoordinateError",
     "NoDiscoveredItemsError",
@@ -217,7 +214,6 @@ __all__ = [
     "StorageError",
     "StorageMetrics",
     "StoreView",
-    "StoredLayout",
     "StrictCompareReport",
     "StrictDifference",
     "StrictDifferenceKind",

@@ -23,7 +23,7 @@ from firecube.core.errors import FirecubeError, Message
 from firecube.core.zarr.migration import ReleaseRecord
 
 if TYPE_CHECKING:
-    from firecube.maintenance.release.retention import RetentionVerification
+    from firecube.maintenance.release.verify import ObjectVerification
 
 
 _RUN_PREFIX: Final = "release-"
@@ -174,13 +174,13 @@ class ReleaseCheck:
 
     Attributes:
         version: The release that was checked.
-        retention: The check of the release's artifact or version pins.
+        objects: The check of the release's artifact or version pins.
     """
 
     version: str
-    retention: RetentionVerification
+    objects: ObjectVerification
 
     @property
     def holds(self) -> bool:
         """Whether the artifact or the version pins are intact."""
-        return self.retention.holds
+        return self.objects.holds

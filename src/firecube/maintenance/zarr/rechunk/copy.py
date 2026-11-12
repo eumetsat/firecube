@@ -37,7 +37,7 @@ from firecube.core.zarr.layout import (
     worker_of,
     worker_units,
 )
-from firecube.maintenance.release import pinned_store, pinned_versions
+from firecube.maintenance.release import open_release_store
 from firecube.maintenance.zarr.rechunk.guarantee import _GUARANTEE_VERSIONS
 from firecube.maintenance.zarr.rechunk.plan import _dump, _target_array_document, _thaw
 from firecube.maintenance.zarr.rechunk.source import _V3_NODE, _memory_handle
@@ -57,7 +57,7 @@ def _bound_handle(documents: Mapping[str, bytes], zarr_format: int, store: Any, 
     """Return an array handle with the metadata of *documents* over *store* at *path*.
 
     No document is read from or written to *store*: the copy writes payload before the
-    documents exist, and reads the source through the documents its release names.
+    documents exist, and reads the source through the documents its pin names.
     """
     from zarr.storage import StorePath
 
@@ -231,14 +231,10 @@ def _copy_payload(
 
     target_uri = target.identity.product_uri
     target_id = _store_identity(target_uri.to_str(), target_store)
-    read_store = _zarr_store(source.session, source.identity.product_uri, mode="r")
     if guarantee.kind == _GUARANTEE_VERSIONS:
-        read_store = pinned_store(
-            read_store,
-            source.session.fs(),
-            source.identity.product_uri,
-            pinned_versions(guarantee.inventory),
-        )
+        read_store = open_release_store(source, guarantee.release)
+    else:
+        read_store = _zarr_store(source.session, source.identity.product_uri, mode="r")
     documents = {item.path: item for item in journal.documents}
     plans = {plan.path: plan for plan in planned.plan.arrays}
     for index, layout in enumerate(planned.layout.arrays):

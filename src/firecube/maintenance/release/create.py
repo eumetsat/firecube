@@ -131,8 +131,10 @@ def create_release_for_product(
 ) -> ReleaseCreateResult | ReleasePlan:
     """Create release `version` of an open product as one recorded maintenance run.
 
-    Under the exclusive maintenance claim, the run takes a coherent snapshot and then
-    an inventory. With `output` it writes a copied release: the digest inventory, and
+    Under the exclusive maintenance claim, the run records its start, then takes a
+    coherent snapshot and an inventory. The inventory leaves out the run's own records.
+    After a kill, the started run names the artifact, and a partial artifact stays.
+    With `output` it writes a copied release: the digest inventory, and
     the artifact, a full zip archive when `output` ends in `.zip`, else a plain Zarr
     store. The artifact holds the inventory's objects, the release record and a
     `refs/current.json` naming the release, and is checked against them. With
@@ -145,7 +147,8 @@ def create_release_for_product(
     resolves, `report` receives one line saying the attribute is not checked.
 
     A version names one release. An existing record of the newest release whose
-    snapshot still matches the live metadata is made current; nothing else is rewritten.
+    snapshot still matches the live metadata is made current once its artifact or its
+    version pins are checked; nothing else is rewritten.
 
     Args:
         product: The open product, from `open_product`.
@@ -174,7 +177,7 @@ def create_release_for_product(
         ReleaseRefusedError: Not exactly one of `output` and `retain_versions` is given,
             a `.zip` `output` is not local, something exists at `output`, the bucket
             pins no versions, an existing record names another artifact or is not the
-            newest release, or the artifact differs from the inventory.
+            newest release, or the artifact or the version pins differ from the inventory.
         ReleaseConflictError: A record of `version` exists, and the live metadata differs
             from its snapshot.
         ManifestError: The inventory refuses a key, or the metadata documents changed
@@ -299,14 +302,18 @@ def _resume_state(
 def _require_artifact(
     product: Product, manager: ChunkManager, label: str, existing: StoredRelease
 ) -> None:
-    """Refuse to resume a copied release whose artifact differs from its inventory.
+    """Refuse to resume a release whose artifact or version pins no longer hold its inventory.
 
     Raises:
-        ReleaseRefusedError: The artifact is missing or holds other objects than recorded.
+        ReleaseRefusedError: The artifact is missing or holds other objects than recorded,
+            or a pinned version is lost, or the bucket settings changed since the record.
     """
-    from firecube.core.controlplane.releases import RELEASE_KIND_COPIED
-    from firecube.maintenance.release.retention import _verify_artifact
+    from firecube.core.controlplane.releases import RELEASE_KIND_COPIED, RELEASE_KIND_PINNED
+    from firecube.maintenance.release.verify import _verify_artifact
 
+    if existing.kind == RELEASE_KIND_PINNED:
+        _require_pins(product, manager, existing)
+        return
     if existing.kind != RELEASE_KIND_COPIED:
         return
     check = _verify_artifact(product, manager, label, existing)
@@ -328,6 +335,34 @@ def _require_artifact(
     )
 
 
+def _require_pins(product: Product, manager: ChunkManager, existing: StoredRelease) -> None:
+    """Refuse to resume a pinned release whose version pins no longer hold, checking every pin.
+
+    Raises:
+        ReleaseRefusedError: A pinned version is lost, or the bucket's versioning or
+            lifecycle differs from the recorded one.
+    """
+    from firecube.maintenance.release.versions import verify_versions
+
+    check = verify_versions(product.session, manager, existing, None)
+    if check.holds:
+        return
+    raise ReleaseRefusedError(
+        Message(
+            "Release {version!r} is recorded, and its version pins do not hold: {lost} of "
+            "{checked} pinned versions lost, bucket versioning {versioning}, lifecycle "
+            "{lifecycle}. A record is never rewritten, so it is not made current; choose "
+            "another version.",
+            version=existing.version,
+            lost=check.lost,
+            checked=check.checked_count,
+            versioning=check.versioning,
+            lifecycle=check.lifecycle,
+        ),
+        version=existing.version,
+    )
+
+
 def _existing(
     product: Product,
     manager: ChunkManager,
@@ -341,13 +376,14 @@ def _existing(
 ) -> ReleaseCreateResult | ReleasePlan:
     """Make the newest recorded release current, or report it current; write nothing else.
 
-    The checks run again under the claim, and the artifact is checked against its
-    inventory, immediately before the ref is published.
+    The checks run again under the claim. The run is then recorded as started, and the
+    artifact or the version pins are checked against the inventory before the ref is
+    published.
 
     Raises:
         ReleaseConflictError: The live metadata differs from the record's snapshot.
         ReleaseRefusedError: The record names another artifact, is not the newest release,
-            or its artifact differs from its inventory.
+            or its artifact or version pins no longer hold its inventory.
     """
     version = existing.version
     _require_recorded(existing, output=output)
@@ -374,15 +410,18 @@ def _existing(
         if _resume_state(manager, label, existing) == "already-current":
             report(f"release {version!r} is current already")
             return already
+        started = False
         try:
+            _record_start(manager, label, run_id, scope_meta)
+            started = True
             _require_artifact(product, manager, label, existing)
             manager.publish_current_release(label, version, run_id=run_id)
-        except Exception as exc:
-            _record(manager, label, run_id, scope_meta, warn, error=str(exc))
+        except BaseException as exc:
+            _record_finish(manager, label, run_id, scope_meta, warn, started=started, error=exc)
             raise
         report(f"release {version!r} recorded before; made it current")
         scope_meta.update(outcome=OUTCOME_RESUMED, snapshot=existing.snapshot)
-        _record(manager, label, run_id, scope_meta, warn)
+        _record_finish(manager, label, run_id, scope_meta, warn, started=True)
     finally:
         _release_claim(handle, warn)
     report(f"release {version!r} {OUTCOME_RESUMED} in run {run_id}")
@@ -391,27 +430,39 @@ def _existing(
     )
 
 
-def _record(
+def _record_start(
+    manager: ChunkManager, label: str, run_id: str, scope_meta: Mapping[str, Any]
+) -> None:
+    """Record the run as started before its first write, so an abandon finds it after a kill."""
+    manager.record_maintenance_started(
+        product=label, run_id=run_id, op=MAINTENANCE_OP_RELEASE_CREATE, scope_meta=dict(scope_meta)
+    )
+
+
+def _record_finish(
     manager: ChunkManager,
     label: str,
     run_id: str,
     scope_meta: Mapping[str, Any],
     warn: Callable[[str], None],
     *,
-    error: str | None = None,
+    started: bool,
+    error: BaseException | None = None,
 ) -> None:
-    """Record the finished run, after its writes, so no artifact holds it; warn on a failure."""
+    """Record the run's outcome, and its start when that was not recorded; warn on a failure."""
     op = MAINTENANCE_OP_RELEASE_CREATE
     meta = dict(scope_meta)
     try:
-        manager.record_maintenance_started(product=label, run_id=run_id, op=op, scope_meta=meta)
+        if not started:
+            manager.record_maintenance_started(product=label, run_id=run_id, op=op, scope_meta=meta)
         if error is None:
             manager.record_maintenance_completed(
                 product=label, run_id=run_id, op=op, scope_meta=meta
             )
         else:
+            text = str(error) or type(error).__name__  # an interruption has no message
             manager.record_maintenance_failed(
-                product=label, run_id=run_id, op=op, scope_meta=meta, error=error
+                product=label, run_id=run_id, op=op, scope_meta=meta, error=text
             )
     except Exception as exc:
         warn(
@@ -431,11 +482,13 @@ def _take_inventory(
     version: str,
     kind: ArtifactKind,
     documents: list[MetadataDocument],
+    run_id: str,
     report: Callable[[str], None],
 ) -> tuple[str, Inventory | None]:
     """Write the release's inventory; return its id and, for a copied release, the inventory.
 
     A digest inventory is paired with the metadata documents captured before the snapshot.
+    Neither kind lists the records of run `run_id`, the release run itself.
 
     Raises:
         ManifestError: The inventory refuses a key, or a metadata document changed while
@@ -446,14 +499,14 @@ def _take_inventory(
         from firecube.maintenance.release.versions import take_version_inventory
 
         inventory_id = take_version_inventory(
-            product.session, manager, label, version=version, report=report
+            product.session, manager, label, version=version, report=report, exclude_run=run_id
         )
         return inventory_id, None
     from firecube.core.controlplane.snapshot_inventory import take_paired_inventory
 
     inventory = take_paired_inventory(
         documents,
-        partial(manager.take_digest_inventory, label),
+        partial(manager.take_digest_inventory, label, exclude_run=run_id),
         partial(manager.enumerate_metadata_documents, label),
     )
     inventory_id = manager.write_inventory(label, inventory)
@@ -591,7 +644,11 @@ def _run(
     report: Callable[[str], None],
     warn: Callable[[str], None],
 ) -> ReleaseCreateResult:
-    """Take the snapshot and the inventory, write and check the artifact, then the record."""
+    """Record the start, take the snapshot and the inventory, write the artifact and the record.
+
+    A kill after the start leaves a started run for an abandon to find, and leaves any
+    partial artifact in place. Any other failure, an interruption included, is recorded.
+    """
     from firecube.core.controlplane.releases import RELEASE_KIND_COPIED, RELEASE_KIND_PINNED
 
     release_kind = RELEASE_KIND_PINNED if output is None else RELEASE_KIND_COPIED
@@ -610,8 +667,11 @@ def _run(
         "artifact": artifact,
     }
     written: tuple[StoredRelease, Inventory, Mapping[str, bytes]] | None = None
-    recorded = False
+    started = recorded = False
     try:
+        # Before the first capture: a start record may write `.firecube/schema.json`.
+        _record_start(manager, label, run_id, scope_meta)
+        started = True
         documents = manager.enumerate_metadata_documents(label)
         snapshot = manager.take_snapshot(
             label, run_id=run_id, trigger=_SNAPSHOT_TRIGGER, consistency="coherent"
@@ -619,7 +679,14 @@ def _run(
         report(f"snapshot {snapshot.snapshot_id}")
         scope_meta["snapshot"] = snapshot.snapshot_id
         inventory_id, inventory = _take_inventory(
-            product, manager, label, version=version, kind=kind, documents=documents, report=report
+            product,
+            manager,
+            label,
+            version=version,
+            kind=kind,
+            documents=documents,
+            run_id=run_id,
+            report=report,
         )
         scope_meta["inventory"] = inventory_id
         release = build_release(
@@ -663,11 +730,10 @@ def _run(
                 documents=written[2],
                 warn=warn,
             )
-        if isinstance(exc, Exception):
-            _record(manager, label, run_id, scope_meta, warn, error=str(exc))
+        _record_finish(manager, label, run_id, scope_meta, warn, started=started, error=exc)
         raise
     outcome: ReleaseOutcome = OUTCOME_CREATED
     scope_meta["outcome"] = outcome
-    _record(manager, label, run_id, scope_meta, warn)
+    _record_finish(manager, label, run_id, scope_meta, warn, started=True)
     report(f"release {version!r} {outcome} in run {run_id}")
     return ReleaseCreateResult(outcome=outcome, run_id=run_id, release=to_release_record(release))

@@ -319,6 +319,7 @@ CLI_COMMAND_CONTRACTS: Mapping[tuple[str, ...], ContractEntry] = {
             _row(("snapshot", "list"), "control-plane", "recorded"),
             _row(("snapshot", "show"), "control-plane", "recorded"),
             _row(("snapshot", "diff"), "control-plane", "recorded"),
+            _row(("snapshot", "restore"), "write", "recorded", _RW),
             _row(("zarr", "metadata", "apply"), "write", "recorded", _RW),
             _row(("zarr", "metadata", "set"), "write", "recorded", _RW),
             _row(("zarr", "metadata", "list"), "control-plane", "recorded"),

@@ -65,6 +65,14 @@ _DIGEST_PREFIX: Final = "sha256:"
 _JOURNALED: Final = "journaled"
 
 
+def _pin_text(release: str, snapshot: str) -> str:
+    """Name what pins a source: its pinned release, else its inventoried snapshot.
+
+    An empty *release* means the source is pinned by a snapshot.
+    """
+    return f"release {release!r}" if release else f"snapshot {snapshot}"
+
+
 def _read_completeness(manager: ChunkManager, label: str, record_id: str) -> dict[str, Any] | None:
     """Return completeness record *record_id* when it is whole and matches its run's journal.
 
@@ -324,6 +332,30 @@ class _TargetState:
         return f"would resume rechunk run {self.pending[1].run_id}"
 
 
+def _recorded_pin(target: Product, source: Product, planned: _Planned) -> tuple[str, str] | None:
+    """Return the release and snapshot the output's latest journal pinned, or `None`.
+
+    `None` when the output holds no rechunk journal of this source, layout and label.
+    An empty release means an inventoried snapshot pinned the source.
+    """
+    fs = target.session.fs()
+    if not fs.exists(target.identity.product_uri):
+        return None
+    history = _history(target.manager, target.label)
+    if not history:
+        return None
+    journal = history[-1][1]
+    same = (journal.source_uri, journal.source_label, journal.layout_digest, journal.target_label)
+    if same != (
+        source.identity.product_uri.to_str(),
+        source.label,
+        planned.layout.digest,
+        target.label,
+    ):
+        return None
+    return journal.release, journal.snapshot
+
+
 def _target_state(
     target: Product,
     source: Product,
@@ -369,11 +401,11 @@ def _target_state(
         raise _refuse_existing(
             target_uri.to_str(),
             Message(
-                "its rechunk run {run_id} copies {uri} at release {version!r} into layout "
-                "{layout}, not this source, release and layout",
+                "its rechunk run {run_id} copies {uri} at {pin} into layout "
+                "{layout}, not this source, pin and layout",
                 run_id=journal.run_id,
                 uri=journal.source_uri,
-                version=journal.release,
+                pin=_pin_text(journal.release, journal.snapshot),
                 layout=journal.layout_digest,
             ),
         )

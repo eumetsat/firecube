@@ -31,10 +31,10 @@ from __future__ import annotations
 
 import click
 
+from firecube.cli._observability import start_observability
 from firecube.cli.archive._create import create
 from firecube.cli.archive._inspect import info, list_cmd, validate
 from firecube.cli.archive._restore import restore
-from firecube.core import observability
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -46,7 +46,7 @@ def archive(ctx: click.Context) -> None:
     file using configurable codecs. Use archive create to produce an archive
     and archive restore to extract it back to Zarr.
     """
-    observability.init_observability("firecube-archive")
+    start_observability(ctx, "firecube-archive")
     ctx.ensure_object(dict)
 
 

@@ -165,7 +165,7 @@ def test_repro_multires_missing_coordinate(tmp_path: Path) -> None:
     assert result.exit_code == 2, result.output
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert "Traceback" not in result.output
-    lines = [line for line in result.output.splitlines() if line.strip()]
+    lines = [line for line in result.output.splitlines() if line.startswith("Error:")]
     assert len(lines) == 1, result.output
     assert "lat" in lines[0]
     assert _store_bytes(store) == before
@@ -202,7 +202,7 @@ def test_repro_multires_2d_coordinates(tmp_path: Path) -> None:
     assert result.exit_code == 2, result.output
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert "Traceback" not in result.output
-    lines = [line for line in result.output.splitlines() if line.strip()]
+    lines = [line for line in result.output.splitlines() if line.startswith("Error:")]
     assert len(lines) == 1, result.output
     assert "latitude" in lines[0] or "longitude" in lines[0]
     assert "dimension" in lines[0].lower()

@@ -14,7 +14,7 @@
 
 """Verify the artifact or the version pins of a release.
 
-`verify_retention` checks a copied release's artifact against its inventory and the
+`verify_objects` checks a copied release's artifact against its inventory and the
 documents its release adds, through the archive engine, or a pinned release's listed
 object versions. The pins are checked in `versions`.
 """
@@ -36,13 +36,11 @@ if TYPE_CHECKING:
     from firecube.core.product.open import Product
     from firecube.maintenance.archive import ArtifactCheck
 
-RETENTION_KIND_ZIP: Final = "zip"
-RETENTION_KIND_STORE: Final = "store"
-RETENTION_KIND_VERSIONS: Final = INVENTORY_KIND_S3_VERSIONS
+KIND_ZIP: Final = "zip"
+KIND_STORE: Final = "store"
+KIND_VERSIONS: Final = INVENTORY_KIND_S3_VERSIONS
 ArchiveState = Literal["present", "missing", "changed"]
 """Whether a release's zip artifact exists and still holds what its inventory records."""
-BackupChainState = Literal["intact", "broken"]
-"""Whether every previous backup below a zip artifact is intact; a full artifact has none."""
 RecordedState = Literal["unchanged", "changed"]
 """Whether a bucket setting still equals the value the release recorded."""
 InventoryState = Literal["intact", "lost", "changed"]
@@ -52,16 +50,14 @@ CheckedScope = Literal["all", "sample"]
 
 
 @dataclass(frozen=True)
-class RetentionVerification:
+class ObjectVerification:
     """Whether a release's artifact or version pins still hold what its inventory records.
 
     Attributes:
         version: The release version.
         kind: `"zip"` or `"store"` for a copied release, `"s3-versions"` for a pinned one.
         archive: `"present"`, `"missing"` or `"changed"` for a zip artifact, else `None`.
-        backup_chain: `"intact"` for a zip artifact, which is a full backup, else `None`.
-        broken_at: The version of the first broken backup, or `None`.
-        retention: For `"s3-versions"`, `"changed"` when the bucket's versioning state
+        versioning: For `"s3-versions"`, `"changed"` when the bucket's versioning state
             differs from the recorded one, else `"unchanged"`; otherwise `None`.
         lifecycle: For `"s3-versions"`, `"changed"` when the bucket's lifecycle
             configuration differs from the recorded one, else `"unchanged"`; otherwise `None`.
@@ -81,9 +77,7 @@ class RetentionVerification:
     version: str
     kind: str | None
     archive: ArchiveState | None = None
-    backup_chain: BackupChainState | None = None
-    broken_at: str | None = None
-    retention: RecordedState | None = None
+    versioning: RecordedState | None = None
     lifecycle: RecordedState | None = None
     inventory: InventoryState | None = None
     lost: int | None = None
@@ -99,15 +93,15 @@ class RetentionVerification:
         """Whether the artifact or the version pins are intact."""
         if self.kind is None:
             return True
-        if self.kind == RETENTION_KIND_VERSIONS:
+        if self.kind == KIND_VERSIONS:
             return (
-                self.retention == "unchanged"
+                self.versioning == "unchanged"
                 and self.lifecycle == "unchanged"
                 and self.inventory == "intact"
             )
-        if self.kind == RETENTION_KIND_STORE:
+        if self.kind == KIND_STORE:
             return self.inventory == "intact"
-        return self.archive == "present" and self.backup_chain == "intact"
+        return self.archive == "present"
 
 
 def _artifact_uri(release: StoredRelease) -> StorageUri:
@@ -124,15 +118,14 @@ def _artifact_uri(release: StoredRelease) -> StorageUri:
         ) from exc
 
 
-def _verified(release: StoredRelease, kind: str, check: ArtifactCheck) -> RetentionVerification:
+def _verified(release: StoredRelease, kind: str, check: ArtifactCheck) -> ObjectVerification:
     """Return the verification of a copied release from its artifact check."""
-    if kind == RETENTION_KIND_ZIP:
+    if kind == KIND_ZIP:
         state: ArchiveState = "present" if check.holds else "changed"
-        return RetentionVerification(
+        return ObjectVerification(
             version=release.version,
             kind=kind,
             archive=state,
-            backup_chain="intact",
             lost=len(check.lost),
             lost_keys=check.lost,
             checked="all",
@@ -140,7 +133,7 @@ def _verified(release: StoredRelease, kind: str, check: ArtifactCheck) -> Retent
             changed_keys=check.changed,
             added_keys=check.added,
         )
-    return RetentionVerification(
+    return ObjectVerification(
         version=release.version,
         kind=kind,
         inventory="intact" if check.holds else "changed",
@@ -155,7 +148,7 @@ def _verified(release: StoredRelease, kind: str, check: ArtifactCheck) -> Retent
 
 def _verify_artifact(
     product: Product, manager: ChunkManager, label: str, release: StoredRelease
-) -> RetentionVerification:
+) -> ObjectVerification:
     """Check a copied release's artifact against its inventory; read the artifact only.
 
     Raises:
@@ -177,35 +170,33 @@ def _verify_artifact(
     if not uri.path.rstrip("/").lower().endswith(".zip"):
         target = session_for_uri(uri, product.session.driver, format="zarr")
         check = check_store_artifact(target, inventory, documents)
-        return _verified(release, RETENTION_KIND_STORE, check)
+        return _verified(release, KIND_STORE, check)
     if uri.protocol != "file":
         raise ControlPlaneCorruptionError(
             f"release {release.version!r} names {release.artifact!r}, not a local zip file"
         )
     if not os.path.isfile(uri.path):
-        return RetentionVerification(
+        return ObjectVerification(
             version=release.version,
-            kind=RETENTION_KIND_ZIP,
+            kind=KIND_ZIP,
             archive="missing",
-            backup_chain="intact",
         )
     manifest = manager.read_snapshot(label, release.snapshot).record.manifest
     marker = full_marker(version=release.version, inventory=release.inventory, manifest=manifest)
     try:
         check = check_zip_artifact(uri.path, inventory, documents, marker=marker)
     except zipfile.BadZipFile:
-        return RetentionVerification(
+        return ObjectVerification(
             version=release.version,
-            kind=RETENTION_KIND_ZIP,
+            kind=KIND_ZIP,
             archive="changed",
-            backup_chain="intact",
         )
-    return _verified(release, RETENTION_KIND_ZIP, check)
+    return _verified(release, KIND_ZIP, check)
 
 
-def verify_retention(
+def verify_objects(
     product: Product, version: str | None = None, *, sample: int | None = None
-) -> RetentionVerification:
+) -> ObjectVerification:
     """Check a release's artifact or its version pins against its inventory.
 
     For a copied release the call hashes every object of the artifact, through the

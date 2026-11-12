@@ -1,99 +1,406 @@
 # Create A Release
 
-Use `firecube release create` to name one state of the metadata of a product.
+Use `firecube release create` to build a release of a product and verify it.
 
-A release is a named record. It binds a version string to a coherent snapshot of
-the metadata. It also lists the runs since the previous release and the producer
-of the latest run that recorded one. `release create` stamps the root attribute
-`firecube_release` with the version.
+A release names one state of the cube. It binds a version name to the snapshot of
+the metadata and to the metadata revisions that the cube applied up to then.
+Every release also has an inventory. The inventory lists every object of the cube
+with its size and with its digest or its version identifier.
 
-By default, a release names metadata only. It does not cover chunk bytes. To
-keep the chunk bytes of a release, see
-[Retain The Chunk Bytes](#retain-the-chunk-bytes). To compare the metadata with
-a release later, see [Verify A Release](verify-a-release.md).
+A release is copied or pinned. You choose the kind with one of two options.
+
+| | Copied release | Pinned release |
+|---|---|---|
+| Option | `--output <uri>` | `--retain-versions` |
+| What Firecube keeps | The objects, in one zip file or in a Zarr store | The version identifier of each object |
+| Bytes copied | All of them | None |
+| Where the cube lives | Local disk or S3 | A versioned S3 bucket, with the `fsspec` driver |
+| Status | Supported | Experimental |
+
+Give exactly one of the two options. A release with neither does not exist. To pin the metadata and an inventory without a release, see
+[Snapshot Metadata](snapshot.md#take-a-snapshot-with-an-inventory).
+
+A release record never changes after Firecube writes it. The cube can take new
+data after a release. The release keeps its own snapshot and inventory.
+
+## What A Release Writes
+
+`release create` adds files under `.firecube/` in the cube. It changes no Zarr
+document and no chunk. The files are:
+
+- the snapshot of the metadata documents
+- the inventory
+- the release record
+- the pointer to the current release, `releases/refs/current.json`
+- the record of the run
+- the claim guard file, `claims/.firecube-claims.lock`
+
+A copied release also writes the artifact at the destination that you name. The
+artifact holds the objects of the inventory, the release record, the inventory
+file and a pointer that names the release as current. When you open or restore the
+artifact, it shows its own release as current.
 
 ## Prerequisites
 
-- Stop every writer of the product. See
+- Stop every writer of the product. The run takes the exclusive maintenance
+  claim. The claim does not stop a process outside Firecube. See
   [Maintenance Operations](index.md#prerequisites).
-- Make sure that the product records a product label and has a control plane.
-  If it has none, run `firecube adopt` first. See
+- Make sure that the store records a product label and has a control plane. If it
+  records no label, the command exits 2. Run `firecube adopt` first. See
   [Adopt A Foreign Store](adopt-a-foreign-store.md).
+- Choose a destination that does not exist, for a copied release.
+- If the plugin that produced the product names a version attribute, write the
+  version into that attribute first. See
+  [Match The Version Attribute](#match-the-version-attribute).
+
+## Match The Version Attribute
+
+A plugin can name the root attribute that holds the dataset version. It declares
+the name in the class variable `VERSION_ATTRIBUTE`. For example, a plugin can
+declare `VERSION_ATTRIBUTE = "dataset_version"`.
+
+Firecube finds the plugin from the latest run that recorded a producer. It looks
+for that plugin among the installed plugins. The release never writes the
+attribute. A metadata revision writes it. This keeps one source for the version
+that readers see in the data.
+
+If the plugin declares an attribute, `release create <version>` reads the root
+attribute. The command refuses when the attribute is missing or holds another
+value than `<version>`. The value must be the same string. The refusal names the
+command to run first:
+
+```text
+Error: The root attribute 'dataset_version' holds '1.9', not the release version '2.0.0'. Write the version with firecube zarr metadata apply first. Nothing is written.
+```
+
+Write the version with `firecube zarr metadata apply`, or with
+`firecube zarr metadata set` for a change that no plugin ships. A name that no
+class knows needs `--allow unknown`. See [Change Zarr Metadata](zarr-metadata.md).
+
+Two cases skip the match:
+
+- The plugin declares no `VERSION_ATTRIBUTE`.
+- No plugin resolves. This happens for an adopted store, for a plugin that is not
+  installed, and for a store with no recorded producer.
+
+If no plugin resolves, the command prints one line and goes on:
+
+```text
+no plugin resolved, version attribute not checked
+```
 
 ## Preview A Release
 
-Add `--dry-run` to see what the command would record. A dry run makes its
-refusals from reads only and writes nothing. It asks no confirmation.
+Add `--dry-run` to see what the command would write and what the product does not
+meet. A dry run makes its refusals from reads only. It writes nothing, hashes no
+object and asks no confirmation.
 
 ```bash
-firecube release create 1.0.0 \
+firecube release create 2.0.0 \
   --target "file:///data/products/MY_PRODUCT.zarr" \
-  --note "first release" \
+  --output "file:///data/releases/MY_PRODUCT-2.0.0.zip" \
   --dry-run
 ```
 
-Expected output resembles:
+Expected output for a product whose version attribute is not yet written:
 
 ```text
-would record release '1.0.0' and make it current; nothing is written
+would record release '2.0.0' and make it current; nothing is written
 Dry run: nothing is written.
-Release:      1.0.0
+Release:      2.0.0
 Would:        record the release and make it current
-Previous:     -
-Note:         first release
-Documents:    zarr.json
-Retention:    none
+Kind:         copied
+Artifact:     file:///data/releases/MY_PRODUCT-2.0.0.zip
+Note:         -
+Version attr: dataset_version
+Writes:
+  .firecube/metadata/
+  .firecube/releases/inventories/
+  file:///data/releases/MY_PRODUCT-2.0.0.zip
+  .firecube/releases/2.0.0.json
+  .firecube/releases/refs/current.json
+Unmet:
+  The root group holds no attribute 'dataset_version', which records the dataset version '2.0.0'. Write it with firecube zarr metadata apply first.
 ```
 
-A dry run with `--archive` or `--retain-versions` also prints the retention
-block. The object counts in that block are current-cut counts: the run also
-retains the documents that it writes. See
-[Retain The Chunk Bytes](#retain-the-chunk-bytes).
+The command exits 1 when the list of unmet conditions is not empty. It exits 0
+otherwise. With `-f json`, the keys are `dry_run`, `outcome`, `version`, `kind`,
+`artifact`, `note`, `version_attribute`, `writes` and `unmet`.
 
-## Create A Release
+A dry run lists these unmet conditions. Each message names the command to run
+first:
+
+- The store keeps its product label but lacks its control plane, for example after
+  someone removed the files under `.firecube/` except `product.json`. The message is
+  `The store of product MY_PRODUCT has no control plane. Run firecube adopt first.`
+  Run `firecube adopt`.
+- The store holds Zarr v3 and Zarr v2 metadata together. Finish the interrupted
+  `firecube zarr upgrade`.
+- The root attribute differs from the version. See
+  [Match The Version Attribute](#match-the-version-attribute).
+
+Other problems stop the dry run with an error and no list. Examples are a
+destination that exists, a claim that another process holds, and a version that
+the storage cannot hold.
+
+A zip artifact for a Zarr v2 product also stops the dry run with an error:
+
+```text
+Error: No Zarr v3 root metadata found at file:///data/products/MY_PRODUCT.zarr
+```
+
+A zip artifact holds a Zarr v3 store only. Run `firecube zarr upgrade` on the
+product. Or name a directory in `--output`, which accepts a Zarr v2 product. A run
+without `--dry-run` names both remedies in its refusal.
+
+## Create A Copied Release
 
 `release create` changes the store. On a terminal, the command asks for
-confirmation. Off a terminal, the command exits 2 and writes nothing until you
-add `--yes-i-really-mean-it`.
+confirmation. Off a terminal, the command exits 2 and writes nothing until you add
+`--yes-i-really-mean-it`.
+
+`--output` takes one of two forms:
+
+- A `file://` URI that ends in `.zip` writes one zip file. A zip file is always
+  local. A remote URI that ends in `.zip` is refused with exit 2.
+- Any other `file://` or `s3://` URI writes a plain Zarr store. Name a directory
+  or a prefix.
+
+Choose a destination where nothing exists. Do not overlap the product. A zip
+artifact needs a Zarr v3 product.
 
 ```bash
-firecube release create 1.0.0 \
+firecube release create 2.0.0 \
   --target "file:///data/products/MY_PRODUCT.zarr" \
-  --note "first release" \
+  --output "file:///data/releases/MY_PRODUCT-2.0.0.zip" \
+  --note "units fixed" \
   --yes-i-really-mean-it
 ```
 
-Expected output for a Zarr v2 store with a consolidated `.zmetadata`:
+To write a Zarr store to S3, name a prefix:
 
-```text
-wrote .zattrs, .zmetadata
-snapshot dadfa2e8c110e0fd…
-recorded release '1.0.0' at snapshot dadfa2e8c110e0fd…
-release '1.0.0' is current
-release '1.0.0' created in run release-bb4fa223-…
-Release:      1.0.0
-Created:      2026-11-04T00:31:51+00:00
-Previous:     -
-Snapshot:     dadfa2e8c110e0fd…
-Run:          release-bb4fa223-…
-Producer:     unknown
-Note:         first release
-Runs since:   3
-  adopt-345bfd72-…
-  zarr-metadata-revision-2e97c56b-…
-  release-bb4fa223-…
-Retention:    none
+```bash
+firecube release create 2.1.0 \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --output "s3://my-bucket/releases/MY_PRODUCT/2.1.0/" \
+  --yes-i-really-mean-it
 ```
 
-On a Zarr v3 store, the first line is `wrote zarr.json`. The other lines keep
-their shape. The `Runs since` list holds the runs of your store.
+The run takes the exclusive maintenance claim. It records itself as started, and
+the record names `--output` as `artifact`. It takes a snapshot and an inventory,
+writes the artifact and verifies it against the inventory. Only then does it write
+the release record and make the release current. Expected output:
 
-`Producer: unknown` means that no run of the product recorded a producer.
+```text
+snapshot 6071b204800edd1a…
+inventory 32ffcef45cf65a7c… lists 49 objects
+artifact file:///data/releases/MY_PRODUCT-2.0.0.zip holds 52 objects, checked; 65661 bytes
+recorded release '2.0.0' at snapshot 6071b204800edd1a…
+release '2.0.0' is current
+release '2.0.0' created in run release-b07646db-…
+Release:      2.0.0
+Created:      2026-11-11T16:23:36+00:00
+Kind:         copied
+Snapshot:     6071b204800edd1a…
+Inventory:    32ffcef45cf65a7c…
+Artifact:     file:///data/releases/MY_PRODUCT-2.0.0.zip
+Run:          release-b07646db-…
+Note:         units fixed
+Metadata revisions: 0
+```
 
-Firecube keeps the version as you give it, and each version is used once. If
-you repeat `release create` for an existing version and the metadata still
-equals its snapshot, the command prints `release '1.0.0' is current already`.
-It exits 0 and writes nothing.
+With `-f json`, the progress lines go to stderr. Stdout holds the keys `outcome`,
+`run_id` and `release`. The outcome is `created`, `resumed` or
+`already-current`.
+
+The zip writer stores each entry uncompressed. It reads each object whole, so the
+memory use equals the size of the largest object. The zip file is a full backup.
+For an incremental backup, see [Create Archives](../archive/create.md).
+
+Firecube does not make an artifact immutable. It sets no marker and refuses no
+writer. A changed artifact no longer equals its inventory, and `release verify`
+reports the change.
+
+## Retain As Object Versions
+
+This option is experimental. Firecube tested it against a mock S3 server only.
+Run `release verify` on your store after the first release.
+
+`--retain-versions` records the version identifier of every object of the cube
+and copies no bytes. The release then names the exact bytes of that moment, as
+long as the bucket keeps those versions.
+
+```bash
+firecube release create 3.0.0 \
+  --target "s3://my-bucket/products/MY_PRODUCT.zarr" \
+  --storage-driver fsspec \
+  --retain-versions \
+  --yes-i-really-mean-it
+```
+
+The option has these requirements. Firecube verifies them before it writes
+anything:
+
+- The product is on S3 and you use `--storage-driver fsspec`. The `obstore` driver
+  cannot list object versions, so it is refused.
+- The bucket has versioning enabled. A bucket with versioning `suspended` or
+  `absent` is refused.
+- No enabled lifecycle rule of the bucket has `NoncurrentVersionExpiration` and a
+  prefix that overlaps the product prefix. A rule with a tag filter or a size
+  filter and no prefix overlaps. The refusal names the id of the rule. Disable the
+  rule or limit it to another prefix.
+- Firecube can read the lifecycle of the bucket. If it cannot, the refusal names
+  the permission `s3:GetLifecycleConfiguration`. Grant it, then run the command
+  again.
+- Every current object has a version identifier. An object that was written before
+  you enabled versioning has none. The refusal names the count and the first key.
+  Copy each such object over itself, then run the command again.
+
+Expected output ends with these lines:
+
+```text
+inventory 467f223e232b3325… pins 12 object versions and 0 delete markers
+recorded release '3.0.0' at snapshot 3ca4d63c0d636f82…
+release '3.0.0' is current
+```
+
+A refusal for a lifecycle rule resembles:
+
+```text
+Error: The lifecycle rule 'expire-noncurrent-rule-7' of the bucket of s3://my-bucket/products/MY_PRODUCT.zarr expires noncurrent versions, so the versions --retain-versions pins would be deleted. Disable the rule or limit it to another prefix, then run again.
+```
+
+A refusal for a lifecycle that Firecube cannot read resembles:
+
+```text
+Error: The lifecycle of the bucket of s3://my-bucket/products/MY_PRODUCT.zarr cannot be read, so --retain-versions cannot tell whether it expires the pinned versions. Grant s3:GetLifecycleConfiguration on the bucket, then run again.
+```
+
+The release records the versioning state of the bucket and its lifecycle
+configuration. Keep versioning enabled for as long as you rely on the release.
+Do not add a rule that expires noncurrent versions of the product. Such a rule
+destroys the bytes that the release pins. `release verify` reports a change of
+either setting.
+
+The listing of versions is not atomic on any backend. The inventory is coherent
+only while every writer of the product is stopped.
+
+## Repeat Or Resume A Release
+
+A version names one release and is used once. Firecube keeps the version as you
+give it. These rules apply when the version already has a record:
+
+- If the record names the same artifact and the metadata still equals its
+  snapshot, the command prints `release '2.0.0' is current already`. It exits 0
+  and writes nothing.
+- If the record is the newest one but the release is not current, the command
+  makes it current. It first verifies the artifact against the inventory. For a
+  pinned release, it first verifies every pin, the bucket versioning and the
+  lifecycle against the record.
+- If a newer release exists, the command is refused. The current release never
+  moves back.
+- If the record is copied and the command names another artifact or none, the
+  command is refused. Repeat the same `--output`.
+- If the record is pinned, repeat `--retain-versions` and give no `--output`. The
+  command then prints `release '3.0.0' is current already`.
+- If the live metadata differs from the snapshot of the record, the command is
+  refused and names the first differing paths.
+
+In each refusal, choose another version. A rerun of a pinned release that no
+longer holds is refused with this text:
+
+```text
+Error: Release '2.0' is recorded, and its version pins do not hold: 0 of 25 pinned versions lost, bucket versioning unchanged, lifecycle changed. A record is never rewritten, so it is not made current; choose another version.
+```
+
+If a run fails after it wrote the artifact and before it wrote the record, the run
+removes the artifact. It does so only when a fresh read shows that no record of
+the version exists. Otherwise it keeps the artifact and warns. Run the same
+command again to finish the release.
+
+### Recover A Killed Run
+
+A process that is killed outright leaves the claim in place. The run recorded
+itself as started before its first write, so `chunks runs abandon` releases the
+claim. The next `release create` is refused and names the run:
+
+```text
+Error: Write-domain claim conflict for MY_PRODUCT:maintenance:exclusive (owner=release-…, stale=false)
+Owner release-… is run release-… (status: started).
+If no process of that owner is running, clear the claim:
+  firecube chunks claims clear --target file:///data/products/MY_PRODUCT.zarr --domain MY_PRODUCT:maintenance:exclusive --force
+or abandon run release-…, which releases the claims it alone owns:
+  firecube chunks runs abandon --target file:///data/products/MY_PRODUCT.zarr --run-id release-… --reason "<reason>"
+```
+
+To recover:
+
+1. Make sure that no process of the run still runs.
+2. List the runs. The killed run has the status `started`:
+
+   ```bash
+   firecube chunks runs list --target "file:///data/products/MY_PRODUCT.zarr"
+   ```
+
+3. Abandon the run:
+
+   ```bash
+   firecube chunks runs abandon \
+     --target "file:///data/products/MY_PRODUCT.zarr" \
+     --run-id release-… \
+     --reason "killed" \
+     --yes-i-really-mean-it
+   ```
+
+4. Find out whether the killed version has a release record:
+
+   ```bash
+   firecube release show 1.0 \
+     --target "file:///data/products/MY_PRODUCT.zarr"
+   ```
+
+   The command exits 0 and prints the record, or it exits 1 with
+   `product … has no release '1.0'`. `release list` shows the same fact.
+5. If the version has no record, remove the partial artifact. Read the key
+   `artifact` in the file `.firecube/runs/<run id>/events-00000.jsonl` of the
+   product. Remove what exists at that path. Then run `release create` again with
+   the same `--output` or with a new one.
+6. If the version has a record, keep the artifact. Do not remove it. Run
+   `release create` again with the `--output` that the record names in `Artifact:`.
+   The command resumes and makes the release current. A new `--output` is refused.
+7. Run `release verify`. The command reports `intact`.
+
+A kill before the current pointer is published leaves a record and a complete
+artifact. `release list` then shows the release without the `*` mark. After the
+rerun, it shows the mark. A rerun to another `--output` is refused:
+
+```text
+Error: Release '1.0' exists and records file:///data/releases/MY_PRODUCT-1.0.zip, not file:///data/releases/other.zip. A record is never rewritten, so choose another version.
+```
+
+Firecube never removes a partial artifact after a kill. A rerun to a path that
+holds objects is refused, and nothing is written:
+
+```text
+Error: the destination file:///data/releases/MY_PRODUCT-2.0.0 is not empty: it holds 'zarr.json'
+```
+
+A kill in the short window between the claim and the record of the start leaves a
+claim that no run record names. `chunks runs abandon` cannot release it, and it
+exits 1 with `Run '…' not found`. The next `release create` refuses. The refusal
+says `Owner release-… is not a recorded run of this product.` It prints only the
+command that clears the claim. Add `--yes-i-really-mean-it` to that command when you run it
+off a terminal:
+
+```bash
+firecube chunks claims clear \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --domain MY_PRODUCT:maintenance:exclusive \
+  --force \
+  --yes-i-really-mean-it
+```
+
+See [Recover Runs And Claims](../chunk-manager/recover.md).
 
 ## List And Show Releases
 
@@ -106,376 +413,244 @@ The command prints one line per release, oldest first. A `*` marks the current
 release:
 
 ```text
-* 1.0.0  2026-11-04T00:31:51+00:00  snapshot=dadfa2e8c110e0fd…  producer=unknown
+* 2.0.0  2026-11-11T16:23:36+00:00  kind=copied  snapshot=6071b204800edd1a…
 ```
 
 A product with no release prints `No releases` and exits 0.
 
-Show one release with its note and the runs since the previous release:
+Show one release with its note and its metadata revisions:
 
 ```bash
-firecube release show 1.0.0 \
+firecube release show 2.0.0 \
   --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
 Without a version, the command shows the current release. It exits 1 when the
-release does not exist. If a Zarr metadata revision created the release, the
-list of runs includes the run of that metadata revision.
+release does not exist.
 
-## Retain The Chunk Bytes
+## Verify A Release
 
-You run Firecube's incremental backup manually for each release. It captures
-only the state at the cut of that release. It provides no scheduled or ongoing
-protection of the live product. `release verify` verifies the backup files, not
-the live data.
-
-A release can also keep the objects that it names. Choose one of three options.
-They exclude each other. `--archive` keeps the bytes. `--retain-versions` and
-`--inventory` copy no bytes. Each option writes an inventory, which lists every
-object of the product with its size and its digest or version identifier. The inventory
-leaves out `.firecube/claims/` and the temporary files of publication.
-
-The inventory is not atomic. No storage backend lists a product in one step.
-The inventory is coherent only while every writer of the product is stopped.
-Firecube holds its own claim and does not stop a process outside Firecube.
-
-### Retain In A Zip Archive
-
-Choose the retention when you create a release. A record is never rewritten, so
-`release create` refuses to add an archive to a version that exists. Use a
-version that no record uses. Add `--archive` with a `file://` URI:
+`release verify` verifies the artifact or the version pins of a release against its
+inventory. It never reads the live cube. A change of the live metadata or of a
+live chunk does not change the result.
 
 ```bash
-firecube release create 1.1.0 \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --archive "file:///data/archives/MY_PRODUCT-1.1.0.zip" \
-  --yes-i-really-mean-it
+firecube release verify 2.0.0 \
+  --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
-A dry run of the same command prints the planned retention. The output
-resembles:
+Without a version, the command verifies the current release. The command takes no
+claim and writes nothing. It exits 0 when the release holds. It exits 1 when the
+artifact is missing or differs, a pinned version is lost, a bucket setting
+changed, or the release does not exist.
+
+For a zip artifact, the output resembles:
 
 ```text
-Retention:
-  Kind:              zip
-  Archive:           file:///data/archives/MY_PRODUCT-1.1.0.zip
-  Mode:              full
-  Chain length:      1
-  Deleted keys:      0
-  Objects:           52
-  (current-cut counts; the run also retains the documents it writes)
+Release 2.0.0: intact
+archive: present
+checked: 52 objects
 ```
 
-The archive is a local ZIP file. The product can be remote. The product must be
-a Zarr v3 store, because the command refuses a product without a root
-`zarr.json`.
+The `archive:` line is `present`, `missing` or `changed`. For a Zarr store
+artifact, the line `artifact: intact` or `artifact: changed` replaces it. Below
+the line, the command lists each key as `changed`, `lost` or `added`. A foreign
+object in a store artifact appears as `added`.
 
-The command prints two more progress lines than a release without retention.
-The first backup of a product is a full backup:
+For a pinned release, the output resembles:
 
 ```text
-inventory 3415078ca68e6b0e… lists 31 objects
-full backup /data/archives/MY_PRODUCT-1.1.0.zip holds 31 objects, 18187 bytes
+Release 3.0.0: intact
+versioning: unchanged
+lifecycle: unchanged
+inventory: intact
+checked: all
 ```
 
-A later release writes an incremental backup if the current release also
-retains a ZIP archive and `--archive-full` is not set. The progress line then
-starts with `incremental backup` and counts only the objects that it holds.
+The `versioning:` line compares the versioning state of the bucket. The
+`lifecycle:` line compares its lifecycle configuration. The line `inventory: lost
+N` lists the pinned versions that are gone or no longer objects. To test a random
+subset of the versions, add `--sample N`. The option applies to a pinned release
+only.
 
-The output of `release create` and `release show` ends with a `Retention:`
-block:
+With `-f json`, the keys are `version`, `holds` and `objects`. The `objects`
+object always holds `kind` and `holds`. The other keys appear when the
+verification reports them: `archive`, `versioning`, `lifecycle`, `inventory`,
+`lost`, `checked`, `checked_count`, `lost_keys`, `changed_keys` and `added_keys`.
+The value of `kind` is `zip`, `store` or `s3-versions`.
 
-```text
-Retention:
-  Kind:              zip
-  Archive:           file:///data/archives/MY_PRODUCT-1.1.0.zip
-  Mode:              full
-  Chain length:      1
-  Deleted keys:      0
-  Size (bytes):      18187
-  Digest:            sha256:4c403f8cfea97d55…
-  Inventory:         3415078ca68e6b0e…
-  Run:               archive-create-157c693e-…
-```
+For more cases, see [Verify A Release](verify-a-release.md).
 
-The first release with an archive writes a full backup. It holds every object of
-the inventory. If the current release retains a ZIP archive, the next release
-writes an incremental backup. An incremental backup holds three kinds of entry:
+## Compare Releases
 
-- every object that is new or has another digest than in the previous inventory
-- every Zarr metadata document, whatever its digest
-- one entry, `firecube-archive.json`, the marker
-
-The marker names the previous release, the file of the previous backup and the
-digest of that file. It also lists the keys that the product deleted since the
-previous release. The `Retention:` block of an incremental backup shows
-`Mode: incremental`, the `Previous release:` version, the `Chain length:` and the
-`Deleted keys:` count. To read the marker of an archive, run
-`firecube archive info --archive <uri>`.
-
-The backups of a product form a backup chain. The chain starts at a full backup
-and ends at the newest incremental backup. Each incremental backup depends on the
-previous backup. The chain length of a full backup is 1.
-
-To write a full backup in place of an incremental backup, add `--archive-full`.
-Use it to start a new backup chain.
-
-Each archive needs its own path. A path that holds anything is refused, and
-Firecube never overwrites it:
-
-```text
-Error: Something exists at /data/archives/MY_PRODUCT-1.1.0.zip, the path given as --archive. A release never reuses or overwrites an archive: remove it or pick another path, then run again.
-```
-
-The refusal comes before the command takes the inventory.
-
-An archive file is the only copy of the bytes. The durability of a backup chain
-rests on its full backup and on every incremental backup between the full backup
-and the newest one. If one archive is lost or changed, Firecube cannot restore
-the newer ones. Copy every archive of a backup chain to storage that you back
-up. Write a new full backup from time to time with `--archive-full`, to keep
-backup chains short.
-
-An archive holds the objects of the inventory. It does not hold the record of its
-own release, the pointer to the current release or the completed run of the
-release. Firecube writes them after the inventory. They arrive in the next
-incremental backup.
-
-Firecube publishes an archive with a hard link, so that two releases never
-overwrite one file. A filesystem without hard links fails to publish the archive.
-Such filesystems are FUSE mounts, FAT volumes and some network shares. Write the
-archive to a local disk and copy it afterwards.
-
-Firecube refuses two kinds of key before it writes the archive:
-
-- A local file whose name ends in `#<digits>`, for example `payload#12`. Rename
-  the file.
-- A key that the product deleted since the previous release and whose name holds
-  a control character, for example a newline. A restore of the backup chain
-  cannot restore such a key. Add `--archive-full` to write a full backup instead.
-
-Both refusals leave no inventory, no archive and no release record. The refusal
-of a deleted key reads:
-
-```text
-Error: The key 'line\nbreak' was deleted since release '1' and holds a control character, so it cannot be restored from a backup chain and no incremental backup lists it. Deleted keys refused: 1. Write a full backup with --archive-full instead.
-```
-
-### Retain As Object Versions
-
-On a versioned S3 bucket, the release can record the version identifier of each
-object. This copies no bytes:
+`release diff` shows what differs between a release and the live cube, or between
+two releases. It reads only. It takes no claim and hashes no data.
 
 ```bash
-firecube release create 2.0.0 \
+firecube release diff 2.0.0 \
+  --target "file:///data/products/MY_PRODUCT.zarr"
+```
+
+With a second version, the later side is that release:
+
+```bash
+firecube release diff 2.0.0 2.1.0 \
+  --target "file:///data/products/MY_PRODUCT.zarr"
+```
+
+The command exits 0 whether or not the sides differ. It exits 1 when a named
+release does not exist. The output has four sections: the metadata documents, the
+metadata revisions, the data extent and the data objects. Add `-f json` for these
+keys:
+
+- `before` and `after`. The value of `after` is `null` for the live cube.
+- `metadata`, with `added`, `removed`, `changed`, `nodes`, `unparsed`, `before` and
+  `after`.
+- `metadata_revisions`, with the lists `added` and `removed`.
+- `extent`, a list of arrays whose shape differs, with `path`, `before` and `after`.
+- `objects`, with `added`, `removed` and `changed`, or `null`.
+- `objects_not_compared`, the reason that `objects` is `null`, or `null`.
+
+Firecube compares the data objects only when both sides carry an inventory of the
+same kind. Two cases are not compared:
+
+- The later side is the live cube. The text reads `the live cube has no inventory`.
+- One release is copied and the other is pinned. The text reads `the two
+  inventories record different kinds of object identity`.
+
+Read these limits of the diff:
+
+- The list of data objects includes keys under `.firecube/`.
+- Between two pinned releases, an object that was rewritten with the same bytes
+  reads as changed, because its version identifier is new.
+- An array document that Firecube cannot parse counts as absent in the extent.
+
+## Export A Pinned Release
+
+`release export` copies the objects of a pinned release to a new artifact. It reads
+each object at the version identifier that the release pins. An object that was
+removed or overwritten since the release still exports its released bytes.
+
+```bash
+firecube release export 3.0.0 \
   --target "s3://my-bucket/products/MY_PRODUCT.zarr" \
-  --storage-type s3 \
-  --storage-driver fsspec \
-  --retain-versions \
-  --yes-i-really-mean-it
+  --output "file:///data/releases/MY_PRODUCT-3.0.0.zip"
 ```
 
-Expected output ends with these lines:
+`--output` takes the same two forms as `release create`. Expected output:
 
 ```text
-inventory 5393dc285018cee1… lists 26 object versions and 0 delete markers
-…
-Retention:
-  Kind:              s3-versions
-  Bucket versioning: enabled
-  Objects:           26
-  Inventory:         5393dc285018cee1…
-  Run:               release-e8cc87f3-…
+release '3.0.0' pins its objects in inventory 467f223e232b3325…
+artifact file:///data/releases/MY_PRODUCT-3.0.0.zip holds 15 objects, checked; 3268 bytes copied
+Release:      3.0.0
+Artifact:     file:///data/releases/MY_PRODUCT-3.0.0.zip
+Objects:      15, checked
+Bytes copied: 3268
 ```
 
-The option has these requirements. Assume that the settings of the bucket stay
-the same while the command runs. Then Firecube refuses the command before it
-writes anything when a requirement is not met. If the versioning of the bucket changes during the command,
-the refusal can come late. By then the command has stamped the root attribute
-and taken the snapshot.
+With `-f json`, the keys are `version`, `artifact`, `objects` and `bytes_copied`.
 
-- The product is on S3 and you use `--storage-driver fsspec`. The `obstore`
-  driver cannot list object versions.
-- The bucket has versioning enabled. A bucket with versioning `suspended` or
-  `absent` is refused.
-- Every current object has a version identifier. An object that was written before
-  you enabled versioning has none. The command names the count and the first key.
-  Copy each such object over itself, then run the command again.
+The command hashes every object as it reads it. It verifies the artifact against
+those digests before it exits 0. It writes nothing into the cube, takes no claim
+and does not change the release record.
 
-Versioning must stay enabled for as long as you rely on the release. The
-retained bytes also depend on the lifecycle rules of the bucket. A lifecycle
-rule that expires old versions destroys the bytes that the release names. Firecube
-records the lifecycle configuration when the bucket allows it to read the
-configuration. Otherwise it records `unavailable`. `release verify` reports a
-change of either setting. See [Verify A Release](verify-a-release.md).
+The command is refused in these cases:
 
-To verify a large release fast, run `firecube release verify --sample N`. The
-option applies to a release made with `--retain-versions` only.
+- The release is copied. The refusal names its artifact, which holds the bytes
+  already.
+- Something exists at the destination.
+- The driver cannot read an object by version.
 
-Firecube tested `--retain-versions` against a mock S3 server only. It has not
-run against a real object store. Run `release verify` on your store after the
-first release.
+If a pinned version is gone from the bucket, the export fails and removes the
+objects that it wrote. A zip export copies the objects to a sibling directory
+first, so it needs their space twice.
 
-### Record A Digest Inventory
+A product that you restore from the exported artifact is not an independent copy.
+Its release still pins the version identifiers of the source. `release verify`
+there reports the pins as lost, or refuses the driver.
 
-Add `--inventory` to record the size and the sha256 digest of every object. This
-copies no bytes and needs no versioned bucket. The option works on a Zarr v2
-product and on a Zarr v3 product. Use it before `firecube zarr rechunk`. See
-[Rechunk A Zarr Product](../zarr-rechunk.md).
+## Read A Pinned Release From Python
 
-```bash
-firecube release create 1.2.0 \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --inventory \
-  --yes-i-really-mean-it
+`open_release_store(product, version)` in `firecube.operations` returns a read-only
+Zarr store. Every read names the version identifier that the release pins. Take
+the `Product` from `open_product`.
+
+```python
+import zarr
+from firecube.operations import open_product, open_release_store
+
+with open_product("s3://my-bucket/products/MY_PRODUCT.zarr", format="zarr") as product:
+    store = open_release_store(product, "3.0.0")
+    group = zarr.open_group(store=store, mode="r")
 ```
 
-The command hashes each object in blocks of 8 MiB, so the memory use stays
-bounded. `--archive` reads each object whole. Expected output ends with these
-lines. The inventory identifier and the run id vary:
+The store lists the payload objects of the release only. It does not list the
+objects under `.firecube/`. A key that the release lacks reads as absent. A write
+raises `PermissionError`. The store holds no claim, so you close nothing.
 
-```text
-inventory 72f7eff67fe5d3cba5d41ab2c8e37b68c84fe8d449538fd8c4f23456a5e49904 lists 31 objects
-…
-Retention:
-  Kind:              inventory
-  Objects:           31
-  Inventory:         72f7eff67fe5d3cba5d41ab2c8e37b68c84fe8d449538fd8c4f23456a5e49904
-  Run:               release-f187f85f-2bab-40b3-81e0-aef5548d1e0c
-```
+The function raises these errors:
 
-The option has these rules:
+- `ReleaseNotFoundError`: no such release.
+- `ReleaseNotPinnedError`: the release is copied. The error has the attributes
+  `version`, `kind` and `artifact`.
+- `ReleaseRefusedError`: the storage driver cannot read an object by version.
 
-- `--inventory` excludes `--archive`, `--archive-full` and `--retain-versions`.
-  The command exits 2 and names the pair, for example
-  `--inventory and --archive are mutually exclusive.`
-- If a record of the version exists with another retention, the command refuses
-  and exits 1. Choose another version. Example:
-  `Release '1' exists and retains a digest inventory, not the archive …`
-- If a rerun of an interrupted create finds the live objects equal to the
-  inventory, it reuses the inventory. If the objects differ, the rerun refuses.
-- If the process stops after the binding of the inventory and before the command
-  writes the inventory, the version is unusable. Choose another version.
-- If the process stops after the command writes the inventory and before the
-  release record, run the same create command again. It resumes while the live
-  objects equal the inventory.
-
-`release verify` compares the live product with the inventory. It hashes every
-live object outside the control files, in blocks of 8 MiB. It reports each key
-as `changed`, `added` or `lost` since the release. Output for a
-product with one changed and two added objects:
-
-```text
-Release 1.0.0: metadata matches snapshot c2746ff56f00d122d4f9de05ba695f7a0add60ab8b6f372a251e5cd44df42e63
-inventory: changed
-  changed: temperature/c/0/0/0
-  added: extra.bin
-  added: temperature/c/0/0/0.bak
-checked: 18 objects
-```
-
-The command exits 1 when any object differs. With no difference, the line reads
-`inventory: intact` and the command exits 0. See
-[Verify A Release](verify-a-release.md).
-
-## Recover From An Interrupted Create
-
-Run the same `release create` command again. The rerun resumes from the last
-completed step. If the first run stamped the root attribute but did not record
-the release, the rerun continues from the snapshot step:
-
-```text
-run release-cec9a4c8-… stamped release '1.0' before; resuming from the snapshot
-```
-
-If a record exists but the release is not current, the rerun completes the
-release. It does so only while the live metadata still equals the snapshot of
-the record.
-
-If the first run wrote an archive and stopped before it recorded the release, the
-archive file stays. Firecube never reuses it, because the file can differ from
-the inventory of a new run. The rerun is refused and writes nothing:
-
-1. Delete the archive file that the message names, or choose another path.
-2. Run the same `release create` command again.
-
-The rerun takes a new inventory and writes a new archive. The inventory file of
-the stopped run stays in `.firecube/releases/inventories/`. Nothing refers to it
-and it does no harm.
-
-If a record of the version exists already, give the same `--archive` value or
-none. A record is never rewritten. A different archive for an existing version is
-refused. Choose another version.
-
-A release process that is killed outright leaves its run in the status
-`started` and the exclusive claim in place. The next `release create` is
-refused until you retire that run. This differs from an interrupted
-[Zarr metadata revision](zarr-metadata.md#recover-from-an-interrupted-run), which you resume. A
-new `release create` always starts a new run, so abandon the old run.
-
-1. Make sure that no process of the run is still running.
-2. Abandon the run. This also releases the claim that the run owns:
-
-   ```bash
-   firecube chunks runs abandon \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --run-id <run-id> \
-     --reason "release process killed" \
-     --yes-i-really-mean-it
-   ```
-
-3. If the claim names no recorded run, clear it:
-
-   ```bash
-   firecube chunks claims clear \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --domain MY_PRODUCT:maintenance:exclusive \
-     --force --yes-i-really-mean-it
-   ```
-
-4. Run the same `release create` command again, with `--yes-i-really-mean-it`
-   off a terminal.
-
-See [Recover Runs And Claims](../chunk-manager/recover.md) for more detail.
+To read a copied release, open its artifact. See
+[Read A Release With Xarray](../archive/read-a-release-with-xarray.md).
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `Confirmation required: release create changes the store` (exit 2) | The run is off a terminal and has no `--yes-i-really-mean-it`. | Preview with `--dry-run`. Then add `--yes-i-really-mean-it`. |
-| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. |
-| `release '…' exists and names snapshot …, and the store's metadata no longer matches it` | The version exists, and the metadata changed since. | Choose another version. |
-| `release version '…' cannot be stored` | The version has an ASCII control character, or the record of the release does not fit the storage limits. | Use a shorter version without control characters. See the limits below this table. |
-| `Write-domain claim conflict for …:maintenance:exclusive` | Another run or a crash holds the claim. | Follow [Recover From An Interrupted Create](#recover-from-an-interrupted-create). |
-| `stamped release '…' and did not complete; run that step again` | A Zarr metadata revision that creates a release stopped before it recorded the release. | Run the same `zarr metadata apply` command again. |
-| `product … has no release '…'` | The version does not exist. | Run `firecube release list`. |
-| `Something exists at …, the path given as --archive` | A file already exists at the archive path. | Delete the file or choose another path. Run the command again. |
-| `Invalid value for '--archive': a release archive is a local file:// URI.` | The archive URI is not a local `file://` URI. | Give a `file://` URI. The product can stay remote. |
-| `--archive-full requires --archive.` | `--archive-full` has no archive to select. | Add `--archive`. |
-| `--archive and --retain-versions are mutually exclusive.` | A release retains by one means. | Use one of the two options. |
-| `--retain-versions needs an s3 product on the fsspec storage driver` | The product is not on S3, or the driver is `obstore`. | Use an S3 product with `--storage-driver fsspec`. |
-| `The bucket of … has versioning absent` (or `suspended`) | The bucket does not keep versions. | Enable versioning on the bucket. Run the command again. |
-| `… current objects of … have no usable version id` | Objects were written before versioning was enabled. | Copy each object over itself. Run the command again. |
-| `The product … has no Zarr v3 root document zarr.json` | The product is not a Zarr v3 store. | Create the release without `--archive`. |
-| `Release '…' exists and retains …` | The version has a record with other retention. | Choose another version. |
-| `Files of … on disk that its storage driver does not list: …` or `The file '…' of … ends in '#<digits>'` | A local file has a name that ends in `#<digits>`. | Rename the file. Run the command again. |
-| `The key '…' was deleted since release '…' and holds a control character` | An incremental backup cannot list the deleted key, and a restore of the backup chain cannot restore it. | Add `--archive-full`. Run the command again. |
-| An operating-system error such as `Operation not permitted` while the archive is published | The filesystem of the archive has no hard links. | Write the archive to a local disk. |
+| `Give exactly one of --output and --retain-versions.` (exit 2) | The command has both options or neither. | Give one option. |
+| `Confirmation required: release create changes the store` (exit 2) | The run is off a terminal and has no `--yes-i-really-mean-it`. | Preview with `--dry-run`. Then add the flag. |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. | Run `firecube adopt`. |
+| `a zip artifact is a local file:// URI` (exit 2) | A remote URI ends in `.zip`. | Name a local file, or name a prefix for a Zarr store. |
+| `the destination … is not empty` | Something exists at `--output`. | Choose a new path, or remove the old artifact. |
+| `The root attribute … holds …, not the release version …` | The version attribute differs. | Write the version. See [Match The Version Attribute](#match-the-version-attribute). |
+| `No Zarr v3 root metadata found at …` (dry run) or `is stored in Zarr v2, and a zip artifact holds a Zarr v3 store only` | A zip artifact is requested for a Zarr v2 product. | Run `firecube zarr upgrade`, or name a directory in `--output`. |
+| `The store of product … has no control plane. Run firecube adopt first.` (exit 1) | The store keeps its product label but lacks its control plane. | Run `firecube adopt`. Run the command again. |
+| `holds both Zarr v3 and v2 metadata` | An upgrade did not finish. | Run `firecube zarr upgrade` again. |
+| `Release '…' exists and records …, not …` | The record names another artifact. | Choose another version. |
+| `… was recorded after it` | A newer release exists. | Choose another version. |
+| `exists and names snapshot …, and the store's metadata no longer matches it` | The metadata changed after the release. | Choose another version. |
+| `Write-domain claim conflict for …:maintenance:exclusive` or `Product … is under exclusive maintenance by …` (dry run) | Another run, or a killed run, holds the claim. | Follow [Recover A Killed Run](#recover-a-killed-run). |
+| `--retain-versions needs an s3 product on the fsspec storage driver` | The product is not on S3, or the driver is `obstore`. | Use `--storage-driver fsspec` on an S3 product. |
+| `has versioning absent` (or `suspended`) | The bucket does not keep versions. | Enable versioning. Run the command again. |
+| `The lifecycle rule '…' of the bucket … expires noncurrent versions` | An enabled rule would remove the versions that the release pins. | Disable the rule or limit it to another prefix. Run the command again. |
+| `The lifecycle of the bucket … cannot be read` | The credentials lack `s3:GetLifecycleConfiguration`. | Grant the permission. Run the command again. |
+| `Release '…' is recorded, and its version pins do not hold` | A pin is lost, or the bucket versioning or lifecycle differs from the record. | Choose another version. |
+| `… current objects of … have no usable version id` | Objects were written before versioning. | Copy each object over itself. Run the command again. |
+| `Release '…' is copied` (from `release export`) | The release has no pins. | Use its artifact. |
+| `… is gone, so the object it pins is lost` | A pinned version no longer exists. | Restore the version, or use another release. |
+| `release verify` exits 1 | The artifact or the pins differ from the inventory. | Read the listed keys. Restore the artifact from a copy. |
 
-The storage limits on a version string are:
+A version string has storage limits. Do not use a control character. On a local
+file system, keep the record name within the name limit of the file system minus
+21 bytes. On S3, keep the whole object key within 1024 bytes.
 
-- On a local file system, the record name must fit the name limit of the file
-  system minus 21 bytes. With the usual limit of 255 bytes, the version takes
-  at most 229 bytes after Firecube escapes `%`, `/` and a leading `.`.
-- On a local file system, the full path of the record plus 21 bytes must stay
-  below the path limit. A long path to the product lowers the version limit.
-- On S3, the whole object key must fit 1024 bytes. The key must not contain
-  `?versionId=`.
+## Known Limits
+
+- A process that is killed after the artifact is written and before the record is
+  written leaves the artifact. Firecube removes nothing after a kill. A rerun
+  refuses the occupied destination. Remove the artifact, or choose another path. See
+  [Recover A Killed Run](#recover-a-killed-run).
+- A process that is killed while it writes can leave a staging file next to the
+  zip file, or a partial staging directory. A failed store artifact on local
+  storage can leave empty directories.
+- Do not run two exports to one store destination at the same time. They can
+  remove keys of each other.
+- A dry run hashes no object. It does not prove that the artifact will equal the
+  inventory.
+- A pinned release needs the bucket to keep the pinned versions. Firecube cannot
+  prevent a deletion of a version.
 
 ## Next Steps
 
-- **[Verify A Release](verify-a-release.md)** — detect a change of the metadata, or a loss of retained bytes, since the release
-- **[Restore An Incremental Backup Chain](../archive/restore.md#restore-an-incremental-backup-chain)** — rebuild a product from the backups of a release
-- **[Read A Release With Xarray](../archive/read-a-release-with-xarray.md)** — open the data of a release from its archive
-- **[Change Zarr Metadata](zarr-metadata.md)** — change attributes before a new release
-- **[Maintenance Operations](index.md)** — overview of the command groups
+- **[Verify A Release](verify-a-release.md)**: verify a release against its inventory
+- **[Snapshot Metadata](snapshot.md)**: pin the metadata, with or without an inventory
+- **[Create Archives](../archive/create.md)**: write an incremental backup that starts from a release
+- **[Restore Archives](../archive/restore.md)**: rebuild a product from an archive
+- **[Rechunk A Zarr Product](../zarr-rechunk.md)**: a pinned release can pin the source of a rechunk
+- **[Change Zarr Metadata](zarr-metadata.md)**: write the version attribute before a release
+- **[Maintenance Operations](index.md)**: overview of the command groups

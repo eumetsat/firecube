@@ -28,7 +28,7 @@ from firecube.core.zarr.layout import ResolvedArrayLayout, ResolvedLayout, unit_
 from firecube.core.zarr.metadata_documents import ABSENT, metadata_document_digest
 from firecube.maintenance.zarr.rechunk.copy import _copy_payload
 from firecube.maintenance.zarr.rechunk.errors import RechunkRefusedError, RechunkVerificationError
-from firecube.maintenance.zarr.rechunk.guarantee import _check_guarantee
+from firecube.maintenance.zarr.rechunk.guarantee import _check_guarantee, _take_snapshot
 from firecube.maintenance.zarr.rechunk.journal import (
     _AFTER_TRIGGER,
     _COMPLETE_KIND,
@@ -124,21 +124,31 @@ def _apply(
 
     details = _verify(source, target, planned, report)
     guard.check()
-    details += _check_guarantee(source, guarantee)
+    moved = _check_guarantee(source, guarantee)
+    details += moved
     if details:
         listed = "; ".join(details[:5])
         more = "" if len(details) <= 5 else f" ({len(details) - 5} more)"
+        refresh = (
+            Message(
+                " Run {take} for the source as it is, then rechunk again.",
+                take=_take_snapshot(source.identity.product_uri.to_str()),
+            )
+            if moved
+            else ""
+        )
         raise RechunkVerificationError(
             Message(
                 "Rechunk run {run_id} found the output unequal to its source or the source "
-                "unequal to its release, and wrote no completeness record. {listed}{more}",
+                "unequal to its pin, and wrote no completeness record. {listed}{more}{refresh}",
                 run_id=journal.run_id,
                 listed=listed,
                 more=more,
+                refresh=refresh,
             ),
             details=tuple(details),
         )
-    report(f"verified: the source matches release {guarantee.release!r}")
+    report(f"verified: the source matches {guarantee.pin}")
     verified = _live_documents(manager, label)
     if verified != planned_paths:
         raise RechunkVerificationError(

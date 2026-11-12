@@ -47,10 +47,10 @@ def verify_release_for_product(
         ManifestError: The release's inventory is missing.
         ControlPlaneCorruptionError: The release's record or inventory is malformed.
     """
-    from firecube.maintenance.release.retention import verify_retention
+    from firecube.maintenance.release.verify import verify_objects
 
-    retention = verify_retention(product, version, sample=sample)
-    return ReleaseCheck(version=retention.version, retention=retention)
+    objects = verify_objects(product, version, sample=sample)
+    return ReleaseCheck(version=objects.version, objects=objects)
 
 
 def list_releases_for_product(product: Product) -> ReleaseListing:

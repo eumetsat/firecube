@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime
 import json
+from collections.abc import Iterable
 
 import click
 
@@ -29,6 +30,10 @@ from firecube.operations import list_applied_zarr_metadata_revisions, load_zarr_
 def _iso(timestamp: float) -> str:
     moment = datetime.datetime.fromtimestamp(timestamp, tz=datetime.UTC)
     return moment.isoformat(timespec="seconds")
+
+
+def _keys_payload(keys: Iterable[tuple[str, str]]) -> list[dict[str, str]]:
+    return [{"node_path": node_path, "key": key} for node_path, key in keys]
 
 
 @click.command(
@@ -93,9 +98,12 @@ def list_cmd(
 
     Prints one row per recorded run, oldest first: the metadata revision id, its
     distribution and version, the outcome (executed or adopted) and the run status. An
-    ad-hoc change made with zarr metadata set ends its row with ad-hoc and its note.
-    --format json adds ad_hoc, note and changed_keys, the (node path, key) pairs it
-    changed. Reads the maintenance records and changes nothing.
+    ad-hoc change made with zarr metadata set ends its row with ad-hoc and its note. A
+    snapshot restore that rewrote a key of a completed run to another value marks the
+    row undone and names the keys; the run may be applied again. --format json adds
+    ad_hoc, note and changed_keys, the (node path, key) pairs it changed, and state
+    (undone or null) with rewritten_keys. Reads the maintenance records and changes
+    nothing.
     """
     product = open_target(
         ctx,
@@ -106,7 +114,7 @@ def list_cmd(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    runs = list_applied_zarr_metadata_revisions(product)
+    runs = list_applied_zarr_metadata_revisions(product, mark_undone=True)
 
     if output_format == "json":
         echo_json(
@@ -121,9 +129,9 @@ def list_cmd(
                     "started_at": run.started_at,
                     "ad_hoc": run.ad_hoc,
                     "note": run.note,
-                    "changed_keys": [
-                        {"node_path": node_path, "key": key} for node_path, key in run.changed_keys
-                    ],
+                    "changed_keys": _keys_payload(run.changed_keys),
+                    "state": "undone" if run.undone else None,
+                    "rewritten_keys": _keys_payload(run.rewritten_keys),
                 }
                 for run in runs
             ]
@@ -136,6 +144,11 @@ def list_cmd(
         marker = "" if not run.ad_hoc else "  ad-hoc"
         if run.note is not None:
             marker += f"  note={json.dumps(run.note)}"
+        if run.undone:
+            rewritten = ", ".join(
+                f"{node_path or '/'}:{key}" for node_path, key in run.rewritten_keys
+            )
+            marker += f"  undone  rewritten={rewritten}"
         click.echo(
             f"{_iso(run.started_at)}  {run.run_id}  {run.step_id}  "
             f"{run.distribution} {run.version}  {run.outcome}  {run.status}{marker}"

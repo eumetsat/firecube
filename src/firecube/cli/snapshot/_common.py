@@ -110,7 +110,7 @@ def open_target(
     )
     if writable and storage_config.anonymous:
         raise click.UsageError(
-            "snapshot take writes under .firecube/metadata/ and needs write access; "
+            "this snapshot command writes to the product and needs write access; "
             "anonymous storage access is not supported."
         )
     driver = StorageDriverConfig.from_storage_config(storage_config)

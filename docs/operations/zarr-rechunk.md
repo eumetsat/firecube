@@ -32,41 +32,56 @@ product, the output.
 - For an `s3://` product, configure credentials as in
   [Configure S3 Access](s3-access.md).
 
-The source must record a product label. The source must also have a current
-release that records a digest inventory or object versions. Steps 1 and 2 of the
-procedure create both.
+The source must record a product label. The source must also have a pin. A pin
+is a metadata snapshot with an inventory, or a pinned release. Steps 1 and 2 of
+the procedure create both the label and the pin.
 
-## Why The Source Needs A Release
+## The Source Gate
 
 The copy takes time. A writer outside Firecube can change an object of the
-source during that time. The release is the reference that detects such a change.
+source during that time. The pin is the reference that detects such a change.
 
-- A release made with `--inventory` records the size and the sha256 digest of
-  every object. After the copy, the command hashes the source again and compares
-  it with the inventory. This costs one extra read of the source.
-- A release made with `--retain-versions` records the version identifier of every
-  object on a versioned S3 bucket. Every payload read during the copy names the
-  recorded version. The checks of the metadata documents before and after the
-  copy read the live source. The verification of the output also reads the live
-  source.
+Two things pin a source:
 
-If the check fails, the command writes no completeness record and exits 1. A
-release made with `--archive` also records an inventory, so the command accepts
-it. The command does not read the archive file.
+- A snapshot taken with `firecube snapshot take --inventory`. The inventory
+  records the size and the sha256 digest of every object. After the copy, the
+  command hashes the source again and compares it with the inventory. This costs
+  one extra read of the source. See
+  [Take A Snapshot With An Inventory](maintenance/snapshot.md#take-a-snapshot-with-an-inventory).
+- A pinned release, made with `firecube release create --retain-versions`. It
+  records the version identifier of every object on a versioned S3 bucket. Every
+  payload read during the copy names the recorded version. The checks of the
+  metadata documents before and after the copy read the live source. The
+  verification of the output also reads the live source.
+
+A release is not needed. A release that copies the product with `--output`, to
+a ZIP file or to a Zarr store, does not pin the source.
+
+The command picks the pin in this way:
+
+- The pin with the newest snapshot pins the source.
+- A newer snapshot without an inventory does not remove an older pin.
+- If the live metadata documents differ from the documents of the pin, the
+  command refuses and exits 1. Take a new snapshot with `--inventory`.
+- If the source has no pin, the command refuses and exits 2. The message names
+  `firecube snapshot take --inventory`.
+
+If the check after the copy fails, the command writes no completeness record and
+exits 1.
 
 ## What The Command Does
 
 The command runs these steps, in this order:
 
-1. It refuses a source that has no label, no usable release or changed metadata
-   since its release.
+1. It refuses a source that has no label, no pin or changed metadata since its
+   pin.
 2. It plans the layout of every array and checks the plan against the memory
    budget.
 3. It takes the exclusive maintenance claim of the source and of the output.
 4. It writes a journal of the plan in the output, before the first chunk.
 5. It writes the chunks, then every array and group document, the root last.
 6. It compares the whole output with the source bit for bit.
-7. It checks the source against its release.
+7. It checks the source against its pin.
 8. It takes a snapshot of the output and writes the completeness record last.
 
 The run is one run in one process. A rechunk takes no `--write-mode`.
@@ -92,18 +107,17 @@ The array `temperature` has the shape 8 by 6 by 6 and chunks of 2 by 3 by 3.
    adopted the store as product MY_PRODUCT (run adopt-d7f163ea-94d6-4153-90e9-691dcad5623c, Zarr format 3)
    ```
 
-2. Create a release that records the digest of every object. See
-   [Create A Release](maintenance/create-a-release.md#record-a-digest-inventory):
+2. Take a snapshot that records the digest of every object. See
+   [Take A Snapshot With An Inventory](maintenance/snapshot.md#take-a-snapshot-with-an-inventory):
 
    ```bash
-   firecube release create 1.0.0 \
+   firecube snapshot take \
      --target "file:///data/products/MY_PRODUCT.zarr" \
-     --inventory \
-     --yes-i-really-mean-it
+     --inventory
    ```
 
-    On a versioned S3 bucket, use `--retain-versions` with
-    `--storage-driver fsspec` in place of `--inventory`. See
+   On a versioned S3 bucket, you can create a pinned release instead. Use
+   `release create --retain-versions` with `--storage-driver fsspec`. See
    [Retain As Object Versions](maintenance/create-a-release.md#retain-as-object-versions).
 
 3. Preview the copy. A dry run writes nothing, takes no claim and creates no
@@ -121,16 +135,15 @@ The array `temperature` has the shape 8 by 6 by 6 and chunks of 2 by 3 by 3.
 
    ```text
    memory budget 2147483648 bytes, 4 workers
-   source file:///data/products/MY_PRODUCT.zarr at release 1.0.0 (snapshot 896257bba8ed98e31a2ace93fbf5f8964eaefe0b21467200ee729d0d0db6a7dc), held by its inventory; 1 arrays, layout sha256:8e16c9726b24419b91da1337d5162a0b3dccd1d7f53f26a678e6d1ca42761d5d; 4 workers
+   source file:///data/products/MY_PRODUCT.zarr at snapshot f29c21c4dd125dbba7de80189bf02506e7e381a7d279bc253a29a9aa90be6ea8, held by its inventory; 1 arrays, layout sha256:8e16c9726b24419b91da1337d5162a0b3dccd1d7f53f26a678e6d1ca42761d5d; 4 workers
    array temperature: direct_pull, 8 units of [4, 3, 3], band [4, 3, 3], 16 decodes (1.00 per source chunk), expected RSS 2844 bytes, scratch 0 bytes
    plan: 4 workers, memory budget 2147483648 bytes, expected RSS 2844 bytes, scratch 0 bytes, 16 decodes (1.00 per source chunk), bytes read unknown, layout sha256:8e16c9726b24419b91da1337d5162a0b3dccd1d7f53f26a678e6d1ca42761d5d
    expected RSS: plan figure; source-side read buffers of the store library are not included
    would create the output; nothing is written
    ```
 
-   The dry run reads the release and the metadata. It refuses a source without a
-   usable release and a layout that the plan cannot build. It does not hash the
-   source.
+   The dry run reads the pin and the metadata. It refuses a source without a
+   pin and a layout that the plan cannot build. It does not hash the source.
 
 4. Run the copy:
 
@@ -148,7 +161,7 @@ The array `temperature` has the shape 8 by 6 by 6 and chunks of 2 by 3 by 3.
    copied array temperature: 8 units, direct_pull
    wrote 2 of 2 documents, the root last
    verified: the output equals the source bit for bit on 1 arrays
-   verified: the source matches release '1.0.0'
+   verified: the source matches snapshot f29c21c4dd125dbba7de80189bf02506e7e381a7d279bc253a29a9aa90be6ea8
    after snapshot ef87faf3575610c91735ed83d5c8d9b7663cd7f9e5eddd7cf5aeb27fd2be9d66
    completeness record .firecube/runs/rechunked-6b7b0bea-0621-4dad-8383-9c3f2909d978/plan.json
    rechunked MY_PRODUCT into file:///data/products/MY_PRODUCT_SERIES.zarr in run rechunk-6b7b0bea-0621-4dad-8383-9c3f2909d978
@@ -170,18 +183,8 @@ The array `temperature` has the shape 8 by 6 by 6 and chunks of 2 by 3 by 3.
 
    The command exits 0. See [Compare Zarr Stores](zarr-compare.md).
 
-6. Optional: check that the copy left the source unchanged. `release verify`
-   hashes every live object of the source:
-
-   ```bash
-   firecube release verify --target "file:///data/products/MY_PRODUCT.zarr"
-   ```
-
-   ```text
-   Release 1.0.0: metadata matches snapshot 896257bba8ed98e31a2ace93fbf5f8964eaefe0b21467200ee729d0d0db6a7dc
-   inventory: intact
-   checked: 18 objects
-   ```
+The line `verified: the source matches snapshot …` shows that the source did not
+change during the copy.
 
 If you run the same command again, the output already holds the copy. The
 command reports it, exits 0 and writes nothing:
@@ -206,7 +209,18 @@ omit keeps the layout that each array has, except `--chunk-key-encoding`.
   multiple of its chunk size. `--shards none` writes unsharded arrays.
 - `--codec zstd:level=3` sets the codecs that follow the little-endian `bytes`
   codec. The options are `zstd`, `blosc` and `crc32c`. Repeat the option for a
-  chain. `bytes` alone stores raw values.
+  chain. `bytes` alone stores raw values. On a sharded array, the chain
+  applies to the chunks inside each shard.
+- If you omit `--codec`, each array keeps its codecs. This includes the codecs
+  that follow `sharding_indexed` in the array document, for example an outer
+  `crc32c`. Only `zstd`, `blosc` and `crc32c` can follow `sharding_indexed`.
+  Any other codec there exits 2.
+- If you give `--codec`, the chain replaces all stored codecs.   The chain drops the codecs after
+  `sharding_indexed`. To keep an outer `crc32c`, repeat it:
+  `--codec zstd:level=3 --codec crc32c`. On a sharded array, the repeated
+  `crc32c` is then a codec of the inner chunks.
+- If the source has codecs after `sharding_indexed`, `--shards none` exits 2.
+  Add `--codec` to declare the chain, or keep the shards.
 - `--chunk-key-encoding default` or `v2` sets the key of each chunk. Add a
   separator with `default:/` or `v2:.`. If you omit the option, the output uses
   `default` with `/`. The output does not keep the encoding of the source.
@@ -232,7 +246,7 @@ support this case for an integer array with a non-null fill, for example 0. The
 copy finishes, then the verification exits 1 and writes no completeness record:
 
 ```text
-Error: Rechunk run rechunk-1c12c416-0f7b-4744-8dd8-4a83532ec5b9 found the output unequal to its source or the source unequal to its release, and wrote no completeness record. The fill of 'count' differs in its bytes: 0 and null.
+Error: Rechunk run rechunk-1c12c416-0f7b-4744-8dd8-4a83532ec5b9 found the output unequal to its source or the source unequal to its pin, and wrote no completeness record. The fill of 'count' differs in its bytes: 0 and null.
 ```
 
 To change the layout of a v2 source, leave out `--zarr-format 2`. The output
@@ -320,8 +334,9 @@ the location that the journal saved.
 
 The output records a journal of the plan before the first chunk. A rerun of the
 same command carries on from the journal. The rerun uses the same source, the
-same release, the same layout, the same `--workers` and the same
-`--memory-budget`.
+same pin, the same layout, the same `--workers` and the same
+`--memory-budget`. The pin is the one that the journal recorded, if the source
+still has it. A newer snapshot with an inventory does not change it.
 
 1. If the command stopped with an error, read the message and fix the cause.
 2. If a kill stopped the process, list the runs of the output:
@@ -362,7 +377,7 @@ resuming the plan of rechunk run rechunk-51ea4407-e42e-4c73-9d0c-6b626939aa80
 copied array v: 2048 units, band_pull
 wrote 2 of 2 documents, the root last
 verified: the output equals the source bit for bit on 1 arrays
-verified: the source matches release '1'
+verified: the source matches snapshot f29c21c4dd125dbba7de80189bf02506e7e381a7d279bc253a29a9aa90be6ea8
 ```
 
 Before the documents, the resumed run removes the write temporaries that the
@@ -390,7 +405,7 @@ These rules apply to an output that exists:
 
 - If the output holds the complete copy of this source and layout, the command
   reports `already-complete` and exits 0.
-- If the output holds another layout, another source or another release, the
+- If the output holds another layout, another source or another pin, the
   command refuses and exits 1.
 - If you change `--workers` or `--memory-budget`, the command refuses and exits
   1. Resume with the values of the first run.
@@ -414,16 +429,18 @@ verified. In the second case, the documents of the output changed after the copy
 An ingest into the output changes its documents. Firecube then refuses the
 output as a source. Rechunk the original source again into a new output.
 
-A finished copy that you did not change is a valid source. Create a release of
-the copy first, as for any other source. Give the release the version of the
-release of the source. A release under another version
-invalidates the record, and Firecube refuses the copy as a source with the
-message above. Example: the source release is `1.0.0`, so create `1.0.0` on the
-copy. A release `2.0.0` on that copy gives the refusal.
+A finished copy that you did not change is a valid source. Pin the copy first, as
+for any other source: run `firecube snapshot take --inventory` on it.
 
-A v2 export records `zarr_format` 2 in its completeness record. Firecube accepts
-the export as a source only when the format of the record matches the format of
-its documents.
+After a completed `zarr upgrade` of the copy, the record still matches. Firecube
+applies each completed upgrade to the documents of the record and compares the
+result with the live documents. An upgrade applies only if the documents that it
+replaced hold the digests that it recorded. A copy that you edited before the
+upgrade does not match.
+
+A v2 export records `zarr_format` 2 in its completeness record. If the export
+holds v3 documents, Firecube accepts it as a source only after a completed
+`zarr upgrade` that explains the change of format.
 
 ## Options
 
@@ -439,7 +456,7 @@ The options are those of `firecube zarr rechunk --help`, in the order it prints 
 | `-f, --format [table\|json]` | The output format. The default is `table`. |
 | `--chunks DIM=SIZE,...` | The chunk size per dimension name for every array. Omitted: each array keeps its chunks. |
 | `--shards DIM=SIZE,...\|none` | The shard size per dimension name, or `none` for unsharded arrays. Omitted: each array keeps its shards. |
-| `--codec NAME[:KEY=VALUE,...]` | A codec after the `bytes` codec: `zstd`, `blosc` or `crc32c`, in the order given. Repeat for a chain. Omitted: each array keeps its codecs. |
+| `--codec NAME[:KEY=VALUE,...]` | A codec after the `bytes` codec: `zstd`, `blosc` or `crc32c`, in the order given. Repeat for a chain. The chain replaces all stored codecs, those after `sharding_indexed` included. Omitted: each array keeps its codecs, those after `sharding_indexed` included. |
 | `--chunk-key-encoding default\|v2[:SEP]` | The chunk key encoding of every array. Omitted: `default` with `/`. |
 | `--zarr-format [2\|3]` | The format of the output, 2 or 3. The default is 3. A v2 export has no shards and needs every codec parameter stated. |
 | `--memory-budget TEXT` | The bytes that the plan lets all writers hold together. The default is `2GiB`. |
@@ -455,7 +472,9 @@ With `--format json`, the command prints one JSON object on stdout and sends the
 progress lines to stderr. The object has the keys `outcome`, `run_id`,
 `resumed_from`, `output`, `product`, `source_release`, `source_snapshot`,
 `guarantee`, `layout_digest`, `after_snapshot`, `completeness_record` and
-`plan`. `guarantee` is `inventory` or `versions`.
+`plan`. `source_snapshot` is the snapshot of the pin. `guarantee` is `inventory`
+when a snapshot pins the source, and `versions` when a pinned release pins it.
+`source_release` is an empty string when a snapshot pins the source.
 
 ## Failure Recovery
 
@@ -465,10 +484,9 @@ were.
 | Symptom | Exit | Meaning | Recovery |
 |---|---|---|---|
 | `records no product label. Record one with firecube adopt` | 2 | The source records no label. | Run `firecube adopt`. Run the rechunk again. |
-| `cannot be read under a stated guarantee: it has no current release.` | 1 | The source has no release. | Run `firecube release create --inventory`. |
-| `its current release '…' records no inventory.` | 1 | The release has no inventory and no object versions. | Create a new release with `--inventory` or `--retain-versions`. |
-| `the storage driver … cannot read an object by version` | 1 | The release holds object versions, and the driver is `obstore`. | Use `--storage-driver fsspec`, or create a release with `--inventory`. |
-| `The metadata of … changed since its current release` | 1 | A metadata document of the source differs from the release. | Create a new release. Run the rechunk again. |
+| `cannot be read under a stated guarantee: it has no metadata snapshot with an inventory and no pinned release.` | 2 | The source has no pin. A release that copies the product does not pin. | Run `firecube snapshot take --inventory`. Run the rechunk again. |
+| `the storage driver … cannot read an object by version` | 1 | The newest pin is a release that holds object versions, and the driver is `obstore`. | Use `--storage-driver fsspec`, or run `firecube snapshot take --inventory`. |
+| `The metadata of … changed since its snapshot` or `… since its release` | 1 | A metadata document of the source differs from the pin. | Run `firecube snapshot take --inventory`. Run the rechunk again. |
 | `The output … exists and …` | 1 | The output holds another copy, another layout, other values of `--workers` or `--memory-budget`, or objects with no journal. | Choose a new `--output`. Or run the first command again. |
 | `The output … lies inside the source …` | 2 | The output and the source overlap. Firecube compares a local path by its real path. | Choose an output beside the source. |
 | `The output … lies inside the product …` | 2 | The output lies inside another product. The message shows `(real path …)` when a symlink leads elsewhere. | Choose an output outside every product. |
@@ -478,10 +496,12 @@ were.
 | `Permission denied` or a transport error | 4 | The check for an enclosing product cannot read a label record. Only a missing record counts as no product. The command stops before it writes. The `obstore` driver exits 70 in this case. | Fix the credentials or the connection. Run the command again. |
 | `Array '…': the chunks declare no size for dimensions …` | 2 | `--chunks` names too few dimensions. | Name every dimension. |
 | `each shard must be a multiple of its chunk` | 2 | A shard size is not a multiple of its chunk size. | Change `--shards` or `--chunks`. |
+| `Array '…' keeps its stored codecs, but its codecs … after sharding_indexed need shards; declare the codecs or keep shards.` | 2 | `--shards none` meets a source with codecs after `sharding_indexed`, for example `crc32c`. The same holds with `--zarr-format 2`. The command writes nothing. | Remove `--shards none`. Or add `--codec` to declare the chain, for example `--codec crc32c`. |
+| `Array '…': codecs … after sharding_indexed are outside zstd, blosc and crc32c.` | 2 | A codec after `sharding_indexed`, such as `gzip`, is none of the three that rechunk can keep. This holds when you omit `--codec`. The command writes nothing. | Declare the chain with `--codec`, for example `--codec zstd:level=3`. The chain replaces the `gzip` codec. |
 | `needs at least … bytes of buffers with … workers` | 2 | The budget is too small for the plan. | Raise `--memory-budget` or lower `--workers`. |
 | `cannot cross v3_to_v2` | 2 | A v2 export meets a shard, a codec without parameters or another node that has no v2 form. | Change the layout options. See [Export A Zarr v2 Store](#export-a-zarr-v2-store). |
 | `was written by a rechunk that holds no completeness record matching its documents` | 1 | The source is a copy that is not finished or changed after the copy. | Run the rechunk that wrote it again. |
-| `found the output unequal to its source or the source unequal to its release` | 1 | The comparison or the source check found a difference. The command wrote no record. | Read the listed differences. Restore the changed objects. Choose a new output. |
+| `found the output unequal to its source or the source unequal to its pin` | 1 | The comparison or the source check found a difference. The command wrote no record. | Read the listed differences. Restore the changed objects. Choose a new output. |
 | `Write-domain claim conflict for …:maintenance:exclusive` | 1 | A run holds the claim, or a kill left it. | Follow [Resume After An Interrupt](#resume-after-an-interrupt). |
 | `Zstd decompression error` | 70 | A chunk of the source cannot be read. | Restore the chunk. The run is `failed`. Run the rechunk again. |
 
@@ -489,7 +509,7 @@ A message that starts with `found the output unequal` ends with one sentence for
 difference. Example:
 
 ```text
-Error: Rechunk run rechunk-837fee78-b62d-4bff-9b5e-de716543efc1 found the output unequal to its source or the source unequal to its release, and wrote no completeness record. The source object 'sparse/c/0/0' changed since release '1'.
+Error: Rechunk run rechunk-837fee78-b62d-4bff-9b5e-de716543efc1 found the output unequal to its source or the source unequal to its pin, and wrote no completeness record. The source object 'sparse/c/0/0' changed since snapshot f29c21c4dd125dbba7de80189bf02506e7e381a7d279bc253a29a9aa90be6ea8. Run firecube snapshot take --target file:///data/products/MY_PRODUCT.zarr --inventory for the source as it is, then rechunk again.
 ```
 
 The output of a failed check holds the data of a copy but no record. Firecube
@@ -499,9 +519,10 @@ refuses it as a source. Remove the output or choose a new one.
 
 ### Limits
 
-- The `--retain-versions` guarantee needs the `fsspec` storage driver. The
-  `obstore` driver cannot read an object by version, and the command refuses it
-  and names the driver. Use `--inventory` with `obstore`.
+- A pinned release, made with `--retain-versions`, needs the `fsspec` storage
+  driver. The `obstore` driver cannot read an object by version, and the command
+  refuses it and names the driver. Use a snapshot with an inventory with
+  `obstore`.
 - A product with an array at the root has no root group. `adopt` refuses
   it, so such a product cannot be a source.
 - The `obstore` driver keeps staging files inside `.firecube/` of the output.
@@ -514,8 +535,8 @@ refuses it as a source. Remove the output or choose a new one.
 
 ## See Also
 
+- [Snapshot Metadata](maintenance/snapshot.md)
 - [Create A Release](maintenance/create-a-release.md)
-- [Verify A Release](maintenance/verify-a-release.md)
 - [Adopt A Foreign Store](maintenance/adopt-a-foreign-store.md)
 - [Upgrade A Zarr v2 Store To v3](zarr-upgrade.md)
 - [Refresh The Consolidated Metadata Of A Zarr Product](zarr-metadata-consolidate.md)

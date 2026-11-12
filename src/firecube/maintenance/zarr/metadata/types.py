@@ -17,13 +17,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
-
-if TYPE_CHECKING:
-    from zarr.abc.store import Store
-
-    from firecube.core.controlplane.manager import ChunkManager
-    from firecube.core.zarr.guard.metadata_authority import MetadataScope
+from typing import Literal
 
 
 def _ignore_line(line: str) -> None:
@@ -64,23 +58,6 @@ class PlannedDocument:
     after: str
     data: bytes | None
     image: bool = False
-
-
-@dataclass(frozen=True)
-class MetadataTarget:
-    """The product a plan writes: its control plane and the Zarr store of its documents.
-
-    Attributes:
-        manager: The product's control plane.
-        product: The logical product name.
-        store: The Zarr store the documents are put into.
-        scope: The metadata scope of `store`, bound to it.
-    """
-
-    manager: ChunkManager
-    product: str
-    store: Store
-    scope: MetadataScope
 
 
 @dataclass(frozen=True)
@@ -151,6 +128,10 @@ class ZarrMetadataRevisionRun:
         note: The free text stored beside the change, or `None`.
         changed_keys: Each `(node path, key)` the metadata revision sets or removes, sorted.
             The root is `""`. Firecube's own stamps are not listed.
+        undone: Whether a later snapshot restore rewrote a key of the run to another value.
+            Always `False` unless the caller asks for the mark.
+        rewritten_keys: The `(node path, key)` pairs of the run that a snapshot restore
+            rewrote to another value, sorted. Empty unless `undone`.
     """
 
     run_id: str
@@ -163,6 +144,8 @@ class ZarrMetadataRevisionRun:
     ad_hoc: bool
     note: str | None
     changed_keys: tuple[tuple[str, str], ...]
+    undone: bool = False
+    rewritten_keys: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -179,3 +162,25 @@ class MetadataConsolidationResult:
     outcome: Literal["consolidated", "current", "no-image", "dry-run"]
     run_id: str | None
     documents: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SnapshotRestoreResult:
+    """What `restore_snapshot_for_product` did.
+
+    Attributes:
+        outcome: `"restored"` when the run wrote or removed a document, `"current"` when the
+            product holds the snapshot's documents already, or `"dry-run"`.
+        run_id: The recorded maintenance run, or `None` when no run was recorded.
+        snapshot: The id of the restored snapshot.
+        before_snapshot: The snapshot the run took before its writes, or `None` without a run.
+        documents: The paths written, or that a dry run would write, in write order.
+        removed: The paths removed, or that a dry run would remove.
+    """
+
+    outcome: Literal["restored", "current", "dry-run"]
+    run_id: str | None
+    snapshot: str
+    before_snapshot: str | None
+    documents: tuple[str, ...]
+    removed: tuple[str, ...]

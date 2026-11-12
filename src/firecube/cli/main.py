@@ -39,6 +39,7 @@ from firecube.cli._formatter import (
 from firecube.cli._groups import register_groups
 from firecube.cli._input_filters import input_filters_option, resolve_input_filters
 from firecube.cli._input_sources import admit_sources, input_data_option, stac_search_option
+from firecube.cli._observability import start_observability
 from firecube.cli._rename_hints import install_rename_hints
 from firecube.cli._shared_options import (
     dry_run_flag,
@@ -54,7 +55,7 @@ from firecube.cli._typed_options import (
 )
 from firecube.cli._uri_policy import parse_and_validate_source_uri
 from firecube.core.config import get_plugin_defaults, load_config_file
-from firecube.core.observability import init_observability, set_current_span_attribute, span
+from firecube.core.observability import set_current_span_attribute, span
 from firecube.core.product.resolver import ProductResolver
 from firecube.ingestor.registry.loader import discover_ingestors
 from firecube.ingestor.runtime.configure import ensure_run_id
@@ -536,7 +537,7 @@ def cli(ctx: click.Context, config_file: Path | None, debug: bool) -> None:
         ctx.obj["config_file"] = config_file
     # Each group initialises observability itself; adopt is a top-level command, so it starts here.
     if ctx.invoked_subcommand == "adopt":
-        init_observability("firecube-adopt")
+        start_observability(ctx, "firecube-adopt")
 
 
 @cli.command(
@@ -769,125 +770,118 @@ def ingest(
         ):
             raise click.ClickException(f"Input data not found: {value}")
 
-    from firecube.core import observability
+    start_observability(ctx, f"firecube-ingestor-{plugin}")
+    with span(
+        "firecube.cli.ingest",
+        attributes={
+            "firecube.plugin": plugin,
+            "firecube.write_mode": str(write_mode or ""),
+        },
+    ):
+        assert ingest_cfg is not None
+        resolved_slot_start, resolved_slot_end, resolved_slot_group = resolve_slot_window(
+            slot_start, slot_end, slot_size, slot_group, env=os.environ
+        )
+        execution = ExecutionParams(
+            write_mode=str(ingest_cfg.write_mode),
+            slot_start=resolved_slot_start,
+            slot_end=resolved_slot_end,
+            slot_size=slot_size,
+            slot_group=resolved_slot_group,
+            suppress_static_emission_for_non_owner=suppress_static_emission_for_non_owner,
+            static_owner_slot_start=static_owner_slot_start,
+            dry_run=dry_run,
+        )
+        set_current_span_attribute("firecube.write_mode", execution.write_mode)
+        resolved_product_name = resolve_product_name(
+            ctx, plugin, ingestor_cls, ingest_cfg.product_name
+        )
 
-    observability.init_observability(f"firecube-ingestor-{plugin}")
-    try:
-        with span(
-            "firecube.cli.ingest",
-            attributes={
-                "firecube.plugin": plugin,
-                "firecube.write_mode": str(write_mode or ""),
-            },
-        ):
-            assert ingest_cfg is not None
-            resolved_slot_start, resolved_slot_end, resolved_slot_group = resolve_slot_window(
-                slot_start, slot_end, slot_size, slot_group, env=os.environ
-            )
-            execution = ExecutionParams(
-                write_mode=str(ingest_cfg.write_mode),
-                slot_start=resolved_slot_start,
-                slot_end=resolved_slot_end,
-                slot_size=slot_size,
-                slot_group=resolved_slot_group,
-                suppress_static_emission_for_non_owner=suppress_static_emission_for_non_owner,
-                static_owner_slot_start=static_owner_slot_start,
-                dry_run=dry_run,
-            )
-            set_current_span_attribute("firecube.write_mode", execution.write_mode)
-            resolved_product_name = resolve_product_name(
-                ctx, plugin, ingestor_cls, ingest_cfg.product_name
-            )
-
-            target_str = ingest_cfg.target
-            # The plugin class declares the format; BaseIngestor declares "zarr".
-            output_format = str(getattr(ingestor_cls, "output_format", "zarr"))
-            try:
-                identity = ProductResolver.resolve(
-                    target_str,
-                    format=output_format,
-                    product_name=resolved_product_name,
-                )
-            except ValueError as exc:
-                raise click.UsageError(render(exc)) from exc
-            storage_overrides: dict[str, object | None] = {
-                "storage_type": str(ingest_cfg.storage_type)
-                if ingest_cfg.storage_type is not None
-                else None,
-                "storage_driver": str(ingest_cfg.storage_driver)
-                if ingest_cfg.storage_driver is not None
-                else None,
-                "anonymous": storage_anonymous,
-            }
-            storage_config = get_storage_config(ctx, overrides=storage_overrides, cache=False)
-            options.setdefault("storage", {"type": storage_config.storage_type})
-            # Before the ingestor exists: its constructor makes a temporary workspace directory.
-            session = ctx.with_resource(
-                open_product(
-                    identity.product_uri,
-                    format=output_format,
-                    driver=StorageDriverConfig.from_storage_config(storage_config),
-                    product_name=resolved_product_name,
-                    require_label=False,
-                )
-            ).session
-
-            # Instantiate the ingestor *after* setting the global storage config so
-            # BaseIngestor can initialise ChunkManager with the correct output base.
-            ingestor = ingestor_cls()
-
-            for key, coerced_value in extra_options:
-                options[key] = coerced_value
-
-            try:
-                upload_workers = int(options.get("upload_workers", 4))
-            except (TypeError, ValueError) as exc:
-                raise click.BadParameter("upload_workers must be an integer >= 1.") from exc
-            if upload_workers < 1:
-                raise click.BadParameter("upload_workers must be at least 1.")
-
-            plugin_target = identity.product_uri.to_str()
-            log.debug(
-                "Ingest target wiring (target=%s plugin_target=%s product_name=%s resolved_product_name=%s write_mode=%s storage_type=%s)",
+        target_str = ingest_cfg.target
+        # The plugin class declares the format; BaseIngestor declares "zarr".
+        output_format = str(getattr(ingestor_cls, "output_format", "zarr"))
+        try:
+            identity = ProductResolver.resolve(
                 target_str,
-                plugin_target,
-                identity.product_name,
-                resolved_product_name,
-                execution.write_mode,
-                storage_config.storage_type,
+                format=output_format,
+                product_name=resolved_product_name,
             )
-
-            ingest_ctx = IngestContext(
-                sources=tuple(sources),
-                target=plugin_target,
-                in_memory=ingest_cfg.in_memory,
-                output_format=output_format,
-                options=options,
-                storage=StorageContext(output=session),
-                execution=execution,
+        except ValueError as exc:
+            raise click.UsageError(render(exc)) from exc
+        storage_overrides: dict[str, object | None] = {
+            "storage_type": str(ingest_cfg.storage_type)
+            if ingest_cfg.storage_type is not None
+            else None,
+            "storage_driver": str(ingest_cfg.storage_driver)
+            if ingest_cfg.storage_driver is not None
+            else None,
+            "anonymous": storage_anonymous,
+        }
+        storage_config = get_storage_config(ctx, overrides=storage_overrides, cache=False)
+        options.setdefault("storage", {"type": storage_config.storage_type})
+        # Before the ingestor exists: its constructor makes a temporary workspace directory.
+        session = ctx.with_resource(
+            open_product(
+                identity.product_uri,
+                format=output_format,
+                driver=StorageDriverConfig.from_storage_config(storage_config),
+                product_name=resolved_product_name,
+                require_label=False,
             )
-            ingest_ctx.run_id = ensure_run_id(ctx=ingest_ctx, plugin_name=plugin)
-            result = ingestor.run(ingest_ctx)
-            warn_if_consolidated_image_is_stale(result, plugin_target)
+        ).session
 
-            if result.manifest:
-                click.echo(json.dumps(result.manifest, indent=2))
-                if dry_run and result.manifest["plan"]["blocked"]:
-                    raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
-            else:
-                click.echo(
-                    json.dumps(
-                        {
-                            "output_path": result.outputs.primary,
-                            "output_format": result.output_format,
-                        },
-                        indent=2,
-                    )
+        # Instantiate the ingestor *after* setting the global storage config so
+        # BaseIngestor can initialise ChunkManager with the correct output base.
+        ingestor = ingestor_cls()
+
+        for key, coerced_value in extra_options:
+            options[key] = coerced_value
+
+        try:
+            upload_workers = int(options.get("upload_workers", 4))
+        except (TypeError, ValueError) as exc:
+            raise click.BadParameter("upload_workers must be an integer >= 1.") from exc
+        if upload_workers < 1:
+            raise click.BadParameter("upload_workers must be at least 1.")
+
+        plugin_target = identity.product_uri.to_str()
+        log.debug(
+            "Ingest target wiring (target=%s plugin_target=%s product_name=%s resolved_product_name=%s write_mode=%s storage_type=%s)",
+            target_str,
+            plugin_target,
+            identity.product_name,
+            resolved_product_name,
+            execution.write_mode,
+            storage_config.storage_type,
+        )
+
+        ingest_ctx = IngestContext(
+            sources=tuple(sources),
+            target=plugin_target,
+            in_memory=ingest_cfg.in_memory,
+            output_format=output_format,
+            options=options,
+            storage=StorageContext(output=session),
+            execution=execution,
+        )
+        ingest_ctx.run_id = ensure_run_id(ctx=ingest_ctx, plugin_name=plugin)
+        result = ingestor.run(ingest_ctx)
+        warn_if_consolidated_image_is_stale(result, plugin_target)
+
+        if result.manifest:
+            click.echo(json.dumps(result.manifest, indent=2))
+            if dry_run and result.manifest["plan"]["blocked"]:
+                raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
+        else:
+            click.echo(
+                json.dumps(
+                    {
+                        "output_path": result.outputs.primary,
+                        "output_format": result.output_format,
+                    },
+                    indent=2,
                 )
-    finally:
-        from firecube.core.observability import shutdown_observability
-
-        shutdown_observability(timeout_millis=5000)
+            )
 
 
 register_groups(cli)
