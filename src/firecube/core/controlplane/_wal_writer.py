@@ -32,10 +32,11 @@ from firecube.core.controlplane.types import (
     SCHEMA_VERSION,
     STATE_DELETED_BY_FIRECUBE,
     IndexEnsuredEvent,
+    RunAlreadyTerminalError,
     SpanCoverage,
     build_span_entry,
 )
-from firecube.core.errors import ManifestError
+from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message
 from firecube.core.storage.uri import StorageUri
 
 
@@ -44,6 +45,8 @@ class ManifestWalWriter:
 
     def __init__(self, repo: Any) -> None:
         self._repo = repo
+        # The terminal status this writer last recorded per (product, run id).
+        self._ended: dict[tuple[str, str], str] = {}
 
     def record_run_started(
         self,
@@ -120,6 +123,7 @@ class ManifestWalWriter:
             timestamps_skipped=int(meta.get("timestamps_skipped", 0) or 0),
         )
         self._repo._writers.pop((product, run_id), None)
+        self._ended[(product, run_id)] = status
 
     def record_run_started_with_replacement(
         self,
@@ -170,6 +174,7 @@ class ManifestWalWriter:
         scope_meta: dict[str, Any] | None = None,
     ) -> None:
         self._validate_maintenance_op(op)
+        self._refuse_terminal_run(product=product, run_id=run_id)
         record = self._build_maintenance_record(
             run_id=run_id,
             op=op,
@@ -185,6 +190,7 @@ class ManifestWalWriter:
         )
         writer.finalize(status="complete")
         self._repo._writers.pop((product, run_id), None)
+        self._ended[(product, run_id)] = "complete"
 
     def record_maintenance_failed(
         self,
@@ -196,6 +202,7 @@ class ManifestWalWriter:
         error: str,
     ) -> None:
         self._validate_maintenance_op(op)
+        self._refuse_terminal_run(product=product, run_id=run_id)
         record = self._build_maintenance_record(
             run_id=run_id,
             op=op,
@@ -212,6 +219,7 @@ class ManifestWalWriter:
         )
         writer.finalize(status="failed", error=error)
         self._repo._writers.pop((product, run_id), None)
+        self._ended[(product, run_id)] = "failed"
 
     def record_replacement_committed(
         self,
@@ -351,6 +359,7 @@ class ManifestWalWriter:
         )
         self._writer(product, event.run_id, resume_existing=True).finalize(status="complete")
         self._repo._writers.pop((product, event.run_id), None)
+        self._ended[(product, event.run_id)] = "complete"
 
     def record_slot_index_model_event(
         self,
@@ -555,6 +564,65 @@ class ManifestWalWriter:
                 if slot_group is None and parsed_group is not None:
                     resume_meta["slot_group"] = parsed_group
         return resume_meta
+
+    def _refuse_terminal_run(self, *, product: str, run_id: str) -> None:
+        """Raise RunAlreadyTerminalError when run.json, read again, records a terminal status.
+
+        The cached writer never sees another process's record, and its flush rewrites run.json.
+        A terminal status this writer recorded itself passes, as does a run with no record at all.
+        A refusal drops the cached writer and writes nothing.
+        Raises ControlPlaneCorruptionError when the run is orphaned: run.json is unreadable or
+        missing beside its event segments.
+        Raises ControlPlaneCorruptionError when a field of run.json does not parse, such as a
+        non-numeric `updated_at`.
+        """
+        try:
+            entry = self._repo._get_run_entry(product=product, run_id=run_id)
+        except ControlPlaneCorruptionError:
+            self._repo._writers.pop((product, run_id), None)
+            raise
+        except ManifestError:
+            return  # no run.json and no segments: no other process has ended this run
+        if entry.get("status") == "orphaned":
+            # A writer writes run.json before its first segment, so an orphan is not its own run.
+            self._repo._writers.pop((product, run_id), None)
+            state = {
+                "missing_run_meta": "run.json is missing",
+                "unreadable_run_meta": "run.json is unreadable",
+            }.get(str(entry.get("error")), "run.json records the run as orphaned")
+            raise ControlPlaneCorruptionError(
+                f"Failed to read run metadata for {entry.get('run_dir')}: {state} beside "
+                "the run's event segments, so this process records no outcome for it."
+            )
+        try:
+            info = self._repo._projection._run_info_from_entry(product, entry)
+        except Exception as exc:
+            # The record's status cannot be trusted either, so its cached writer must not flush.
+            self._repo._writers.pop((product, run_id), None)
+            raise ControlPlaneCorruptionError(
+                f"Failed to read run metadata for {entry.get('run_dir')}: run.json holds a "
+                f"field that does not parse ({exc}), so this process records no outcome for it."
+            ) from exc
+        if not info.is_terminal or self._ended.get((product, run_id)) == info.status:
+            return
+        status = info.status
+        self._repo._writers.pop((product, run_id), None)
+        if status == "abandoned":
+            message = Message(
+                "Run {run_id} of {product} was abandoned by another process, so this process "
+                "records no outcome for it.",
+                run_id=run_id,
+                product=product,
+            )
+        else:
+            message = Message(
+                "Run {run_id} of {product} was finished by another process and is recorded "
+                "{status}, so this process records no outcome for it.",
+                run_id=run_id,
+                product=product,
+                status=status,
+            )
+        raise RunAlreadyTerminalError(message)
 
     @staticmethod
     def _validate_maintenance_op(op: str) -> None:

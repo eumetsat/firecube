@@ -141,7 +141,6 @@ _typed_options.py | firecube.ingestor.errors | error classes
 _uri_policy.py | firecube.core.discovery | source admission
 archive/_create.py | firecube.core.config | config
 catalog.py | firecube.core.intake | catalog
-catalog.py | firecube.core.observability | observability
 catalog.py | firecube.ingestor.registry.loader | plugin registry
 chunks/_claims.py | firecube.core.controlplane.types | claim rendering types
 chunks/_runs.py | firecube.core.controlplane.types | abandon-sweep rendering

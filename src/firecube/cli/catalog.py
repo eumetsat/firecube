@@ -30,7 +30,6 @@ from firecube.cli._shared_options import (
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.core import observability  # noqa: F401  (tests patch observability.init_observability here)
 from firecube.core.intake import (
     build_catalog_source_specs,
     build_intake_catalog,

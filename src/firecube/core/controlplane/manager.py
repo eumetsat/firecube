@@ -606,7 +606,13 @@ class ChunkManager:
         op: str,
         scope_meta: dict[str, Any] | None = None,
     ) -> None:
-        """Record terminal completion of a maintenance run."""
+        """Record terminal completion of a maintenance run, after it reads run.json again.
+
+        Raises:
+            RunAlreadyTerminalError: run.json is terminal already; nothing is written.
+            ControlPlaneCorruptionError: run.json or one of its fields does not parse, or it is
+                missing beside event segments; nothing is written.
+        """
         self.repo.record_maintenance_completed(
             product=product,
             run_id=run_id,
@@ -623,7 +629,13 @@ class ChunkManager:
         scope_meta: dict[str, Any] | None = None,
         error: str,
     ) -> None:
-        """Record terminal failure of a maintenance run."""
+        """Record terminal failure of a maintenance run, after it reads run.json again.
+
+        Raises:
+            RunAlreadyTerminalError: run.json is terminal already; nothing is written.
+            ControlPlaneCorruptionError: run.json or one of its fields does not parse, or it is
+                missing beside event segments; nothing is written.
+        """
         self.repo.record_maintenance_failed(
             product=product,
             run_id=run_id,
@@ -1127,8 +1139,17 @@ class ChunkManager:
         return {**outcome, "released_claims": released, "skipped_claims": skipped}
 
     def _resolve_claim_owner(self, *, product: str, owner_id: str) -> ClaimOwner:
-        """Return the recorded runs among the candidates of a claim owner id, via the repository."""
-        return self.repo.resolve_claim_owner(product=product, owner_id=owner_id)
+        """Return the recorded runs among the candidates of a claim owner id, via the repository.
+
+        Raises ControlPlaneCorruptionError when a candidate's run.json, or one of its fields,
+        does not parse. Storage errors propagate.
+        """
+        try:
+            return self.repo.resolve_claim_owner(product=product, owner_id=owner_id)
+        except (ValueError, TypeError) as exc:
+            raise ControlPlaneCorruptionError(
+                f"Failed to read run metadata of claim owner {owner_id} for {product}: {exc}"
+            ) from exc
 
     def _list_claims_to_release(
         self, *, product: str, recovery: Callable[[], str]
@@ -1759,6 +1780,13 @@ class ChunkManager:
         before it abandons anything. A claim listing error raises ManifestError and abandons
         nothing.
 
+        A run.json that stops parsing during the sweep raises ControlPlaneCorruptionError.
+        Runs abandoned before it stay abandoned.
+
+        A run that holds the product's exclusive maintenance claim, fresh in that listing, is
+        live: the sweep records it in `skipped_fresh`. A listed claim that looks stale is read
+        again by path before the abandon. A fresh re-read or a moved heartbeat skips the run too.
+
         After the abandons it resolves a claim's owner only when the owner id, or a `:`
         prefix, names a run listed terminal or one it abandoned. Other claims stay unreported.
         It releases a claim when its owner resolves to one terminal run alone and the claim is
@@ -1766,20 +1794,29 @@ class ChunkManager:
         owner leaves the claim in `skipped_claims`. Releasing a stale claim finishes a release
         a crash interrupted.
 
-        A dry run treats the stale runs as abandoned and judges each claim as listed. It
-        reports in `released_claims` and `skipped_claims` what a committed sweep would do, and
-        deletes and abandons nothing.
+        A dry run judges each claim as listed. It leaves a run with a fresh exclusive claim out
+        of `previewed`, and treats the other stale runs as abandoned. It reports in
+        `released_claims` and `skipped_claims` what a committed sweep would do, and deletes and
+        abandons nothing.
         """
         result = AbandonSweepResult()
         runs = self.repo.list_runs(product=product)
         stale = [run for run in runs if not run.is_terminal and run.stale]
         terminal = {run.run_id for run in runs if run.is_terminal}
-        result.previewed = [run.run_id for run in stale]
         claims = self._list_claims_to_release(
             product=product,
             recovery=lambda: "No run was abandoned; run the sweep again.",
         )
+        exclusive_id = exclusive_maintenance_domain(product).identifier
+        exclusive = next((claim for claim in claims if claim.domain == exclusive_id), None)
         if dry_run:
+            result.previewed = [
+                run.run_id
+                for run in stale
+                if not self._holds_fresh_exclusive_claim(
+                    product=product, run_id=run.run_id, listed=exclusive, reread=False
+                )
+            ]
             return self._release_sweep_claims(
                 product=product,
                 result=result,
@@ -1787,29 +1824,36 @@ class ChunkManager:
                 ended=terminal | set(result.previewed),
                 dry_run=True,
             )
+        result.previewed = [run.run_id for run in stale]
         self.repo._ensure_bound()
-        assert self.repo._resolver is not None
-        assert self.repo._wal_reader is not None
         for run in stale:
-            run_dir, run_uri = run_dir_for(self.repo._resolver, product, run.run_id)
-            current_entry = self.repo._wal_reader.read_run_entry(
-                product=product,
-                run_dir=run_dir,
-                run_uri=run_uri,
-                run_id=run.run_id,
-            )
-            if current_entry is None:
+            try:
+                current_entry = self.repo._get_run_entry(product=product, run_id=run.run_id)
+            except ControlPlaneCorruptionError:
+                raise
+            except ManifestError:
+                # The run is no longer recorded, so there is nothing left to abandon.
                 result.skipped_already_terminal.append(run.run_id)
                 continue
-            current = self.repo._run_info_from_entry(product, current_entry)
+            try:
+                current = self.repo._run_info_from_entry(product, current_entry)
+            except Exception as exc:
+                raise ControlPlaneCorruptionError(
+                    f"Failed to read run metadata for {current_entry.get('run_dir')}: run.json "
+                    f"holds a field that does not parse ({exc})."
+                ) from exc
             if current.is_terminal:
                 result.skipped_already_terminal.append(run.run_id)
                 continue
-            if not current.stale:
+            if not current.stale or self._holds_fresh_exclusive_claim(
+                product=product, run_id=run.run_id, listed=exclusive, reread=True
+            ):
                 result.skipped_fresh.append(run.run_id)
                 continue
             try:
                 outcome = self.repo.abandon_run(product=product, run_id=run.run_id, reason=reason)
+            except ControlPlaneCorruptionError:
+                raise
             except ManifestError:
                 result.skipped_already_terminal.append(run.run_id)
                 continue
@@ -1825,6 +1869,29 @@ class ChunkManager:
             claims=claims,
             ended=terminal | set(result.abandoned),
             dry_run=False,
+        )
+
+    def _holds_fresh_exclusive_claim(
+        self, *, product: str, run_id: str, listed: ClaimInfo | None, reread: bool
+    ) -> bool:
+        """Tell whether `run_id` holds the exclusive maintenance claim `listed`, still fresh.
+
+        Returns False when the listing shows no exclusive claim of `run_id`. A fresh listed claim
+        returns True. With `reread`, a listed claim that looks stale is read again by path.
+        The re-read returns True when `run_id` still holds the claim and it is fresh or its
+        heartbeat moved. Raises ControlPlaneCorruptionError on a malformed claim file.
+        """
+        if listed is None or listed.owner_id != run_id:
+            return False
+        if not listed.stale:
+            return True
+        if not reread:
+            return False
+        current = self.repo.read_claim_by_domain(product=product, domain=listed.domain)
+        return (
+            current is not None
+            and current.owner_id == run_id
+            and (current.last_heartbeat_at != listed.last_heartbeat_at or not current.stale)
         )
 
     def _release_sweep_claims(

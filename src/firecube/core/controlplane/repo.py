@@ -44,6 +44,7 @@ from firecube.core.controlplane._wal_writer import ManifestWalWriter
 from firecube.core.controlplane.claims import FilesystemClaimService
 from firecube.core.controlplane.events import ConsolidatedTimeCoord, RunEventWriter
 from firecube.core.controlplane.metrics import (
+    record_wal_corruption,
     record_wal_snapshot_rebuild,
 )
 from firecube.core.controlplane.repo_utils import (
@@ -70,6 +71,7 @@ from firecube.core.controlplane.types import (
     WriteDomain,
 )
 from firecube.core.errors import (
+    ControlPlaneCorruptionError,
     ManifestError,
 )
 from firecube.core.filesystem import StorageFilesystem, StorageFilesystemFull
@@ -932,9 +934,15 @@ class ManifestRepository:
         self._ensure_bound()
         assert self._wal_reader is not None and self._resolver is not None
         run_dir, run_uri = run_dir_for(self._resolver, product, run_id)
-        entry = self._wal_reader.read_run_entry(
-            product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
-        )
+        try:
+            entry = self._wal_reader.read_run_entry(
+                product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
+            )
+        except Exception as exc:
+            record_wal_corruption()
+            msg = f"Failed to read run metadata for {run_dir.to_str()}: {exc}"
+            self.log.error(msg)
+            raise ControlPlaneCorruptionError(msg) from exc
         if entry is None:
             raise ManifestError(f"Run '{run_id}' not found for product '{product}'.")
         return entry

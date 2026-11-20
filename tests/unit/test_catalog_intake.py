@@ -111,7 +111,7 @@ def test_catalog_cli_reports_no_catalogable_groups(tmp_path: Path, monkeypatch) 
         "firecube.cli.catalog.get_storage_config",
         lambda ctx, *, overrides=None, cache=False: _local_storage_config(store_root),
     )
-    monkeypatch.setattr("firecube.cli.catalog.observability.init_observability", lambda *_: None)
+    monkeypatch.setattr("firecube.core.observability.init_observability", lambda *_: None)
 
     runner = CliRunner()
     result = runner.invoke(
@@ -256,7 +256,7 @@ def test_catalog_yaml_failure_fallback_writes_json_not_yml(
         "firecube.cli.catalog.get_storage_config",
         lambda ctx, *, overrides=None, cache=False: _local_storage_config(store_root),
     )
-    monkeypatch.setattr("firecube.cli.catalog.observability.init_observability", lambda *_: None)
+    monkeypatch.setattr("firecube.core.observability.init_observability", lambda *_: None)
     monkeypatch.setattr(
         "firecube.cli.catalog.discover_catalog_groups",
         lambda *args, **kwargs: ["group_a"],

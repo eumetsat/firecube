@@ -29,10 +29,8 @@ from typing import TYPE_CHECKING, Any, cast
 from firecube.core.controlplane.inventories import excluded_from_inventory
 from firecube.core.controlplane.types import (
     INVENTORY_KIND_S3_VERSIONS,
-    LIFECYCLE_UNAVAILABLE,
     Inventory,
     InventoryObject,
-    canonical_json_bytes,
 )
 from firecube.core.errors import ManifestError, Message, Param
 from firecube.core.filesystem.protocol import ObjectVersion, ObjectVersions
@@ -112,6 +110,12 @@ def _expiring_noncurrent_rule(lifecycle: Mapping[str, Any], product_prefix: str)
     return None
 
 
+def _product_prefix(product_path: str) -> str:
+    """Return the key prefix of the product: its path with one trailing slash, or "" at the root."""
+    stripped = product_path.strip("/")
+    return f"{stripped}/" if stripped else ""
+
+
 def _no_usable_id(entry: ObjectVersion) -> bool:
     return entry.version_id is None or entry.version_id in {"", "null"}
 
@@ -164,8 +168,7 @@ def _version_inventory(
             ),
             version=version,
         )
-    product_prefix = f"{product_root.path.strip('/')}/" if product_root.path.strip("/") else ""
-    expiring = _expiring_noncurrent_rule(lifecycle, product_prefix)
+    expiring = _expiring_noncurrent_rule(lifecycle, _product_prefix(product_root.path))
     if expiring is not None:
         raise ReleaseRefusedError(
             Message(
@@ -188,7 +191,7 @@ def _version_inventory(
             ),
             version=version,
         )
-    prefix = f"{product_root.path.strip('/')}/" if product_root.path.strip("/") else ""
+    prefix = _product_prefix(product_root.path)
     latest: dict[str, ObjectVersion] = {}
     for entry in entries:
         if not entry.is_latest:
@@ -312,12 +315,14 @@ def take_version_inventory(
     return inventory_id
 
 
-def _lifecycle_changed(recorded: Any, current: Mapping[str, Any] | None) -> bool:
-    now = LIFECYCLE_UNAVAILABLE if current is None else dict(current)
-    then = LIFECYCLE_UNAVAILABLE if recorded is None else recorded
-    if isinstance(now, str) or isinstance(then, str):
-        return now != then
-    return canonical_json_bytes(dict(then)) != canonical_json_bytes(now)
+def _lifecycle_changed(current: Mapping[str, Any] | None, product_prefix: str) -> bool:
+    """Return whether the lifecycle now endangers the pinned versions.
+
+    It does when the lifecycle cannot be read or a rule expires noncurrent versions of the product.
+    """
+    if current is None:
+        return True
+    return _expiring_noncurrent_rule(current, product_prefix) is not None
 
 
 def verify_versions(
@@ -338,7 +343,7 @@ def verify_versions(
     )
     lifecycle = (
         "changed"
-        if _lifecycle_changed(inventory.lifecycle, fs.lifecycle(product_root))
+        if _lifecycle_changed(fs.lifecycle(product_root), _product_prefix(product_root.path))
         else "unchanged"
     )
     listed = [item for item in inventory.objects if not item.delete_marker]

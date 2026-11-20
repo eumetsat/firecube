@@ -23,8 +23,11 @@ from collections.abc import Callable, Mapping
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast, overload
 
-from firecube.core.controlplane.types import MAINTENANCE_OP_RELEASE_CREATE
-from firecube.core.errors import CommandName, Message
+from firecube.core.controlplane.types import (
+    MAINTENANCE_OP_RELEASE_CREATE,
+    RunAlreadyTerminalError,
+)
+from firecube.core.errors import CommandName, Message, Operation, Placeholder
 from firecube.maintenance.release.admission import (
     ArtifactKind,
     _admit_artifact,
@@ -449,7 +452,13 @@ def _record_finish(
     started: bool,
     error: BaseException | None = None,
 ) -> None:
-    """Record the run's outcome, and its start when that was not recorded; warn on a failure."""
+    """Record the run's outcome, and its start when that was not recorded; warn on a failure.
+
+    A failure record refused because the run is terminal warns, so the caller's exception stands.
+
+    Raises:
+        RunAlreadyTerminalError: Another process ended the run before its completion record.
+    """
     op = MAINTENANCE_OP_RELEASE_CREATE
     meta = dict(scope_meta)
     try:
@@ -464,12 +473,29 @@ def _record_finish(
             manager.record_maintenance_failed(
                 product=label, run_id=run_id, op=op, scope_meta=meta, error=text
             )
+    except RunAlreadyTerminalError as exc:
+        if error is None:
+            raise  # the run is not this process's to record; a success would be false
+        warn(
+            Message(
+                "Warning: release run {run_id} failure not recorded: {error}",
+                run_id=run_id,
+                error=_error_text(exc),
+            )
+        )
     except Exception as exc:
         warn(
             Message(
-                "Warning: release run {run_id} not recorded: {error}",
+                "Warning: release run {run_id} not recorded: {error}. The run may stay started; "
+                "to give it up, run {abandon}.",
                 run_id=run_id,
                 error=_error_text(exc),
+                abandon=Operation(
+                    "abandon_run",
+                    target=manager.get_product_root(label),
+                    run_id=run_id,
+                    reason=Placeholder('"<reason>"'),
+                ),
             )
         )
 
@@ -659,6 +685,12 @@ def _run(
     )
     if unmet:
         raise _not_ready(version, unmet)
+    if output is None:
+        # The pinned lifecycle, versioning and listing checks, again under the claim and
+        # before the start record and the snapshot, so a refusal leaves neither behind.
+        from firecube.maintenance.release.versions import preflight_version_inventory
+
+        preflight_version_inventory(product.session, version=version)
     scope_meta: dict[str, Any] = {
         "run_kind": MAINTENANCE_OP_RELEASE_CREATE,
         "version": version,

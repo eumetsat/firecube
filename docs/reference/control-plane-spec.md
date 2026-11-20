@@ -7,8 +7,8 @@ specification, not a guide: a reader with no Firecube installation can parse
 normative.
 
 Each document type has its own format version. Every JSON document carries its
-own `schema_version` field, with two exceptions. The archive create journal
-and the snapshot restore journal carry no version field.
+own `schema_version` field, with one exception. The archive create journal
+carries no version field.
 
 | Surface | Version |
 |---|---|
@@ -19,7 +19,8 @@ and the snapshot restore journal carry no version field.
 | Inventories: `releases/inventories/<hash>.json` | `v1` |
 | Zarr metadata revision journal: `runs/<run_id>/plan.json` | `v1` |
 | Rechunk completeness record: `runs/rechunked-<uuid>/plan.json` | `v1` |
-| Archive create journal and snapshot restore journal: `runs/<run_id>/plan.json` | None |
+| Snapshot restore journal: `runs/<run_id>/plan.json` | `v1` |
+| Archive create journal: `runs/<run_id>/plan.json` | None |
 
 ## Layout
 
@@ -866,11 +867,11 @@ A completed `snapshot_restore` run journals the attribute keys that it rewrote.
 The run id starts with `snapshot-restore-`. The writer creates the file once,
 just before it records the run as completed. A restore that does not complete
 leaves no journal that counts, because a reader skips the journal of a run that
-is not completed. The file is canonical JSON with this one key and no
-`schema_version`:
+is not completed. The file is canonical JSON with these keys:
 
 | Key | Type | Meaning |
 |---|---|---|
+| `schema_version` | string | `"v1"` |
 | `rewritten_keys` | array of objects | One `{"node_path", "key", "digest"}` object for each attribute whose value the snapshot holds differently from the live store |
 
 The `digest` is the digest of the value that the restore writes, as defined
@@ -991,8 +992,8 @@ each documented file names its version explicitly. The compatibility rule:
 - The key `digest` of each `changed_keys` entry and the snapshot restore
   journal are not additive. Firecube refuses a Zarr metadata revision journal
   whose `changed_keys` entry has no `digest`. It refuses a snapshot restore
-  journal whose `rewritten_keys` entry has none. No reader accepts the earlier
-  form.
+  journal whose `rewritten_keys` entry has none, and one whose `schema_version`
+  is not `"v1"`. No reader accepts the earlier form.
 - A reader MUST refuse a snapshot, release, inventory or journal document whose
   `schema_version` it does not support.
 - Firecube refuses to act on an `index/current.json` whose `schema_version`

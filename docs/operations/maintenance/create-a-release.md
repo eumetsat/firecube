@@ -279,8 +279,14 @@ Error: The lifecycle of the bucket of s3://my-bucket/products/MY_PRODUCT.zarr ca
 The release records the versioning state of the bucket and its lifecycle
 configuration. Keep versioning enabled for as long as you rely on the release.
 Do not add a rule that expires noncurrent versions of the product. Such a rule
-destroys the bytes that the release pins. `release verify` reports a change of
-either setting.
+destroys the bytes that the release pins. `release verify` reports the versioning
+as `changed` when it differs from the record. It reports the lifecycle as
+`changed` only when it cannot read the lifecycle, or when a rule now expires
+noncurrent versions of the product.
+
+The lifecycle test looks at the expiry of noncurrent versions only. It does not
+detect a rule that moves versions to an archive storage class such as `GLACIER`.
+Do not add such a rule for the prefix of the product.
 
 The listing of versions is not atomic on any backend. The inventory is coherent
 only while every writer of the product is stopped.
@@ -295,8 +301,9 @@ give it. These rules apply when the version already has a record:
   and writes nothing.
 - If the record is the newest one but the release is not current, the command
   makes it current. It first verifies the artifact against the inventory. For a
-  pinned release, it first verifies every pin, the bucket versioning and the
-  lifecycle against the record.
+  pinned release, it first verifies every pin and the bucket versioning against
+  the record. It also verifies that no rule of the lifecycle expires the pinned
+  versions.
 - If a newer release exists, the command is refused. The current release never
   moves back.
 - If the record is copied and the command names another artifact or none, the
@@ -363,8 +370,14 @@ To recover:
    `product … has no release '1.0'`. `release list` shows the same fact.
 5. If the version has no record, remove the partial artifact. Read the key
    `artifact` in the file `.firecube/runs/<run id>/events-00000.jsonl` of the
-   product. Remove what exists at that path. Then run `release create` again with
-   the same `--output` or with a new one.
+   product. Remove what exists at that path. For a zip artifact, look for the
+   files `<zip path>.*.release-partial` and the directories
+   `<zip path>.*.export-partial` beside it. Before you remove any of them, verify
+   that no process writes to that destination now. For example, no `release create`
+   and no `release export` to that output path runs. The pattern names a
+   destination, not the killed run. A live writer loses its staging entry and
+   fails. Then run `release create` again with the same `--output` or with a new
+   one.
 6. If the version has a record, keep the artifact. Do not remove it. Run
    `release create` again with the `--output` that the record names in `Artifact:`.
    The command resumes and makes the release current. A new `--output` is refused.
@@ -379,10 +392,17 @@ Error: Release '1.0' exists and records file:///data/releases/MY_PRODUCT-1.0.zip
 ```
 
 Firecube never removes a partial artifact after a kill. A rerun to a path that
-holds objects is refused, and nothing is written:
+holds objects is refused, and nothing is written. For a store artifact, the
+refusal resembles:
 
 ```text
 Error: the destination file:///data/releases/MY_PRODUCT-2.0.0 is not empty: it holds 'zarr.json'
+```
+
+For a zip artifact, the refusal resembles:
+
+```text
+Error: Target file already exists: /data/releases/MY_PRODUCT-2.0.0.zip
 ```
 
 A kill in the short window between the claim and the record of the start leaves a
@@ -399,6 +419,23 @@ firecube chunks claims clear \
   --force \
   --yes-i-really-mean-it
 ```
+
+The sweep `chunks runs abandon --all-stale` skips a release run while the claim of
+that run is fresh. A fresh claim has a recent heartbeat. The process of the run
+may still be alive, or it may have died moments ago.
+`chunks runs list` can still mark that run `stale`. To abandon it, wait until the
+claim is stale. Or verify that the process is gone, and name the run with
+`--run-id`.
+
+If another process abandons a run while `release create` still works, the command
+exits 1 and prints this message:
+
+```text
+Error: Run release-… of MY_PRODUCT was abandoned by another process, so this process records no outcome for it.
+```
+
+If the work of the command failed, its own exit code stands. The command then
+warns `release run … failure not recorded`.
 
 See [Recover Runs And Claims](../chunk-manager/recover.md).
 
@@ -468,7 +505,8 @@ checked: all
 ```
 
 The `versioning:` line compares the versioning state of the bucket. The
-`lifecycle:` line compares its lifecycle configuration. The line `inventory: lost
+`lifecycle:` line is `changed` only when the lifecycle cannot be read or a rule
+now expires noncurrent versions of the product. The line `inventory: lost
 N` lists the pinned versions that are gone or no longer objects. To test a random
 subset of the versions, add `--sample N`. The option applies to a pinned release
 only.
@@ -606,7 +644,7 @@ To read a copied release, open its artifact. See
 | `Confirmation required: release create changes the store` (exit 2) | The run is off a terminal and has no `--yes-i-really-mean-it`. | Preview with `--dry-run`. Then add the flag. |
 | `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. | Run `firecube adopt`. |
 | `a zip artifact is a local file:// URI` (exit 2) | A remote URI ends in `.zip`. | Name a local file, or name a prefix for a Zarr store. |
-| `the destination … is not empty` | Something exists at `--output`. | Choose a new path, or remove the old artifact. |
+| `the destination … is not empty` (store artifact) or `Target file already exists: …` (zip artifact) | Something exists at `--output`. | Choose a new path, or remove the old artifact. |
 | `The root attribute … holds …, not the release version …` | The version attribute differs. | Write the version. See [Match The Version Attribute](#match-the-version-attribute). |
 | `No Zarr v3 root metadata found at …` (dry run) or `is stored in Zarr v2, and a zip artifact holds a Zarr v3 store only` | A zip artifact is requested for a Zarr v2 product. | Run `firecube zarr upgrade`, or name a directory in `--output`. |
 | `The store of product … has no control plane. Run firecube adopt first.` (exit 1) | The store keeps its product label but lacks its control plane. | Run `firecube adopt`. Run the command again. |
@@ -619,7 +657,7 @@ To read a copied release, open its artifact. See
 | `has versioning absent` (or `suspended`) | The bucket does not keep versions. | Enable versioning. Run the command again. |
 | `The lifecycle rule '…' of the bucket … expires noncurrent versions` | An enabled rule would remove the versions that the release pins. | Disable the rule or limit it to another prefix. Run the command again. |
 | `The lifecycle of the bucket … cannot be read` | The credentials lack `s3:GetLifecycleConfiguration`. | Grant the permission. Run the command again. |
-| `Release '…' is recorded, and its version pins do not hold` | A pin is lost, or the bucket versioning or lifecycle differs from the record. | Choose another version. |
+| `Release '…' is recorded, and its version pins do not hold` | A pin is lost, the bucket versioning differs from the record, or the lifecycle cannot be read or expires noncurrent versions. | Choose another version. |
 | `… current objects of … have no usable version id` | Objects were written before versioning. | Copy each object over itself. Run the command again. |
 | `Release '…' is copied` (from `release export`) | The release has no pins. | Use its artifact. |
 | `… is gone, so the object it pins is lost` | A pinned version no longer exists. | Restore the version, or use another release. |
@@ -635,9 +673,12 @@ file system, keep the record name within the name limit of the file system minus
   written leaves the artifact. Firecube removes nothing after a kill. A rerun
   refuses the occupied destination. Remove the artifact, or choose another path. See
   [Recover A Killed Run](#recover-a-killed-run).
-- A process that is killed while it writes can leave a staging file next to the
-  zip file, or a partial staging directory. A failed store artifact on local
-  storage can leave empty directories.
+- A process that is killed while it writes a zip artifact can leave the staging
+  file `<zip path>.*.release-partial`. A killed `release export` to a zip file can
+  also leave the staging directory `<zip path>.*.export-partial`. Firecube does not
+  remove either one. Before you remove them by hand, verify that no process
+  writes to that destination now. The pattern names a destination, not the killed
+  run. A failed store artifact on local storage can leave empty directories.
 - Do not run two exports to one store destination at the same time. They can
   remove keys of each other.
 - A dry run hashes no object. It does not prove that the artifact will equal the

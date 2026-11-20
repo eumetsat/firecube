@@ -146,7 +146,7 @@ def listing_payload(listing: ReleaseListing) -> dict[str, Any]:
 
 
 def objects_check_payload(check: ObjectVerification) -> dict[str, Any]:
-    """Return the JSON-ready fields of a objects check.
+    """Return the JSON-ready fields of an objects check.
 
     ``kind`` and ``holds`` are always present; every other field is present only when the
     check of that kind reports it.

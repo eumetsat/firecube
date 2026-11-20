@@ -100,7 +100,7 @@ def list_cmd(
     distribution and version, the outcome (executed or adopted) and the run status. An
     ad-hoc change made with zarr metadata set ends its row with ad-hoc and its note. A
     snapshot restore that rewrote a key of a completed run to another value marks the
-    row undone and names the keys; the run may be applied again. --format json adds
+    row undone and names the keys; only an installed revision may be applied again. --format json adds
     ad_hoc, note and changed_keys, the (node path, key) pairs it changed, and state
     (undone or null) with rewritten_keys. Reads the maintenance records and changes
     nothing.

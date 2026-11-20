@@ -1,5 +1,20 @@
 # Done
 
+## 2026-11-12 — The third review of the release design canon is closed
+
+**Decision.** D20 to D30 (2026-11-12 to 2026-11-19). Every finding of the third review is fixed, limited, or recorded as a known limit.
+
+- D22: a GenericZarr first write to the root group merges the keys of the dataset with the stored keys, and the stored value wins. A raised exception keeps the stored keys. An append is unchanged and adds no new key (commit `89ed8473`). The merge revises D2 of 2026-11-11 for the root first write only.
+- D23, D25 and R3-6: `zarr metadata apply` ignores `firecube_last_modifier` when it compares documents (commit `02a7ba35`). A rerun of `snapshot restore` refuses while a restore run is open or a claim is held (commit `197fce8c`). `list` and `apply` refuse an orphaned journaled run, `chunks runs abandon` exits 1 for an unreadable `run.json` of a run with no event segments, and the restore journal carries `schema_version` `v1` (commit `10fb686d`).
+- R3-9: a second `configure_tracing` after `shutdown_tracing` installs a live provider (commit `c4dbd25b`).
+- D26 and D30: `release verify` reports `lifecycle: changed` only when the lifecycle cannot be read or a rule expires noncurrent versions of the product (commit `95464048`). The pinned checks run under the claim before the start record and the snapshot (commit `a9ed0e5d`).
+- D28: the stale sweep skips a maintenance run whose exclusive claim is fresh. A record for a run that another writer recorded as terminal raises `RunAlreadyTerminalError`. The writer that ended a run can still continue it, and the read-then-replace limit stays. `release create` exits 1 when another process abandoned its run (commits `37318787` and `c5ef86b2`).
+- D21, D24, D27 and D29 add no code. Pre-digest journals stay unhandled. The second run scan stays. The recovery of a partial release file is documented only. Archive-class transitions are a documented limit.
+- Documented: the pages under `docs/operations/` and `docs/guides/plugins/` for Zarr metadata revisions, the release pages and the maintenance index follow these commits.
+- Open: `plans/TODO.md`, section "Open after the canon review, round 3".
+
+---
+
 ## 2026-11-12 — The ingest attribute check is withdrawn and reversed
 
 **Decision.** Section 7.4 of the release design canon, as revised on 2026-11-11, withdraws the check that refused an ingest which gave an owned attribute another value. The maintainer decided D1 on 2026-11-11. Ingest and `zarr preallocate` keep the attribute behaviour of `v0.1.8`. The entry of 2026-11-11 stays as history.
@@ -80,7 +95,7 @@
 - Archive: zip is the default format. Tensogram creation is deprecated and v0.2.0 removes it. `archive create --since` writes an incremental archive. Every create of a product records its snapshot, inventory, archive URI, archive digest and predecessor (D8, 2026-11-10). The store-to-store container in `src/firecube/core/archive/store/` serves releases.
 - Snapshot: `snapshot take --inventory` adds a digest inventory. `snapshot restore` puts the metadata documents back, as the recorded operation `snapshot_restore`. It refuses the alias `latest` and a changed data layout. The source of `zarr rechunk` must be pinned by an inventoried snapshot or a pinned release, and the refusal names `snapshot take --inventory`.
 - Zarr metadata revision: `zarr metadata set` makes an ad-hoc metadata revision with a generated id, `KEY=JSON` values and `--note`. The built-in `firecube:set-attrs` is gone. A metadata revision takes a snapshot before it writes and none after. The contract has no `from_release` and no `to_release`.
-- Ownership: the store owns every attribute key that a completed Zarr metadata revision changed, and an ingest that gives another value refuses. DirectZarr checks once at run start. GenericZarr checks each batch after its build, as canon section 7.6 sets (2026-11-11). The check adds no storage request and no second build. A `snapshot restore` releases the keys of metadata revisions that its snapshot predates.
+- Ownership: the store owns every attribute key that a completed Zarr metadata revision changed, and an ingest that gives another value refuses. DirectZarr checks once at run start. GenericZarr checks each batch after its build, as canon section 7.6 sets (2026-11-11). The check adds no storage request and no second build. A `snapshot restore` releases the keys of metadata revisions that its snapshot predates. The code withdrew this check on 2026-11-12 (entry "The ingest attribute check is withdrawn and reversed").
 - Structure: the import cycles among the maintenance packages are cut. `tests/architecture` fails on a new one.
 - Removed: `release create --archive`, `--archive-full` and `--inventory`, the `retention` object of the record, the root attributes written by a release, and the export `ReleaseCreator`.
 - Documented: the control-plane specification, `plans/DESIGN.md`, the operator pages for release, archive, snapshot and Zarr metadata revisions, and the guide for plugin authors.

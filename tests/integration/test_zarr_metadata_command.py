@@ -1834,6 +1834,9 @@ def test_revision_undone_by_a_restore_can_be_applied_again(tmp_path, fmt):
 
     assert _attrs(store)["title"] == "Retitled"
     assert _attrs(store, "temp")["long_name"] == "Air temperature"
+    assert [row.get("state") for row in _list_rows(store)] == [None, None]  # the latest write wins
+    assert "already applied" in _apply(store, RETITLE).output
+    assert len(_runs(store)) == 2
 
 
 @FORMATS
@@ -1881,6 +1884,56 @@ def test_unreadable_restore_run_is_refused_not_dropped_from_the_undone_state(tmp
         assert run_id in result.output and "cannot be read" in result.output
 
 
+def test_orphaned_revision_run_with_a_journal_is_refused_and_an_unrecorded_one_is_read(
+    tmp_path, subtests
+):
+    store, _, _ = _revised_store(tmp_path, 3)
+    ((run_id, _),) = _runs(store).items()
+    run_dir = store / ".firecube" / "runs" / run_id
+    record = run_dir / "run.json"
+    assert list(run_dir.glob("events-*.jsonl")) and (run_dir / "plan.json").is_file()
+    for damage in ("unreadable", "missing"):
+        if damage == "unreadable":
+            record.write_text("{not json")
+        else:
+            record.unlink()
+        held = _tree(store)
+        for command in (("list",), ("apply", RETITLE)):
+            with subtests.test(damage=damage, command=command[0]):
+                result = _cli(store, "zarr", "metadata", *command, exit_code=1)
+                assert run_id in result.output and "cannot be read" in result.output
+                assert _tree(store) == held
+    for segment in run_dir.glob("events-*.jsonl"):
+        segment.unlink()  # the start was never recorded: a journal alone, nothing written
+    with subtests.test(case="never recorded"):
+        assert _list_rows(store) == []  # read without refusal; a run never started is not listed
+
+
+def test_restore_journal_with_an_absent_or_unsupported_version_is_refused_as_unreadable(
+    tmp_path, subtests
+):
+    store, before_id, _ = _revised_store(tmp_path, 3)
+    _snapshot_restore(store, before_id)
+    ((run_id, _),) = _runs(store, RESTORE_RUNS).items()
+    journal = store / ".firecube" / "runs" / run_id / "plan.json"
+    intact = journal.read_text()
+    _cli(store, "zarr", "metadata", "list")  # the intact journal is accepted
+    assert "schema_version" in json.loads(intact)
+    for version in (None, "999"):
+        document = json.loads(intact)
+        if version is None:
+            del document["schema_version"]
+        else:
+            document["schema_version"] = version
+        journal.write_text(json.dumps(document))
+        held = _tree(store)
+        with subtests.test(version=version):
+            result = _cli(store, "zarr", "metadata", "list", exit_code=1)
+            assert run_id in result.output and "cannot be read" in result.output
+            assert _tree(store) == held
+    journal.write_text(intact)
+
+
 def test_restore_that_writes_the_revisions_value_back_keeps_it_applied(tmp_path):
     store, before_id, _ = _revised_store(tmp_path, 3)
     ids = set(_snapshot_ids(store))
@@ -1896,20 +1949,22 @@ def test_restore_that_writes_the_revisions_value_back_keeps_it_applied(tmp_path)
     assert _attrs(store)["title"] == "Retitled"
 
 
-def test_restore_that_puts_back_a_removed_key_undoes_the_revision(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stored", ["old", None], ids=["a-string", "null"])
+def test_restore_that_puts_back_a_removed_key_undoes_the_revision(tmp_path, monkeypatch, stored):
     monkeypatch.setattr(  # no installed step removes a key
         cli_test_plugin.SetAttrStep,
         "plan",
         lambda self, view: (cli_test_plugin.AttributePatch("", remove=("comment",)),),
     )
     store = _store(tmp_path, 3)
+    _hand_set_root(store, comment=stored)  # a null value is not a removed key
     _apply(store, SET_ATTR)
     ((_, run),) = _runs(store).items()
     assert "comment" not in _attrs(store)
 
     _snapshot_restore(store, run["before_snapshot"])
 
-    assert _attrs(store)["comment"] == "old"
+    assert _attrs(store)["comment"] == stored
     (row,) = _list_rows(store)
     assert _undone_keys(row) == {("", "comment")}
     _apply(store, SET_ATTR)
@@ -1968,6 +2023,52 @@ def test_undone_state_compares_canonical_json_values(tmp_path, monkeypatch, subt
             "order", lambda s: _set(s, *UNKNOWN, 'probe={"a": 1, "b": 2}'), {"b": 2, "a": 1}
         )
         assert row["status"] == "complete" and row.get("state") != "undone"
+
+
+def test_only_completed_runs_decide_whether_a_restore_undid_a_revision(
+    tmp_path, monkeypatch, subtests
+):
+    with subtests.test(msg="an unfinished restore undoes nothing"):
+        (tmp_path / "restore").mkdir()
+        store, before_id, _ = _revised_store(tmp_path / "restore", 3)
+        child = subprocess.run(  # dies after the restore wrote its journal, before it completed
+            [sys.executable, "-c", HARD_EXIT_BEFORE_COMPLETION, store.as_uri(), before_id],
+            capture_output=True, text=True, timeout=120,
+        )  # fmt: skip
+        assert child.returncode == 99, child.stderr
+        ((run_id, meta),) = _runs(store, RESTORE_RUNS).items()
+        assert meta["status"] == "started"
+        assert (store / ".firecube" / "runs" / run_id / "plan.json").is_file()
+        assert _list_row(store, RETITLE).get("state") != "undone"
+
+    with subtests.test(msg="an unfinished revision is never marked undone"):
+        (tmp_path / "revision").mkdir()
+        store = _store(tmp_path / "revision", 3)
+        _apply_hurt(store, monkeypatch, "failed", "apply", RETITLE)
+        ((_, run),) = _runs(store).items()
+        assert run["status"] == "failed"
+        _snapshot_restore(store, run["before_snapshot"])
+        (row,) = _list_rows(store)
+        assert row.get("state") != "undone"
+
+
+def test_journal_entry_with_a_value_that_is_not_a_string_is_refused_as_unreadable(
+    tmp_path, subtests
+):
+    store, before_id, _ = _revised_store(tmp_path, 3)
+    _snapshot_restore(store, before_id)
+    ((revision_id, _),) = _runs(store).items()
+    ((restore_id, _),) = _runs(store, RESTORE_RUNS).items()
+    for run_id, field in [(revision_id, "changed_keys"), (restore_id, "rewritten_keys")]:
+        journal = store / ".firecube" / "runs" / run_id / "plan.json"
+        intact = journal.read_text()
+        document = json.loads(intact)
+        document[field][0]["digest"] = 5
+        journal.write_text(json.dumps(document))
+        with subtests.test(msg=field):
+            result = _cli(store, "zarr", "metadata", "list", exit_code=1)
+            assert run_id in result.output and "cannot be read" in result.output
+        journal.write_text(intact)
 
 
 @FORMATS
@@ -2083,6 +2184,148 @@ def test_killed_restore_is_recovered_by_runs_abandon_and_the_rerun_converges(tmp
     _snapshot_restore(store, before_id)
 
     assert _tree(store, firecube=False) == original
+
+
+def test_restore_of_a_snapshot_from_an_earlier_run_of_the_same_revision_keeps_it_applied(tmp_path):
+    store = _store(tmp_path, 3)
+    _apply(store, RETITLE)
+    ids = set(_snapshot_ids(store))
+    _cli(store, "snapshot", "take")
+    (first_run_state,) = set(_snapshot_ids(store)) - ids
+    ((_, revision),) = _runs(store).items()
+    _snapshot_restore(store, revision["before_snapshot"])
+    _apply(
+        store, RETITLE
+    )  # a second run of the same revision: only the last-modifier stamp differs
+
+    _snapshot_restore(store, first_run_state)
+
+    rows = [r for r in _list_rows(store) if r["step_id"] == RETITLE]
+    assert len(rows) == 2 and all(
+        r["status"] == "complete" and r.get("state") != "undone" for r in rows
+    )
+    assert "already applied" in _apply(store, RETITLE).output  # today: exit 1, stamp differs only
+
+
+@FORMATS
+def test_foreign_edit_of_the_consolidated_image_alone_is_not_taken_for_an_applied_step(
+    tmp_path, fmt
+):
+    store = _store(tmp_path, fmt)
+    _apply(store, RETITLE)
+    image_path = store / IMAGE[fmt]
+    document = json.loads(image_path.read_text())
+    entries = (document if fmt == 2 else document["consolidated_metadata"])["metadata"]
+    (entries["temp/.zattrs"] if fmt == 2 else entries["temp"]["attributes"])["foreign"] = 1
+    image_path.write_text(json.dumps(document))  # the root stamp is as the revision wrote it
+    edited = _tree(store)
+
+    refusal = _apply(store, RETITLE, exit_code=1).output
+
+    assert "already applied" not in refusal
+    assert _tree(store) == edited
+
+
+def test_missing_document_a_revision_created_is_not_taken_for_an_applied_step(tmp_path):
+    store = _store(tmp_path, 2)
+    (store / "x/.zattrs").unlink()  # array x holds no attribute document before the revision
+    attribute = ("node=x", "key=long_name", "value=Axis")
+    _set_attr(store, *attribute)
+    assert (store / "x/.zattrs").is_file()
+    (store / "x/.zattrs").unlink()
+    gone = _tree(store)
+
+    refusal = _set_attr(store, *attribute, exit_code=1).output
+
+    assert "already applied" not in refusal and "x/.zattrs" in refusal
+    assert _tree(store) == gone
+
+
+HARD_EXIT_BEFORE_COMPLETION = """
+import os, sys
+from firecube.core.controlplane import ChunkManager
+from firecube.core.product.open import open_product
+from firecube.operations import restore_snapshot_for_product
+
+def die(self, *args, **kwargs):
+    os._exit(99)
+ChunkManager.record_maintenance_completed = die
+with open_product(sys.argv[1], format="zarr") as product:
+    restore_snapshot_for_product(product, sys.argv[2])
+"""
+
+
+@pytest.mark.parametrize("claim", ["held", "gone"])
+def test_rerun_of_a_killed_restore_refuses_naming_the_run_and_runs_abandon(tmp_path, claim):
+    store, before_id, original = _revised_store(tmp_path, 3)
+    child = subprocess.run(
+        [sys.executable, "-c", HARD_EXIT_BEFORE_COMPLETION, store.as_uri(), before_id],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert child.returncode == 99, child.stderr
+    ((run_id, meta),) = _runs(store, RESTORE_RUNS).items()
+    assert meta["status"] == "started" and len(_claim_files(store)) == 1
+    assert _tree(store, firecube=False) == original  # every document was written
+    if claim == "gone":
+        _claim_files(store)[0].unlink()  # the run stays unfinished, nothing holds the product
+    held = _tree(store)
+
+    result = _snapshot_restore(store, before_id, exit_code=1)  # today: exit 0, "nothing is written"
+
+    assert run_id in result.output and "chunks runs abandon" in result.output
+    assert _tree(store) == held
+
+
+def test_restore_refuses_a_held_claim_on_a_snapshotted_store_without_a_control_plane(tmp_path):
+    store = _store(tmp_path, 3, adopt=False)
+    with _open(store) as product:
+        snapshot = product.manager.take_snapshot(
+            product.label, run_id=None, trigger="manual", consistency="observation"
+        )
+        holder = product.manager.acquire_exclusive_maintenance(product="p.zarr", run_id="holder")
+        try:
+            held = _tree(store)
+
+            result = _snapshot_restore(store, snapshot.snapshot_id, exit_code=1)
+
+            assert "nothing is written" not in result.output
+            assert _tree(store) == held
+        finally:
+            holder.release()
+
+
+def _store_with_an_unparseable_restore_run(tmp_path: Path) -> tuple[Path, str]:
+    """A store whose completed restore has a run.json that is not JSON and keeps its segments."""
+    store, before_id, _ = _revised_store(tmp_path, 3)
+    _snapshot_restore(store, before_id)
+    ((run_id, _),) = _runs(store, RESTORE_RUNS).items()
+    run_dir = store / ".firecube" / "runs" / run_id
+    assert list(run_dir.glob("events-*.jsonl")) and (run_dir / "plan.json").is_file()
+    (run_dir / "run.json").write_text("{not json")
+    return store, run_id
+
+
+def test_restore_run_with_unparseable_run_json_and_segments_is_refused_naming_the_run(
+    tmp_path, subtests
+):
+    store, run_id = _store_with_an_unparseable_restore_run(tmp_path)
+
+    for command in (("list",), ("apply", RETITLE)):
+        with subtests.test(command=command[0]):
+            result = _cli(store, "zarr", "metadata", *command, exit_code=1)  # today: no refusal
+            assert run_id in result.output and "cannot be read" in result.output
+
+
+def test_runs_abandon_of_a_run_with_unparseable_run_json_exits_1_with_a_named_error(tmp_path):
+    store, run_id = _store_with_an_unparseable_restore_run(tmp_path)
+    for segment in (store / ".firecube" / "runs" / run_id).glob("events-*.jsonl"):
+        segment.unlink()  # only run.json is left of the record, and it is not JSON
+    abandon = ["chunks", "runs", "abandon", "--target", store.as_uri(), "--run-id", run_id]
+
+    result = CliRunner().invoke(cli, [*abandon, "--reason", "broken", "--yes-i-really-mean-it"])
+
+    assert result.exit_code == 1, result.output  # today: exit 70, JSONDecodeError
+    assert run_id in result.output and "JSONDecodeError" not in result.output
 
 
 @pytest.mark.s3

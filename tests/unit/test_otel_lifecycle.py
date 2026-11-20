@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import subprocess
+import sys
 from contextlib import contextmanager
 from typing import Any
 
@@ -110,6 +113,55 @@ def test_shutdown_idempotent(monkeypatch):
     shutdown_observability()
     assert is_initialized() is False
     assert tracing._TRACER_PROVIDER is None
+
+
+_RECONFIGURE_SCRIPT = """
+import json, logging, io, os
+os.environ["OTEL_DEBUG"] = "true"
+os.environ.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+from opentelemetry import trace
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from firecube.core.observability import tracing
+
+log = io.StringIO()
+logging.getLogger().addHandler(logging.StreamHandler(log))
+exporters = []
+def make_exporter():
+    exporters.append(InMemorySpanExporter())
+    return exporters[-1]
+tracing.ConsoleSpanExporter = make_exporter
+
+rounds = []
+for i in range(2):
+    tracing.configure_tracing("probe")
+    with tracing.span(f"round-{i}"):
+        pass
+    processors = trace.get_tracer_provider()._active_span_processor._span_processors
+    rounds.append({
+        "processors": len(processors),
+        "spans": [s.name for s in exporters[-1].get_finished_spans()],
+    })
+    tracing.shutdown_tracing()
+print(json.dumps({"rounds": rounds, "already_shutdown": log.getvalue().lower().count("already shutdown")}))
+"""
+
+
+def test_reconfigure_after_shutdown_keeps_one_live_processor():
+    # Subprocess: the module fixture stubs trace.set_tracer_provider, and
+    # OpenTelemetry sets the global provider only once per process.
+    result = subprocess.run(
+        [sys.executable, "-c", _RECONFIGURE_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+
+    report = json.loads(result.stdout.strip().splitlines()[-1])
+
+    assert report["already_shutdown"] == 0
+    assert [r["processors"] for r in report["rounds"]] == [1, 1]
+    assert [r["spans"] for r in report["rounds"]] == [["round-0"], ["round-1"]]
 
 
 def test_ingest_cli_opens_operator_span(monkeypatch, tmp_path):

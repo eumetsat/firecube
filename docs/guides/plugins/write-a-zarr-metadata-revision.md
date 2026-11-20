@@ -173,8 +173,10 @@ schema rules of the write path still apply, and the paths differ.
   existing cube keeps the stored group attributes. It refuses a declared array
   attribute that differs from the stored one.
 - With GenericZarr, an append keeps the stored group attributes and logs the
-  warning `Group attributes differ from stored; keeping first-write values`. A
-  first write to an existing root group keeps them too.
+  warning `Group attributes differ from stored; keeping first-write values`. An
+  append adds no new key of the plugin to the stored attributes.
+- With GenericZarr, a first write to the root group keeps the keys of the
+  plugin and the stored keys. If both hold a key, the stored value wins.
 
 The refusal of the slot-window ingest has this text:
 

@@ -418,8 +418,9 @@ def _restore_group_attrs(
     group: str,
     attrs: dict[str, Any],
     zarr_format: int,
+    keep_written: bool = False,
 ) -> None:
-    """Restore first-write group attrs after xarray append metadata handling."""
+    """Restore stored group attrs after a write; `keep_written` keeps the keys the write added."""
     root = zarr.open_group(
         **zarr_store.zarr_kwargs(),
         mode="r+",
@@ -427,7 +428,7 @@ def _restore_group_attrs(
         use_consolidated=False,
     )
     zarr_group = cast(Any, root[str(group)])
-    zarr_group.attrs.put(attrs)
+    zarr_group.attrs.put({**dict(zarr_group.attrs), **attrs} if keep_written else attrs)
 
 
 _INHERITED_COORD_ENCODING_KEYS = ("dtype", "units", "calendar", "_FillValue")
@@ -668,19 +669,32 @@ def write_dataset_to_zarr(
         "align_chunks": True,
     }
 
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message="Consolidated metadata is currently not part in the Zarr format 3 specification",
-        )
-        if mode == "a":
-            ds_to_write.to_zarr(**to_zarr_common, append_dim=time_dim)
-        elif encoding is not None:
-            ds_to_write.to_zarr(**to_zarr_common, encoding=encoding)
-        else:
-            ds_to_write.to_zarr(**to_zarr_common)
+    root_first_write = to_zarr_mode != mode
 
-    if pre_write_group_attrs is not None:
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="Consolidated metadata is currently not part in the Zarr format 3 specification",
+            )
+            if mode == "a":
+                ds_to_write.to_zarr(**to_zarr_common, append_dim=time_dim)
+            elif encoding is not None:
+                ds_to_write.to_zarr(**to_zarr_common, encoding=encoding)
+            else:
+                ds_to_write.to_zarr(**to_zarr_common)
+    finally:
+        # A root first write keeps the stored keys even when to_zarr raises.
+        if root_first_write and pre_write_group_attrs is not None:
+            _restore_group_attrs(
+                zarr_store=zarr_store,
+                group=group,
+                attrs=pre_write_group_attrs,
+                zarr_format=zarr_format,
+                keep_written=True,
+            )
+
+    if not root_first_write and pre_write_group_attrs is not None:
         _restore_group_attrs(
             zarr_store=zarr_store,
             group=group,

@@ -213,8 +213,9 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     read the lifecycle of the bucket. The message names the permission
     `s3:GetLifecycleConfiguration`. Grant it, then run the command again.
   - A rerun of a pinned release checks every pin, the bucket versioning and the
-    lifecycle before it makes the release current. It refuses if one differs
-    from the record.
+    lifecycle before it makes the release current. It refuses if a pin is lost
+    or the versioning differs from the record. It also refuses if the lifecycle
+    cannot be read or expires noncurrent versions of the product.
   - `--output` and `--retain-versions` exclude each other, and one is required.
     There is no `--archive`, `--archive-full` or `--inventory` option. Use
     `firecube archive create --since VERSION` for an incremental backup, and
@@ -235,8 +236,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   lost and added keys, and an artifact may hold nothing else. A pinned release
   reports the bucket versioning, the lifecycle and the listed versions. The JSON
   output holds this check under the key `objects`. Its fields `versioning` and
-  `lifecycle` are `unchanged` when the bucket versioning or lifecycle equals the
-  recorded state, else `changed`. The text line reads `versioning:`.
+  `lifecycle` are `unchanged` or `changed`. The versioning is `changed` when it
+  differs from the recorded state. The lifecycle is `changed` only when it cannot
+  be read or a rule now expires noncurrent versions of the product. The text
+  line reads `versioning:`.
   `--sample N` checks N random versions instead of all. The command exits 1 when
   an artifact is missing or differs, a version is lost, a bucket setting
   changed, or no such release exists.
@@ -690,8 +693,58 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ### Fixed
 
-- A GenericZarr first write to a root group that already holds attributes keeps
-  them. Before, the write replaced a stored value with the value of the dataset.
+- A GenericZarr first write to the root group keeps the attributes that the
+  store holds. It merges the keys of the dataset with the stored keys, and the
+  stored value wins for a key in both. Before, the write replaced a stored value
+  with the value of the dataset. If the write raises an exception, the stored
+  keys stay. An append is unchanged: it restores the stored attributes as a
+  whole and adds no new key of the dataset.
+- Every command that starts observability now shuts it down when its Click
+  context closes. Before, a later command in the same process kept the log
+  stream of the first command. This affects a caller that runs several commands
+  in one process, such as a test runner.
+- A second `configure_tracing` after `shutdown_tracing` in one process now
+  installs a live tracer provider. Before, it kept the shut-down provider and
+  logged an already-shutdown warning.
+- `firecube zarr metadata apply` ignores the root attribute
+  `firecube_last_modifier` when it compares a document with the result of a
+  run. It now agrees with `list`. Take a snapshot while an earlier run of the
+  same metadata revision is in effect, then run `snapshot restore`. Both
+  commands now report the metadata revision applied.
+- A rerun of `firecube snapshot restore` refuses while a restore run is not
+  terminal or a claim is held on the product. The message names the run and
+  `firecube chunks runs abandon`. Before, a rerun that found the documents in
+  place printed that nothing is written. A dry run is unchanged.
+- `firecube zarr metadata list` and `apply` refuse an orphaned journaled run,
+  and name the run. The `run.json` of such a run is missing or unreadable beside
+  event segments. A journal whose run was never recorded, with no `run.json` and
+  no segments, is still read as a journaled run.
+- `firecube chunks runs abandon` exits 1 with a named error when the `run.json`
+  cannot be parsed and the run has no event segments. It exited 70
+  before. If event segments exist, the command abandons the run.
+- The journal of a snapshot restore carries `schema_version` `v1`. Firecube
+  refuses a restore journal without it.
+- `firecube release verify` and a rerun of a pinned release report
+  `lifecycle: changed` in two cases only. The first is a lifecycle that cannot
+  be read. The second is a rule that now expires noncurrent versions of the
+  product. Before, any other change of the lifecycle gave `changed`, and the
+  rerun refused.
+- The stale-run sweep skips a maintenance run whose exclusive maintenance claim
+  is fresh, so `firecube chunks runs abandon --all-stale` no longer abandons a
+  live run. `firecube chunks runs list` can still mark that run stale.
+- A completion or failure record raises `RunAlreadyTerminalError` and writes
+  nothing, if another writer recorded the run as terminal. Before, the record
+  could replace the `run.json` of a run that another process had abandoned. The
+  writer that ended a run can still continue it. The check reads `run.json` and
+  then replaces it, so a process that abandons the run between the two steps can
+  still lose its abandon.
+- `firecube release create` exits 1 and says that another process abandoned the
+  run, if that happens before the completion record. If the work itself failed,
+  the command keeps the original exit code and prints a warning.
+- `firecube release create --retain-versions` runs the checks of the lifecycle
+  and the versioning under the claim. The checks run before the command records
+  the start of the run and takes the snapshot. A refusal leaves no run and no
+  snapshot.
 - `firecube release create` records its run as started before it takes the
   snapshot and the inventory. After a kill in those steps, run
   `firecube chunks runs abandon` to free the claim, then create the release

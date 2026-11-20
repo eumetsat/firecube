@@ -99,8 +99,10 @@ checked: all
 
 - `versioning:` is `changed` when the versioning state of the bucket differs from
   the state that the release recorded.
-- `lifecycle:` is `changed` when the lifecycle configuration of the bucket differs
-  from the recorded one.
+- `lifecycle:` is `changed` only when the command cannot read the lifecycle of the
+  bucket, or when a rule now expires noncurrent versions of the product. The
+  command does not compare the lifecycle with the recorded one. It does not detect
+  a rule that moves versions to an archive storage class such as `GLACIER`.
 - `inventory:` is `lost N` when N pinned versions are gone, are delete markers,
   have another size or cannot be reached. The command lists each lost key as
   `  lost: <key>`.
@@ -150,8 +152,9 @@ The other keys of `objects` appear when the verification reports them: `archive`
 `lost_keys`, `changed_keys` and `added_keys`. The key lists appear only when they
 are not empty. For a missing zip file, the object holds `archive`, `kind` and
 `holds`. The keys `versioning` and `lifecycle` appear for a pinned release only.
-Each holds `changed` or `unchanged`. The value is `changed` when the setting of the
-bucket differs from the setting that the release recorded. The key `inventory`
+Each holds `changed` or `unchanged`. The key `versioning` is `changed` when the
+versioning of the bucket differs from the recorded state. The key `lifecycle` is
+`changed` under the rule of the `lifecycle:` line. The key `inventory`
 holds `intact` or `lost` for a pinned release, and `intact` or `changed` for a store
 artifact.
 
@@ -163,7 +166,7 @@ artifact.
 | `archive: changed` and exit 1 | The zip file differs from the inventory. | Read the listed keys. Replace the file with a good copy. Do not restore from the changed file. |
 | `artifact: changed` and exit 1 | An object of the store artifact differs, is absent or is extra. | Read the listed keys. Restore the store from a good copy, or delete the foreign object. |
 | `versioning: changed` and exit 1 | The versioning state of the bucket is not the recorded one. | Enable versioning again. If the change is intended, create a new release. |
-| `lifecycle: changed` and exit 1 | The lifecycle configuration of the bucket changed. | Make sure that no rule expires the pinned versions. Delete such a rule, or create a new release. |
+| `lifecycle: changed` and exit 1 | The lifecycle of the bucket cannot be read, or a rule now expires noncurrent versions of the product. | Grant `s3:GetLifecycleConfiguration`, or delete the rule that expires the pinned versions. Do not keep such a rule: the pinned versions are at risk. |
 | `inventory: lost N` and exit 1, and the version exists | The request for a pinned version failed, for example for lack of access or a network fault. | Read the `lost:` keys. Restore the access. Run the command again. |
 | `inventory: lost N` and exit 1, and the version is deleted | A person or a lifecycle rule deleted the pinned version for good. | Follow [Replace A Deleted Version](#replace-a-deleted-version). |
 | `A pinned release needs an s3 product on the fsspec storage driver` (exit 1) | The release pins object versions, and the command used the `obstore` driver. | Run the command with `--storage-driver fsspec`. |

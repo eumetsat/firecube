@@ -18,11 +18,14 @@ or starts a new one.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from firecube.core.controlplane.types import LAST_MODIFIER_ATTR, canonical_json_bytes
 from firecube.core.errors import Message, Operation, Placeholder
+from firecube.core.zarr.metadata_documents import metadata_document_digest
 from firecube.maintenance.zarr.metadata.apply import (
     _AFTER,
     _BEFORE,
@@ -35,8 +38,19 @@ from firecube.maintenance.zarr.metadata.errors import (
     MigrationRefusedError,
     StepIdentityError,
 )
-from firecube.maintenance.zarr.metadata.journal import _JOURNALED, _Journal, _JournalEntry
+from firecube.maintenance.zarr.metadata.journal import (
+    _JOURNALED,
+    _Journal,
+    _journal_entries,
+    _JournalEntry,
+    _snapshot_documents,
+)
 from firecube.maintenance.zarr.metadata.types import ZarrMetadataRevisionResult
+
+_V3_NODE = "zarr.json"
+_V2_ATTRS = ".zattrs"
+_V2_IMAGE = ".zmetadata"
+_ROOT_STAMPED = frozenset({_V3_NODE, _V2_ATTRS, _V2_IMAGE})
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
@@ -109,6 +123,82 @@ def _no_upgrades() -> Sequence[UpgradeMap]:
     return ()
 
 
+def _no_stamp_agreement(journal: _Journal) -> Container[str]:
+    return ()
+
+
+def _unstamped(path: str, raw: bytes) -> str:
+    """Return the digest of a document's bytes with the root `firecube_last_modifier` removed.
+
+    Only the root attributes change: `zarr.json`, `.zattrs`, and the root `.zattrs` entry of
+    a v2 image. Every other field stays as stored. Other documents and bytes that do not
+    parse keep their stored digest.
+    """
+    if path not in _ROOT_STAMPED:
+        return metadata_document_digest(raw)
+    try:
+        content = json.loads(raw)
+    except (ValueError, RecursionError):
+        return metadata_document_digest(raw)
+    if not isinstance(content, dict):
+        return metadata_document_digest(raw)
+    if path == _V2_IMAGE:
+        entries = content.get("metadata")
+        holder = entries.get(_V2_ATTRS) if isinstance(entries, dict) else None
+    elif path == _V3_NODE:
+        holder = content.get("attributes")
+    else:
+        holder = content
+    if isinstance(holder, dict):
+        holder.pop(LAST_MODIFIER_ATTR, None)
+    return metadata_document_digest(canonical_json_bytes(content))
+
+
+def _stamp_agreement(manager: ChunkManager, product: str) -> Callable[[_Journal], Container[str]]:
+    """Return a reader of the journaled paths that match the store but for the last-modifier stamp.
+
+    A later run of the same revision, or a restore of an earlier run's snapshot, leaves
+    the documents of a completed run with another stamp. `list` ignores the stamp, so
+    `apply` ignores it too. A path counts only when the live document and the journaled
+    after document both exist. The read runs only when called.
+    """
+
+    def read(journal: _Journal) -> Container[str]:
+        live = {
+            document.path: document.raw
+            for document in manager.enumerate_metadata_documents(product)
+        }
+        then = {
+            document.path: document.raw
+            for document in _snapshot_documents(manager, product, journal.before_snapshot)
+        }
+        for item in _journal_entries(journal, manager, product):
+            if item.data is not None:
+                then[item.path] = item.data
+        return {
+            entry.path
+            for entry in journal.entries
+            if entry.path in live
+            and entry.path in then
+            and _unstamped(entry.path, live[entry.path]) == _unstamped(entry.path, then[entry.path])
+        }
+
+    return read
+
+
+def _classify_stamped(
+    live: Mapping[str, str], journal: _Journal, agreement: Callable[[_Journal], Container[str]]
+) -> dict[str, list[str]]:
+    """Classify the journal, counting a document that differs only in the stamp as after."""
+    states = _classify_journal(live, journal)
+    if states[_BEFORE] or states[_THIRD]:
+        agreed = agreement(journal)
+        for state in (_BEFORE, _THIRD):
+            states[_AFTER].extend(path for path in states[state] if path in agreed)
+            states[state] = [path for path in states[state] if path not in agreed]
+    return states
+
+
 def _resume_refusal(
     journal: _Journal, run: Any, paths: Sequence[str], product_uri: str
 ) -> Exception:
@@ -168,13 +258,16 @@ def _prior_runs(
     product_uri: str,
     upgrades: Callable[[], Sequence[UpgradeMap]] = _no_upgrades,
     undone: Container[str] = (),
+    stamp_agreement: Callable[[_Journal], Container[str]] = _no_stamp_agreement,
 ) -> tuple[tuple[Any, _Journal] | None, tuple[Any, _Journal] | None]:
     """Decide from the step's journaled runs: already applied, a run to resume, or neither.
 
     A run in `undone`, a snapshot restore rewrote its keys, counts as not applied, but the
     identity check still reads it. The runs after the latest completed run decide first: a started or failed one with
     other options refuses. Then the latest completed run, with the same options and its
-    after state still in the store, means applied. A completed upgrade after that run
+    after state still in the store, means applied; a document that differs from the
+    journaled one only in the root `firecube_last_modifier` counts as that state, read
+    through `stamp_agreement`. A completed upgrade after that run
     carries its after state into v3 documents, read from `upgrades` only when the
     journaled documents are gone or changed. Otherwise the latest unfinished,
     failed or unrecorded run after it with the same options resumes from its journal. An
@@ -227,7 +320,7 @@ def _prior_runs(
         raise _options_refusal(journal, run, product_uri)
     if last >= 0 and same[last][1].options_digest in matching:
         run, journal = same[last]
-        states = _classify_journal(live, journal)
+        states = _classify_stamped(live, journal, stamp_agreement)
         if states[_BEFORE] or states[_THIRD]:
             later = [item for item in upgrades() if item.started_at > run.started_at]
             if later:

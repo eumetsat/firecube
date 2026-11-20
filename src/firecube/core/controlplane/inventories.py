@@ -23,7 +23,8 @@ and either the sha256 of its bytes or its S3 version. Layout below
 An inventory file is created once and never rewritten, and a read checks its
 bytes against its name. An inventory leaves out `.firecube/claims/`, the
 temporaries of firecube's own writers and, when asked, the records of the run
-taking it. It refuses a key it cannot record literally. Only the ChunkManager facade calls the I/O functions here.
+taking it. It refuses a key it cannot record literally. Only the ChunkManager facade calls the
+I/O functions here.
 """
 
 from __future__ import annotations
@@ -164,7 +165,7 @@ def excluded_from_inventory(
 def _hash_listed(
     fs: StorageFilesystemFull, product_root: StorageUri, uri: StorageUri
 ) -> tuple[int, str]:
-    """Hash a listed object in blocks; refuse one the listing returned but the store does not hold."""
+    """Hash a listed object in blocks; refuse one that the listing returned but the store lacks."""
     try:
         return fs.hash_object(uri)
     except FileNotFoundError as exc:

@@ -51,6 +51,8 @@ _DIGEST_PREFIX: Final = "sha256:"
 
 _JOURNALED: Final = "journaled"
 
+_ORPHANED: Final = "orphaned"
+
 
 @dataclass(frozen=True)
 class _JournalEntry:
@@ -193,14 +195,19 @@ def _history(manager: ChunkManager, product: str) -> list[tuple[Any, _Journal]]:
     A journal whose start was never recorded is dated by its before snapshot.
     """
     runs, unreadable = manager.scan_runs(product=product)
+    journaled = manager.list_run_journals(product, prefix=_RUN_PREFIX)
     broken = [run_id for run_id, _error in unreadable if run_id.startswith(_RUN_PREFIX)]
+    journaled_ids = set(journaled)
+    broken += [
+        run.run_id for run in runs if run.status == _ORPHANED and run.run_id in journaled_ids
+    ]
     if broken:
         raise MigrationRefusedError(
             f"migration runs of product {product} cannot be read: {', '.join(sorted(broken))}"
         )
     recorded = {run.run_id: run for run in runs}
     history: list[tuple[Any, _Journal]] = []
-    for run_id in manager.list_run_journals(product, prefix=_RUN_PREFIX):
+    for run_id in journaled:
         data = manager.read_run_journal(product, run_id)
         if data is None:
             continue

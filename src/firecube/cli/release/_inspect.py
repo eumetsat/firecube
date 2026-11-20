@@ -175,8 +175,10 @@ def verify(
     whether it is intact; each lists the changed, lost and added keys against
     the release inventory and its own release documents. an artifact holds
     nothing else. a release made with --retain-versions reports whether the
-    bucket versioning and lifecycle are unchanged and whether the listed
-    object versions still exist, all of them or --sample N. exits 0 when the
+    bucket versioning is unchanged, whether the lifecycle is unchanged (it
+    is changed only when it cannot be read or a rule now expires noncurrent
+    versions of the product), and whether the listed object versions still
+    exist, all of them or --sample N. exits 0 when the
     release holds, and 1 when the artifact is missing or differs, a version is
     lost or a bucket setting changed, and when no such release exists.
     """

@@ -56,8 +56,15 @@ label.
 
 ## Preview And Ask For Confirmation
 
-Six maintenance commands take `--dry-run`: `snapshot take`, `zarr metadata set`,
-`zarr metadata apply`, `adopt`, `release create` and `zarr multires`.
+Thirteen maintenance commands take `--dry-run`:
+
+- `snapshot take`, `snapshot restore`, `adopt`
+- `zarr metadata set`, `zarr metadata apply`, `zarr metadata consolidate`
+- `zarr upgrade`, `zarr rechunk`, `zarr multires`
+- `zarr consolidate-time-coord`
+- `archive create`, `archive restore`
+- `release create`
+
 A dry run writes nothing. It makes the refusals that the page of that command lists. `zarr index rebuild` takes
 `--dry-run` too. See
 [Inspect And Manage The Resolved Index](../firecube-index.md).
@@ -67,10 +74,15 @@ The dry runs of `zarr metadata set`, `zarr metadata apply`, `adopt` and
 exit 0 while the real run exits 1. A clean preview of those commands is no proof
 that the product is free.
 
-Four commands ask for confirmation: `zarr metadata set`, `zarr metadata apply`,
-`adopt` and `release create`. On a terminal, the command asks a question. Off a terminal,
+Six commands always ask for confirmation: `zarr metadata set`, `zarr metadata apply`,
+`adopt`, `release create`, `snapshot restore` and `zarr upgrade`. On a terminal, the command asks a question. Off a terminal,
 the command exits 2 until you add `--yes-i-really-mean-it`. `--dry-run` skips
 the question.
+
+`archive create` and `archive restore` ask for confirmation only when overwrite is
+enabled. `--overwrite` enables it for both. For `archive create`, the key
+`overwrite` in the `[archive]` configuration also enables it. `--dry-run` does not
+skip the question for these two commands.
 
 ## Next Steps
 

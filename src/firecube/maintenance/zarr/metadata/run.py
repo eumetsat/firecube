@@ -81,6 +81,7 @@ from firecube.maintenance.zarr.metadata.resume import (
     _already_applied,
     _completed_upgrades,
     _prior_runs,
+    _stamp_agreement,
 )
 from firecube.maintenance.zarr.metadata.revision_history import undone_revisions, written_digests
 from firecube.maintenance.zarr.metadata.types import (
@@ -231,6 +232,7 @@ def _apply_step(
         options_digest,
         product_uri,
         upgrades=_completed_upgrades(manager, label),
+        stamp_agreement=_stamp_agreement(manager, label),
         undone=undone_revisions(manager, label, history) if is_product and not ad_hoc else (),
     )
     if applied is not None:
@@ -420,6 +422,7 @@ def _run(
             options_digest,
             product_uri,
             upgrades=_completed_upgrades(manager, product),
+            stamp_agreement=_stamp_agreement(manager, product),
             undone=() if ad_hoc else undone_revisions(manager, product, history),
         )
         if applied is not None:

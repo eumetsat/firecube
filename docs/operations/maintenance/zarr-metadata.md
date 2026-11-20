@@ -347,6 +347,11 @@ A metadata revision that writes the key again after a restore is the latest
 write. The restore then no longer counts for that key. The earlier metadata
 revision stays `undone` only for the other keys that the restore rewrote.
 
+The wall clock of the start of each run decides which write is the latest. If
+the clocks of two hosts differ, a restore that ran later can carry an earlier
+start time. The list then does not show the undo. Keep the clocks of the hosts
+that run maintenance commands in step.
+
 A restore that comes after several metadata revisions can mark every one of
 them `undone`. Each marked metadata revision wrote a value for a key that the
 restore rewrote to a different value. This includes the earlier metadata
@@ -387,9 +392,16 @@ the before snapshot of a run that adopted the metadata revision leaves the
 documents in that state. The list then shows no undone metadata revision,
 because the restore rewrote no key to a different value.
 
-To run the command again, restore a snapshot that holds the documents as the
-run left them. Take that snapshot with `snapshot take` while the metadata
-revision is in effect.
+To run the command again, restore a snapshot that holds the documents as a run
+of the metadata revision left them. The snapshot can come from any run of that
+metadata revision. Take it with `snapshot take` while the metadata revision is
+in effect. The command `zarr metadata apply` ignores the attribute
+`firecube_last_modifier` of the root group when it compares the documents.
+
+If a killed restore leaves an unfinished run, a rerun of `snapshot restore` refuses.
+The message names the unfinished restore run and `chunks runs abandon`. Abandon
+the run as in [Give Up An Interrupted Run](#give-up-an-interrupted-run). Then
+run `snapshot restore` again.
 
 A restore that rewrites only some keys of the metadata revision also marks it
 undone. The list names only the keys that the restore rewrote. An ad-hoc
@@ -473,8 +485,10 @@ revision. The schema rules of the write path still apply, and the paths differ.
   group_path='data/data' field="attrs['long_name']": existing='patched'
   spec='test data'`.
 - With GenericZarr, an append keeps the stored group attributes and logs the
-  warning `Group attributes differ from stored; keeping first-write values`. A
-  first write to an existing root group keeps them too.
+  warning `Group attributes differ from stored; keeping first-write values`. An
+  append adds no new key of the plugin to the stored attributes.
+- With GenericZarr, a first write to the root group keeps the keys of the
+  plugin and the stored keys. If both hold a key, the stored value wins.
 
 To keep an attribute that you changed, change the plugin to declare the new
 value. Ask the plugin author for this change before the next DirectZarr ingest.

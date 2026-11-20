@@ -43,6 +43,8 @@ REMOVED_DIGEST: Final = "removed"
 
 _COMPLETE: Final = "complete"
 
+_ORPHANED: Final = "orphaned"
+
 KeyDigest = tuple[str, str, str]
 """A `(node path, key, digest)` triple: the digest of the value a run wrote for the key."""
 
@@ -78,24 +80,32 @@ def written_digests(patches: Sequence[AttributePatch]) -> dict[tuple[str, str], 
 
 def restore_journal(rewritten: Sequence[KeyDigest]) -> dict[str, Any]:
     """Return the journal payload of a snapshot restore: the keys it rewrote, with digests."""
+    from firecube.maintenance.zarr.metadata.journal import (
+        JOURNAL_SCHEMA_VERSION,
+        _changed_keys_payload,
+    )
+
     return {
-        "rewritten_keys": [
-            {"node_path": node_path, "key": key, "digest": digest}
-            for node_path, key, digest in rewritten
-        ]
+        "schema_version": JOURNAL_SCHEMA_VERSION,
+        "rewritten_keys": _changed_keys_payload(rewritten),
     }
 
 
 def _restore_digests(run_id: str, data: bytes) -> dict[tuple[str, str], str]:
     """Parse the journal of a restore run into (node path, key) to digest."""
+    from firecube.maintenance.zarr.metadata.journal import (
+        JOURNAL_SCHEMA_VERSION,
+        _changed_keys_from,
+    )
+
     try:
-        items = json.loads(data)["rewritten_keys"]
+        content = json.loads(data)
+        if content.get("schema_version") != JOURNAL_SCHEMA_VERSION:
+            raise ValueError("schema version does not match")
+        items = content["rewritten_keys"]
         if not isinstance(items, list):
             raise TypeError("rewritten_keys is not a list")
-        triples = [(item["node_path"], item["key"], item["digest"]) for item in items]
-        if not all(isinstance(part, str) for triple in triples for part in triple):
-            raise TypeError("rewritten_keys holds a node path, key or digest that is not a string")
-        return {(node_path, key): digest for node_path, key, digest in triples}
+        return {(node_path, key): digest for node_path, key, digest in _changed_keys_from(items)}
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise MigrationRefusedError(
             f"the journal of restore run {run_id} cannot be read: {exc}"
@@ -119,6 +129,11 @@ def _completed_restores(
         if run_id in journaled_ids:
             raise MigrationRefusedError(
                 f"the record of restore run {run_id} cannot be read: {error}"
+            )
+    for run in sorted(runs, key=lambda run: run.run_id):
+        if run.run_id in journaled_ids and run.status == _ORPHANED:
+            raise MigrationRefusedError(
+                f"the record of restore run {run.run_id} cannot be read: its run.json is missing or unreadable"
             )
     complete = {run.run_id: run for run in runs if run.status == _COMPLETE}
     restores = []

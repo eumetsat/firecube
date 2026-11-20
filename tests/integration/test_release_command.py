@@ -616,6 +616,53 @@ def test_killed_release_create_resume_is_recovered_by_runs_abandon(tmp_path, mon
     assert _current(store) == "1.0" and _verify(store)["holds"] is True
 
 
+def test_release_create_abandoned_by_another_process_exits_1_and_says_so(tmp_path, monkeypatch):
+    store, artifact = _store(tmp_path, 3), tmp_path / "one"
+    real = ChunkManager.record_maintenance_completed
+
+    def abandoned_first(self, **kwargs):
+        (run_id,) = [r for r, status in _release_runs(store).items() if status == "started"]
+        other = ChunkManager(
+            binding=make_test_binding(tmp_path, product="p.zarr"), workspace=tmp_path / "w"
+        )
+        other.abandon_run(product="p.zarr", run_id=run_id, reason="another process")
+        other.close()
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(ChunkManager, "record_maintenance_completed", abandoned_first)
+    out = _cli(store, "release", "create", "1.0", "--output", artifact.as_uri(), exit_code=1)
+    assert "abandoned" in out.output and "another process" in out.output
+    assert list(_release_runs(store).values()) == ["abandoned"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [(KeyboardInterrupt(), 130), (PermissionError("read denied"), 4)],
+    ids=["interrupt", "permission"],
+)
+def test_release_create_abandoned_then_failing_keeps_the_exit_code_of_the_original_failure(
+    tmp_path, monkeypatch, failure, code
+):
+    store = _store(tmp_path, 3)
+
+    def abandon_then_fail(self, product, *, run_id, **kwargs):
+        other = ChunkManager(
+            binding=make_test_binding(tmp_path, product="p.zarr"), workspace=tmp_path / "w"
+        )
+        try:
+            other.abandon_run(product=product, run_id=run_id, reason="another process")
+        finally:
+            other.close()
+        raise failure
+
+    monkeypatch.setattr(ChunkManager, "take_snapshot", abandon_then_fail)
+    out = _cli(
+        store, "release", "create", "1.0", "--output", (tmp_path / "one").as_uri(), exit_code=code
+    )
+    assert "abandoned" in out.output and "another process" in out.output
+    assert list(_release_runs(store).values()) == ["abandoned"]
+
+
 @pytest.mark.parametrize(
     ("case", "field"),
     [
@@ -1251,7 +1298,7 @@ def test_verify_reports_an_entry_pointing_at_a_delete_marker_version_as_lost(
 
 
 @_S3
-def test_verify_reports_a_lifecycle_rule_added_after_create_as_lifecycle_changed(
+def test_verify_reports_a_lifecycle_rule_that_expires_no_noncurrent_version_as_unchanged(
     versioned, retained
 ):
     versioned.put_bucket_lifecycle_configuration(
@@ -1267,8 +1314,103 @@ def test_verify_reports_a_lifecycle_rule_added_after_create_as_lifecycle_changed
             ]
         },
     )
+    out = _s3_cli(versioned, "release", "verify").output
+    assert "lifecycle: unchanged" in out.splitlines()
+
+
+@_S3
+def test_verify_reports_a_lifecycle_rule_that_expires_noncurrent_versions_of_the_product_as_changed(
+    versioned, retained
+):
+    rule = {"ID": "late", "Status": "Enabled", "Filter": {"Prefix": "p.zarr/"}, **_EXPIRY}
+    versioned.put_bucket_lifecycle_configuration(
+        Bucket=_BUCKET, LifecycleConfiguration={"Rules": [rule]}
+    )
     out = _s3_cli(versioned, "release", "verify", exit_code=1).output
     assert "lifecycle: changed" in out.splitlines()
+
+
+@_S3
+def test_rerun_of_a_pinned_release_succeeds_after_a_lifecycle_rule_that_expires_nothing(
+    versioned, monkeypatch
+):
+    _adopted(versioned)
+    args = ("release", "create", "1.0", "--retain-versions")
+    monkeypatch.setattr(ChunkManager, "publish_current_release", Mock(side_effect=RuntimeError))
+    _s3_cli(versioned, *args, exit_code=70)
+    monkeypatch.undo()  # the record of 1.0 is stored and pins its versions, its ref is not published
+    versioned.put_bucket_lifecycle_configuration(
+        Bucket=_BUCKET,
+        LifecycleConfiguration={
+            "Rules": [
+                {
+                    "ID": "abort-uploads",
+                    "Status": "Enabled",
+                    "Filter": {"Prefix": "elsewhere/"},
+                    "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7},
+                }
+            ]
+        },
+    )
+    _s3_cli(versioned, *args)
+    shown = json.loads(_s3_cli(versioned, "release", "show", "-f", "json").stdout)
+    assert shown["version"] == "1.0"
+
+
+@_S3
+@pytest.mark.parametrize("change", ["expiring-rule", "versioning-suspended", "lifecycle-denied"])
+def test_pinned_check_that_refuses_under_the_claim_leaves_no_snapshot_and_no_run(
+    versioned, monkeypatch, change
+):
+    _adopted(versioned)
+    denied: list[bool] = []
+    real_acquire = ChunkManager.acquire_exclusive_maintenance
+    real_call = FsspecFilesystem._call_s3_api
+
+    def acquire(self: ChunkManager, *a: Any, **k: Any) -> Any:
+        if change == "expiring-rule":  # the bucket changes after the pre-claim check passed
+            rule = {"ID": "late", "Status": "Enabled", "Filter": {"Prefix": ""}, **_EXPIRY}
+            config = {"Rules": [rule]}
+            versioned.put_bucket_lifecycle_configuration(
+                Bucket=_BUCKET, LifecycleConfiguration=config
+            )
+        elif change == "versioning-suspended":
+            status = {"Status": "Suspended"}
+            versioned.put_bucket_versioning(Bucket=_BUCKET, VersioningConfiguration=status)
+        else:
+            denied.append(True)
+        return real_acquire(self, *a, **k)
+
+    def call(self: FsspecFilesystem, method: str, **params: Any) -> dict[str, Any]:
+        if denied and method == "get_bucket_lifecycle_configuration":
+            raise PermissionError("Access Denied")
+        return real_call(self, method, **params)
+
+    monkeypatch.setattr(ChunkManager, "acquire_exclusive_maintenance", acquire)
+    monkeypatch.setattr(FsspecFilesystem, "_call_s3_api", call)
+    before = {key for key, _, _ in _tree(versioned)}
+    _s3_cli(versioned, "release", "create", "1.0", "--retain-versions", exit_code=1)
+    added = {key for key, _, _ in _tree(versioned)} - before
+    leftovers = [k for k in added if not k.startswith("p.zarr/.firecube/claims/")]
+    assert not [k for k in leftovers if "/runs/release-" in k or "/metadata/" in k], leftovers
+
+
+def test_release_warns_that_the_run_is_started_and_must_be_abandoned_when_completion_fails(
+    tmp_path, monkeypatch
+):
+    store = _store(tmp_path, 3)
+    monkeypatch.setattr(ChunkManager, "record_maintenance_completed", Mock(side_effect=OSError))
+    args = ("release", "create", "1.0", "--output", (tmp_path / "a").as_uri())
+    out = _cli(store, *args).output  # the release is made current; only the run record is missing
+    lines = out.splitlines()
+    first = next(i for i, line in enumerate(lines) if line.startswith("Warning:"))
+    block = [lines[first]]  # the warning line and its indented continuation lines only
+    for line in lines[first + 1 :]:
+        if not (line[:1].isspace() and line.strip()):
+            break
+        block.append(line)
+    warning = "\n".join(block)
+    assert "started" in warning and "chunks runs abandon" in warning, warning
 
 
 @_S3
@@ -1328,9 +1470,11 @@ _TAG = {"Key": "k", "Value": "v"}
     [
         ({"Filter": {"Prefix": ""}}, False),
         ({"Filter": {"Prefix": "p.zarr/"}}, False),
+        ({"Filter": {"Prefix": "p.zarr/c/"}}, False),
         ({"Filter": {"Tag": _TAG}}, False),
         ({"Filter": {"ObjectSizeGreaterThan": 1}}, False),
         ({"Filter": {"And": {"Prefix": "p.zarr/", "Tags": [_TAG]}}}, False),
+        ({"Filter": {"And": {"Prefix": "other/", "Tags": [_TAG]}}}, True),
         ({"Prefix": "p.zarr/"}, False),
         ({"Status": "Disabled", "Filter": {"Prefix": ""}}, True),
         ({"Filter": {"Prefix": "other/"}}, True),
@@ -1338,9 +1482,11 @@ _TAG = {"Key": "k", "Value": "v"}
     ids=[
         "whole-bucket",
         "product-prefix",
+        "prefix-inside-product",
         "tag",
         "size",
         "and-prefix",
+        "and-disjoint-prefix",
         "legacy-prefix",
         "disabled",
         "disjoint-prefix",

@@ -436,9 +436,11 @@ class AbandonSweepResult:
     """Result of a bulk stale-run abandonment operation.
 
     Attributes:
-        previewed: Run ids that were stale when the sweep listed them.
+        previewed: Run ids that were stale when the sweep listed them. A dry run leaves out
+            a run whose exclusive maintenance claim is fresh in the claim listing.
         abandoned: Run ids the sweep recorded as abandoned.
-        skipped_fresh: Run ids whose heartbeat refreshed before the abandon.
+        skipped_fresh: Run ids whose heartbeat refreshed before the abandon, or whose
+            exclusive maintenance claim is fresh.
         skipped_already_terminal: Run ids that were terminal or gone before the abandon.
         released_claims: Claim domains the sweep deletes, sorted: stale claims whose owner
             resolves to one terminal run alone. A dry run lists those it would delete.
@@ -453,6 +455,13 @@ class AbandonSweepResult:
     skipped_already_terminal: list[str] = field(default_factory=list)
     released_claims: list[str] = field(default_factory=list)
     skipped_claims: list[str] = field(default_factory=list)
+
+
+class RunAlreadyTerminalError(ManifestError):
+    """A run's run.json is terminal already, so this process records no outcome for it.
+
+    Another process abandoned or finished the run. The refusing call writes nothing.
+    """
 
 
 @dataclass(slots=True)

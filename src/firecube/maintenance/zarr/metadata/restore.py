@@ -32,7 +32,14 @@ from firecube.core.controlplane.types import (
     MAINTENANCE_OP_SNAPSHOT_RESTORE,
     canonical_json_bytes,
 )
-from firecube.core.errors import CommandName, ControlPlaneCorruptionError, ManifestError, Message
+from firecube.core.errors import (
+    CommandName,
+    ControlPlaneCorruptionError,
+    ManifestError,
+    Message,
+    Operation,
+    Placeholder,
+)
 from firecube.core.zarr.metadata_documents import (
     ABSENT,
     MetadataDocument,
@@ -348,6 +355,46 @@ def _report_plan(report: Callable[[str], None], plan: _RestorePlan, *, verb: str
         report(f"{verb} write {item.path}{' (consolidated image)' if item.image else ''}")
 
 
+def _unfinished_restore_runs(manager: ChunkManager, label: str) -> tuple[str, ...]:
+    """Return the ids of the unfinished or unreadable restore runs of the product, sorted.
+
+    A product without a control plane has none.
+    """
+    if not manager.has_control_plane(label):
+        return ()
+    runs, unreadable = manager.scan_runs(product=label)
+    found = {run.run_id for run in runs if not run.is_terminal}
+    found.update(run_id for run_id, _error in unreadable)
+    return tuple(sorted(run_id for run_id in found if run_id.startswith(_RUN_PREFIX)))
+
+
+def _refuse_unfinished_restore(product: Product, snapshot_id: str, run_ids: Sequence[str]) -> None:
+    """Refuse a restore that an unfinished restore run blocks, naming the abandon of each run.
+
+    Raises:
+        SnapshotRestoreRefusedError: Always.
+    """
+    uri = product.identity.product_uri.to_str()
+    lines = [
+        Message(
+            "Product {product} holds unfinished snapshot restore run(s): {runs}. Nothing is "
+            "written. To give up a run, abandon it:",
+            product=product.label,
+            runs=", ".join(run_ids),
+        ),
+        *(
+            Message(
+                "  {abandon}",
+                abandon=Operation(
+                    "abandon_run", target=uri, run_id=run_id, reason=Placeholder('"<reason>"')
+                ),
+            )
+            for run_id in run_ids
+        ),
+    ]
+    raise SnapshotRestoreRefusedError(Message.join("\n", lines), snapshot_id=snapshot_id)
+
+
 def restore_snapshot_for_product(
     product: Product,
     snapshot_id: str,
@@ -376,16 +423,17 @@ def restore_snapshot_for_product(
 
     Returns:
         The outcome, the run, the before snapshot and the documents written and removed. A
-        product that holds the snapshot's documents already returns before any claim and
-        records no run.
+        product that holds the snapshot's documents, with no claim and no unfinished restore
+        run, returns before any claim and records no run.
 
     Raises:
         ProductLabelMismatchError: The store records another label. The call writes nothing.
         SnapshotRestoreRefusedError: The id is `latest`, the snapshot does not exist, the
             snapshot or the product holds both Zarr formats, the data layout changed since it
             was taken (a node added or removed, or its shape, chunks, codecs, data type or fill
-            value changed), or a real run finds no control plane. The call writes no Zarr
-            document.
+            value changed), a real run finds no control plane, or an unfinished restore run
+            with no claim remains; the refusal names `chunks runs abandon`. The call writes no
+            Zarr document.
         ClaimConflictError: Another owner holds the exclusive maintenance claim.
         ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
         MetadataStateError: A document changed after the plan read it.
@@ -407,7 +455,11 @@ def restore_snapshot_for_product(
     check_product_label(fs, product.identity.control_root_uri, label)
     resolved, snapshot = _read_snapshot(manager, label, snapshot_id)
     plan = _plan(label, resolved, snapshot, manager.enumerate_metadata_documents(label))
-    if not plan.documents and not plan.removed:
+    claims = manager.list_claims(product=label)
+    unfinished = _unfinished_restore_runs(manager, label)
+    if unfinished and not claims and not dry_run:
+        _refuse_unfinished_restore(product, snapshot_id, unfinished)
+    if not plan.documents and not plan.removed and not unfinished and not claims:
         report(f"product {label} holds the documents of snapshot {resolved}; nothing is written")
         return SnapshotRestoreResult(
             outcome="current",
