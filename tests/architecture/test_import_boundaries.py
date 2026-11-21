@@ -160,13 +160,14 @@ MAINTENANCE_PACKAGES = (
     "firecube.maintenance.zarr.metadata",
     "firecube.maintenance.zarr.upgrade",
     "firecube.maintenance.zarr.rechunk",
+    "firecube.maintenance._run",  # the shared run context; a module in no listed package is skipped
 )
 
 
 def test_maintenance_cycle_free_between_release_archive_metadata_upgrade_rechunk() -> None:
-    """No import cycle among the five maintenance packages (canon 10, last edge).
+    """No import cycle among the five maintenance packages and the shared run module (canon 10, last edge).
 
-    Nodes are the five packages; a module belongs to the longest matching prefix. An edge is any import
+    Nodes are the five packages and the module ``firecube.maintenance._run``; a module belongs to the longest matching prefix. An edge is any import
     statement of one package that resolves into another: top-level, function-local and under
     ``if TYPE_CHECKING:`` alike, because the dependency direction is a layout rule and a typing-only edge
     breaks it too. Relative imports are resolved. There is no allowlist: a cycle is cut, not listed.

@@ -112,7 +112,7 @@ liveness and resume record, heartbeat-refreshed while the run is active.
 | `schema_version` | string | `"v2"` |
 | `product` | string | Logical product name |
 | `run_id` | string | Run identifier, equals the directory name |
-| `status` | string | Run status; terminal states are recorded by WAL events |
+| `status` | string | Run status. A reader takes the terminal status from this key, see [Run states](#run-states). |
 | `parts` | integer | Number of sealed WAL segments |
 | `events` | integer | Total WAL events written so far |
 | `started_at` | number | Unix timestamp (seconds) |
@@ -124,9 +124,79 @@ liveness and resume record, heartbeat-refreshed while the run is active.
 | `slot_range` | array | Present only for slot-range parallel runs: `[start, end)` |
 | `slot_group` | string | Present only for slot-range parallel runs |
 
-A run whose `updated_at` is older than `run_stale_threshold_s` MAY be treated
-as abandoned by recovery tooling. See
+A started run whose `updated_at` is older than `run_stale_threshold_s` MAY be
+treated as abandoned by recovery tooling. See
 [Recover a Product](../operations/chunk-manager/recover.md).
+
+### Run states
+
+A run directory under `runs/` is in exactly one state. A reader derives the
+state from `run.json` and from the listing of the directory.
+
+| State | Terminal | Meaning |
+|---|---|---|
+| `complete` | Yes | The run finished. |
+| `failed` | Yes | The run ended with an error. |
+| `abandoned` | Yes | An operator or a sweep ended the run. |
+| `started` | No | The run began and has no terminal status. |
+| `damaged` | No | `run.json` cannot be read as a valid record. |
+
+In the normal lifecycle, a run never leaves a terminal state. A reader MUST read the terminal status from
+the key `status` of `run.json`. A reader MUST NOT read it from the WAL segments.
+
+A run is `damaged` in these cases:
+
+- `run.json` is missing and the directory holds event segments.
+- `run.json` is not UTF-8 text or not JSON, or it is empty and the directory holds event segments.
+- `run.json` holds a JSON value that is not an object.
+- The key `status` is missing, or its value is not one of the five states.
+- One of the checked fields of `run.json` has the wrong type. The checked fields are the numeric fields, `slot_range` and `slot_group`.
+- `run.json` is empty, the directory holds no segments, and the file is at least 120 seconds old.
+
+A `run.json` is empty when it is zero bytes or holds only whitespace. An empty
+`run.json` with no segments and an age under 120 seconds is not yet a run. A
+reader lists no run for it.
+
+The age is the wall clock of the reader minus the storage time of `run.json`.
+The reader takes the storage time from the first of these that the backend
+supplies: `mtime`, `LastModified`, `updated`, `created`. If the backend supplies
+none, the reader treats the file as old. The run is then damaged at once.
+
+A `damaged` run has these effects:
+
+- It blocks writers, as a `started` run does.
+- `firecube chunks runs list` lists it with the state `damaged` and a reason.
+- The sweep `firecube chunks runs abandon --all-stale` never abandons it on age alone. The sweep lists it as skipped.
+- `firecube chunks runs abandon --run-id` abandons it.
+
+If a `damaged` run has event segments, it can have completed. The abandon needs
+`--yes-i-really-mean-it`. The data stays in the store.
+
+An abandoned run no longer counts as complete. A full replay of the WAL
+therefore leaves out its spans. A compact cache that already holds the spans of
+the run keeps them. They stay until a rebuild of the cache or removal of the
+`compact/` directory. `firecube chunks compact rebuild` projects the completed
+runs from the WAL into a new cache generation.
+
+### Segment damage
+
+Firecube judges segment damage only where it reads segments: replay, abandon and
+compaction. `firecube chunks runs list` and the admission of a writer judge
+`run.json` only. Segment damage has these causes:
+
+- Its bytes are not UTF-8.
+- A line does not parse as JSON.
+- A line is JSON but not an object.
+- An event does not carry the `schema_version` of the format, `"v2"`.
+
+A torn tail is a last line of a segment that has no trailing newline and does
+not parse. A torn tail is not damage in two positions:
+
+- The last segment of a run that is not terminal.
+- An earlier segment, when every event in the later segments is a terminal event.
+
+A torn tail in any other position is damage. A second torn tail in one run is
+damage.
 
 ### Producer record: `meta.producer`
 

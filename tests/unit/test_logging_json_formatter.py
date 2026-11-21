@@ -24,6 +24,8 @@ from __future__ import annotations
 import io
 import json
 import logging
+import time
+from datetime import UTC, datetime
 
 import pytest
 
@@ -75,3 +77,19 @@ def test_json_formatter_hostile_inputs(case_name: str, message: str | None) -> N
                 assert parsed.get("message") == message
     finally:
         logger.removeHandler(handler)
+
+
+def test_json_formatter_asctime_is_utc_whatever_the_process_timezone(monkeypatch) -> None:
+    """The literal ``Z`` of the date format is true: asctime is the UTC time of the record."""
+    monkeypatch.setenv("TZ", "Pacific/Auckland")  # UTC+12 or +13, never UTC
+    time.tzset()
+    try:
+        record = logging.LogRecord("t", logging.INFO, __file__, 1, "msg", None, None)
+        record.created = datetime(2026, 1, 15, 23, 30, 5, tzinfo=UTC).timestamp()
+
+        parsed = json.loads(JsonFormatter().format(record))
+
+        assert parsed["asctime"] == "2026-01-15T23:30:05Z"
+    finally:
+        monkeypatch.undo()
+        time.tzset()

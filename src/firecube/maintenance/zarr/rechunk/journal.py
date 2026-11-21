@@ -22,6 +22,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     RUN_JOURNAL_FILENAME,
@@ -30,6 +31,7 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message, Param
 from firecube.core.storage.uri import StorageUri
+from firecube.maintenance.zarr._journal import JournaledRun, journaled_runs
 from firecube.maintenance.zarr.rechunk.errors import RechunkRefusedError
 from firecube.maintenance.zarr.rechunk.places import _refuse_scratch
 from firecube.maintenance.zarr.rechunk.plan import _Document
@@ -62,7 +64,6 @@ _PLAN_KIND: Final = "zarr-rechunk"
 _COMPLETE_KIND: Final = "zarr-rechunk-complete"
 _AFTER_TRIGGER: Final = "rechunk-after"
 _DIGEST_PREFIX: Final = "sha256:"
-_JOURNALED: Final = "journaled"
 
 
 def _pin_text(release: str, snapshot: str) -> str:
@@ -247,41 +248,37 @@ def _journal_format(journal: _Journal) -> int:
     return 2 if v2 else 3
 
 
-@dataclass(frozen=True)
-class _JournaledRun:
-    """A run whose journal exists and whose start was never recorded."""
+def _history(manager: ChunkManager, label: str) -> list[tuple[JournaledRun, _Journal]]:
+    """Read every journaled rechunk run of the target, oldest first; refuse an unreadable one.
 
-    run_id: str
-    started_at: float
-    status: str = _JOURNALED
-    is_terminal: bool = False
-
-
-def _history(manager: ChunkManager, label: str) -> list[tuple[Any, _Journal]]:
-    """Read every rechunk run of the target that has a journal, oldest first."""
+    A journaled run whose run record is damaged is unreadable.
+    """
     runs, unreadable = manager.scan_runs(product=label)
-    broken = sorted(run_id for run_id, _ in unreadable if run_id.startswith(RECHUNK_RUN_PREFIX))
+    journaled = manager.list_run_journals(label, prefix=RECHUNK_RUN_PREFIX)
+    recorded, damaged = journaled_runs(runs, set(journaled))
+    broken = [item for item in unreadable if item[0].startswith(RECHUNK_RUN_PREFIX)] + damaged
     if broken:
         raise RechunkRefusedError(
             Message(
                 "Rechunk runs of product {product} cannot be read: {runs}",
                 product=label,
-                runs=", ".join(broken),
+                runs=", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken)),
             )
         )
-    recorded = {run.run_id: run for run in runs}
-    history: list[tuple[Any, _Journal]] = []
-    for order, run_id in enumerate(manager.list_run_journals(label, prefix=RECHUNK_RUN_PREFIX)):
+    history: list[tuple[JournaledRun, _Journal]] = []
+    for order, run_id in enumerate(journaled):
         data = manager.read_run_journal(label, run_id)
         if data is None:
             continue
         journal = _journal_from_bytes(run_id, data)
-        run = recorded.get(run_id) or _JournaledRun(run_id=run_id, started_at=float(order))
+        run = recorded.get(run_id) or JournaledRun(
+            run_id=run_id, started_at=float(order), state=None
+        )
         history.append((run, journal))
     return sorted(history, key=lambda item: (_chain_depth(item[1], history), item[0].run_id))
 
 
-def _chain_depth(journal: _Journal, history: Sequence[tuple[Any, _Journal]]) -> int:
+def _chain_depth(journal: _Journal, history: Sequence[tuple[JournaledRun, _Journal]]) -> int:
     """Count the runs a journal carries on, so a resumed journal sorts after its origin."""
     by_id = {item.run_id: item for _, item in history}
     depth, current, seen = 0, journal, set()
@@ -321,7 +318,7 @@ def _with_data(manager: ChunkManager, label: str, journal: _Journal) -> _Journal
 @dataclass(frozen=True)
 class _TargetState:
     kind: Literal["fresh", "resume", "complete"]
-    pending: tuple[Any, _Journal] | None = None
+    pending: tuple[JournaledRun, _Journal] | None = None
 
     def describe(self) -> str:
         if self.kind == "fresh":
@@ -435,7 +432,7 @@ def _target_state(
                 run_id=journal.run_id,
             ),
         )
-    if run.status == "complete":
+    if run.state is RunState.COMPLETE:
         return _TargetState("complete", (run, journal))
     # A resume writes its scratch where the journal says, so admit that location again.
     _refuse_scratch(

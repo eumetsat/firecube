@@ -48,6 +48,52 @@ def _node_path(path: str) -> str:
     return path.strip("/")
 
 
+_DONE = object()
+
+
+def _non_json_type(value: object) -> str | None:
+    """Name the first part of `value` that JSON cannot carry, or return `None`.
+
+    Walk with an explicit stack, so nesting depth never reaches the recursion limit. A
+    container that holds itself is a cycle. A container shared twice without a cycle is fine.
+    """
+    # Each frame is the iterator over one open container; `path` holds those containers' ids.
+    path: set[int] = set()
+    frames: list[tuple[int, Iterator[object]]] = []
+
+    def open_container(container: object) -> str | None:
+        if id(container) in path:
+            return "cycle"
+        if isinstance(container, dict):
+            keys = [k for k in container if not isinstance(k, str)]
+            if keys:
+                return f"{type(keys[0]).__name__} key"
+            items: Iterator[object] = iter(container.values())
+        else:
+            items = iter(container)  # type: ignore[call-overload]
+        path.add(id(container))
+        frames.append((id(container), items))
+        return None
+
+    def check(item: object) -> str | None:
+        if item is None or isinstance(item, (str, int, float, bool)):
+            return None
+        if isinstance(item, (list, tuple, dict)):
+            return open_container(item)
+        return type(item).__name__
+
+    found = check(value)
+    while found is None and frames:
+        owner, items = frames[-1]
+        item = next(items, _DONE)
+        if item is _DONE:
+            frames.pop()
+            path.discard(owner)
+        else:
+            found = check(item)
+    return found
+
+
 @dataclass(frozen=True)
 class AttributePatch:
     """Set and remove attributes of one node.
@@ -60,7 +106,8 @@ class AttributePatch:
         remove: Attribute names to drop. A name the node lacks is ignored.
 
     Raises:
-        TypeError: `set` is not a mapping with string keys, or `remove` holds a non-string.
+        TypeError: `set` is not a mapping with string keys, a `set` value is not JSON, or
+            `remove` holds a non-string.
         ValueError: A name is both in `set` and in `remove`.
 
     Examples:
@@ -79,6 +126,10 @@ class AttributePatch:
     def __post_init__(self) -> None:
         if not isinstance(self.set, Mapping) or not all(isinstance(k, str) for k in self.set):
             raise TypeError("AttributePatch.set must be a mapping with string keys")
+        for name, value in self.set.items():
+            bad = _non_json_type(value)
+            if bad:
+                raise TypeError(f"attribute {name!r} is not JSON: it holds a {bad}")
         remove = (self.remove,) if isinstance(self.remove, str) else tuple(self.remove)
         if not all(isinstance(name, str) for name in remove):
             raise TypeError("AttributePatch.remove must hold attribute names")

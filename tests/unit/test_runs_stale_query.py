@@ -172,7 +172,9 @@ def test_list_stale_runs_excludes_boundary_run_at_threshold(
         manager.close()
 
 
-def test_list_stale_runs_includes_orphan_run_with_segments(tmp_path: Path) -> None:
+def test_list_stale_runs_leaves_out_damaged_run_but_list_runs_shows_it(tmp_path: Path) -> None:
+    """A run directory with segments and no run.json is damaged: its age cannot be
+    trusted, so it is never stale, yet `list_runs` still names it with the reason."""
     manager = _manager(tmp_path)
     product = "product.zarr"
     now = time.time()
@@ -185,13 +187,15 @@ def test_list_stale_runs_includes_orphan_run_with_segments(tmp_path: Path) -> No
     )
 
     try:
-        stale_runs = manager.list_stale_runs(product=product)
+        assert manager.list_stale_runs(product=product) == []
 
-        assert len(stale_runs) == 1
-        run = stale_runs[0]
+        runs = manager.list_runs(product=product)
+
+        assert len(runs) == 1
+        run = runs[0]
         assert run.product == product
         assert run.run_id == "orphan-run"
-        assert run.status == "orphaned"
+        assert run.status == "damaged"
         assert (
             run.run_dir
             == StorageUri.from_local_path(_run_dir(tmp_path, product, "orphan-run")).to_str()

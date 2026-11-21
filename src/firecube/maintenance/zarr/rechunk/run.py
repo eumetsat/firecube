@@ -41,7 +41,6 @@ from firecube.maintenance.zarr.rechunk.guarantee import (
     _require_pinned_documents,
 )
 from firecube.maintenance.zarr.rechunk.journal import (
-    _JOURNALED,
     RECHUNK_RUN_PREFIX,
     _Journal,
     _journal_path,
@@ -60,6 +59,7 @@ if TYPE_CHECKING:
     from firecube.core.controlplane.claims import ClaimHandle
     from firecube.core.product.open import Product
     from firecube.ingestor.types.context import ExecutionParams
+    from firecube.maintenance.zarr._journal import JournaledRun
     from firecube.maintenance.zarr.rechunk.guarantee import _Guarantee
     from firecube.maintenance.zarr.rechunk.journal import _TargetState
     from firecube.maintenance.zarr.rechunk.plan import _Planned
@@ -346,7 +346,7 @@ def _run(
         _release_all(handles, warn)
 
 
-def _resumable_in_place(run: Any) -> bool:
+def _resumable_in_place(run: JournaledRun) -> bool:
     """Whether the run is unfinished, so it resumes under its own id."""
     return not run.is_terminal
 
@@ -367,7 +367,7 @@ def _execute(
 ) -> RechunkResult:
     manager, label = target.manager, target.label
     pending = state.pending
-    started = interrupted and pending is not None and pending[0].status != _JOURNALED
+    started = interrupted and pending is not None and pending[0].is_recorded
     scope_meta: dict[str, Any] = {
         "run_kind": _RUN_KIND,
         "journal": _journal_path(run_id),

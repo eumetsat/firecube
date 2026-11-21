@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from firecube.core.controlplane._run_state import describe_damage
 from firecube.core.controlplane.types import canonical_json_bytes
 from firecube.core.errors import CommandName, ExclusiveMaintenanceRefusedError, Message, Param
 from firecube.maintenance.release.errors import (
@@ -32,6 +33,7 @@ from firecube.maintenance.release.errors import (
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.controlplane.releases import StoredRelease
+    from firecube.core.controlplane.types import RunInfo
     from firecube.core.product.open import Product
     from firecube.core.storage.session import StorageSession
     from firecube.core.storage.uri import StorageUri
@@ -314,16 +316,25 @@ def _require_recorded(existing: StoredRelease, *, output: StorageUri | None) -> 
     )
 
 
+def _run_text(run: RunInfo) -> str:
+    """Name a blocking run with its status, and why it is damaged when it is."""
+    if run.is_damaged:
+        return f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
+    return f"{run.run_id} (status={run.status})"
+
+
 def _refuse_held_maintenance(manager: ChunkManager, product: str) -> None:
     """Refuse, from reads only, what the exclusive maintenance claim of a run would refuse.
 
     Raises:
         ProductUnderMaintenanceError: Another owner holds the exclusive maintenance claim.
-        ExclusiveMaintenanceRefusedError: Other claims, or unfinished or unreadable runs, exist.
+        ExclusiveMaintenanceRefusedError: Other claims, or unfinished, damaged or unreadable
+            runs, exist.
     """
     manager.check_exclusive_maintenance(product=product, owner_id=f"{_RUN_PREFIX}dry-run")
     claims = manager.list_claims(product=product)
     runs, unreadable = manager.scan_runs(product=product)
+    # A damaged run is not terminal, so it blocks as an unfinished run does.
     unfinished = [run for run in runs if not run.is_terminal]
     if not (claims or unfinished or unreadable):
         return
@@ -333,7 +344,7 @@ def _refuse_held_maintenance(manager: ChunkManager, product: str) -> None:
         details.append(f"active write claim(s) exist: {named}")
     if unfinished or unreadable:
         named = ", ".join(
-            [f"{run.run_id} (status={run.status})" for run in unfinished]
+            [_run_text(run) for run in unfinished]
             + [f"{run_id} (unreadable: {error})" for run_id, error in unreadable]
         )
         details.append(f"non-terminal or unreadable run(s) exist: {named}")

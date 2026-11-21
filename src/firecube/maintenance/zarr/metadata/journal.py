@@ -31,6 +31,7 @@ from firecube.core.controlplane.types import (
     canonical_json_bytes,
 )
 from firecube.core.zarr.metadata_documents import MetadataDocument
+from firecube.maintenance.zarr._journal import JournaledRun, journaled_runs
 from firecube.maintenance.zarr.metadata.errors import MigrationRefusedError
 from firecube.maintenance.zarr.metadata.revision_history import KeyDigest, undone_revisions
 from firecube.maintenance.zarr.metadata.types import PlannedDocument, ZarrMetadataRevisionRun
@@ -47,11 +48,6 @@ _RUN_PREFIX: Final = "zarr-metadata-revision-"
 
 
 _DIGEST_PREFIX: Final = "sha256:"
-
-
-_JOURNALED: Final = "journaled"
-
-_ORPHANED: Final = "orphaned"
 
 
 @dataclass(frozen=True)
@@ -179,34 +175,20 @@ def _blob_id(digest: str) -> str:
     return digest.removeprefix(_DIGEST_PREFIX)
 
 
-@dataclass(frozen=True)
-class _JournaledRun:
-    """A run whose journal exists and whose start was never recorded, so it wrote nothing."""
-
-    run_id: str
-    started_at: float
-    status: str = _JOURNALED
-    is_terminal: bool = False
-
-
-def _history(manager: ChunkManager, product: str) -> list[tuple[Any, _Journal]]:
+def _history(manager: ChunkManager, product: str) -> list[tuple[JournaledRun, _Journal]]:
     """Read every migration run that has a journal, oldest first; refuse an unreadable one.
 
-    A journal whose start was never recorded is dated by its before snapshot.
+    A journaled run whose run record is damaged is unreadable. A journal whose start was
+    never recorded is dated by its before snapshot.
     """
     runs, unreadable = manager.scan_runs(product=product)
     journaled = manager.list_run_journals(product, prefix=_RUN_PREFIX)
-    broken = [run_id for run_id, _error in unreadable if run_id.startswith(_RUN_PREFIX)]
-    journaled_ids = set(journaled)
-    broken += [
-        run.run_id for run in runs if run.status == _ORPHANED and run.run_id in journaled_ids
-    ]
+    recorded, damaged = journaled_runs(runs, set(journaled))
+    broken = [item for item in unreadable if item[0].startswith(_RUN_PREFIX)] + damaged
     if broken:
-        raise MigrationRefusedError(
-            f"migration runs of product {product} cannot be read: {', '.join(sorted(broken))}"
-        )
-    recorded = {run.run_id: run for run in runs}
-    history: list[tuple[Any, _Journal]] = []
+        named = ", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken))
+        raise MigrationRefusedError(f"migration runs of product {product} cannot be read: {named}")
+    history: list[tuple[JournaledRun, _Journal]] = []
     for run_id in journaled:
         data = manager.read_run_journal(product, run_id)
         if data is None:
@@ -215,7 +197,7 @@ def _history(manager: ChunkManager, product: str) -> list[tuple[Any, _Journal]]:
         run = recorded.get(run_id)
         if run is None:
             taken = manager.read_snapshot(product, journal.before_snapshot).record.taken_at
-            run = _JournaledRun(run_id=run_id, started_at=taken)
+            run = JournaledRun(run_id=run_id, started_at=taken, state=None)
         history.append((run, journal))
     return sorted(history, key=lambda item: (item[0].started_at, item[0].run_id))
 
@@ -236,14 +218,14 @@ def list_applied_zarr_metadata_revisions(
 
     Raises:
         MigrationRefusedError: A metadata revision run, its journal or a snapshot restore
-            record cannot be read.
+            record cannot be read. A damaged run record cannot be read.
     """
     history = _history(product.manager, product.label)
     undone = undone_revisions(product.manager, product.label, history) if mark_undone else {}
     return tuple(
         ZarrMetadataRevisionRun(
             run_id=run.run_id,
-            status=run.status,
+            status=run.state.value,
             step_id=journal.step_id,
             distribution=journal.distribution,
             version=journal.version,
@@ -258,7 +240,7 @@ def list_applied_zarr_metadata_revisions(
             rewritten_keys=undone.get(run.run_id, ()),
         )
         for run, journal in history
-        if not isinstance(run, _JournaledRun)
+        if run.state is not None
     )
 
 

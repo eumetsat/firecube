@@ -24,14 +24,14 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import xarray as xr
 import zarr
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
 from firecube.cli._errors import render
 from firecube.cli.main import cli
@@ -466,12 +466,15 @@ def test_overwrite_restore_holds_its_claim_and_run_while_writing(tmp_path, monke
 
 
 @pytest.mark.parametrize("kind", ["zip", "tgm"])
-def test_interrupted_overwrite_restore_leaves_a_started_run(tmp_path, monkeypatch, kind):
+def test_interrupted_overwrite_restore_records_the_run_failed_and_frees_the_claim(
+    tmp_path, monkeypatch, kind
+):
     def interrupt() -> None:
-        raise SystemExit(3)
+        raise KeyboardInterrupt
 
-    _overwrite_restore(tmp_path, kind, monkeypatch, interrupt)
-    assert _restore_state(tmp_path)[1] == ["started"]
+    result = cast("Result", _overwrite_restore(tmp_path, kind, monkeypatch, interrupt))
+    assert result.exit_code == 130, result.output
+    assert _restore_state(tmp_path) == ([], ["failed"])
 
 
 @pytest.mark.parametrize("lib", ROUTES, ids=["cli", "library"])
@@ -512,11 +515,13 @@ def test_restore_stops_its_claim_heartbeat(tmp_path, monkeypatch, lib):
 
 @pytest.mark.contract
 @pytest.mark.parametrize("kind", ["zip", "tgm"])
-def test_restore_archive_interrupt_keeps_run_started_and_frees_claim(tmp_path, monkeypatch, kind):
-    interrupt = Mock(side_effect=SystemExit(3))
-    with pytest.raises(SystemExit):
+def test_restore_archive_interrupt_records_the_run_failed_and_frees_claim(
+    tmp_path, monkeypatch, kind
+):
+    interrupt = Mock(side_effect=KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
         _overwrite_restore(tmp_path, kind, monkeypatch, interrupt, library=True)
-    assert _restore_state(tmp_path) == ([], ["started"])
+    assert _restore_state(tmp_path) == ([], ["failed"])
 
 
 @pytest.mark.contract

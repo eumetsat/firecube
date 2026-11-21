@@ -28,11 +28,14 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
+from firecube.core.controlplane._run_state import RunState
 from firecube.core.zarr.migration import AttributePatch
+from firecube.maintenance.zarr._journal import journaled_runs
 from firecube.maintenance.zarr.metadata.errors import MigrationRefusedError
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
+    from firecube.maintenance.zarr._journal import JournaledRun
     from firecube.maintenance.zarr.metadata.journal import _Journal
 
 
@@ -40,10 +43,6 @@ RESTORE_RUN_PREFIX: Final = "snapshot-restore-"
 
 # The digest of a key a write removed. It is no sha256 text, so no value shares it.
 REMOVED_DIGEST: Final = "removed"
-
-_COMPLETE: Final = "complete"
-
-_ORPHANED: Final = "orphaned"
 
 KeyDigest = tuple[str, str, str]
 """A `(node path, key, digest)` triple: the digest of the value a run wrote for the key."""
@@ -117,29 +116,24 @@ def _completed_restores(
 ) -> list[tuple[tuple[float, str], dict[tuple[str, str], str]]]:
     """Read the journal of every completed snapshot restore, with the run's order key.
 
-    A journal counts only when the run's recorded status is complete. A journaled restore run
-    whose record cannot be read is refused, never dropped.
+    A journal counts only when the run's recorded state is complete. A journaled restore run
+    whose record cannot be read, or is damaged, is refused, never dropped.
     """
     journaled = manager.list_run_journals(product, prefix=RESTORE_RUN_PREFIX)
     if not journaled:
         return []
     runs, unreadable = manager.scan_runs(product=product)
     journaled_ids = set(journaled)
-    for run_id, error in sorted(unreadable):
-        if run_id in journaled_ids:
-            raise MigrationRefusedError(
-                f"the record of restore run {run_id} cannot be read: {error}"
-            )
-    for run in sorted(runs, key=lambda run: run.run_id):
-        if run.run_id in journaled_ids and run.status == _ORPHANED:
-            raise MigrationRefusedError(
-                f"the record of restore run {run.run_id} cannot be read: its run.json is missing or unreadable"
-            )
-    complete = {run.run_id: run for run in runs if run.status == _COMPLETE}
+    recorded, damaged = journaled_runs(runs, journaled_ids)
+    broken = sorted([item for item in unreadable if item[0] in journaled_ids] + damaged)
+    if broken:
+        run_id, why = broken[0]
+        raise MigrationRefusedError(f"the record of restore run {run_id} cannot be read: {why}")
     restores = []
     for run_id in journaled:
-        run = complete.get(run_id)
-        data = manager.read_run_journal(product, run_id) if run is not None else None
+        run = recorded.get(run_id)
+        complete = run is not None and run.state is RunState.COMPLETE
+        data = manager.read_run_journal(product, run_id) if complete else None
         if run is None or data is None:
             continue
         restores.append(((run.started_at, run_id), _restore_digests(run_id, data)))
@@ -147,7 +141,7 @@ def _completed_restores(
 
 
 def undone_revisions(
-    manager: ChunkManager, product: str, history: Sequence[tuple[Any, _Journal]]
+    manager: ChunkManager, product: str, history: Sequence[tuple[JournaledRun, _Journal]]
 ) -> dict[str, tuple[tuple[str, str], ...]]:
     """Return run id to the sorted keys a restore rewrote, for each completed revision run it undid.
 
@@ -168,7 +162,7 @@ def undone_revisions(
         if key not in latest or latest[key][0] < order:
             latest[key] = (order, digest, restore)
 
-    completed = [(run, journal) for run, journal in history if run.status == _COMPLETE]
+    completed = [(run, journal) for run, journal in history if run.state is RunState.COMPLETE]
     for run, journal in completed:
         for node_path, key, digest in journal.changed_keys:
             write((run.started_at, run.run_id), (node_path, key), digest, False)

@@ -18,12 +18,14 @@ import logging
 from collections import Counter
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
 import zarr
+from xarray.backends.zarr import ZarrStore
 from zarr.storage import LocalStore
 
 from firecube.core.filesystem.store_factory import ZarrStoreHandle
@@ -120,16 +122,29 @@ def test_fresh_staged_two_batches_preserves_first_write_attrs(
     assert _stored_attrs(workspace_store)["title"] == "first"
 
 
-def test_first_write_to_an_existing_root_group_keeps_its_attributes(
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        pytest.param(
+            None,
+            {"title": "incoming", "source": "plugin"},
+            id="missing-root-takes-the-plugin-attributes",
+        ),
+        pytest.param(
+            {"license": "CC-BY-4.0", "title": "original"},
+            {"license": "CC-BY-4.0", "title": "incoming", "source": "plugin"},
+            id="stored-root-plugin-wins-per-key-and-stored-only-keys-stay",
+        ),
+    ],
+)
+def test_root_first_write_merges_plugin_attributes_over_the_stored_root(
     tmp_path: Path,
+    stored: dict[str, Any] | None,
+    expected: dict[str, Any],
 ) -> None:
     store = tmp_path / "existing-root.zarr"
-    zarr.open_group(
-        str(store),
-        mode="w",
-        zarr_format=3,
-        attributes={"license": "CC-BY-4.0", "title": "original"},
-    )
+    if stored is not None:
+        zarr.open_group(str(store), mode="w", zarr_format=3, attributes=stored)
 
     incoming = _dataset("2024-01-01", title="incoming")
     incoming.attrs["source"] = "plugin"
@@ -145,8 +160,27 @@ def test_first_write_to_an_existing_root_group_keeps_its_attributes(
     )
 
     root = zarr.open_group(str(store), mode="r", zarr_format=3)
-    assert dict(root.attrs) == {"license": "CC-BY-4.0", "title": "original", "source": "plugin"}
+    assert dict(root.attrs) == expected
     assert "dynamic" in root, "the first write must still create its arrays"
+
+
+def test_non_root_first_write_replaces_the_stored_group_attributes(tmp_path: Path) -> None:
+    """Characterisation: this passes before the root first-write rule changes."""
+    store = tmp_path / "existing-group.zarr"
+    root = zarr.open_group(str(store), mode="w", zarr_format=3)
+    root.require_group(_GROUP).attrs.update({"license": "CC-BY-4.0", "title": "original"})
+
+    write_dataset_to_zarr(
+        _dataset("2024-01-01", title="incoming"),
+        zarr_store=local_zarr_handle(store, mode="a"),
+        group=_GROUP,
+        mode="w",
+        time_dim="timestamp",
+        compression=False,
+        logger=logging.getLogger("test.attrs.existing_group"),
+    )
+
+    assert _stored_attrs(store) == {"title": "incoming"}
 
 
 def test_root_written_after_another_group_keeps_the_plugin_root_attributes(
@@ -169,33 +203,69 @@ def test_root_written_after_another_group_keeps_the_plugin_root_attributes(
     assert dict(root.attrs) == {"title": "plugin root"}
 
 
-def test_failed_root_first_write_keeps_the_stored_root_attributes(
+def _root_first_write(store: Path, ds: xr.Dataset) -> None:
+    write_dataset_to_zarr(
+        ds,
+        zarr_store=local_zarr_handle(store, mode="a"),
+        group="",
+        mode="w",
+        time_dim="timestamp",
+        compression=False,
+        logger=logging.getLogger("test.attrs.failed_root"),
+    )
+
+
+def test_retry_after_a_failed_root_first_write_ends_with_the_retry_values(
+    tmp_path: Path,
+) -> None:
+    store = tmp_path / "failed-root.zarr"
+    zarr.open_group(
+        str(store),
+        mode="w",
+        zarr_format=3,
+        attributes={"license": "CC-BY-4.0", "title": "original"},
+    )
+    failed = _dataset("2024-01-01", title="failed attempt")
+    failed.attrs["leftover"] = "from the failed attempt"
+
+    # xarray publishes the root attributes before it creates any array, so a failure in
+    # set_variables is a direct first write that died with its metadata already stored.
+    with (
+        patch.object(ZarrStore, "set_variables", side_effect=OSError("storage write failed")),
+        pytest.raises(OSError, match="storage write failed"),
+    ):
+        _root_first_write(store, failed)
+
+    _root_first_write(store, _dataset("2024-01-01", title="retry"))
+
+    root = zarr.open_group(str(store), mode="r", zarr_format=3)
+    assert dict(root.attrs) == {
+        "license": "CC-BY-4.0",
+        "title": "retry",
+        "leftover": "from the failed attempt",
+    }
+
+
+def test_failed_root_first_write_raises_the_write_error_not_a_restore_error(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = tmp_path / "failed-root.zarr"
-    stored: dict[str, Any] = {"license": "CC-BY-4.0", "title": "original"}
-    zarr.open_group(str(store), mode="w", zarr_format=3, attributes=stored)
+    store = tmp_path / "failed-root-error.zarr"
+    zarr.open_group(str(store), mode="w", zarr_format=3, attributes={"license": "CC-BY-4.0"})
     real_to_zarr = xr.Dataset.to_zarr
 
-    def to_zarr_then_fail(self: xr.Dataset, *args: object, **kwargs: object) -> object:
+    def to_zarr_then_remove_root_and_fail(
+        self: xr.Dataset, *args: object, **kwargs: object
+    ) -> object:
         real_to_zarr(self, *args, **kwargs)  # type: ignore[arg-type]
+        (store / "zarr.json").unlink()
         raise OSError("storage write failed after the metadata was written")
 
-    monkeypatch.setattr(xr.Dataset, "to_zarr", to_zarr_then_fail)
-    with pytest.raises(OSError, match="storage write failed"):
-        write_dataset_to_zarr(
-            _dataset("2024-01-01", title="incoming"),
-            zarr_store=local_zarr_handle(store, mode="a"),
-            group="",
-            mode="w",
-            time_dim="timestamp",
-            compression=False,
-            logger=logging.getLogger("test.attrs.failed_root"),
-        )
+    monkeypatch.setattr(xr.Dataset, "to_zarr", to_zarr_then_remove_root_and_fail)
+    with pytest.raises(OSError, match="storage write failed") as raised:
+        _root_first_write(store, _dataset("2024-01-01", title="incoming"))
 
-    root = zarr.open_group(str(store), mode="r", zarr_format=3)
-    assert dict(root.attrs) == stored
+    assert type(raised.value) is OSError
 
 
 class _CountingStore(LocalStore):

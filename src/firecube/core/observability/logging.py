@@ -17,6 +17,7 @@ import logging
 import os
 import socket
 import sys
+import time
 
 from opentelemetry import trace
 
@@ -27,8 +28,10 @@ class JsonFormatter(logging.Formatter):
     Replaces the previous hand-formatted JSON template which interpolated
     record fields directly into a format string and therefore failed to
     escape embedded ``"``, ``\\``, control characters, ``%``, and Unicode
-    correctly.
+    correctly. The ``asctime`` field is UTC, whatever the process timezone.
     """
+
+    converter = time.gmtime
 
     def __init__(
         self,

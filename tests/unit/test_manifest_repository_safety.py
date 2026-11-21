@@ -278,7 +278,7 @@ def test_missing_snapshot_falls_back_to_wal_with_parallel_replay(temp_workspace)
     assert key2 in returned_keys
 
 
-def test_missing_run_json_is_surfaced_as_orphan_and_blocks_rebuild(temp_workspace):
+def test_missing_run_json_is_surfaced_as_damaged_and_blocks_rebuild(temp_workspace):
     product = "product"
     repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     _record_nonterminal_span(repo, product=product, run_id="run-001", group="F024", batch_id="b001")
@@ -288,14 +288,15 @@ def test_missing_run_json_is_surfaced_as_orphan_and_blocks_rebuild(temp_workspac
 
     runs = repo.list_runs(product=product)
     assert len(runs) == 1
-    assert runs[0].status == "orphaned"
+    assert runs[0].status == "damaged"
     assert runs[0].error == "missing_run_meta"
 
-    with pytest.raises(ManifestError, match="orphaned"):
+    with pytest.raises(ManifestError, match="damaged") as refusal:
         repo.rebuild_compact(product)
+    assert "run-001" in str(refusal.value)
 
 
-def test_unreadable_run_json_is_surfaced_as_orphan(temp_workspace):
+def test_unreadable_run_json_is_surfaced_as_damaged(temp_workspace):
     product = "product"
     repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     _record_nonterminal_span(repo, product=product, run_id="run-001", group="F024", batch_id="b001")
@@ -305,7 +306,7 @@ def test_unreadable_run_json_is_surfaced_as_orphan(temp_workspace):
 
     runs = repo.list_runs(product=product)
     assert len(runs) == 1
-    assert runs[0].status == "orphaned"
+    assert runs[0].status == "damaged"
     assert runs[0].error == "unreadable_run_meta"
 
 

@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
+from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     MAINTENANCE_OP_ZARR_UPGRADE,
@@ -58,6 +59,7 @@ from firecube.core.zarr.metadata_documents import (
     metadata_document_digest,
     parse_node_document,
 )
+from firecube.maintenance.zarr._journal import JournaledRun, journaled_runs
 from firecube.maintenance.zarr._refusal import MetadataStateError
 from firecube.maintenance.zarr._target import open_metadata_target
 
@@ -111,7 +113,6 @@ _V3_KINDS: Final = frozenset(
 # A node's v2 documents go in this order, so its node document is last and no
 # `.zattrs` or `.zmetadata` is left without the document that makes it listable.
 _DELETE_ORDER: Final = (_V2_IMAGE, _V2_ATTRS, _V2_ARRAY, _V2_GROUP)
-_JOURNALED: Final = "journaled"
 # Layout fields that differ by format alone: the format itself, and a nested v2 image,
 # which no v3 document carries because the v3 image lives on the root only.
 _FORMAT_LAYOUT_FIELDS: Final = frozenset({"zarr_format", "consolidated"})
@@ -445,35 +446,29 @@ def _require_every_chunk(
 # --- runs and journals --------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _JournaledRun:
-    """A run whose journal exists and whose start was never recorded, so it wrote nothing."""
-
-    run_id: str
-    started_at: float
-    status: str = _JOURNALED
-    is_terminal: bool = False
-
-
 def _journal_path(run_id: str) -> str:
     return posixpath.join(CONTROL_DIRNAME, RUNS_DIRNAME, run_id, RUN_JOURNAL_FILENAME)
 
 
-def _history(manager: ChunkManager, product: str) -> list[tuple[Any, _Journal]]:
-    """Read every upgrade run that has a journal, oldest first; refuse an unreadable one."""
+def _history(manager: ChunkManager, product: str) -> list[tuple[JournaledRun, _Journal]]:
+    """Read every upgrade run that has a journal, oldest first; refuse an unreadable one.
+
+    A journaled run whose run record is damaged is unreadable.
+    """
     runs, unreadable = manager.scan_runs(product=product)
-    broken = sorted(run_id for run_id, _ in unreadable if run_id.startswith(UPGRADE_RUN_PREFIX))
+    journaled = manager.list_run_journals(product, prefix=UPGRADE_RUN_PREFIX)
+    recorded, damaged = journaled_runs(runs, set(journaled))
+    broken = [item for item in unreadable if item[0].startswith(UPGRADE_RUN_PREFIX)] + damaged
     if broken:
         raise UpgradeRefusedError(
             Message(
                 "Upgrade runs of product {product} cannot be read: {runs}",
                 product=product,
-                runs=", ".join(broken),
+                runs=", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken)),
             )
         )
-    recorded = {run.run_id: run for run in runs}
-    history: list[tuple[Any, _Journal]] = []
-    for run_id in manager.list_run_journals(product, prefix=UPGRADE_RUN_PREFIX):
+    history: list[tuple[JournaledRun, _Journal]] = []
+    for run_id in journaled:
         data = manager.read_run_journal(product, run_id)
         if data is None:
             continue
@@ -481,7 +476,7 @@ def _history(manager: ChunkManager, product: str) -> list[tuple[Any, _Journal]]:
         run = recorded.get(run_id)
         if run is None:
             taken = manager.read_snapshot(product, journal.before_snapshot).record.taken_at
-            run = _JournaledRun(run_id=run_id, started_at=taken)
+            run = JournaledRun(run_id=run_id, started_at=taken, state=None)
         history.append((run, journal))
     return sorted(history, key=lambda item: (item[0].started_at, item[0].run_id))
 
@@ -528,7 +523,7 @@ def completed_upgrades(manager: ChunkManager, product: str) -> tuple[UpgradeMap,
             created={item.path: item.after for item in journal.create},
         )
         for run, journal in _history(manager, product)
-        if run.status == "complete"
+        if run.state is RunState.COMPLETE
     )
 
 
@@ -546,8 +541,8 @@ def _wrote_something(live: Mapping[str, str], journal: _Journal) -> bool:
 
 
 def _pending(
-    history: Sequence[tuple[Any, _Journal]], live: Mapping[str, str]
-) -> tuple[Any, _Journal] | None:
+    history: Sequence[tuple[JournaledRun, _Journal]], live: Mapping[str, str]
+) -> tuple[JournaledRun, _Journal] | None:
     """Return the latest run whose journal the store still carries, or `None`.
 
     Runs before the latest completed run were carried on or superseded by it. An
@@ -555,9 +550,9 @@ def _pending(
     store holds what it wrote; otherwise it left nothing and a new plan replaces it.
     """
     for run, journal in reversed(history):
-        if run.status == "complete":
+        if run.state is RunState.COMPLETE:
             return None
-        if run.status == "abandoned":
+        if run.state is RunState.ABANDONED:
             continue
         if _resumable_in_place(run):
             return run, journal
@@ -574,9 +569,9 @@ class _State:
     present: tuple[str, ...]
 
 
-def _resumable_in_place(run: Any) -> bool:
+def _resumable_in_place(run: JournaledRun) -> bool:
     """Whether the run is unfinished and recorded, so it resumes under its own id."""
-    return not run.is_terminal and run.status != _JOURNALED
+    return run.is_recorded and not run.is_terminal
 
 
 def _classify(
@@ -830,7 +825,7 @@ def _report_plan(
 
 
 def _dry_resume(
-    run: Any, journal: _Journal, state: _State, report: Callable[[str], None]
+    run: JournaledRun, journal: _Journal, state: _State, report: Callable[[str], None]
 ) -> UpgradeResult:
     """Report what resuming a journaled run would do; write nothing."""
     report(
@@ -959,7 +954,7 @@ def _changed(path: str, run_id: str) -> MetadataStateError:
 def _run(
     product: Product,
     *,
-    pending: tuple[Any, _Journal] | None,
+    pending: tuple[JournaledRun, _Journal] | None,
     report: Callable[[str], None],
     warn: Callable[[str], None],
 ) -> UpgradeResult:
@@ -978,7 +973,7 @@ def _run(
     )
     resumed_key = None if pending is None else pending[1].run_id
     scope_meta: dict[str, Any] = {"run_kind": _RUN_KIND, "journal": _journal_path(run_id)}
-    started = interrupted and pending is not None and pending[0].status != _JOURNALED
+    started = interrupted and pending is not None and pending[0].is_recorded
 
     def record_failure(error: str) -> None:
         nonlocal started

@@ -283,7 +283,7 @@ def test_metadata_revision_creates_no_release_and_takes_no_after_snapshot(tmp_pa
         "claim-gone",
     ],
 )
-def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
+def test_interrupted_migration_resumes_from_its_journal_or_refuses_a_hand_edit(
     tmp_path, monkeypatch, fmt, checkpoint
 ):
     store = _store(tmp_path, fmt)
@@ -321,7 +321,8 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
         lost = checkpoint in {"claim-swap", "claim-gone"}
         _apply(store, RETITLE, exit_code=1 if lost else 130)
     ((run_id, meta),) = _runs(store).items()
-    assert meta["status"] == ("failed" if lost else "started")
+    assert meta["status"] == "failed"  # an interrupt records the run failed, like a lost claim
+    assert lost or not _claim_files(store)  # and an interrupt frees the claim
     assert _chunks(store) == chunks
     # The documents written so far; the consolidated image is published after the attribute documents.
     attribute_docs = {2: {".zattrs", "temp/.zattrs"}, 3: {"temp/zarr.json"}}[fmt]
@@ -344,7 +345,7 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
         refusal = _apply(store, RETITLE, exit_code=1).output
         assert planned in refusal
         run_hint(refusal, "firecube chunks runs abandon", "--dry-run")
-        assert _runs(store)[run_id]["status"] == "started"
+        assert _runs(store)[run_id]["status"] == "failed"
         assert _tree(store, firecube=False) == edited
         return
     journaled = {p: _tree(store, firecube=False)[p] for p in written}
@@ -353,8 +354,10 @@ def test_interrupted_migration_resumes_under_its_run_or_refuses_a_hand_edit(
         _apply(store, RETITLE)
     after = _tree(store, firecube=False)
     assert {p: after[p] for p in written} == journaled  # the rerun replays, never rewrites them
-    assert {k: v["status"] for k, v in _runs(store).items()} == {run_id: "complete"}
-    assert _attrs(store)["firecube_last_modifier"]["run_id"] == run_id
+    statuses = {k: v["status"] for k, v in _runs(store).items()}
+    assert statuses.pop(run_id) == "failed" and list(statuses.values()) == ["complete"]
+    (resumed_id,) = statuses  # the rerun of a failed run records a run of its own
+    assert _attrs(store)["firecube_last_modifier"]["run_id"] in {run_id, resumed_id}
     assert _attrs(store, "temp")["long_name"] == "Air temperature"
     assert len(_snapshot_ids(store)) == 1  # the before snapshot; the resume takes none
     assert _chunks(store) == chunks
@@ -399,19 +402,21 @@ def test_crash_left_claim_blocks_the_rerun_until_claims_clear(tmp_path, monkeypa
 
     with monkeypatch.context() as crash:
         crash.setattr(metadata_authority, "publish_raw", publish)
-        crash.setattr(ClaimHandle, "release", lambda self: self._stop.set())  # a killed process
+        never_released = lambda self: self._stop.set()  # noqa: E731
+        crash.setattr(ClaimHandle, "release", never_released)
         _apply(store, RETITLE, exit_code=130)
     ((run_id, _),) = _runs(store).items()
     assert len(_claim_files(store)) == 1
 
     _apply(store, RETITLE, exit_code=1)
-    assert {k: v["status"] for k, v in _runs(store).items()} == {run_id: "started"}
+    assert {k: v["status"] for k, v in _runs(store).items()} == {run_id: "failed"}
     domain = exclusive_maintenance_domain("p.zarr").identifier
     clear = ["chunks", "claims", "clear", "--target", store.as_uri(), "--domain", domain]
     result = CliRunner().invoke(cli, [*clear, "--force", "--yes-i-really-mean-it"])
     assert result.exit_code == 0, result.output
     _apply(store, RETITLE)
-    assert {k: v["status"] for k, v in _runs(store).items()} == {run_id: "complete"}
+    statuses = {k: v["status"] for k, v in _runs(store).items()}
+    assert statuses.pop(run_id) == "failed" and list(statuses.values()) == ["complete"]
 
 
 @FORMATS
@@ -640,8 +645,8 @@ def test_journal_without_options_digest_still_reads_and_matches_any_options(
         assert "executed" in _apply(store, SET_ATTR, *title_a).output
         assert _attrs(store)["title"] == "A"
         statuses = {k: v["status"] for k, v in _runs(store).items()}
-        assert statuses.get(run_id) == ("complete" if state == "interrupted" else "failed")
-        assert len(statuses) == (1 if state == "interrupted" else 2)
+        assert statuses.get(run_id) == "failed"  # an interrupt records failed, as a failure does
+        assert len(statuses) == 2
     with subtests.test("an unrelated step still runs"):
         assert "executed" in _apply(store, RETITLE).output
         assert _attrs(store)["institution"] == "Fixture Institute"
@@ -657,7 +662,7 @@ def test_unfinished_run_refuses_other_step_options_and_resumes_with_its_own(
     own = ("--option", "node=temp", "--option", "key=long_name", "--option", "value=Own")
     _apply_hurt(store, monkeypatch, crash, "apply", SET_ATTR, *own)
     ((run_id, meta),) = _runs(store).items()
-    assert meta["status"] == ("started" if crash == "interrupted" else "failed")
+    assert meta["status"] == "failed"
     before = _tree(store)
 
     other = ("--option", "node=temp", "--option", "key=long_name", "--option", "value=Other")
@@ -666,8 +671,7 @@ def test_unfinished_run_refuses_other_step_options_and_resumes_with_its_own(
 
     _apply(store, SET_ATTR, *own)
     statuses = {k: v["status"] for k, v in _runs(store).items()}
-    resumed = {run_id: "complete"} if crash == "interrupted" else {run_id: "failed"}
-    assert resumed.items() <= statuses.items() and "complete" in statuses.values()
+    assert statuses[run_id] == "failed" and "complete" in statuses.values()
     assert _attrs(store, "temp")["long_name"] == "Own"
 
 
@@ -703,7 +707,7 @@ def test_interrupted_ad_hoc_run_is_refused_until_abandoned_then_the_rerun_comple
     args = ("--node", "temp", "long_name=Fixed", "--note", "after a crash")
     _apply_hurt(store, monkeypatch, "interrupted", "set", *args)  # temp's document, then the image
     ((run_id, meta),) = _runs(store).items()
-    assert meta["status"] == "started"
+    assert meta["status"] == "failed"
     before = _tree(store)
 
     refused = _set(store, *args, exit_code=1).output  # the unique id never resumes the run
@@ -1297,19 +1301,16 @@ def test_interrupted_upgrade_resumes_to_the_tree_of_a_clean_upgrade(
             store, "--storage-driver", driver, exit_code=130 if crash is KeyboardInterrupt else 4
         )
     ((run_id, meta),) = _runs(store, "upgrade-").items()
-    failed = crash is PermissionError
-    assert meta["status"] == ("failed" if failed else "started")
+    assert meta["status"] == "failed"  # an interrupt records the run failed, as a failure does
     halted = _tree(store, firecube=False)
     assert (len(set(halted) - set(before)), len(set(before) - set(halted))) == (created, deleted)
     assert ".zgroup" in halted  # the root's v2 documents go last
 
     resumed = json.loads(_upgrade(store, "--storage-driver", driver, "-f", "json").stdout)
-    assert run_id in {resumed["run_id"], resumed["resumed_from"]}  # the same journal carried on
-    assert not failed or (resumed["run_id"] != run_id and resumed["resumed_from"] == run_id)
+    # the journal carried on under a run of its own
+    assert resumed["run_id"] != run_id and resumed["resumed_from"] == run_id
     assert _tree(store, firecube=False) == _tree(clean, firecube=False)
-    runs = _runs(store, "upgrade-")
-    assert runs[resumed["run_id"]]["status"] == "complete"
-    assert failed or {m["status"] for m in runs.values()} == {"complete"}
+    assert _runs(store, "upgrade-")[resumed["run_id"]]["status"] == "complete"
 
 
 @pytest.mark.parametrize("driver", ["fsspec", "obstore"])
@@ -1830,7 +1831,7 @@ def test_revision_undone_by_a_restore_can_be_applied_again(tmp_path, fmt):
     _snapshot_restore(store, before_id)
     assert "title" not in _attrs(store)
 
-    _apply(store, RETITLE)  # today: exit 1, neither the planned before nor after state
+    _apply(store, RETITLE)  # the restored store is the planned before state again
 
     assert _attrs(store)["title"] == "Retitled"
     assert _attrs(store, "temp")["long_name"] == "Air temperature"
@@ -2204,7 +2205,8 @@ def test_restore_of_a_snapshot_from_an_earlier_run_of_the_same_revision_keeps_it
     assert len(rows) == 2 and all(
         r["status"] == "complete" and r.get("state") != "undone" for r in rows
     )
-    assert "already applied" in _apply(store, RETITLE).output  # today: exit 1, stamp differs only
+    # only the last-modifier stamp differs
+    assert "already applied" in _apply(store, RETITLE).output
 
 
 @FORMATS
@@ -2270,7 +2272,8 @@ def test_rerun_of_a_killed_restore_refuses_naming_the_run_and_runs_abandon(tmp_p
         _claim_files(store)[0].unlink()  # the run stays unfinished, nothing holds the product
     held = _tree(store)
 
-    result = _snapshot_restore(store, before_id, exit_code=1)  # today: exit 0, "nothing is written"
+    # a left run refuses; it never reports that nothing is written
+    result = _snapshot_restore(store, before_id, exit_code=1)
 
     assert run_id in result.output and "chunks runs abandon" in result.output
     assert _tree(store) == held
@@ -2312,11 +2315,12 @@ def test_restore_run_with_unparseable_run_json_and_segments_is_refused_naming_th
 
     for command in (("list",), ("apply", RETITLE)):
         with subtests.test(command=command[0]):
-            result = _cli(store, "zarr", "metadata", *command, exit_code=1)  # today: no refusal
+            # the unreadable run refuses
+            result = _cli(store, "zarr", "metadata", *command, exit_code=1)
             assert run_id in result.output and "cannot be read" in result.output
 
 
-def test_runs_abandon_of_a_run_with_unparseable_run_json_exits_1_with_a_named_error(tmp_path):
+def test_runs_abandon_by_id_succeeds_for_a_run_with_unparseable_run_json_and_no_segments(tmp_path):
     store, run_id = _store_with_an_unparseable_restore_run(tmp_path)
     for segment in (store / ".firecube" / "runs" / run_id).glob("events-*.jsonl"):
         segment.unlink()  # only run.json is left of the record, and it is not JSON
@@ -2324,8 +2328,67 @@ def test_runs_abandon_of_a_run_with_unparseable_run_json_exits_1_with_a_named_er
 
     result = CliRunner().invoke(cli, [*abandon, "--reason", "broken", "--yes-i-really-mean-it"])
 
-    assert result.exit_code == 1, result.output  # today: exit 70, JSONDecodeError
-    assert run_id in result.output and "JSONDecodeError" not in result.output
+    assert result.exit_code == 0, result.output
+    assert "JSONDecodeError" not in result.output
+    listed = json.loads(_cli(store, "chunks", "runs", "list", "-f", "json").stdout)
+    assert {r["run_id"]: r["status"] for r in listed}[run_id] == "abandoned"
+    _set(store, "title=After")  # the next admission no longer meets the damaged run
+    assert _attrs(store)["title"] == "After"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [np.float32(1.5), np.int64(7), np.array([1, 2, 3])],
+    ids=["numpy-scalar-float", "numpy-scalar-int", "numpy-array"],
+)
+def test_patch_with_a_numpy_value_is_refused_naming_the_key_and_writes_nothing(
+    tmp_path, monkeypatch, value
+):
+    """A plugin patch that holds a value JSON cannot carry is refused at plan time, exit 1.
+
+    No document is written and no journal exists. The coherent snapshot taken before the
+    plugin plans is a read-only control-plane record, so it is not asserted either way.
+    """
+    store = _store(tmp_path, 3)
+    monkeypatch.setattr(
+        cli_test_plugin.SetAttrStep,
+        "plan",
+        lambda self, view: (cli_test_plugin.AttributePatch("", set={"probe_numpy": value}),),
+    )
+    before = _tree(store, firecube=False)
+    journals = sorted((store / ".firecube" / "runs").glob("*/plan.json"))
+
+    result = _apply(store, SET_ATTR, *UNKNOWN, exit_code=1)
+
+    assert "probe_numpy" in result.output
+    assert _tree(store, firecube=False) == before
+    assert sorted((store / ".firecube" / "runs").glob("*/plan.json")) == journals
+    assert not _claim_files(store)
+    assert "probe_numpy" not in _attrs(store)
+
+
+@FORMATS
+@pytest.mark.parametrize("node", ["root", "array"])
+def test_rerun_after_a_reserialised_document_compares_canonical_json_at_every_node(
+    tmp_path, fmt, node
+):
+    """A key-order or whitespace-only rewrite of a document the step changed is not a hand edit.
+
+    Every metadata document is compared as canonical JSON, the root document included.
+    The root case passes at the base commit; the array case is what changed.
+    """
+    store = _store(tmp_path, fmt)
+    _apply(store, RETITLE)
+    ((run_id, _),) = _runs(store).items()
+    path = store / {"root": {2: ".zattrs", 3: "zarr.json"}[fmt], "array": ARRAY_DOC[fmt]}[node]
+    document = json.loads(path.read_text())
+    path.write_text(json.dumps(document, indent=4, sort_keys=True))  # same JSON, other bytes
+    assert path.read_bytes() != json.dumps(document).encode()
+
+    result = _apply(store, RETITLE)
+
+    assert "already applied" in result.output and run_id in result.output
+    assert list(_runs(store)) == [run_id]
 
 
 @pytest.mark.s3

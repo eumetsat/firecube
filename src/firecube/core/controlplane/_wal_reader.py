@@ -37,15 +37,34 @@ Thread safety:
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
+from firecube.core.controlplane._run_state import (
+    EMPTY_RUN_META,
+    RunRecord,
+    RunSegmentJudge,
+    RunState,
+    SegmentParse,
+    classify_run_json,
+    is_terminal_status,
+    parse_run_segment,
+)
 from firecube.core.controlplane.metrics import record_wal_corruption, record_wal_torn_tail_recovery
-from firecube.core.controlplane.types import RUNS_DIRNAME, SCHEMA_VERSION
+from firecube.core.controlplane.types import (
+    EVENT_RUN_ABANDONED,
+    EVENT_RUN_COMPLETED,
+    EVENT_RUN_FAILED,
+    RUNS_DIRNAME,
+    SCHEMA_VERSION,
+)
 from firecube.core.errors import ControlPlaneCorruptionError
 from firecube.core.storage.uri import StorageUri
+
+_TERMINAL_EVENT_TYPES: Final = frozenset(
+    {EVENT_RUN_COMPLETED, EVENT_RUN_FAILED, EVENT_RUN_ABANDONED}
+)
 
 
 class WalReader:
@@ -84,10 +103,13 @@ class WalReader:
         return StorageUri(protocol=base_uri.protocol, authority=base_uri.authority, path=path)
 
     def list_run_segment_paths(self, run_dir: StorageUri) -> list[StorageUri]:
-        """List all .jsonl event segment paths in a run directory, sorted."""
+        """List all .jsonl event segment paths in a run directory, sorted.
+
+        A missing directory lists as no segments; any other listing error propagates.
+        """
         try:
             entries = self._fs.ls(run_dir, detail=False)
-        except Exception:
+        except FileNotFoundError:
             return []
         paths = [self._entry_to_uri(item, run_dir) for item in entries]
         return sorted(
@@ -149,7 +171,27 @@ class WalReader:
                 return None
         return None
 
-    def build_orphan_run_entry(
+    def _mtime(self, uri: StorageUri) -> float | None:
+        """Return the mtime of `uri` in epoch seconds, or None when it is gone or reports none."""
+        try:
+            info = self._fs.info(uri)
+        except FileNotFoundError:
+            return None
+        for key in ("mtime", "LastModified", "updated", "created"):
+            timestamp = self._coerce_timestamp(info.get(key))
+            if timestamp is not None:
+                return timestamp
+        return None
+
+    def _read_run_json(self, meta_uri: StorageUri) -> bytes | None:
+        """Return the bytes of `meta_uri`, or None when it is gone; other storage errors raise."""
+        try:
+            with self._fs.open(meta_uri, "rb") as handle:
+                return bytes(handle.read())
+        except FileNotFoundError:
+            return None
+
+    def _damaged_entry(
         self,
         *,
         product: str,
@@ -157,32 +199,78 @@ class WalReader:
         run_dir: StorageUri,
         run_uri: str,
         segment_paths: list[StorageUri],
-        error: str,
+        record: RunRecord,
     ) -> dict[str, Any]:
-        """Construct a synthetic run entry for runs missing valid run.json metadata."""
-        timestamps = [
-            ts for ts in [self.path_timestamp(path) for path in segment_paths] if ts > 0.0
-        ]
-        if not timestamps:
-            run_ts = self.path_timestamp(run_dir)
-            if run_ts > 0.0:
-                timestamps = [run_ts]
-        started_at = min(timestamps) if timestamps else 0.0
-        updated_at = max(timestamps) if timestamps else 0.0
+        """Build the run entry of a damaged run, with `error` naming why it is damaged.
+
+        Without a parsed record or a known mtime, the times come from the segments' mtimes,
+        else from the run directory's.
+        """
+        started_at, updated_at = record.started_at, record.updated_at
+        if record.payload is None and record.reason != EMPTY_RUN_META:
+            timestamps = [
+                ts for ts in [self.path_timestamp(path) for path in segment_paths] if ts > 0.0
+            ]
+            if not timestamps:
+                run_ts = self.path_timestamp(run_dir)
+                if run_ts > 0.0:
+                    timestamps = [run_ts]
+            started_at = min(timestamps) if timestamps else 0.0
+            updated_at = max(timestamps) if timestamps else 0.0
         return {
             "schema_version": SCHEMA_VERSION,
             "product": product,
             "run_id": run_id,
-            "status": "orphaned",
+            "status": RunState.DAMAGED.value,
             "parts": len(segment_paths),
             "events": 0,
             "started_at": started_at,
             "updated_at": updated_at,
             "run_uri": run_uri,
             "run_stale_threshold_s": self.run_stale_threshold_s,
-            "error": error,
+            "error": record.reason,
             "run_dir": run_dir.to_str(),
         }
+
+    def _entry_for(
+        self,
+        *,
+        product: str,
+        run_id: str,
+        run_dir: StorageUri,
+        run_uri: str,
+        raw: bytes | None,
+        segment_paths: list[StorageUri],
+        keep_recorded_run_id: bool,
+    ) -> dict[str, Any] | None:
+        """Turn what a run directory holds into its run entry, or None when it holds no run yet.
+
+        The classifier decides; this adds the directory facts. A damaged run gets an entry
+        whose `status` is `damaged`. With `keep_recorded_run_id`, an intact record keeps the
+        `run_id` it records.
+        """
+        meta_uri = run_dir.join("run.json")
+        record = classify_run_json(
+            raw, has_segments=bool(segment_paths), run_json_mtime=lambda: self._mtime(meta_uri)
+        )
+        if record is None:
+            return None
+        if record.is_damaged or record.payload is None:
+            return self._damaged_entry(
+                product=product,
+                run_id=run_id,
+                run_dir=run_dir,
+                run_uri=run_uri,
+                segment_paths=segment_paths,
+                record=record,
+            )
+        entry = dict(record.payload)
+        entry["run_dir"] = run_dir.to_str()
+        entry["run_uri"] = str(entry.get("run_uri") or run_uri)
+        entry["product"] = product
+        if not keep_recorded_run_id:
+            entry["run_id"] = run_id
+        return entry
 
     def read_run_entry(
         self,
@@ -192,67 +280,45 @@ class WalReader:
         run_uri: str,
         run_id: str | None = None,
     ) -> dict[str, Any] | None:
-        """Read and parse a single run's metadata from run.json.
+        """Read one run's entry from its run.json and its segment listing.
 
-        Returns None if the run directory has no metadata and no segments.
-        Returns an orphan entry if metadata is missing but segments exist.
+        Returns None when the directory holds no run yet (see `classify_run_json`). A damaged
+        run returns an entry whose `status` is `damaged` and whose `error` says why. Only a
+        storage error raises.
         """
         run_id = run_id or self._run_id_from_parent(run_dir)
         meta_uri = run_dir.join("run.json")
         segment_paths = self.list_run_segment_paths(run_dir)
-
-        if self._fs.exists(meta_uri):
-            raw: str | None = None
-            try:
-                with self._fs.open(meta_uri, "r") as handle:
-                    raw = str(handle.read())
-                payload = json.loads(raw)
-            except Exception:
-                if not segment_paths:
-                    if raw is not None and not raw.strip():
-                        # A zero-byte run.json with no WAL segments is a peer's
-                        # first meta write still in flight (stores written
-                        # before meta writes became atomic), not corruption: an
-                        # instant earlier the file did not exist and this
-                        # reader would have returned None.
-                        self.log.debug("Skipping pending run meta at %s", meta_uri.to_str())
-                        return None
-                    raise
-                return self.build_orphan_run_entry(
-                    product=product,
-                    run_id=run_id,
-                    run_dir=run_dir,
-                    run_uri=run_uri,
-                    segment_paths=segment_paths,
-                    error="unreadable_run_meta",
-                )
-            payload["run_dir"] = run_dir.to_str()
-            payload["run_uri"] = str(payload.get("run_uri") or run_uri)
-            payload["product"] = product
-            return payload
-
-        if segment_paths:
-            return self.build_orphan_run_entry(
-                product=product,
-                run_id=run_id,
-                run_dir=run_dir,
-                run_uri=run_uri,
-                segment_paths=segment_paths,
-                error="missing_run_meta",
-            )
-        return None
+        raw = self._read_run_json(meta_uri) if self._fs.exists(meta_uri) else None
+        return self._entry_for(
+            product=product,
+            run_id=run_id,
+            run_dir=run_dir,
+            run_uri=run_uri,
+            raw=raw,
+            segment_paths=segment_paths,
+            keep_recorded_run_id=True,
+        )
 
     def list_run_entries(self, product: str) -> list[dict[str, Any]]:
-        """Discover all run entries for a product by scanning the runs/ directory."""
+        """Discover all run entries for a product by scanning the runs/ directory.
+
+        A missing runs/ lists as no runs. A listing or read error raises
+        ControlPlaneCorruptionError, so it never reads as "no runs".
+        """
         control_path, control_uri = self._resolver(product)
         runs_dir = control_path.join(RUNS_DIRNAME)
         if not self._fs.exists(runs_dir):
             return []
         try:
             entries = self._fs.ls(runs_dir, detail=False)
-        except Exception as exc:
-            self.log.warning("Failed to list run entries at %s: %s", runs_dir.to_str(), exc)
+        except FileNotFoundError:
             return []
+        except Exception as exc:
+            record_wal_corruption()
+            msg = f"Failed to list run entries at {runs_dir.to_str()}: {exc}"
+            self.log.error(msg)
+            raise ControlPlaneCorruptionError(msg) from exc
         run_entries: list[dict[str, Any]] = []
         for entry in entries:
             run_dir = self._entry_to_uri(entry, runs_dir)
@@ -282,12 +348,11 @@ class WalReader:
 
         Lists runs/ and each run directory with the driver's listing cache bypassed. A failed
         runs/ listing raises; an absent runs/ lists as no runs. A run directory that cannot
-        be listed or whose run.json cannot be parsed is returned as `(run_id, error)`.
-        A run.json beside event segments that cannot be parsed gives an orphaned entry,
-        as `read_run_entry` does.
+        be listed, or whose run.json cannot be fetched, is returned as `(run_id, error)`.
+        Each run is judged as `read_run_entry` judges it, so a damaged run is an entry.
 
         Returns:
-            The readable run entries, and the runs that could not be read.
+            The run entries, and the runs that storage could not read.
         """
         control_path, control_uri = self._resolver(product)
         runs_dir = control_path.join(RUNS_DIRNAME)
@@ -312,45 +377,24 @@ class WalReader:
             segment_paths = sorted(
                 (path for path in names if path.path.endswith(".jsonl")), key=lambda p: p.to_str()
             )
-            meta_uri = run_dir.join("run.json")
-            if not any(path.path.rstrip("/").rsplit("/", 1)[-1] == "run.json" for path in names):
-                if segment_paths:
-                    entries.append(
-                        self.build_orphan_run_entry(
-                            product=product,
-                            run_id=run_id,
-                            run_dir=run_dir,
-                            run_uri=run_uri,
-                            segment_paths=segment_paths,
-                            error="missing_run_meta",
-                        )
-                    )
-                continue
-            try:
-                with self._fs.open(meta_uri, "r") as handle:
-                    payload = json.loads(str(handle.read()))
-                if not isinstance(payload, dict):
-                    raise ValueError("run.json is not a JSON object")
-            except Exception as exc:
-                if not segment_paths:
+            raw: bytes | None = None
+            if any(path.path.rstrip("/").rsplit("/", 1)[-1] == "run.json" for path in names):
+                try:
+                    raw = self._read_run_json(run_dir.join("run.json"))
+                except Exception as exc:
                     unreadable.append((run_id, f"run.json not read: {exc}"))
                     continue
-                entries.append(
-                    self.build_orphan_run_entry(
-                        product=product,
-                        run_id=run_id,
-                        run_dir=run_dir,
-                        run_uri=run_uri,
-                        segment_paths=segment_paths,
-                        error="unreadable_run_meta",
-                    )
-                )
-                continue
-            payload["run_dir"] = run_dir.to_str()
-            payload["run_uri"] = str(payload.get("run_uri") or run_uri)
-            payload["product"] = product
-            payload["run_id"] = run_id
-            entries.append(payload)
+            entry = self._entry_for(
+                product=product,
+                run_id=run_id,
+                run_dir=run_dir,
+                run_uri=run_uri,
+                raw=raw,
+                segment_paths=segment_paths,
+                keep_recorded_run_id=False,
+            )
+            if entry is not None:
+                entries.append(entry)
         return entries, unreadable
 
     def read_run_segment(
@@ -365,72 +409,80 @@ class WalReader:
 
         If allow_torn_tail is True and the last line is incomplete (no trailing
         newline), it's silently discarded as a torn write. recovered_tail=True
-        indicates this happened.
+        indicates this happened. Any other line that does not parse raises
+        ControlPlaneCorruptionError.
+        """
+        parsed = self._parse_segment(
+            path=path, product=product, run_id=run_id, allow_torn_tail=allow_torn_tail
+        )
+        if parsed.damage is not None:
+            raise ControlPlaneCorruptionError(self._corruption(parsed.damage))
+        return parsed.events, parsed.torn_tail
+
+    def _parse_segment(
+        self, *, path: StorageUri, product: str, run_id: str, allow_torn_tail: bool
+    ) -> SegmentParse:
+        """Read one segment's bytes and parse them; a read error raises ControlPlaneCorruptionError.
+
+        Bytes that do not decode are segment damage, judged by `parse_run_segment`.
         """
         try:
-            with self._fs.open(path, "r") as handle:
+            with self._fs.open(path, "rb") as handle:
                 payload = handle.read()
         except Exception as exc:
-            record_wal_corruption()
-            msg = f"Failed to read WAL segment {path.to_str()}: {exc}"
-            self.log.error(msg)
+            msg = self._corruption(f"Failed to read WAL segment {path.to_str()}: {exc}")
             raise ControlPlaneCorruptionError(msg) from exc
+        parsed = parse_run_segment(
+            bytes(payload),
+            location=path.to_str(),
+            allow_torn_tail=allow_torn_tail,
+            schema_version=SCHEMA_VERSION,
+        )
+        if parsed.torn_tail:
+            self.log.warning(
+                "Recovered torn WAL tail for product=%s run=%s segment=%s",
+                product,
+                run_id,
+                path.to_str(),
+            )
+            record_wal_torn_tail_recovery()
+        return parsed
 
-        text = str(payload)
-        lines = text.splitlines(keepends=True)
-        events: list[dict[str, Any]] = []
-        recovered_tail = False
-
-        for line_index, raw_line in enumerate(lines):
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError as exc:
-                is_last_line = line_index == len(lines) - 1
-                if allow_torn_tail and is_last_line and not text.endswith("\n"):
-                    self.log.warning(
-                        "Recovered torn WAL tail for product=%s run=%s segment=%s",
-                        product,
-                        run_id,
-                        path.to_str(),
-                    )
-                    recovered_tail = True
-                    record_wal_torn_tail_recovery()
-                    break
-                record_wal_corruption()
-                msg = f"Corrupt WAL event in {path.to_str()} at line {line_index + 1}: {exc}"
-                self.log.error(msg)
-                raise ControlPlaneCorruptionError(msg) from exc
-            if event.get("schema_version") != SCHEMA_VERSION:
-                record_wal_corruption()
-                msg = (
-                    f"Unsupported event schema version in {path.to_str()}: "
-                    f"{event.get('schema_version')}"
-                )
-                self.log.error(msg)
-                raise ControlPlaneCorruptionError(msg)
-            events.append(event)
-        return events, recovered_tail
+    def _corruption(self, msg: str) -> str:
+        """Count and log one corruption finding; return its message."""
+        record_wal_corruption()
+        self.log.error(msg)
+        return msg
 
     def read_run_events(self, product: str, run_entry: dict[str, Any]) -> list[dict[str, Any]]:
         """Read all events for a run across all segments, handling torn tails.
 
-        Segments are read in sorted order. Torn tail recovery rules:
-        - At most one torn tail is allowed per run
-        - A torn tail in the last segment of a non-terminal run is OK (active write)
-        - A torn tail in a non-last segment is OK only if all later events are terminal
-        - Otherwise, corruption is raised (manual repair needed)
+        Segments are read in sorted order; `RunSegmentJudge` holds the torn-tail rules.
+        Damage and storage errors raise ControlPlaneCorruptionError.
         """
+        events, damage = self._replay_run(product, run_entry)
+        if damage is not None:
+            raise ControlPlaneCorruptionError(damage)
+        return events
+
+    def segment_damage(self, product: str, run_entry: dict[str, Any]) -> str | None:
+        """Read every segment of a run; return the damage message, or None when they parse.
+
+        Raises:
+            ControlPlaneCorruptionError: A segment cannot be listed or read.
+        """
+        return self._replay_run(product, run_entry)[1]
+
+    def _replay_run(
+        self, product: str, run_entry: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Return a run's events and the damage message of its segments, or None."""
         run_dir = StorageUri.parse(str(run_entry["run_dir"]))
         run_id = str(run_entry.get("run_id", "unknown"))
         try:
             entries = self._fs.ls(run_dir, detail=False)
         except Exception as exc:
-            record_wal_corruption()
-            msg = f"Failed to list WAL segments for run {run_id}: {exc}"
-            self.log.error(msg)
+            msg = self._corruption(f"Failed to list WAL segments for run {run_id}: {exc}")
             raise ControlPlaneCorruptionError(msg) from exc
 
         segment_paths = [self._entry_to_uri(item, run_dir) for item in entries]
@@ -438,51 +490,19 @@ class WalReader:
             (path for path in segment_paths if path.path.endswith(".jsonl")),
             key=lambda p: p.to_str(),
         )
+        judge = RunSegmentJudge(
+            run_id=run_id,
+            terminal=is_terminal_status(run_entry.get("status")),
+            terminal_event_types=_TERMINAL_EVENT_TYPES,
+        )
         events: list[dict[str, Any]] = []
-        status = str(run_entry.get("status", ""))
-        is_terminal = status in {"complete", "failed", "abandoned"}
-        recovered_tail_segment_index: int | None = None
-        later_terminal_events: list[dict[str, Any]] = []
-
-        for path_index, path in enumerate(event_paths):
-            segment_events, recovered_tail = self.read_run_segment(
-                path=path,
-                product=product,
-                run_id=run_id,
-                allow_torn_tail=True,
+        for path in event_paths:
+            parsed = self._parse_segment(
+                path=path, product=product, run_id=run_id, allow_torn_tail=True
             )
-            if recovered_tail:
-                if recovered_tail_segment_index is not None:
-                    record_wal_corruption()
-                    msg = f"Multiple torn WAL tails detected for run {run_id}; manual repair required."
-                    self.log.error(msg)
-                    raise ControlPlaneCorruptionError(msg)
-                recovered_tail_segment_index = path_index
-            events.extend(segment_events)
-            if (
-                recovered_tail_segment_index is not None
-                and path_index > recovered_tail_segment_index
-            ):
-                later_terminal_events.extend(segment_events)
-
-        if recovered_tail_segment_index is None:
-            return events
-
-        last_segment_index = len(event_paths) - 1
-        if recovered_tail_segment_index == last_segment_index and not is_terminal:
-            return events
-
-        if (
-            recovered_tail_segment_index < last_segment_index
-            and later_terminal_events
-            and all(
-                event.get("event_type") in {"run_completed", "run_failed", "run_abandoned"}
-                for event in later_terminal_events
-            )
-        ):
-            return events
-
-        record_wal_corruption()
-        msg = f"Run {run_id} has a torn WAL tail in a non-recoverable position."
-        self.log.error(msg)
-        raise ControlPlaneCorruptionError(msg)
+            damage = judge.add(parsed)
+            if damage is not None:
+                return events, self._corruption(damage)
+            events.extend(parsed.events)
+        damage = judge.finish()
+        return events, (self._corruption(damage) if damage is not None else None)

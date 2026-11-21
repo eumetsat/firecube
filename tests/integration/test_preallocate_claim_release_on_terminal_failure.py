@@ -58,6 +58,7 @@ from firecube.cli._errors import render
 from firecube.cli.main import cli
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.manager import ChunkManager
+from firecube.core.controlplane.types import RunAlreadyTerminalError
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.ingestor.registry import loader as _loader
 from firecube.sdk import (
@@ -72,6 +73,7 @@ from firecube.sdk import (
     ZarrGroupSpec,
 )
 from tests.helpers.cli_hints import run_hint
+from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration
 
@@ -411,3 +413,58 @@ def test_preallocate_failure_logs_runnable_recovery_commands(
     finally:
         for handle in held:
             real_release(handle)
+
+
+def test_preallocate_abandoned_by_a_second_manager_fails_releases_the_claim_and_stays_abandoned(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run abandoned before its terminal record ends the command with exit 1.
+
+    A second manager abandons the run just before preallocate records it complete. The
+    terminal record must raise ``RunAlreadyTerminalError`` and that refusal is the error
+    the command reports; the command exits 1 and the run stays abandoned. No
+    ``coord_materialization`` claim is left, which the abandon itself already ensures.
+    """
+    target = tmp_path / "abandoned.zarr"
+    real_terminal = ChunkManager.record_run_terminal
+    run_ids: list[str] = []
+    statuses_seen: list[str] = []
+    refusals: list[RunAlreadyTerminalError] = []
+
+    def _abandon_then_record(self: ChunkManager, **kwargs: Any) -> None:
+        workspace = tmp_path / "second-workspace"
+        workspace.mkdir(exist_ok=True)
+        binding = make_test_binding(tmp_path, product=target.name, label=_STUB_PLUGIN_NAME)
+        second = ChunkManager(binding=binding, workspace=workspace)
+        try:
+            second.abandon_run(
+                product=kwargs["product"], run_id=kwargs["run_id"], reason="operator"
+            )
+        finally:
+            second.close()
+        run_ids.append(kwargs["run_id"])
+        statuses_seen.append(kwargs["status"])
+        try:
+            real_terminal(self, **kwargs)
+        except RunAlreadyTerminalError as exc:
+            refusals.append(exc)
+            raise
+
+    monkeypatch.setattr(ChunkManager, "record_run_terminal", _abandon_then_record)
+
+    result = CliRunner().invoke(cli, _preallocate_args(target, _make_source_dir(tmp_path)))
+
+    assert len(run_ids) == 1, f"the success-path terminal record must run once: {result.output!r}"
+    assert statuses_seen == ["complete"], "the command records the success boundary"
+    assert len(refusals) == 1, f"the terminal record must raise the refusal: {result.output!r}"
+    assert result.exit_code == 1, result.output
+    assert result.exception is refusals[0] or str(refusals[0]) in result.output, (
+        f"the command must report the terminal refusal; output={result.output!r}"
+    )
+    statuses = {
+        meta["run_id"]: meta["status"]
+        for meta in (json.loads(p.read_text()) for p in target.glob(".firecube/runs/*/run.json"))
+    }
+    assert statuses[run_ids[0]] == "abandoned", statuses
+    assert _coord_materialization_claims_on_disk(target) == []

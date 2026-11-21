@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from firecube.core.config import StorageConfig
 from firecube.core.controlplane._compact import _stored_path_to_uri
 from firecube.core.controlplane._paths import run_dir_for
+from firecube.core.controlplane._run_state import classify_entry, describe_damage
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.deletion import DeletionEngine
 from firecube.core.controlplane.events import ConsolidatedTimeCoord
@@ -446,10 +447,10 @@ class ChunkManager:
         """Acquire the product's exclusive maintenance claim for `run_id`, then verify it is alone.
 
         Under the claim it lists the product's claims and reads every run from fresh
-        listings. Any other claim, or any other run that is not terminal or cannot be read,
-        refuses. A listing or read error propagates after the claim is released. The caller
-        releases the returned handle; abandoning `run_id`, when it is a recorded run,
-        releases it too.
+        listings. Any other claim, or any other run that is started, damaged or unreadable by
+        storage, refuses. A listing or read error propagates after the claim is released.
+        The caller releases the returned handle; abandoning `run_id`, when it is a recorded
+        run, releases it too.
 
         Raises:
             ClaimConflictError: Another owner holds the exclusive claim.
@@ -477,7 +478,7 @@ class ChunkManager:
                     details.append(
                         "non-terminal or unreadable run(s) exist: "
                         + ", ".join(
-                            [f"{run.run_id} (status={run.status})" for run in blocking_runs]
+                            [_describe_run_state(run) for run in blocking_runs]
                             + [f"{other} (unreadable: {error})" for other, error in unread]
                         )
                     )
@@ -515,9 +516,17 @@ class ChunkManager:
         error: str | None = None,
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
+        refuse_ended: bool = True,
     ) -> None:
-        """Record a terminal run state (complete/failed/abandoned)."""
-        self.repo.record_run_terminal(
+        """Record a terminal run state (complete/failed/abandoned), after it reads run.json again.
+
+        Raises:
+            RunAlreadyTerminalError: Another process ended the run; nothing is written and
+                no queued event survives. `refuse_ended=False` skips this read and the refusal.
+            ControlPlaneCorruptionError: run.json or one of its fields does not parse, or it is
+                missing beside event segments; nothing is written.
+        """
+        self.repo._wal_writer.record_run_terminal(
             product=product,
             run_id=run_id,
             output_path=output_path,
@@ -528,6 +537,7 @@ class ChunkManager:
             error=error,
             slot_range=slot_range,
             slot_group=slot_group,
+            refuse_ended=refuse_ended,
         )
 
     def record_run_started_with_replacement(
@@ -560,7 +570,7 @@ class ChunkManager:
                 run_id=run_id,
                 output_path=str(entry.get("output_path") or entry.get("run_uri") or ""),
                 output_format=str(entry.get("output_format") or "control"),
-                size=int(entry.get("size", 0) or 0),
+                size=classify_entry(entry).size,
                 meta={"operation": "replacement"},
                 error=str(exc),
             )
@@ -654,9 +664,10 @@ class ChunkManager:
         size: int,
         meta: dict[str, Any],
         error: str,
+        refuse_ended: bool = True,
     ) -> None:
-        """Record a failed run (convenience wrapper for record_run_terminal with status=failed)."""
-        self.repo.record_run_terminal(
+        """Record a failed run; it raises what `record_run_terminal` raises."""
+        self.repo._wal_writer.record_run_terminal(
             product=product,
             run_id=run_id,
             output_path=output_path,
@@ -665,6 +676,7 @@ class ChunkManager:
             meta=meta,
             status="failed",
             error=error,
+            refuse_ended=refuse_ended,
         )
 
     def record_span(
@@ -1104,9 +1116,10 @@ class ChunkManager:
     ) -> dict[str, Any]:
         """Abandon a run and release the write claims it owns; data stays untouched.
 
-        It records a non-terminal run as abandoned first; a terminal run keeps its status.
-        Either way, it then deletes every claim of the product whose owner resolves to this
-        run alone.
+        It records a started or damaged run as abandoned first; a terminal run keeps its
+        status. A terminal run whose segments do not parse is damaged (see `read_run`).
+        A damaged run gets a fresh run.json. Either way, it then deletes every claim of the
+        product whose owner resolves to this run alone.
 
         A claim owner id resolves through its candidates: the id itself and each prefix
         ending just before a `:`. The single candidate recorded as a run owns the claim.
@@ -1138,18 +1151,25 @@ class ChunkManager:
         )
         return {**outcome, "released_claims": released, "skipped_claims": skipped}
 
+    def read_run(self, *, product: str, run_id: str) -> RunInfo:
+        """Read one run by id, as `abandon_run` judges it before it writes.
+
+        Its segments are read too when run.json records a terminal status: a terminal run
+        whose segments do not parse is `damaged`, with `error` `unreadable_run_segment`, and
+        keeps its recorded `completed_at`. Writes nothing.
+
+        Raises:
+            ManifestError: The run is not recorded for the product.
+            ControlPlaneCorruptionError: Storage cannot read the run.
+        """
+        return self.repo._read_run(product=product, run_id=run_id)[0]
+
     def _resolve_claim_owner(self, *, product: str, owner_id: str) -> ClaimOwner:
         """Return the recorded runs among the candidates of a claim owner id, via the repository.
 
-        Raises ControlPlaneCorruptionError when a candidate's run.json, or one of its fields,
-        does not parse. Storage errors propagate.
+        A damaged candidate is a recorded run. Storage errors propagate.
         """
-        try:
-            return self.repo.resolve_claim_owner(product=product, owner_id=owner_id)
-        except (ValueError, TypeError) as exc:
-            raise ControlPlaneCorruptionError(
-                f"Failed to read run metadata of claim owner {owner_id} for {product}: {exc}"
-            ) from exc
+        return self.repo.resolve_claim_owner(product=product, owner_id=owner_id)
 
     def _list_claims_to_release(
         self, *, product: str, recovery: Callable[[], str]
@@ -1780,8 +1800,8 @@ class ChunkManager:
         before it abandons anything. A claim listing error raises ManifestError and abandons
         nothing.
 
-        A run.json that stops parsing during the sweep raises ControlPlaneCorruptionError.
-        Runs abandoned before it stay abandoned.
+        A damaged run is never abandoned on the ground of age: it lands in `skipped_damaged`,
+        listed damaged or damaged when re-read. A dry run reports it the same way.
 
         A run that holds the product's exclusive maintenance claim, fresh in that listing, is
         live: the sweep records it in `skipped_fresh`. A listed claim that looks stale is read
@@ -1801,6 +1821,7 @@ class ChunkManager:
         """
         result = AbandonSweepResult()
         runs = self.repo.list_runs(product=product)
+        result.skipped_damaged = [run.run_id for run in runs if run.is_damaged]
         stale = [run for run in runs if not run.is_terminal and run.stale]
         terminal = {run.run_id for run in runs if run.is_terminal}
         claims = self._list_claims_to_release(
@@ -1835,13 +1856,10 @@ class ChunkManager:
                 # The run is no longer recorded, so there is nothing left to abandon.
                 result.skipped_already_terminal.append(run.run_id)
                 continue
-            try:
-                current = self.repo._run_info_from_entry(product, current_entry)
-            except Exception as exc:
-                raise ControlPlaneCorruptionError(
-                    f"Failed to read run metadata for {current_entry.get('run_dir')}: run.json "
-                    f"holds a field that does not parse ({exc})."
-                ) from exc
+            current = self.repo._run_info_from_entry(product, current_entry)
+            if current.is_damaged:
+                result.skipped_damaged.append(run.run_id)
+                continue
             if current.is_terminal:
                 result.skipped_already_terminal.append(run.run_id)
                 continue
@@ -2863,6 +2881,13 @@ def _abandon_operation(product_uri: str, run_id: str) -> Operation:
     return Operation(
         "abandon_run", target=product_uri, run_id=run_id, reason=Placeholder('"<reason>"')
     )
+
+
+def _describe_run_state(run: RunInfo) -> str:
+    """Name a run and its state; a damaged run also says why."""
+    if run.is_damaged:
+        return f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
+    return f"{run.run_id} (status={run.status})"
 
 
 def _clear_operation(product_uri: str, domain_id: str, *, force: bool) -> Operation:

@@ -23,7 +23,7 @@ import time
 import uuid
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -39,6 +39,12 @@ from firecube.core.controlplane._helpers import (
 )
 from firecube.core.controlplane._paths import run_dir_for
 from firecube.core.controlplane._projection import ManifestProjection
+from firecube.core.controlplane._run_state import (
+    UNREADABLE_RUN_SEGMENT,
+    RunState,
+    classify_entry,
+    describe_damage,
+)
 from firecube.core.controlplane._wal_reader import WalReader
 from firecube.core.controlplane._wal_writer import ManifestWalWriter
 from firecube.core.controlplane.claims import FilesystemClaimService
@@ -604,14 +610,11 @@ class ManifestRepository:
             except FileExistsError:
                 return {"product": product, "skipped": True, "locked": True}
 
-        completed_runs = [
-            run
-            for run in self._list_run_entries(product)
-            if str(run.get("status", "")) == "complete"
-        ]
+        judged = [(classify_entry(run), run) for run in self._list_run_entries(product)]
+        completed_runs = [run for record, run in judged if record.is_complete]
         records = self._project_records_from_runs(completed_runs)
         completed_before = max(
-            (float(run.get("completed_at", 0.0) or 0.0) for run in completed_runs),
+            (record.completed_at or 0.0 for record, _run in judged if record.is_complete),
             default=0.0,
         )
         generation = str(time.time_ns())
@@ -947,6 +950,23 @@ class ManifestRepository:
             raise ManifestError(f"Run '{run_id}' not found for product '{product}'.")
         return entry
 
+    def _read_run(self, *, product: str, run_id: str) -> tuple[RunInfo, dict[str, Any]]:
+        """Read one run by id, and its segments too when run.json records it terminal.
+
+        A terminal run whose segments do not parse is damaged, with the reason
+        `unreadable_run_segment`. Returns the run and its entry.
+
+        Raises:
+            ManifestError: The run is not recorded for the product.
+            ControlPlaneCorruptionError: Storage cannot read the run.
+        """
+        entry = self._get_run_entry(product=product, run_id=run_id)
+        info = self._run_info_from_entry(product, entry)
+        assert self._wal_reader is not None
+        if info.is_terminal and self._wal_reader.segment_damage(product, entry) is not None:
+            info = replace(info, status=RunState.DAMAGED.value, error=UNREADABLE_RUN_SEGMENT)
+        return info, entry
+
     def _assert_compaction_allowed(self, product: str) -> None:
         # A fresh, strict listing: a cached or failed listing must not read as "no claims".
         claims = self.list_product_claims(product=product)
@@ -962,12 +982,15 @@ class ManifestRepository:
         blocking_runs = [run for run in self.list_runs(product=product) if not run.is_terminal]
         if blocking_runs:
             rendered = ", ".join(
-                f"{run.run_id} (status={run.status}, updated_at={run.updated_at:.0f}, stale={run.stale})"
+                f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
+                if run.is_damaged
+                else f"{run.run_id} (status={run.status}, updated_at={run.updated_at:.0f}, "
+                f"stale={run.stale})"
                 for run in blocking_runs
             )
             raise ManifestError(
                 f"Cannot rebuild compact cache for {product}: non-terminal runs exist: {rendered}. "
-                "Abandon stale runs explicitly first."
+                "Abandon stale runs explicitly first; abandon a damaged run by its id."
             )
 
     def close(self) -> None:

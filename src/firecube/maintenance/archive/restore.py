@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, overload
 
+from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.types import MAINTENANCE_OP_ARCHIVE_RESTORE
 from firecube.core.errors import Message, ProductUnderMaintenanceError
 from firecube.maintenance.archive.claims import _acquire_maintenance_claim, _release_claim
@@ -363,7 +364,7 @@ def restore_archive(
                 output_format="zarr",
                 size=0,
                 meta=dict(slice_meta),
-                status="complete",
+                status=RunState.COMPLETE,
             )
             manager.record_maintenance_completed(
                 product=product_name,

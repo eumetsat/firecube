@@ -31,6 +31,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
+from firecube.core.controlplane._run_state import is_damaged_status, is_terminal_status
 from firecube.core.errors import ManifestError
 from firecube.core.slot_index import SlotAxis, SlotIndexModel
 
@@ -442,6 +443,8 @@ class AbandonSweepResult:
         skipped_fresh: Run ids whose heartbeat refreshed before the abandon, or whose
             exclusive maintenance claim is fresh.
         skipped_already_terminal: Run ids that were terminal or gone before the abandon.
+        skipped_damaged: Run ids whose run record is damaged. Their age cannot be trusted, so
+            the sweep leaves them; abandon each by its id.
         released_claims: Claim domains the sweep deletes, sorted: stale claims whose owner
             resolves to one terminal run alone. A dry run lists those it would delete.
         skipped_claims: Claim domains of terminal runs the sweep leaves, sorted: fresh,
@@ -453,6 +456,7 @@ class AbandonSweepResult:
     abandoned: list[str] = field(default_factory=list)
     skipped_fresh: list[str] = field(default_factory=list)
     skipped_already_terminal: list[str] = field(default_factory=list)
+    skipped_damaged: list[str] = field(default_factory=list)
     released_claims: list[str] = field(default_factory=list)
     skipped_claims: list[str] = field(default_factory=list)
 
@@ -491,15 +495,23 @@ class RunInfo:
 
     @property
     def stale(self) -> bool:
-        """True if a non-terminal run has not been updated within the stale threshold."""
-        if self.is_terminal:
+        """True if a started run has not been updated within the stale threshold.
+
+        A damaged run is never stale, because its age cannot be trusted.
+        """
+        if self.is_terminal or self.is_damaged:
             return False
         return (time.time() - float(self.updated_at)) > float(self.stale_threshold_s)
 
     @property
     def is_terminal(self) -> bool:
         """True if the run status is complete, failed, or abandoned."""
-        return self.status in {"complete", "failed", "abandoned"}
+        return is_terminal_status(self.status)
+
+    @property
+    def is_damaged(self) -> bool:
+        """True if the run record cannot be read as a valid record; `error` says why."""
+        return is_damaged_status(self.status)
 
 
 @dataclass(slots=True)

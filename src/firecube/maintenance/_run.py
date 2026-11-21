@@ -1,0 +1,597 @@
+# Copyright 2025-2026 EUMETSAT
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The lifecycle every maintenance run shares, from its admission to the release of its claims.
+
+A command makes its preflight reads, then calls `MaintenanceRun.admit`. A dry run stops
+there. A real run enters `MaintenanceRun.claimed`, records its start, works, and records
+its completion. Any exception in the block, an interrupt included, records the run failed.
+The block then releases every claim and re-raises.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from firecube.core.controlplane._run_state import RunState, describe_damage
+from firecube.core.controlplane.claims import ClaimLossLatch, reporting_claim_loss
+from firecube.core.controlplane.types import WriteDomain, exclusive_maintenance_domain
+from firecube.core.errors import (
+    ClaimConflictError,
+    ClaimLostError,
+    ExclusiveMaintenanceRefusedError,
+    Message,
+    Operation,
+    Placeholder,
+    ProductUnderMaintenanceError,
+)
+
+if TYPE_CHECKING:
+    from firecube.core.controlplane.claims import ClaimHandle
+    from firecube.core.controlplane.manager import ChunkManager
+    from firecube.core.controlplane.types import ClaimInfo, RunInfo
+
+
+def _ignore_line(line: str) -> None:
+    """Discard a warning line."""
+
+
+def _error_text(exc: BaseException) -> str:
+    """Return the `Message` an exception was raised with, else its text, else its type name."""
+    first = exc.args[0] if exc.args else None
+    return first if isinstance(first, Message) else (str(exc) or type(exc).__name__)
+
+
+@dataclass(frozen=True)
+class RunRecordFields:
+    """The fields of the run records a maintenance run writes beside its maintenance records.
+
+    With them, the start, completion and failure each also go through `record_run_started`,
+    `record_run_terminal` and `record_run_failed`.
+
+    Attributes:
+        target_uri: The output the run records, as the records' output path.
+        output_format: The output format the run records.
+        meta: The meta of each run record.
+    """
+
+    target_uri: str
+    output_format: str
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+class MaintenanceRun:
+    """One maintenance run of one product, from its admission to the release of its claims.
+
+    The steps go in this order: the command's preflight reads, `admit`, `claimed`,
+    `start`, the work, `complete`. A command reports nothing to do only after `admit`,
+    through `nothing_to_do`.
+
+    Args:
+        manager: The control plane of the product that records the run.
+        product: The label of that product.
+        op: The maintenance operation, one of the `MAINTENANCE_OP_*` names.
+        run_id: The run id; a run that resumes a started run passes that run's id.
+        scope_meta: The scope meta of every record; the command may update `scope_meta`.
+        exclusive: Take the exclusive maintenance claim; `False` takes the claim
+            `<product>:maintenance:<op>` instead.
+        holder_run_id: The run that holds the product's exclusive maintenance claim, for
+            a run under that claim; only with `exclusive=False`.
+        sources: `(manager, label)` of each product the run reads; the run claims and
+            admits each before its own product, under the exclusive claim.
+        record_after_work: Write the start and the completion record together at
+            `complete`, so no record of the run exists while it works.
+        run_record: Also write the run records with these fields.
+        warn: Receives each bookkeeping warning line, "Warning: " included.
+
+    Raises:
+        ValueError: `holder_run_id` is given with `exclusive=True`.
+
+    Examples:
+        A run with an exclusive claim and a nothing-to-do check after admission:
+
+            run = MaintenanceRun(manager, product=label, op=MAINTENANCE_OP_ZARR_UPGRADE,
+                                 run_id=run_id, warn=warn)
+            run.admit()
+            if already_v3:
+                run.nothing_to_do()
+                return
+            if dry_run:
+                return plan
+            with run.claimed():
+                run.start()
+                ...  # journal, then write
+                run.complete()
+    """
+
+    def __init__(
+        self,
+        manager: ChunkManager,
+        *,
+        product: str,
+        op: str,
+        run_id: str,
+        scope_meta: dict[str, Any] | None = None,
+        exclusive: bool = True,
+        holder_run_id: str | None = None,
+        sources: Sequence[tuple[ChunkManager, str]] = (),
+        record_after_work: bool = False,
+        run_record: RunRecordFields | None = None,
+        warn: Callable[[str], None] = _ignore_line,
+    ) -> None:
+        if exclusive and holder_run_id is not None:
+            raise ValueError(
+                "holder_run_id needs exclusive=False: the holder owns the exclusive claim"
+            )
+        self.manager = manager
+        self.product = product
+        self.op = op
+        self.run_id = run_id
+        self.scope_meta: dict[str, Any] = {"run_kind": op} if scope_meta is None else scope_meta
+        self.holder_run_id = holder_run_id
+        self.record_after_work = record_after_work
+        self.run_record = run_record
+        self.warn = warn
+        domain = (
+            exclusive_maintenance_domain(product)
+            if exclusive
+            else WriteDomain(product=product, category="maintenance", name=op)
+        )
+        # The claims in acquisition order: every source, then the recording product.
+        self._claims: list[tuple[ChunkManager, str, WriteDomain]] = [
+            (source, label, exclusive_maintenance_domain(label)) for source, label in sources
+        ]
+        self._claims.append((manager, product, domain))
+        self._handles: list[ClaimHandle] = []
+        self._admitted = False
+        self._holding = False
+        self._started = False
+        self._start_written = False
+        self._ended = False
+
+    # --- admission ---------------------------------------------------------------------
+
+    def admit(self) -> None:
+        """Refuse the run while another claim, an unfinished run or a damaged run blocks it.
+
+        Reads only: the call takes no claim and writes nothing. A dry run calls it and
+        stops. The run's own id and the holder's run are never blocking.
+
+        Raises:
+            ExclusiveMaintenanceRefusedError: A product holds a claim of another owner, a
+                started, damaged or unreadable run, or lacks the holder's exclusive claim.
+
+        Examples:
+            Run the same admission for a dry run and a real run:
+
+                run.admit()
+                if dry_run:
+                    return plan
+        """
+        for manager, product, _domain in self._claims:
+            self._refuse_blocked(manager, product, held=None)
+        self._admitted = True
+
+    def nothing_to_do(self) -> None:
+        """Declare that the run has nothing to do; it records nothing.
+
+        Inside `claimed`, the block then releases the claims on exit.
+
+        Raises:
+            RuntimeError: Admission has not passed, or the run has started.
+
+        Examples:
+            Report a current store only after admission passed:
+
+                run.admit()
+                if current:
+                    run.nothing_to_do()
+        """
+        if not self._admitted:
+            raise RuntimeError("a run reports nothing to do only after its admission")
+        if self._started:
+            raise RuntimeError(f"run {self.run_id} has started, so it has something to do")
+
+    def _refuse_blocked(self, manager: ChunkManager, product: str, *, held: str | None) -> None:
+        """Raise the admission refusal for one product, or return when nothing blocks it.
+
+        `held` names the claim domain the run holds on the product, which never blocks.
+        """
+        from firecube.core.controlplane.manager import (
+            holder_absent_message,
+            is_exclusive_maintenance_holder,
+        )
+
+        holder = self.holder_run_id if product == self.product else None
+        claims = manager.repo.list_product_claims(product=product)
+        blocking = [
+            claim
+            for claim in claims
+            if not (claim.domain == held and claim.owner_id == self.run_id)
+            and not is_exclusive_maintenance_holder(claim, product=product, holder_run_id=holder)
+        ]
+        exempt = {self.run_id, holder}
+        runs, unreadable = manager.scan_runs(product=product)
+        unfinished = [run for run in runs if not run.is_terminal and run.run_id not in exempt]
+        unread = [(run_id, error) for run_id, error in unreadable if run_id not in exempt]
+        if blocking or unfinished or unread:
+            raise ExclusiveMaintenanceRefusedError(
+                self._refusal(manager, product, blocking, unfinished, unread),
+                product=product,
+                claims=[claim.domain for claim in blocking],
+                runs=[run.run_id for run in unfinished] + [run_id for run_id, _ in unread],
+            )
+        if holder is not None and not any(
+            is_exclusive_maintenance_holder(claim, product=product, holder_run_id=holder)
+            for claim in claims
+        ):
+            raise ExclusiveMaintenanceRefusedError(
+                holder_absent_message(product=product, operation=self.op, holder_run_id=holder),
+                product=product,
+            )
+
+    def _refusal(
+        self,
+        manager: ChunkManager,
+        product: str,
+        claims: Sequence[ClaimInfo],
+        runs: Sequence[RunInfo],
+        unread: Sequence[tuple[str, str]],
+    ) -> Message:
+        """Name each blocking claim and run, with the clear or abandon that removes it."""
+        from firecube.core.controlplane.manager import maintenance_refusal_message
+
+        details: list[str] = []
+        if claims:
+            named = ", ".join(f"{claim.domain} (owner={claim.owner_id})" for claim in claims)
+            details.append(f"active write claim(s) exist: {named}")
+        if runs or unread:
+            named = ", ".join(
+                [_run_text(run) for run in runs]
+                + [f"{run_id} (unreadable: {error})" for run_id, error in unread]
+            )
+            details.append(f"non-terminal or unreadable run(s) exist: {named}")
+        message = maintenance_refusal_message(
+            repo=manager.repo,
+            product=product,
+            operation=self.op,
+            detail="; ".join(details),
+            claims=claims,
+        )
+        # A claim line names the abandon of the run that owns the claim already.
+        owners = {claim.owner_id for claim in claims}
+        uncovered = [
+            run_id
+            for run_id in [run.run_id for run in runs] + [run_id for run_id, _ in unread]
+            if not any(owner == run_id or owner.startswith(f"{run_id}:") for owner in owners)
+        ]
+        try:
+            product_uri = manager.get_product_root(product)
+        except Exception:
+            return message
+        lines = [
+            Message(
+                "\nTo give up run {run_id}, abandon it:\n  {abandon}",
+                run_id=run_id,
+                abandon=Operation(
+                    "abandon_run",
+                    target=product_uri,
+                    run_id=run_id,
+                    reason=Placeholder('"<reason>"'),
+                ),
+            )
+            for run_id in uncovered
+        ]
+        return Message.join("", [message, *lines]) if lines else message
+
+    # --- claim, records and release --------------------------------------------------------
+
+    @contextmanager
+    def claimed(self) -> Iterator[MaintenanceRun]:
+        """Hold every claim of the run for the block; record a failure and release on any exit.
+
+        The block acquires each claim, then admits each product again under its claim.
+        An exception in the block, `KeyboardInterrupt` included, records the run failed once
+        it has started. A block that starts the run and ends without `complete` fails too.
+        The block releases each claim, the last acquired first, and re-raises. A failed
+        record, release or warning never replaces the pending exception. Before `start`, no
+        record of the run exists, so an exception records none.
+
+        Yields:
+            This run.
+
+        Raises:
+            RuntimeError: `admit` has not run, or the block ends after `start` without
+                `complete`; the run is then recorded failed.
+            ExclusiveMaintenanceRefusedError: Another owner took a claim since the
+                admission, or a product refuses the admission under the claim.
+
+        Examples:
+            Hold the claims for the work, and record its outcome:
+
+                with run.claimed():
+                    run.start()
+                    write()
+                    run.complete()
+        """
+        if not self._admitted:
+            raise RuntimeError("a run takes its claims only after its admission")
+        pending: BaseException | None = None
+        try:
+            # Each handle the claim service creates here joins `_handles` as it is built, so
+            # an interrupt before the acquire returns still leaves the claim to release.
+            with reporting_claim_loss(_HandleRegistry(self._handles)):
+                for manager, product, domain in self._claims:
+                    self._acquire(manager, product, domain)
+                    if product == self.product and self.holder_run_id is not None:
+                        self._refuse_lost_holder(manager)
+                    self._refuse_blocked(manager, product, held=domain.identifier)
+            self._holding = True
+            yield self
+            if self._started and not self._ended:
+                raise RuntimeError(
+                    f"run {self.run_id} left claimed() after start() without complete(); "
+                    "it is recorded failed"
+                )
+        except BaseException as exc:
+            pending = exc
+            self._holding = False
+            self._record_failure(exc)
+            raise
+        finally:
+            self._holding = False
+            self._release(pending)
+
+    @property
+    def handles(self) -> tuple[ClaimHandle, ...]:
+        """The claims the run holds, in acquisition order: every source, then its own product."""
+        return tuple(self._handles)
+
+    def start(self, *, recorded: bool = False) -> None:
+        """Record the start of the run, before its first write.
+
+        With `record_after_work`, the call writes nothing and marks the work begun. With
+        `recorded=True`, the run resumes a started run under its id and writes no start.
+
+        Raises:
+            RuntimeError: The run holds no claims, or has started already.
+            ProductUnderMaintenanceError: With `run_record`, another owner holds the
+                exclusive maintenance claim; the control plane recorded the run failed.
+
+        Examples:
+            Resume a started run under its own id:
+
+                with run.claimed():
+                    run.start(recorded=pending.is_recorded)
+        """
+        if not self._holding:
+            raise RuntimeError("a run starts only inside claimed()")
+        if self._started:
+            raise RuntimeError(f"run {self.run_id} has started already")
+        self._started = True
+        if recorded or self.record_after_work:
+            return
+        self._record_start()
+
+    def check_claims(self) -> None:
+        """Refuse when a claim of the run is no longer its own.
+
+        Reads each claim record once and writes nothing. `complete` calls it first.
+
+        Raises:
+            RuntimeError: The call is outside `claimed`, or the run does not hold every claim.
+            ClaimLostError: Another process released, cleared or took over a claim of the run.
+
+        Examples:
+            Check the claims before a write that must not follow a lost claim:
+
+                run.check_claims()
+        """
+        if not self._holding or len(self._handles) != len(self._claims):
+            raise RuntimeError(f"run {self.run_id} checks its claims only while it holds them all")
+        for handle in self._handles:
+            handle.confirm()
+            if handle.lost:
+                raise ClaimLostError(
+                    Message(
+                        "Run {run_id} lost its claim {claim_domain} of product {product}: "
+                        "another process released, cleared or took it over, so the run "
+                        "records no completion.",
+                        run_id=self.run_id,
+                        claim_domain=handle.info.domain,
+                        product=handle.info.product,
+                    ),
+                    domain=handle.info.domain,
+                )
+
+    def complete(self) -> None:
+        """Record the completion of the run, once every claim is still its own.
+
+        With `record_after_work`, the call writes the start record first. The completion
+        record refuses a run that another process ended.
+
+        Raises:
+            RuntimeError: The call is outside `claimed`, or the run has not started, or has ended.
+            ClaimLostError: A claim of the run is no longer its own.
+            RunAlreadyTerminalError: Another process abandoned or ended the run.
+
+        Examples:
+            Record the outcome after the last write:
+
+                run.scope_meta.update(documents_written=written)
+                run.complete()
+        """
+        if not self._started or self._ended:
+            raise RuntimeError(f"run {self.run_id} has not started, or has ended")
+        self.check_claims()  # refuses a call outside claimed() and a missing claim first
+        if self.record_after_work:
+            self._record_start()
+        if self.run_record is not None:
+            self.manager.record_run_terminal(**self._run_fields(), status=RunState.COMPLETE)
+        self.manager.record_maintenance_completed(
+            product=self.product, run_id=self.run_id, op=self.op, scope_meta=self.scope_meta
+        )
+        self._ended = True
+
+    def _acquire(self, manager: ChunkManager, product: str, domain: WriteDomain) -> None:
+        """Acquire one claim into `_handles`; refuse a conflict as the admission refuses."""
+        try:
+            handle = manager.acquire_claim(
+                product=product, domain=domain, owner_id=self.run_id, describe_conflict=False
+            )
+            _register(self._handles, handle)
+        except ClaimConflictError as exc:
+            # The claim was taken since the admission: name its owner as the admission does.
+            self._refuse_blocked(manager, product, held=None)
+            raise ExclusiveMaintenanceRefusedError(
+                Message(
+                    "Cannot run {operation} for product {product}: {error}.",
+                    operation=self.op,
+                    product=product,
+                    error=_error_text(exc),
+                ),
+                product=product,
+                claims=[domain.identifier],
+            ) from exc
+
+    def _refuse_lost_holder(self, manager: ChunkManager) -> None:
+        """Refuse when the holder no longer owns the exclusive claim; read the claim by name."""
+        from firecube.core.controlplane.manager import exclusive_maintenance_holder_refusal
+
+        assert self.holder_run_id is not None
+        refusal = exclusive_maintenance_holder_refusal(
+            repo=manager.repo,
+            product=self.product,
+            operation=self.op,
+            holder_run_id=self.holder_run_id,
+        )
+        if refusal is not None:
+            raise ExclusiveMaintenanceRefusedError(refusal, product=self.product)
+
+    def _run_fields(self) -> dict[str, Any]:
+        """Return the arguments every run record of `run_record` shares."""
+        assert self.run_record is not None
+        record = self.run_record
+        return {
+            "product": self.product,
+            "run_id": self.run_id,
+            "output_path": record.target_uri,
+            "output_format": record.output_format,
+            "size": 0,
+            "meta": dict(record.meta),
+        }
+
+    def _record_start(self) -> None:
+        if self.run_record is not None:
+            try:
+                self.manager.record_run_started(**self._run_fields())
+            except ProductUnderMaintenanceError:
+                # The control plane recorded the refused start failed itself.
+                self._ended = True
+                raise
+        self.manager.record_maintenance_started(
+            product=self.product, run_id=self.run_id, op=self.op, scope_meta=self.scope_meta
+        )
+        self._start_written = True
+
+    def _record_failure(self, exc: BaseException) -> None:
+        """Record a started run failed; warn, never raise, so the caller's exception stands."""
+        if not self._started or self._ended:
+            return
+        self._ended = True
+        error = str(_error_text(exc))
+        try:
+            if self.record_after_work and not self._start_written:
+                self._record_start()
+            if self.run_record is not None:
+                self.manager.record_run_failed(**self._run_fields(), error=error)
+            self.manager.record_maintenance_failed(
+                product=self.product,
+                run_id=self.run_id,
+                op=self.op,
+                scope_meta=self.scope_meta,
+                error=error,
+            )
+        except BaseException as record_exc:
+            # A second interrupt, or a run that another process ended, never replaces `exc`.
+            self._deliver(
+                Message(
+                    "Warning: the failure of run {run_id} is not recorded: {error}",
+                    run_id=self.run_id,
+                    error=_error_text(record_exc),
+                )
+            )
+
+    def _deliver(self, line: str, errors: list[BaseException] | None = None) -> None:
+        """Pass one warning line to `warn`; a raising callback adds its error to `errors`."""
+        try:
+            self.warn(line)
+        except BaseException as exc:
+            if errors is not None:
+                errors.append(exc)
+
+    def _release(self, pending: BaseException | None) -> None:
+        """Release every claim, the last acquired first, whatever a release or a warning raises.
+
+        A failed release warns. With no `pending` exception, the first interrupt or warning
+        failure is raised after the last release; with one, `pending` stands.
+        """
+        errors: list[BaseException] = []
+        while self._handles:
+            handle = self._handles.pop()
+            try:
+                handle.release()
+            except BaseException as exc:
+                if not isinstance(exc, Exception):
+                    errors.append(exc)
+                self._deliver(
+                    Message(
+                        "Warning: claim {claim_domain} at {claim_path} not released: {error}",
+                        claim_domain=handle.info.domain,
+                        claim_path=handle.claim_path.to_str(),
+                        error=_error_text(exc),
+                    ),
+                    errors,
+                )
+        if errors and pending is None:
+            raise errors[0]
+
+
+class _HandleRegistry(ClaimLossLatch):
+    """A claim-loss latch that adds each claim handle created under it to `handles` at once."""
+
+    def __init__(self, handles: list[ClaimHandle]) -> None:
+        super().__init__()
+        self._registered = handles
+
+    def track(self, handle: ClaimHandle) -> None:
+        """Register `handle` with the run, then track it as the latch does."""
+        _register(self._registered, handle)
+        super().track(handle)
+
+
+def _register(handles: list[ClaimHandle], handle: ClaimHandle) -> None:
+    """Add `handle` to `handles` once, by identity."""
+    if all(held is not handle for held in handles):
+        handles.append(handle)
+
+
+def _run_text(run: RunInfo) -> str:
+    """Name a blocking run with its status, and why it is damaged when it is."""
+    if run.is_damaged:
+        return f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
+    return f"{run.run_id} (status={run.status})"

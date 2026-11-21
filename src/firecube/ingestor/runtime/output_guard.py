@@ -46,7 +46,10 @@ def _output_session(ctx: RuntimeIngestContext) -> StorageSession:
 def _refuse_reused_output(
     session: StorageSession, manager: ChunkManager, *, format_label: str
 ) -> None:
-    """Refuse a product with a recorded run or with payload outside the control plane."""
+    """Refuse a product with a recorded run or with payload outside the control plane.
+
+    Any run counts, whatever its state: a damaged run is a recorded run.
+    """
     if manager.list_runs(product=session.product.product_name):
         raise ResumeConflictError(
             f"{format_label} ingestion requires a fresh target with no previous runs. "

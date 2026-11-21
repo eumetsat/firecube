@@ -27,17 +27,14 @@ from firecube.core.controlplane._event_processor import (
     record_to_chunk_info,
     sorted_complete_runs,
 )
+from firecube.core.controlplane._run_state import classify_entry
 from firecube.core.controlplane.ranges import (
     normalize_index_ranges as _normalize_index_ranges,
 )
 from firecube.core.controlplane.ranges import (
     subtract_index_ranges as _subtract_index_ranges,
 )
-from firecube.core.controlplane.repo_utils import (
-    deserialize_slot_group,
-    deserialize_slot_range,
-    parse_pod_run_id_slot,
-)
+from firecube.core.controlplane.repo_utils import parse_pod_run_id_slot
 from firecube.core.controlplane.types import CONTROL_DIRNAME, ChunkInfo, RunInfo
 from firecube.core.errors import ManifestError
 from firecube.core.storage.uri import StorageUri
@@ -333,12 +330,12 @@ class ManifestProjection:
         completed_before: float | None = None,
     ) -> dict[str, dict[str, Any]]:
         current: dict[str, dict[str, Any]] = {}
-        eligible = [entry for entry in run_entries if str(entry.get("status", "")) == "complete"]
+        eligible = [entry for entry in run_entries if classify_entry(entry).is_complete]
         if completed_before is not None:
             eligible = [
                 entry
                 for entry in eligible
-                if float(entry.get("completed_at", 0.0) or 0.0) <= completed_before
+                if (classify_entry(entry).completed_at or 0.0) <= completed_before
             ]
         for run_entry in sorted_complete_runs(eligible):
             product = str(run_entry.get("product", "")) or ""
@@ -351,9 +348,10 @@ class ManifestProjection:
         return read_compact_records(latest, fs=self._repo._fs)
 
     def _run_info_from_entry(self, product: str, payload: dict[str, Any]) -> RunInfo:
+        """Project a run entry through the classifier; a damaged entry gives a damaged run."""
+        record = classify_entry(payload)
         run_id = str(payload.get("run_id", ""))
-        slot_range = deserialize_slot_range(payload.get("slot_range"))
-        slot_group = deserialize_slot_group(payload.get("slot_group"))
+        slot_range, slot_group = record.slot_range, record.slot_group
         if slot_range is None or slot_group is None:
             parsed_range, parsed_group = parse_pod_run_id_slot(run_id)
             if slot_range is None and parsed_range is not None:
@@ -364,27 +362,21 @@ class ManifestProjection:
                 slot_range = parsed_range
             if slot_group is None and parsed_group is not None:
                 slot_group = parsed_group
+        threshold = record.stale_threshold_s
         return RunInfo(
             product=product,
             run_id=run_id,
-            status=str(payload.get("status", "unknown")),
+            status=record.state.value,
             run_dir=str(payload.get("run_dir", "")),
             run_uri=str(payload.get("run_uri", "")),
-            started_at=float(payload.get("started_at", 0.0) or 0.0),
-            updated_at=float(payload.get("updated_at", 0.0) or 0.0),
-            completed_at=(
-                float(payload.get("completed_at", 0.0) or 0.0)
-                if payload.get("completed_at") is not None
-                else None
-            ),
-            events=int(payload.get("events", 0) or 0),
-            parts=int(payload.get("parts", 0) or 0),
-            error=payload.get("error"),
-            stale_threshold_s=int(
-                payload.get("run_stale_threshold_s", self._repo.run_stale_threshold_s)
-                or self._repo.run_stale_threshold_s
-            ),
+            started_at=record.started_at,
+            updated_at=record.updated_at,
+            completed_at=record.completed_at,
+            events=record.events,
+            parts=record.parts,
+            error=record.reason if record.is_damaged else payload.get("error"),
+            stale_threshold_s=self._repo.run_stale_threshold_s if threshold is None else threshold,
             slot_range=slot_range,
             slot_group=slot_group,
-            timestamps_skipped=int(payload.get("timestamps_skipped", 0) or 0),
+            timestamps_skipped=record.timestamps_skipped,
         )

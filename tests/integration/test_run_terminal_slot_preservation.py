@@ -30,6 +30,7 @@ import pytest
 
 from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.repo import ManifestRepository
+from firecube.core.errors import ControlPlaneCorruptionError
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
@@ -148,12 +149,14 @@ def test_record_run_terminal_recovers_slot_fields_after_torn_run_json(
     """Explicit slot kwargs win even when run.json is missing on resume.
 
     Simulates a torn write / race: ``run.json`` is deleted between the start
-    and terminal records. The terminal call must still stamp the new
-    ``run.json`` with the explicit slot fields, proving the kwarg path does
-    not rely on the on-disk resume_meta carrying them.
+    and terminal records. Ingest finishes its run with ``refuse_ended=False``,
+    and that call must still stamp the new ``run.json`` with the explicit slot
+    fields, proving the kwarg path does not rely on the on-disk resume_meta
+    carrying them.
     """
     binding, product = _make_binding(tmp_path)
-    repo = ManifestRepository(binding=binding, workspace=tmp_path)
+    manager = ChunkManager(binding=binding, workspace=tmp_path)
+    repo = manager.repo
     try:
         run_id = "run-terminal-torn"
         slot_range = (526080, 526128)
@@ -177,7 +180,7 @@ def test_record_run_terminal_recovers_slot_fields_after_torn_run_json(
         assert run_meta_path.exists(), "precondition: run.json was written"
         run_meta_path.unlink()
 
-        repo.record_run_terminal(
+        manager.record_run_terminal(
             product=product,
             run_id=run_id,
             output_path=str(tmp_path / product),
@@ -187,13 +190,49 @@ def test_record_run_terminal_recovers_slot_fields_after_torn_run_json(
             status="complete",
             slot_range=slot_range,
             slot_group=slot_group,
+            refuse_ended=False,
         )
 
         rewritten = json.loads(run_meta_path.read_text(encoding="utf-8"))
         assert rewritten["slot_range"] == [526080, 526128]
         assert rewritten["slot_group"] == "SEVIRI_L15"
     finally:
-        repo.close()
+        manager.close()
+
+
+def test_record_run_terminal_refuses_a_run_whose_run_json_is_missing(tmp_path: Path) -> None:
+    """The default terminal record refuses a run whose run.json is gone beside its segments."""
+    binding, product = _make_binding(tmp_path)
+    manager = ChunkManager(binding=binding, workspace=tmp_path)
+    try:
+        run_id = "run-terminal-refused"
+        manager.record_run_started(
+            product=product,
+            run_id=run_id,
+            output_path=str(tmp_path / product),
+            output_format="zarr",
+            size=0,
+            meta={"plugin": "test"},
+        )
+        manager.repo._writers.pop((product, run_id), None)
+        run_meta_path = _run_meta_path(tmp_path, product, run_id)
+        assert run_meta_path.exists(), "precondition: run.json was written"
+        run_meta_path.unlink()
+
+        with pytest.raises(ControlPlaneCorruptionError):
+            manager.record_run_terminal(
+                product=product,
+                run_id=run_id,
+                output_path=str(tmp_path / product),
+                output_format="zarr",
+                size=1,
+                meta={"plugin": "test"},
+                status="complete",
+            )
+
+        assert not run_meta_path.exists()
+    finally:
+        manager.close()
 
 
 @pytest.mark.parametrize("status", ["failed", "abandoned"])

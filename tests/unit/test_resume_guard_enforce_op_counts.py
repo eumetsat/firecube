@@ -14,15 +14,22 @@
 
 from __future__ import annotations
 
+import functools
 import logging
+import threading
+from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from click.testing import CliRunner
 
+from firecube.cli.main import cli
 from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.types import SpanCoverage
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.errors import ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
@@ -31,6 +38,7 @@ from tests.unit._helpers.counting_fs import CountingFilesystem, make_counting_lo
 
 PRODUCT = "product.zarr"
 PLUGIN = "op-count-plugin"
+DIRECT_PLUGIN = "direct_zarr_capable_test_plugin"
 
 
 class PathCountingFilesystem(CountingFilesystem):
@@ -167,3 +175,147 @@ def test_nested_enforce_scope_restores_outer_cache(tmp_path: Path) -> None:
         assert manager.repo._run_entries_cache is outer_cache
 
     assert manager.repo._run_entries_cache is None
+
+
+# Storage requests of the CLI, by driver method, counted on the fsspec driver and its atomic
+# writer. Characterisation of commit 36b4e660: the constants below are what that commit makes,
+# and they must stay equal while the run-record rule is refactored. Produced by running
+#   uv run pytest tests/unit/test_resume_guard_enforce_op_counts.py -k request_counts
+# at 36b4e660 with the dictionaries emptied; the failure message prints the measured counts.
+# The count grows with the number of prior runs because the history scan has no index yet.
+APPEND_INGEST_REQUESTS = {
+    10: {
+        "compare_delete": 101,
+        "create_if_absent": 101,
+        "exists": 166,
+        "ls": 37,
+        "makedirs": 103,
+        "open": 37,
+        "read_bytes": 160,
+        "read_snapshot": 2,
+        "replace_atomic": 4,
+    },
+    100: {
+        "compare_delete": 101,
+        "create_if_absent": 101,
+        "exists": 256,
+        "ls": 217,
+        "makedirs": 103,
+        "open": 307,
+        "read_bytes": 160,
+        "read_snapshot": 2,
+        "replace_atomic": 4,
+    },
+}
+RUNS_LIST_REQUESTS = {
+    10: {"exists": 13, "ls": 12, "open": 11, "read_bytes": 1},
+    100: {"exists": 103, "ls": 102, "open": 101, "read_bytes": 1},
+}
+_COUNTED_DRIVER_METHODS = (
+    "open",
+    "read_bytes",
+    "hash_object",
+    "exists",
+    "ls",
+    "isdir",
+    "makedirs",
+    "rm",
+    "put",
+    "find",
+    "info",
+    "read_snapshot",
+    "create_if_absent",
+    "compare_replace",
+    "compare_delete",
+    "publish_atomic",
+)
+_COUNTED_WRITER_METHODS = ("write_atomic", "replace_atomic")
+
+
+@pytest.fixture
+def driver_requests(monkeypatch: pytest.MonkeyPatch) -> Iterator[Counter[str]]:
+    """Count every call of the fsspec driver and its atomic writer made while the fixture lives."""
+    counts: Counter[str] = Counter()
+    lock = threading.Lock()
+
+    def counted(cls: type, name: str) -> None:
+        original = getattr(cls, name)
+
+        @functools.wraps(original)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            with lock:
+                counts[name] += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(cls, name, wrapper)
+
+    for method in _COUNTED_DRIVER_METHODS:
+        counted(FsspecFilesystem, method)
+    for method in _COUNTED_WRITER_METHODS:
+        counted(FsspecAtomicWriter, method)
+    yield counts
+
+
+def _cube_with_prior_runs(tmp_path: Path, prior_runs: int) -> tuple[Path, list[str]]:
+    """Preallocate a cube with the fixture plugin and record ``prior_runs`` completed runs."""
+    cube = tmp_path / "cube.zarr"
+    flags = [
+        *["--target", cube.as_uri(), "--product-name", "p"],
+        *["--storage-type", "local", "--storage-driver", "fsspec", "--write-mode", "direct"],
+    ]
+    preallocated = CliRunner().invoke(cli, ["zarr", "preallocate", DIRECT_PLUGIN, *flags])
+    assert preallocated.exit_code == 0, preallocated.output
+    manager = ChunkManager(
+        binding=make_test_binding(tmp_path, product=cube.name, label="p"), workspace=tmp_path
+    )
+    try:
+        for index in range(prior_runs):
+            record = {
+                "product": "p",
+                "run_id": f"prior-{index:04d}",
+                "output_path": "file:///tmp/prior",
+                "output_format": "zarr",
+                "size": 1,
+                "meta": {"plugin": DIRECT_PLUGIN},
+            }
+            manager.record_run_started(**record)
+            manager.record_run_terminal(**record, status="complete")
+    finally:
+        manager.close()
+    return cube, flags
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prior_runs", sorted(APPEND_INGEST_REQUESTS))
+def test_append_ingest_request_counts_equal_recorded_baseline(
+    tmp_path: Path, driver_requests: Counter[str], prior_runs: int
+) -> None:
+    """An append ingest makes the storage requests it made at 36b4e660, at each history size."""
+    _, flags = _cube_with_prior_runs(tmp_path, prior_runs)
+    driver_requests.clear()
+
+    ingested = CliRunner().invoke(
+        cli,
+        [
+            *["ingest", DIRECT_PLUGIN, "--input-data", "file:///tmp"],
+            *["--option", "no_progress=true", *flags, "--slot-start", "0", "--slot-end", "100"],
+        ],
+    )
+
+    assert ingested.exit_code == 0, ingested.output
+    assert dict(driver_requests) == APPEND_INGEST_REQUESTS[prior_runs]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prior_runs", sorted(RUNS_LIST_REQUESTS))
+def test_runs_list_request_counts_equal_recorded_baseline(
+    tmp_path: Path, driver_requests: Counter[str], prior_runs: int
+) -> None:
+    """``chunks runs list`` makes the storage requests it made at 36b4e660, at each history size."""
+    cube, _ = _cube_with_prior_runs(tmp_path, prior_runs)
+    driver_requests.clear()
+
+    listed = CliRunner().invoke(cli, ["chunks", "runs", "list", "--target", cube.as_uri()])
+
+    assert listed.exit_code == 0, listed.output
+    assert dict(driver_requests) == RUNS_LIST_REQUESTS[prior_runs]

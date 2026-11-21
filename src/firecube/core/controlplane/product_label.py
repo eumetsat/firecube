@@ -26,6 +26,7 @@ import time
 from contextlib import suppress
 from typing import Any
 
+from firecube.core.controlplane._run_state import run_record_label
 from firecube.core.controlplane._wal_reader import WalReader
 from firecube.core.controlplane.types import (
     CLAIM_STATE_HELD,
@@ -197,9 +198,9 @@ def _run_labels(fs: StorageFilesystemFull, control_root: StorageUri) -> set[str]
     runs_dir = control_root.join(RUNS_DIRNAME)
     labels: set[str] = set()
     for entry in _listing(fs, runs_dir):
-        payload = _read_json(fs, WalReader._entry_to_uri(entry, runs_dir).join("run.json"))
-        label = payload.get("product") if payload is not None else None
-        if isinstance(label, str) and label:
+        raw = _read_bytes(fs, WalReader._entry_to_uri(entry, runs_dir).join("run.json"))
+        label = run_record_label(raw) if raw is not None else None
+        if label is not None:
             labels.add(label)
     return labels
 
@@ -249,18 +250,29 @@ def _listing(fs: StorageFilesystemFull, directory: StorageUri) -> list[Any]:
         ) from exc
 
 
+def _read_bytes(fs: StorageFilesystemFull, uri: StorageUri) -> bytes | None:
+    """Return the bytes of the object at `uri`, or `None` when it is absent.
+
+    Raises:
+        ManifestError: The object exists and cannot be read.
+    """
+    try:
+        return fs.read_bytes(uri)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        raise ManifestError(f"control-plane record {uri.to_str()} cannot be read: {exc}") from exc
+
+
 def _read_json(fs: StorageFilesystemFull, uri: StorageUri) -> dict[str, Any] | None:
     """Return the JSON object at `uri`, or `None` when it is absent or not a JSON object.
 
     Raises:
         ManifestError: The object exists and cannot be read.
     """
-    try:
-        raw = fs.read_bytes(uri)
-    except FileNotFoundError:
+    raw = _read_bytes(fs, uri)
+    if raw is None:
         return None
-    except Exception as exc:
-        raise ManifestError(f"control-plane record {uri.to_str()} cannot be read: {exc}") from exc
     try:
         payload = json.loads(raw)
     except ValueError:

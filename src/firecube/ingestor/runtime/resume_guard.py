@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
+from firecube.core.controlplane._run_state import RunState, describe_damage
 from firecube.core.errors import Message, Operation, Param, Placeholder, PluginOption
 from firecube.core.observability.metrics import ResumeGuardMetrics, resume_guard_span
 from firecube.core.zarr.validation import validate_group_with_fs
@@ -475,7 +476,7 @@ class ResumeGuard:
         )
 
     def _failed_run_ids(self, *, product: str) -> set[str]:
-        failed_runs = self.chunk_manager.list_runs(product=product, status="failed")
+        failed_runs = self.chunk_manager.list_runs(product=product, status=RunState.FAILED)
         if not failed_runs:
             return set()
         return {str(getattr(run, "run_id", "") or "") for run in failed_runs}
@@ -545,6 +546,23 @@ class ResumeGuard:
             )
 
         for run in non_terminal:
+            # A damaged record's slot range, group and age cannot be trusted, so it always blocks.
+            if run.is_damaged:
+                raise ResumeConflictError(
+                    Message(
+                        "Run {run_id!r} of product '{product}' is damaged: {damage}. "
+                        "Abandon it first:\n  {abandon}",
+                        run_id=run.run_id,
+                        product=product,
+                        damage=describe_damage(run.error),
+                        abandon=abandon_cmd_for(run.run_id),
+                        product_uri=product_uri,
+                        plugin=self.plugin_name,
+                        group=new_slot_group,
+                        slot_window=slot_range,
+                    )
+                )
+
             existing_slot_range = run.slot_range
 
             if slot_range is not None and existing_slot_range is None:

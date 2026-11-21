@@ -22,7 +22,8 @@ from typing import Any
 import click
 
 from firecube.cli._shared_options import dry_run_flag, format_option, target_uri_option, yes_flag
-from firecube.core.controlplane.types import AbandonSweepResult
+from firecube.core.controlplane.types import AbandonSweepResult, RunInfo
+from firecube.core.errors import ProductLabelMissingError
 
 from ._manager import target_product
 
@@ -44,6 +45,23 @@ def _echo_claims(
         click.echo(f"{indent}{leave} claim {domain}")
 
 
+def _require_confirmation_naming_projection(run: RunInfo) -> None:
+    """Refuse an unconfirmed abandon of a damaged run that has event segments.
+
+    Raises:
+        click.UsageError: The run is damaged and has segments, so its spans leave the
+            projection when it is abandoned. The message names the reason.
+    """
+    if not run.is_damaged or run.parts == 0:
+        return
+    raise click.UsageError(
+        f"Run '{run.run_id}' is damaged ({run.error}). It has "
+        f"{run.parts} event segment(s). Abandoning it makes its spans leave the projection on "
+        "a full replay of the log; a compact cache that holds them keeps them until it is "
+        "rebuilt. Re-run with --yes-i-really-mean-it to abandon it."
+    )
+
+
 def _echo_abandon_run_result(*, product_name: str, run_id: str, result: dict[str, Any]) -> None:
     if not result.get("abandoned"):
         click.echo(f"Run {run_id} already terminal with status={result.get('status')}")
@@ -55,18 +73,29 @@ def _echo_abandon_run_result(*, product_name: str, run_id: str, result: dict[str
     )
 
 
+def _echo_skipped_damaged(run_ids: list[str], *, dry_run: bool, indent: str = "") -> None:
+    """List the runs a sweep skips because their record is damaged."""
+    if not run_ids:
+        return
+    verb = "Would skip" if dry_run else "Skipped"
+    click.echo(f"{indent}{verb} damaged (abandon each by --run-id):")
+    for run_id in run_ids:
+        click.echo(f"{indent}  - {run_id} (damaged)")
+
+
 def _echo_abandon_sweep_result(
     *,
     product_name: str,
     result: AbandonSweepResult,
     dry_run: bool,
 ) -> None:
-    """Print a sweep result; claim lines print whenever the result has them."""
+    """Print a sweep result; claim and damaged-run lines print whenever the result has them."""
     if not result.previewed:
         click.echo("No stale runs found.")
         _echo_claims(
             released=result.released_claims, skipped=result.skipped_claims, dry_run=dry_run
         )
+        _echo_skipped_damaged(result.skipped_damaged, dry_run=dry_run)
         return
 
     if dry_run:
@@ -79,6 +108,7 @@ def _echo_abandon_sweep_result(
             indent="  ",
             dry_run=True,
         )
+        _echo_skipped_damaged(result.skipped_damaged, dry_run=True, indent="  ")
         return
 
     click.echo(f"Abandoned stale runs for {product_name}:")
@@ -95,6 +125,7 @@ def _echo_abandon_sweep_result(
         click.echo("  Skipped already terminal:")
         for run_id in result.skipped_already_terminal:
             click.echo(f"    - {run_id}")
+    _echo_skipped_damaged(result.skipped_damaged, dry_run=False, indent="  ")
 
 
 @runs_group.command(
@@ -117,7 +148,9 @@ See also: firecube chunks runs abandon, firecube chunks list
 )
 @target_uri_option("inspect")
 @click.option(
-    "--status", default=None, help="filter runs by status (started, complete, failed, abandoned)"
+    "--status",
+    default=None,
+    help="filter runs by status (started, complete, failed, abandoned, damaged)",
 )
 @click.option("--workspace", type=click.Path(path_type=Path), help="workspace directory override")
 @format_option(("table", "json"))
@@ -132,8 +165,9 @@ def list_cmd(
     """list tracked ingestion runs
 
     list tracked ingestion runs for a product from the .firecube/ control
-    plane. shows run status (started, complete, failed, abandoned), timestamps,
-    and span counts. use to identify stuck or failed runs before abandoning"""
+    plane. shows run status (started, complete, failed, abandoned, damaged),
+    timestamps, and span counts. a damaged run shows why its record is unreadable.
+    use to identify stuck or failed runs before abandoning"""
     product = target_product(ctx, workspace, target)
     product_name = product.label
     runs = product.manager.list_runs(product=product_name, status=status)
@@ -183,6 +217,8 @@ def list_cmd(
         if show_skipped:
             row = f"{row} {run.timestamps_skipped:<7}"
         click.echo(row)
+        if run.is_damaged:
+            click.echo(f"  damaged: {run.error}")
 
 
 @runs_group.command(
@@ -253,6 +289,10 @@ def abandon_cmd(
     sweep releases a claim only when it is stale, for the runs it abandons and
     runs already terminal; a fresh claim prints as 'Left claim'.
 
+    a damaged run that has event segments needs --yes-i-really-mean-it even in
+    a terminal, because its spans leave the projection. --all-stale skips damaged
+    runs and lists them; abandon each one by --run-id.
+
     --all-stale never prompts. without --yes-i-really-mean-it it lists stale
     runs and the claims it would release as a dry run; with the flag it
     abandons them. single-run operations
@@ -278,14 +318,27 @@ def abandon_cmd(
 
     assert run_id is not None
 
+    product = None
     if not dry_run and not yes_i_really_mean_it:
+        # A store that records no label has no run to read; the generic confirmation below
+        # asks first, and the abandon then fails on the label. Any other error from opening
+        # the store or reading the run propagates, so no prompt precedes a failed read.
+        try:
+            product = target_product(ctx, workspace, target)
+        except ProductLabelMissingError:
+            product = None
+        else:
+            _require_confirmation_naming_projection(
+                product.manager.read_run(product=product.label, run_id=run_id)
+            )
         if not sys.stdin.isatty():
             raise click.UsageError(
                 "Confirmation required: re-run with --yes-i-really-mean-it or run interactively."
             )
         click.confirm(f"Abandon run '{run_id}'?", abort=True)
 
-    product = target_product(ctx, workspace, target)
+    if product is None:
+        product = target_product(ctx, workspace, target)
     product_name = product.label
     if dry_run:
         click.echo(

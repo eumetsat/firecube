@@ -33,9 +33,11 @@ def _make_uri(tmp_path: Path, name: str) -> StorageUri:
     return StorageUri.from_local_path(tmp_path / name)
 
 
-def test_orphan_resume_meta_heals_slot_range_and_group(tmp_path: Path) -> None:
+def test_resume_meta_without_slot_fields_heals_slot_range_and_group(tmp_path: Path) -> None:
+    """The input is a readable started record that lacks its slot fields. It passes
+    on the unfixed code too: the damaged-run rule does not change slot healing."""
     run_id = "prod-host-abc__group=SEVIRI_L15__slot=526080-526128"
-    writer = _make_writer({"run_id": run_id, "status": "orphaned", "events": 0})
+    writer = _make_writer({"run_id": run_id, "status": "started", "events": 0})
 
     resume_meta = writer._resume_meta_for_run(
         product="prod",
@@ -54,7 +56,7 @@ def test_explicit_resume_meta_wins_over_parser(tmp_path: Path) -> None:
     writer = _make_writer(
         {
             "run_id": run_id,
-            "status": "orphaned",
+            "status": "started",
             "events": 0,
             "slot_range": [1, 2],
             "slot_group": "EXPLICIT",
@@ -75,7 +77,7 @@ def test_explicit_resume_meta_wins_over_parser(tmp_path: Path) -> None:
 
 def test_plain_run_id_does_not_heal_missing_slot_fields(tmp_path: Path) -> None:
     run_id = "plain-run-id"
-    writer = _make_writer({"run_id": run_id, "status": "orphaned", "events": 0})
+    writer = _make_writer({"run_id": run_id, "status": "started", "events": 0})
 
     resume_meta = writer._resume_meta_for_run(
         product="prod",

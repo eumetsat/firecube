@@ -18,9 +18,16 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, Final
 
 from firecube.core.controlplane import types
+from firecube.core.controlplane._run_state import (
+    RunState,
+    classify_entry,
+    describe_damage,
+    is_terminal_status,
+)
 from firecube.core.controlplane.events import ConsolidatedTimeCoord, RunEventWriter
 from firecube.core.controlplane.repo_utils import parse_pod_run_id_slot
 from firecube.core.controlplane.types import (
@@ -38,6 +45,13 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message
 from firecube.core.storage.uri import StorageUri
+
+# The run event that records each terminal state.
+_TERMINAL_EVENTS: Final[Mapping[RunState, str]] = {
+    RunState.COMPLETE: types.EVENT_RUN_COMPLETED,
+    RunState.FAILED: types.EVENT_RUN_FAILED,
+    RunState.ABANDONED: types.EVENT_RUN_ABANDONED,
+}
 
 
 class ManifestWalWriter:
@@ -90,9 +104,17 @@ class ManifestWalWriter:
         error: str | None = None,
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
+        refuse_ended: bool = True,
     ) -> None:
-        if status not in {"complete", "failed", "abandoned"}:
+        """Record a terminal run state and finalize the run's writer.
+
+        With `refuse_ended`, it reads run.json again first and raises RunAlreadyTerminalError
+        when another process ended the run; nothing is written. See `_refuse_terminal_run`.
+        """
+        if not is_terminal_status(status):
             raise ManifestError(f"Unsupported terminal run status: {status}")
+        if refuse_ended:
+            self._refuse_terminal_run(product=product, run_id=run_id)
         record = self._build_run_record(
             run_id=run_id,
             output_path=output_path,
@@ -104,11 +126,7 @@ class ManifestWalWriter:
             slot_range=slot_range,
             slot_group=slot_group,
         )
-        event_type = {
-            "complete": types.EVENT_RUN_COMPLETED,
-            "failed": types.EVENT_RUN_FAILED,
-            "abandoned": types.EVENT_RUN_ABANDONED,
-        }[status]
+        event_type = _TERMINAL_EVENTS[RunState(status)]
         writer = self._writer(
             product,
             run_id,
@@ -231,8 +249,10 @@ class ManifestWalWriter:
     ) -> None:
         try:
             run_entry = self._repo._get_run_entry(product=product, run_id=run_id)
+        except ControlPlaneCorruptionError:
+            raise  # storage could not read the run: the commit cannot be checked for a repeat
         except ManifestError:
-            run_entry = None
+            run_entry = None  # no run recorded yet
 
         if run_entry is not None:
             for event in self._repo._read_run_events(product, run_entry):
@@ -401,8 +421,12 @@ class ManifestWalWriter:
         reason: str,
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        run_entry = self._repo._get_run_entry(product=product, run_id=run_id)
-        info = self._repo._projection._run_info_from_entry(product, run_entry)
+        """Record a started or damaged run as abandoned; a terminal run keeps its status.
+
+        A run whose run.json records a terminal status is damaged, and abandoned, when its
+        segments do not parse. A damaged run gets a fresh run.json recording `abandoned`.
+        """
+        info, run_entry = self._repo._read_run(product=product, run_id=run_id)
         if info.is_terminal:
             self._repo.log.debug(
                 "run %s for %s is already terminal (status=%s), skipping abandon",
@@ -415,7 +439,9 @@ class ManifestWalWriter:
         terminal_meta = dict(meta or {})
         terminal_meta.setdefault("operation", "abandon_run")
         terminal_meta.setdefault("reason", reason)
-        self._repo.record_run_terminal(
+        # The abandon read the run above and a damaged run must be abandonable, so its own
+        # write does not read the record again.
+        self.record_run_terminal(
             product=product,
             run_id=run_id,
             output_path=str(
@@ -424,12 +450,18 @@ class ManifestWalWriter:
                 or self._repo.get_product_root_uri(product)
             ),
             output_format=str(run_entry.get("output_format") or "control"),
-            size=int(run_entry.get("size", 0) or 0),
+            size=classify_entry(run_entry).size,
             meta=terminal_meta,
-            status="abandoned",
+            status=RunState.ABANDONED.value,
             error=reason,
+            refuse_ended=False,
         )
-        return {"product": product, "run_id": run_id, "status": "abandoned", "abandoned": True}
+        return {
+            "product": product,
+            "run_id": run_id,
+            "status": RunState.ABANDONED.value,
+            "abandoned": True,
+        }
 
     def mark_chunks_replaced(
         self,
@@ -571,10 +603,9 @@ class ManifestWalWriter:
         The cached writer never sees another process's record, and its flush rewrites run.json.
         A terminal status this writer recorded itself passes, as does a run with no record at all.
         A refusal drops the cached writer and writes nothing.
-        Raises ControlPlaneCorruptionError when the run is orphaned: run.json is unreadable or
-        missing beside its event segments.
-        Raises ControlPlaneCorruptionError when a field of run.json does not parse, such as a
-        non-numeric `updated_at`.
+        Raises ControlPlaneCorruptionError when the run is damaged, such as a run.json that is
+        missing beside the run's event segments or that holds a non-numeric `updated_at`:
+        its status cannot be trusted, so its cached writer must not flush.
         """
         try:
             entry = self._repo._get_run_entry(product=product, run_id=run_id)
@@ -583,31 +614,22 @@ class ManifestWalWriter:
             raise
         except ManifestError:
             return  # no run.json and no segments: no other process has ended this run
-        if entry.get("status") == "orphaned":
-            # A writer writes run.json before its first segment, so an orphan is not its own run.
+        record = classify_entry(entry)
+        if record.is_damaged:
             self._repo._writers.pop((product, run_id), None)
-            state = {
-                "missing_run_meta": "run.json is missing",
-                "unreadable_run_meta": "run.json is unreadable",
-            }.get(str(entry.get("error")), "run.json records the run as orphaned")
             raise ControlPlaneCorruptionError(
-                f"Failed to read run metadata for {entry.get('run_dir')}: {state} beside "
-                "the run's event segments, so this process records no outcome for it."
+                Message(
+                    "The record of run {run_id} of {product} is damaged: {damage}, so this "
+                    "process records no outcome for it.",
+                    run_id=run_id,
+                    product=product,
+                    damage=describe_damage(record.reason),
+                )
             )
-        try:
-            info = self._repo._projection._run_info_from_entry(product, entry)
-        except Exception as exc:
-            # The record's status cannot be trusted either, so its cached writer must not flush.
-            self._repo._writers.pop((product, run_id), None)
-            raise ControlPlaneCorruptionError(
-                f"Failed to read run metadata for {entry.get('run_dir')}: run.json holds a "
-                f"field that does not parse ({exc}), so this process records no outcome for it."
-            ) from exc
-        if not info.is_terminal or self._ended.get((product, run_id)) == info.status:
+        if not record.is_terminal or self._ended.get((product, run_id)) == record.state:
             return
-        status = info.status
         self._repo._writers.pop((product, run_id), None)
-        if status == "abandoned":
+        if record.state is RunState.ABANDONED:
             message = Message(
                 "Run {run_id} of {product} was abandoned by another process, so this process "
                 "records no outcome for it.",
@@ -620,7 +642,7 @@ class ManifestWalWriter:
                 "{status}, so this process records no outcome for it.",
                 run_id=run_id,
                 product=product,
-                status=status,
+                status=record.state.value,
             )
         raise RunAlreadyTerminalError(message)
 

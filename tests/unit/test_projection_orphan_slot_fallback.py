@@ -33,11 +33,13 @@ def _make_projection() -> ManifestProjection:
     return proj
 
 
-def test_orphan_payload_heals_slot_range_from_run_id() -> None:
+def test_payload_without_slot_fields_heals_slot_range_from_run_id() -> None:
+    """The input is a readable started record that lacks its slot fields. It passes
+    on the unfixed code too: the damaged-run rule does not change slot healing."""
     proj = _make_projection()
     payload = {
         "run_id": "prod-host-abc__group=SEVIRI_L15__slot=526080-526128",
-        "status": "orphaned",
+        "status": "started",
         "run_dir": "run-dir",
         "run_uri": "run-uri",
     }
@@ -52,7 +54,7 @@ def test_explicit_payload_wins_over_parser() -> None:
     proj = _make_projection()
     payload = {
         "run_id": "prod-host-abc__group=SEVIRI_L15__slot=526080-526128",
-        "status": "orphaned",
+        "status": "started",
         "run_dir": "run-dir",
         "run_uri": "run-uri",
         "slot_range": [1, 2],
@@ -69,7 +71,7 @@ def test_no_suffix_no_heal() -> None:
     proj = _make_projection()
     payload = {
         "run_id": "plain-run-id",
-        "status": "orphaned",
+        "status": "started",
         "run_dir": "run-dir",
         "run_uri": "run-uri",
     }

@@ -44,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from firecube.core.controlplane._event_processor import apply_events, sorted_complete_runs
+from firecube.core.controlplane._run_state import classify_entry
 from firecube.core.controlplane.metrics import record_wal_corruption
 from firecube.core.controlplane.types import COMPACT_DIRNAME, LATEST_POINTER, SCHEMA_VERSION
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message, Operation
@@ -137,7 +138,7 @@ def load_current_state(
         return {}
 
     run_entries = list_run_entries_fn(product)
-    complete_runs = [entry for entry in run_entries if str(entry.get("status", "")) == "complete"]
+    complete_runs = [entry for entry in run_entries if classify_entry(entry).is_complete]
     latest: dict[str, Any] | None = None
     try:
         latest = read_latest_pointer(product, fs=fs, resolver=resolver, log=log)
@@ -176,7 +177,7 @@ def load_current_state(
             replay_runs = [
                 entry
                 for entry in complete_runs
-                if float(entry.get("completed_at", 0.0) or 0.0) >= cutoff
+                if (classify_entry(entry).completed_at or 0.0) >= cutoff
             ]
         except (FileNotFoundError, ManifestError) as exc:
             log.error(

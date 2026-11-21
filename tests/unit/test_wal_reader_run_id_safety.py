@@ -90,7 +90,7 @@ def test_read_run_with_encoded_group_id(tmp_path: Path) -> None:
         runs = manager.list_runs(product=product)
 
         assert [run.run_id for run in runs] == [run_id]
-        assert runs[0].status == "orphaned"
+        assert runs[0].status == "damaged"
     finally:
         manager.close()
 

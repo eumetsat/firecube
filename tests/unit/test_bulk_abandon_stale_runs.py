@@ -24,7 +24,7 @@ Covers:
 - Crash-recovery idempotency: partial abandon followed by a rerun.
 - Concurrent-operator idempotency: two overlapping --all-stale sweeps against
   the same product must not double-abandon any run.
-- Orphan run directory (segments present, run.json missing) behavior lock.
+- Damaged run directory (segments present, run.json missing): skipped and reported.
 - Enumeration-cost regression (CountingFilesystem): sweep must bound the number
   of runs-directory listings independent of stale count S.
 """
@@ -633,14 +633,13 @@ def test_concurrent_all_stale_sweeps_are_idempotent(
         )
 
 
-def test_orphan_run_directory_handling(tmp_path: Path) -> None:
-    """Behavior lock: sweep handling of orphan run dirs (segments, no run.json).
+def test_sweep_skips_and_reports_damaged_run_directory(tmp_path: Path) -> None:
+    """The sweep never abandons a damaged run on the ground of age.
 
-    An "orphan" is a run directory that WalReader.read_run_entry synthesizes when
-    segment files exist but run.json is missing (``error="missing_run_meta"``).
-    Task 8 will rewrite ``_get_run_entry`` to route through ``read_run_entry``;
-    this test pins the current end-to-end sweep outcome so that migration cannot
-    silently change how orphans are cleaned up.
+    A run directory with segments and no run.json is damaged: its age cannot be
+    trusted. The sweep leaves it untouched, writes no run.json for it and lists it
+    in `AbandonSweepResult.skipped_damaged`, while the readable stale runs beside
+    it are abandoned as before.
     """
     manager = _manager(tmp_path)
     product = "product.zarr"
@@ -665,30 +664,15 @@ def test_orphan_run_directory_handling(tmp_path: Path) -> None:
     finally:
         manager.close()
 
-    all_ids = set(stale_ids) | {orphan_id}
-    assert set(result.previewed) == all_ids, (
-        "Behavior lock: orphan runs appear in previewed because status='orphaned' "
-        "is non-terminal and updated_at derived from segment mtime is > threshold "
-        "(WalReader.build_orphan_run_entry + RunInfo.is_terminal)."
-    )
-    assert set(result.abandoned) == all_ids, (
-        "Behavior lock: orphan runs are abandoned via abandon_run → "
-        "record_run_terminal(status='abandoned') per current implementation "
-        "(_wal_writer.abandon_run does not special-case status='orphaned')."
-    )
+    assert orphan_id not in result.abandoned, "a damaged run must not be swept on age"
+    assert set(result.abandoned) == set(stale_ids)
+    assert set(result.previewed) == set(stale_ids)
+    assert result.skipped_damaged == [orphan_id]
     assert result.skipped_fresh == []
     assert result.skipped_already_terminal == []
 
-    orphan_meta_path = orphan_dir / "run.json"
-    assert orphan_meta_path.exists(), (
-        "Behavior lock: abandoning an orphan materializes run.json via "
-        "RunEventWriter.finalize → _write_run_meta."
-    )
-    orphan_payload = json.loads(orphan_meta_path.read_text(encoding="utf-8"))
-    assert orphan_payload["status"] == "abandoned"
-
-    orphan_events = _read_wal_event_types(tmp_path, product, orphan_id)
-    assert EVENT_RUN_ABANDONED in orphan_events
+    assert not (orphan_dir / "run.json").exists(), "the sweep must not materialize a run.json"
+    assert EVENT_RUN_ABANDONED not in _read_wal_event_types(tmp_path, product, orphan_id)
 
 
 def test_enumeration_bounded_by_stale_count(tmp_path: Path) -> None:
@@ -980,35 +964,49 @@ def test_record_after_another_process_abandoned_the_run_raises_and_changes_nothi
     assert _run_status(tmp_path, "rel-run") == "abandoned"
 
 
-def test_sweep_raises_when_run_json_turns_corrupt_before_the_abandon(
+def test_sweep_does_not_raise_when_run_json_turns_corrupt_before_the_abandon(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from firecube.core.errors import ControlPlaneCorruptionError
-
+    """The content of a run record never makes the sweep raise. A run whose run.json
+    turns unreadable after the sweep checked it is accounted for in exactly one list:
+    abandoned (the by-id abandon works on any run) or skipped as damaged. Each outcome
+    is tied to what the run directory holds afterwards: an abandoned run has a persisted
+    `abandoned` status and an abandonment event; a skipped damaged run keeps the corrupt
+    bytes and has no abandonment event."""
     manager = _manager(tmp_path)
     run_dir = _write_run_json(
         tmp_path, product=_P, run_id="stale-1", status="started", updated_at=time.time() - 7200
     )
     original_abandon_run = manager.repo.abandon_run
+    corrupted: list[str] = []
 
     def corrupt_then_abandon(**kwargs: Any) -> dict[str, Any]:
         (run_dir / "run.json").write_text("{not json", encoding="utf-8")
+        corrupted.append(kwargs["run_id"])
         return original_abandon_run(**kwargs)
 
     monkeypatch.setattr(manager.repo, "abandon_run", corrupt_then_abandon)
     try:
-        with pytest.raises(ControlPlaneCorruptionError):
-            manager.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
+        result = manager.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
     finally:
         manager.close()
-    assert (run_dir / "run.json").read_text(encoding="utf-8") == "{not json"
+    assert corrupted == ["stale-1"], "the corruption must land right before the repository abandon"
+    assert sorted(result.abandoned + result.skipped_damaged) == ["stale-1"]
+    assert result.skipped_fresh == []
+    assert result.skipped_already_terminal == []
+
+    events = _read_wal_event_types(tmp_path, _P, "stale-1")
+    if result.abandoned:
+        assert _run_status(tmp_path, "stale-1") == "abandoned"
+        assert EVENT_RUN_ABANDONED in events
+    else:
+        assert (run_dir / "run.json").read_text(encoding="utf-8") == "{not json"
+        assert EVENT_RUN_ABANDONED not in events
 
 
-def test_sweep_raises_when_run_json_turns_corrupt_after_the_claim_listing(
+def test_sweep_skips_run_json_that_turns_corrupt_after_the_claim_listing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from firecube.core.errors import ControlPlaneCorruptionError
-
     manager = _manager(tmp_path)
     run_dir = _write_run_json(
         tmp_path, product=_P, run_id="stale-1", status="started", updated_at=time.time() - 7200
@@ -1023,10 +1021,11 @@ def test_sweep_raises_when_run_json_turns_corrupt_after_the_claim_listing(
     # The manager is slotted, so the class method is patched, not the instance.
     monkeypatch.setattr(ChunkManager, "_list_claims_to_release", corrupt_after_listing)
     try:
-        with pytest.raises(ControlPlaneCorruptionError):
-            manager.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
+        result = manager.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
     finally:
         manager.close()
+    assert result.abandoned == []
+    assert result.skipped_damaged == ["stale-1"]
     assert (run_dir / "run.json").read_text(encoding="utf-8") == "{not json"
     assert [p.name for p in run_dir.iterdir()] == ["run.json"], "no event segment is written"
 
@@ -1083,3 +1082,54 @@ def test_record_with_no_run_json_and_no_segments_still_records(
         "status"
     ]
     assert status == ("complete" if outcome == "completed" else "failed")
+
+
+@pytest.mark.parametrize("outcome", ["terminal_complete", "terminal_failed", "failed"])
+def test_run_record_after_another_manager_abandoned_the_run_raises_and_keeps_it_abandoned(
+    tmp_path: Path, outcome: str
+) -> None:
+    """The run's own terminal records refuse once a second manager abandoned the run.
+
+    The refusal is `RunAlreadyTerminalError`; run.json and the event segments stay as the
+    abandon left them, before and after both managers close. The abandon itself released
+    the claim the run owned, so the claim listing is empty throughout. The maintenance records
+    already refuse the same way (see the test above); this pins the ingest-family records
+    `record_run_terminal` and `record_run_failed`.
+    """
+    from firecube.core.controlplane.types import RunAlreadyTerminalError
+
+    first, second = _manager(tmp_path), _manager(tmp_path)
+    domain = WriteDomain(product=_P, category="zarr_region", name="run-a:slot=0")
+    common: dict[str, Any] = {
+        "product": _P,
+        "run_id": "run-a",
+        "output_path": str(tmp_path / _P),
+        "output_format": "zarr",
+        "size": 0,
+        "meta": {},
+    }
+    run_dir = _run_dir(tmp_path, _P, "run-a")
+    before: dict[str, bytes] = {}
+    after: dict[str, bytes] = {}
+    claims: list[Any] = []
+    try:
+        first.record_run_started(**common)
+        with first.acquire_claim(product=_P, domain=domain, owner_id="run-a:grp"):
+            second.abandon_run(product=_P, run_id="run-a", reason="operator")
+            before = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+            with pytest.raises(RunAlreadyTerminalError):
+                if outcome == "failed":
+                    first.record_run_failed(**common, error="boom")
+                else:
+                    status = "complete" if outcome == "terminal_complete" else "failed"
+                    first.record_run_terminal(**common, status=status)
+            claims = first.list_claims(product=_P)
+        after = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+    finally:
+        first.close()  # closing flushes cached writers, so a queued event would surface here
+        second.close()
+    after_close = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+    assert after == before, "run.json and the event segments stay as the abandon left them"
+    assert after_close == before, "closing both managers publishes no event over the abandon"
+    assert _run_status(tmp_path, "run-a") == "abandoned"
+    assert claims == [], "the abandon released the claim the run owned"

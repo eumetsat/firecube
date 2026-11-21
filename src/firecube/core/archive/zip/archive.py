@@ -47,6 +47,7 @@ from firecube.core.archive.zip.marker import (
     marker_problem,
     read_zip_marker,
 )
+from firecube.core.controlplane._run_state import run_record_label
 from firecube.core.controlplane.types import CLAIMS_DIRNAME, CONTROL_DIRNAME, RUNS_DIRNAME
 from firecube.core.errors import Message, ProductLabelConflictError
 from firecube.core.filesystem.store_factory import create_zip_store
@@ -91,12 +92,9 @@ def archived_product_label(zf: zipfile.ZipFile, archive: str) -> str | None:
         run, _, leaf = name.removeprefix(_RUNS_PREFIX).partition("/")
         if not run or leaf != "run.json":
             continue
-        try:
-            payload = json.loads(zf.read(name))
-        except ValueError:
-            continue  # an unreadable run record names no label, as in a live product
-        label = payload.get("product") if isinstance(payload, dict) else None
-        if isinstance(label, str) and label:
+        # An unreadable run record names no label, as in a live product.
+        label = run_record_label(zf.read(name))
+        if label is not None:
             labels.add(label)
     if len(labels) > 1:
         ordered = sorted(labels)

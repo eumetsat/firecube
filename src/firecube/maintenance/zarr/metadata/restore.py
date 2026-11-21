@@ -358,7 +358,8 @@ def _report_plan(report: Callable[[str], None], plan: _RestorePlan, *, verb: str
 def _unfinished_restore_runs(manager: ChunkManager, label: str) -> tuple[str, ...]:
     """Return the ids of the unfinished or unreadable restore runs of the product, sorted.
 
-    A product without a control plane has none.
+    A damaged run is not terminal, so it counts as unfinished. A product without a control
+    plane has none.
     """
     if not manager.has_control_plane(label):
         return ()

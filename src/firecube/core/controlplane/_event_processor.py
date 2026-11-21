@@ -38,6 +38,7 @@ import logging
 import time
 from typing import Any
 
+from firecube.core.controlplane._run_state import classify_entry
 from firecube.core.controlplane.metrics import record_wal_corruption
 from firecube.core.controlplane.types import (
     EVENT_REPLACEMENT_COMMITTED,
@@ -127,10 +128,10 @@ def sorted_complete_runs(run_entries: list[dict[str, Any]]) -> list[dict[str, An
     - run_id breaks ties (alphabetical) for determinism
     - When applied sequentially, the LAST run's records win on key conflict
     """
-    return sorted(
-        [entry for entry in run_entries if str(entry.get("status", "")) == "complete"],
-        key=lambda item: (
-            float(item.get("completed_at", 0.0) or 0.0),
-            str(item.get("run_id", "")),
-        ),
-    )
+    complete = [
+        (record.completed_at or 0.0, entry)
+        for record, entry in ((classify_entry(entry), entry) for entry in run_entries)
+        if record.is_complete
+    ]
+    complete.sort(key=lambda item: (item[0], str(item[1].get("run_id", ""))))
+    return [entry for _completed_at, entry in complete]

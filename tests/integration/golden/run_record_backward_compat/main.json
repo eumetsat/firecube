@@ -1,0 +1,97 @@
+{
+  "cells": {
+    "append_ingest": {
+      "documents": {
+        "index/current.json": {"sha256": "d16299b5888706a3f7047f48828abe26a16556dd44cb5d4d20128601ed228aaa", "summary": "5 keys"},
+        "product.json": {"sha256": "b1296c1ad1f51a86db246f43d29328772edbd282ab64ab05c52e263f77d13947", "summary": "2 keys"},
+        "runs/direct_zarr_capable_test_plugin-host-__slot=0-100#1/run.json": {"sha256": "b2373b4f571f7a2704db4f1386662120a48e712c5a11b678ad2ce37a1d540807", "summary": "status=complete events=14 parts=2 slot_range=2"},
+        "runs/direct_zarr_capable_test_plugin-host-__slot=100-200#1/run.json": {"sha256": "b4fa814ed888bc05f523e391c253312ca9048511d66edbe6fa3eb7359d482a14", "summary": "status=complete events=14 parts=2 slot_range=2"},
+        "runs/preallocate#1/run.json": {"sha256": "1307368ef75958f8bc27e084248f9735686a2e6d9a9ac8c811e7bbed338572ae", "summary": "status=complete events=3 parts=2 slot_range=2"},
+        "schema.json": {"sha256": "abb03c82915518f2939bd038c4f679b0a643fb5a803b2c0ad1206e57163fa56c", "summary": "3 keys"}
+      },
+      "event_types": {"direct_zarr_capable_test_plugin-host-__slot=0-100#1": "run_started,index_ensured,schema_verification,span_committed*10,run_completed", "direct_zarr_capable_test_plugin-host-__slot=100-200#1": "run_started,index_ensured,schema_verification,span_committed*10,run_completed", "preallocate#1": "run_started,index_ensured,run_completed"},
+      "exit_code": 0,
+      "files": {"count": 13, "sha256": "6450e627768b307269154ca2956e6ff889c3c549621b1afbd0d123bb1328ff33"},
+      "stdout": {"sha256": "801bcd13c306921c669b49c11d7f353f06199c39dcfdc70a108a81920b2a764c", "summary": "10 keys"}
+    },
+    "release_create": {
+      "documents": {
+        "index/current.json": {"sha256": "16fac9cda38f0c0e10e632307f5e11b65f0a4bff1047996320a325479a8b960f", "summary": "5 keys"},
+        "metadata/manifests/sha#11.json": {"sha256": "caeb64a7bbe998508c36558f7253d260f16a5aa3d1962c41aff6ea479ccf5fc5", "summary": "documents=7"},
+        "metadata/records/sha#2.json": {"sha256": "f4aca412973bb575488564259a5df6b89cfa7eaa12c3a507dffb1ddf7231a95b", "summary": "8 keys"},
+        "metadata/refs/latest.json": {"sha256": "a24667b0e7c9bca026680d04aba68d19cf2886cb1d1bf4e64d23ba8a6e675297", "summary": "2 keys"},
+        "product.json": {"sha256": "b1296c1ad1f51a86db246f43d29328772edbd282ab64ab05c52e263f77d13947", "summary": "2 keys"},
+        "releases/1.0.0.json": {"sha256": "96644be35ae927003ddea93fccc339c5fb626c3b9fa4540cedc62352ce3d5e05", "summary": "version=1.0.0 kind=copied metadata_revisions=0"},
+        "releases/inventories/sha#1.json": {"sha256": "ff0b73e3e6e20a1cefa98774c7a80bb1dda6e64d6a24ed7da4c70ab54b9146c9", "summary": "kind=digest objects=30"},
+        "releases/refs/current.json": {"sha256": "5270c7c13a1ec3e664588d5ac2e9175bb78414f7e5676e8c066793ff1988af42", "summary": "version=1.0.0"},
+        "runs/direct_zarr_capable_test_plugin-host-__slot=0-100#1/run.json": {"sha256": "b2373b4f571f7a2704db4f1386662120a48e712c5a11b678ad2ce37a1d540807", "summary": "status=complete events=14 parts=2 slot_range=2"},
+        "runs/preallocate#1/run.json": {"sha256": "1307368ef75958f8bc27e084248f9735686a2e6d9a9ac8c811e7bbed338572ae", "summary": "status=complete events=3 parts=2 slot_range=2"},
+        "runs/release#1/run.json": {"sha256": "0b966ea74e6b062e790a675695c555dd47dfa47e5112d1cc5e88a9e1aaf834c0", "summary": "status=complete events=2 parts=2"},
+        "schema.json": {"sha256": "abb03c82915518f2939bd038c4f679b0a643fb5a803b2c0ad1206e57163fa56c", "summary": "3 keys"}
+      },
+      "event_types": {"direct_zarr_capable_test_plugin-host-__slot=0-100#1": "run_started,index_ensured,schema_verification,span_committed*10,run_completed", "preallocate#1": "run_started,index_ensured,run_completed", "release#1": "maintenance_started,maintenance_completed"},
+      "exit_code": 0,
+      "files": {"count": 26, "sha256": "d4959e30e83d225e237e814b0c709db8244988325aa9297002182dc089bad91b"},
+      "stdout": {"sha256": "77f29c2b77e834f0ac6b75d264b4ed66b3749b1cef208f3fdf2e84dade820eb5", "summary": "outcome=created"}
+    },
+    "runs_list_json": {
+      "documents": {
+        "index/current.json": {"sha256": "d16299b5888706a3f7047f48828abe26a16556dd44cb5d4d20128601ed228aaa", "summary": "5 keys"},
+        "product.json": {"sha256": "b1296c1ad1f51a86db246f43d29328772edbd282ab64ab05c52e263f77d13947", "summary": "2 keys"},
+        "runs/direct_zarr_capable_test_plugin-host-__slot=0-100#1/run.json": {"sha256": "b2373b4f571f7a2704db4f1386662120a48e712c5a11b678ad2ce37a1d540807", "summary": "status=complete events=14 parts=2 slot_range=2"},
+        "runs/preallocate#1/run.json": {"sha256": "1307368ef75958f8bc27e084248f9735686a2e6d9a9ac8c811e7bbed338572ae", "summary": "status=complete events=3 parts=2 slot_range=2"},
+        "schema.json": {"sha256": "abb03c82915518f2939bd038c4f679b0a643fb5a803b2c0ad1206e57163fa56c", "summary": "3 keys"}
+      },
+      "event_types": {"direct_zarr_capable_test_plugin-host-__slot=0-100#1": "run_started,index_ensured,schema_verification,span_committed*10,run_completed", "preallocate#1": "run_started,index_ensured,run_completed"},
+      "exit_code": 0,
+      "files": {"count": 10, "sha256": "1feecadad931e97fca07488de38ccbb8799dcc70e39dd438d256fb04545354c5"},
+      "stdout": {"sha256": "58a881148ba31fd370877dd4fde00cfb6ea072a5d7af85ca12c20bed757219d9", "summary": "2 items"}
+    },
+    "runs_list_table": {
+      "documents": {
+        "index/current.json": {"sha256": "d16299b5888706a3f7047f48828abe26a16556dd44cb5d4d20128601ed228aaa", "summary": "5 keys"},
+        "product.json": {"sha256": "b1296c1ad1f51a86db246f43d29328772edbd282ab64ab05c52e263f77d13947", "summary": "2 keys"},
+        "runs/direct_zarr_capable_test_plugin-host-__slot=0-100#1/run.json": {"sha256": "b2373b4f571f7a2704db4f1386662120a48e712c5a11b678ad2ce37a1d540807", "summary": "status=complete events=14 parts=2 slot_range=2"},
+        "runs/preallocate#1/run.json": {"sha256": "1307368ef75958f8bc27e084248f9735686a2e6d9a9ac8c811e7bbed338572ae", "summary": "status=complete events=3 parts=2 slot_range=2"},
+        "schema.json": {"sha256": "abb03c82915518f2939bd038c4f679b0a643fb5a803b2c0ad1206e57163fa56c", "summary": "3 keys"}
+      },
+      "event_types": {"direct_zarr_capable_test_plugin-host-__slot=0-100#1": "run_started,index_ensured,schema_verification,span_committed*10,run_completed", "preallocate#1": "run_started,index_ensured,run_completed"},
+      "exit_code": 0,
+      "files": {"count": 10, "sha256": "1feecadad931e97fca07488de38ccbb8799dcc70e39dd438d256fb04545354c5"},
+      "stdout": {"sha256": "4030017dfa9fe715ed7f4307e4d54769f1ab3f80a9ef8a0b32525667290d04aa", "summary": "text of 4 lines"}
+    },
+    "stale_runs_list_json": {
+      "documents": {
+        "index/current.json": {"sha256": "d16299b5888706a3f7047f48828abe26a16556dd44cb5d4d20128601ed228aaa", "summary": "5 keys"},
+        "product.json": {"sha256": "ef5ff8d029354e4bae216f8fecb970b4b1f774d8dc46ae91ab985e4273016ea0", "summary": "2 keys"},
+        "runs/direct_zarr_capable_test_plugin-host-__slot=0-100#1/run.json": {"sha256": "c0a0f12a07fd8cd102b03e1386da6dbf0c1e51a5d2288808165897f03f009761", "summary": "status=started events=14 parts=2 slot_range=2"},
+        "runs/preallocate#1/run.json": {"sha256": "75e9b83fdd882fcaa6a58d8cee905f41ffb4d85ca816c0f00c84753167019a22", "summary": "status=complete events=3 parts=2 slot_range=2"},
+        "schema.json": {"sha256": "bbb3e24e62c0aaafa6490050bb2f57a278c5a824f0812a109d0baecf22dc91d2", "summary": "3 keys"}
+      },
+      "event_types": {"direct_zarr_capable_test_plugin-host-__slot=0-100#1": "run_started,index_ensured,schema_verification,span_committed*10,run_completed", "preallocate#1": "run_started,index_ensured,run_completed"},
+      "exit_code": 0,
+      "files": {"count": 10, "sha256": "1feecadad931e97fca07488de38ccbb8799dcc70e39dd438d256fb04545354c5"},
+      "stdout": {"sha256": "5a53e7ccac74b98eb8e70acaf42dc9ac306a1acd301f621350004cc1968033e1", "summary": "2 items"}
+    },
+    "stale_sweep": {
+      "documents": {
+        "index/current.json": {"sha256": "d16299b5888706a3f7047f48828abe26a16556dd44cb5d4d20128601ed228aaa", "summary": "5 keys"},
+        "product.json": {"sha256": "ef5ff8d029354e4bae216f8fecb970b4b1f774d8dc46ae91ab985e4273016ea0", "summary": "2 keys"},
+        "runs/direct_zarr_capable_test_plugin-host-__slot=0-100#1/run.json": {"sha256": "82d151e5c402e8920e68855853a22b54359ab496b6703fd946bd7f60b0f2d77c", "summary": "status=abandoned events=15 parts=3 slot_range=2"},
+        "runs/preallocate#1/run.json": {"sha256": "75e9b83fdd882fcaa6a58d8cee905f41ffb4d85ca816c0f00c84753167019a22", "summary": "status=complete events=3 parts=2 slot_range=2"},
+        "schema.json": {"sha256": "bbb3e24e62c0aaafa6490050bb2f57a278c5a824f0812a109d0baecf22dc91d2", "summary": "3 keys"}
+      },
+      "event_types": {"direct_zarr_capable_test_plugin-host-__slot=0-100#1": "run_started,index_ensured,schema_verification,span_committed*10,run_completed,run_abandoned", "preallocate#1": "run_started,index_ensured,run_completed"},
+      "exit_code": 0,
+      "files": {"count": 11, "sha256": "df358a621939e88b03b70943bf9c5073afa218aca2e5964976af951b2e37a35d"},
+      "stdout": {"sha256": "6e90c85ff55bc3f6cd2251384f48cf5376ce82fac69cf39696a348e5189a2d96", "summary": "text of 3 lines"}
+    }
+  },
+  "provenance": {
+    "captured_at": "36b4e6601a823513a2c305a785c7c6338262fcad",
+    "writer": {
+      "commit": "67129a9d856a78b51d06e9e4e308d23d1ebc8388",
+      "ref": "main"
+    }
+  }
+}

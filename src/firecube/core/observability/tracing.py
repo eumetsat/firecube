@@ -30,6 +30,7 @@ from opentelemetry.sdk.trace.export import (
     SimpleSpanProcessor,
 )
 
+# The provider firecube created. It stays None when a host installed its own provider.
 _TRACER_PROVIDER: TracerProvider | None = None
 _RETIRED_PROVIDER: TracerProvider | None = None
 
@@ -46,15 +47,18 @@ def configure_tracing(service_name: str = "firecube-service"):
     existing_provider = getattr(trace, "_TRACER_PROVIDER", None)
 
     if isinstance(existing_provider, TracerProvider) and existing_provider is not _RETIRED_PROVIDER:
-        provider = existing_provider
+        # A host-installed provider stays the host's: firecube adds no processor to it,
+        # never records it as its own, and never shuts it down.
+        logging.debug("Tracing left to the host-installed TracerProvider")
+        return existing_provider
+
+    resource = Resource.create({"service.name": service_name})
+    provider = TracerProvider(resource=resource)
+    if existing_provider is not None and existing_provider is _RETIRED_PROVIDER:
+        # The set-once guard is already spent; swap the pointer in one assignment.
+        trace._TRACER_PROVIDER = provider  # type: ignore[attr-defined]
     else:
-        resource = Resource.create({"service.name": service_name})
-        provider = TracerProvider(resource=resource)
-        if existing_provider is not None and existing_provider is _RETIRED_PROVIDER:
-            # The set-once guard is already spent; swap the pointer in one assignment.
-            trace._TRACER_PROVIDER = provider  # type: ignore[attr-defined]
-        else:
-            trace.set_tracer_provider(provider)
+        trace.set_tracer_provider(provider)
 
     if endpoint:
         exporter = OTLPSpanExporter(endpoint=endpoint, headers=headers)  # type: ignore[arg-type]

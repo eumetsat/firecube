@@ -22,6 +22,7 @@ import hashlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.types import canonical_json_bytes
 from firecube.core.zarr.migration import (
     AttributePatch,
@@ -41,6 +42,7 @@ from firecube.maintenance.zarr.metadata.journal import _DIGEST_PREFIX, _Journal
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
+    from firecube.maintenance.zarr._journal import JournaledRun
 
 
 def _current_release(manager: ChunkManager, product: str) -> ReleaseRecord | None:
@@ -127,10 +129,10 @@ def _step_plan(step: ZarrMetadataRevision, view: StoreView) -> ZarrMetadataPlan:
 
 
 def _check_preconditions(
-    step: ZarrMetadataRevision, history: Sequence[tuple[Any, _Journal]]
+    step: ZarrMetadataRevision, history: Sequence[tuple[JournaledRun, _Journal]]
 ) -> None:
     """Refuse a step whose `depends_on` names a step no completed run applied."""
-    applied = {journal.step_id for run, journal in history if run.status == "complete"}
+    applied = {journal.step_id for run, journal in history if run.state is RunState.COMPLETE}
     missing = tuple(dep for dep in step.depends_on if dep not in applied)
     if missing:
         raise StepPreconditionError(

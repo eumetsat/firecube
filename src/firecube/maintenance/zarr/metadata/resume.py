@@ -21,8 +21,9 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.types import LAST_MODIFIER_ATTR, canonical_json_bytes
 from firecube.core.errors import Message, Operation, Placeholder
 from firecube.core.zarr.metadata_documents import metadata_document_digest
@@ -39,7 +40,6 @@ from firecube.maintenance.zarr.metadata.errors import (
     StepIdentityError,
 )
 from firecube.maintenance.zarr.metadata.journal import (
-    _JOURNALED,
     _Journal,
     _journal_entries,
     _JournalEntry,
@@ -54,11 +54,12 @@ _ROOT_STAMPED = frozenset({_V3_NODE, _V2_ATTRS, _V2_IMAGE})
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
+    from firecube.maintenance.zarr._journal import JournaledRun
     from firecube.maintenance.zarr.upgrade import UpgradeMap
 
 
 def _already_applied(
-    applied: tuple[Any, _Journal],
+    applied: tuple[JournaledRun, _Journal],
     *,
     step_id: str,
     identity: tuple[str, str],
@@ -200,10 +201,10 @@ def _classify_stamped(
 
 
 def _resume_refusal(
-    journal: _Journal, run: Any, paths: Sequence[str], product_uri: str
+    journal: _Journal, run: JournaledRun, paths: Sequence[str], product_uri: str
 ) -> Exception:
     recovery: str | Message = ""
-    if not run.is_terminal and run.status != _JOURNALED:
+    if run.is_recorded and not run.is_terminal:
         recovery = Message(
             " To give up the interrupted run, abandon it:\n  {abandon}",
             abandon=Operation(
@@ -228,7 +229,9 @@ def _resume_refusal(
     )
 
 
-def _options_refusal(journal: _Journal, run: Any, product_uri: str) -> MigrationRefusedError:
+def _options_refusal(
+    journal: _Journal, run: JournaledRun, product_uri: str
+) -> MigrationRefusedError:
     """Return the refusal of a run whose options differ from those of an unfinished or failed run."""
     return MigrationRefusedError(
         Message(
@@ -237,7 +240,7 @@ def _options_refusal(journal: _Journal, run: Any, product_uri: str) -> Migration
             "it:\n  {abandon}",
             run_id=journal.run_id,
             step_id=journal.step_id,
-            status=run.status,
+            status=run.state,
             abandon=Operation(
                 "abandon_run",
                 target=product_uri,
@@ -250,7 +253,7 @@ def _options_refusal(journal: _Journal, run: Any, product_uri: str) -> Migration
 
 
 def _prior_runs(
-    history: Sequence[tuple[Any, _Journal]],
+    history: Sequence[tuple[JournaledRun, _Journal]],
     live: Mapping[str, str],
     step_id: str,
     identity: tuple[str, str],
@@ -259,7 +262,7 @@ def _prior_runs(
     upgrades: Callable[[], Sequence[UpgradeMap]] = _no_upgrades,
     undone: Container[str] = (),
     stamp_agreement: Callable[[_Journal], Container[str]] = _no_stamp_agreement,
-) -> tuple[tuple[Any, _Journal] | None, tuple[Any, _Journal] | None]:
+) -> tuple[tuple[JournaledRun, _Journal] | None, tuple[JournaledRun, _Journal] | None]:
     """Decide from the step's journaled runs: already applied, a run to resume, or neither.
 
     A run in `undone`, a snapshot restore rewrote its keys, counts as not applied, but the
@@ -287,11 +290,11 @@ def _prior_runs(
     for run, journal in own:
         recorded = (journal.distribution, journal.version)
         # An unrecorded run never started, so it wrote nothing.
-        if recorded == identity or run.status in {"abandoned", _JOURNALED}:
+        if recorded == identity or not run.is_recorded or run.state is RunState.ABANDONED:
             continue
         raise StepIdentityError(
             f"step {step_id!r} ran as {recorded[0]} {recorded[1]} in run {run.run_id} "
-            f"({run.status}), and the installed step is {identity[0]} {identity[1]}",
+            f"({run.state}), and the installed step is {identity[0]} {identity[1]}",
             step_id=step_id,
             recorded=recorded,
             installed=identity,
@@ -300,20 +303,20 @@ def _prior_runs(
         (run, journal)
         for run, journal in own
         if (journal.distribution, journal.version) == identity
-        and run.status != "abandoned"
+        and run.state is not RunState.ABANDONED
         and run.run_id not in undone
     ]
-    last = max((i for i, item in enumerate(same) if item[0].status == "complete"), default=-1)
+    last = max((i for i, item in enumerate(same) if item[0].state is RunState.COMPLETE), default=-1)
     # A run before the latest completed one was carried on or superseded by a later run.
     pending = [
-        item for item in same[last + 1 :] if not item[0].is_terminal or item[0].status == "failed"
+        item
+        for item in same[last + 1 :]
+        if not item[0].is_terminal or item[0].state is RunState.FAILED
     ]
     # A legacy journal records no options digest: it matches any options and is never foreign.
     matching = (None, options_digest)
     foreign = [
-        item
-        for item in pending
-        if item[1].options_digest not in matching and item[0].status != _JOURNALED
+        item for item in pending if item[1].options_digest not in matching and item[0].is_recorded
     ]
     if foreign:
         run, journal = foreign[-1]

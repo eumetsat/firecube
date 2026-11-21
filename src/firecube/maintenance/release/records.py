@@ -19,6 +19,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from firecube.core.controlplane._run_state import RunState
 from firecube.core.zarr.migration import AppliedMetadataRevision
 from firecube.maintenance._release_record import to_release_record
 
@@ -47,7 +48,7 @@ def applied_metadata_revisions(product: Product) -> tuple[AppliedMetadataRevisio
             id=run.step_id, distribution=run.distribution, version=run.version, run=run.run_id
         )
         for run in list_applied_zarr_metadata_revisions(product)
-        if run.status == "complete"
+        if run.status == RunState.COMPLETE
     )
 
 

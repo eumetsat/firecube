@@ -164,6 +164,57 @@ def test_reconfigure_after_shutdown_keeps_one_live_processor():
     assert [r["spans"] for r in report["rounds"]] == [["round-0"], ["round-1"]]
 
 
+_HOST_PROVIDER_SCRIPT = """
+import json, os
+os.environ.pop("OTEL_DEBUG", None)
+os.environ.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from firecube.core.observability import tracing
+
+host_exporter = InMemorySpanExporter()
+host_provider = TracerProvider()
+host_provider.add_span_processor(SimpleSpanProcessor(host_exporter))
+trace.set_tracer_provider(host_provider)
+
+rounds = []
+for i in range(2):
+    tracing.configure_tracing("probe")
+    with tracing.span(f"firecube-{i}"):
+        pass
+    tracing.shutdown_tracing()
+    with trace.get_tracer("host").start_as_current_span(f"host-{i}"):
+        pass
+    rounds.append({
+        "global_is_host": trace.get_tracer_provider() is host_provider,
+        "host_spans": [s.name for s in host_exporter.get_finished_spans()],
+    })
+print(json.dumps(rounds))
+"""
+
+
+def test_host_tracer_provider_survives_two_command_cycles():
+    # Subprocess: OpenTelemetry sets the global provider once per process, and the
+    # host application installs its provider before firecube configures tracing.
+    result = subprocess.run(
+        [sys.executable, "-c", _HOST_PROVIDER_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+
+    rounds = json.loads(result.stdout.strip().splitlines()[-1])
+
+    assert [r["global_is_host"] for r in rounds] == [True, True]
+    assert [name for name in rounds[-1]["host_spans"] if name.startswith("host-")] == [
+        "host-0",
+        "host-1",
+    ]
+
+
 def test_ingest_cli_opens_operator_span(monkeypatch, tmp_path):
     spans: list[tuple[str, dict[str, Any] | None]] = []
 

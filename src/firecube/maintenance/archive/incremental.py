@@ -37,6 +37,7 @@ from firecube.core.archive.zip.marker import (
     MODE_INCREMENTAL,
     deleted_key_problem,
 )
+from firecube.core.controlplane._run_state import RunState, describe_damage
 from firecube.core.controlplane.types import canonical_json_bytes
 from firecube.core.errors import (
     CommandName,
@@ -365,12 +366,29 @@ def _journaled_archives(manager: ChunkManager, product: str) -> list[tuple[str, 
     """Return the journal of each completed archive create run that journaled its scope.
 
     Raises:
+        ArchiveRefusedError: The run record of a journaled run cannot be read or is damaged.
         ControlPlaneCorruptionError: A journal does not parse or is not an archive record.
     """
-    runs, _unreadable = manager.scan_runs(product=product)
-    complete = {run.run_id for run in runs if run.status == "complete"}
+    runs, unreadable = manager.scan_runs(product=product)
+    journaled = manager.list_run_journals(product, prefix=ARCHIVE_RUN_PREFIX)
+    ids = set(journaled)
+    broken = [item for item in unreadable if item[0] in ids]
+    broken += [
+        (run.run_id, describe_damage(run.error))
+        for run in runs
+        if run.is_damaged and run.run_id in ids
+    ]
+    if broken:
+        raise ArchiveRefusedError(
+            Message(
+                "The records of archive runs of product {product} cannot be read: {runs}.",
+                product=product,
+                runs=", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken)),
+            )
+        )
+    complete = {run.run_id for run in runs if run.status == RunState.COMPLETE}
     journals: list[tuple[str, dict[str, Any]]] = []
-    for run_id in manager.list_run_journals(product, prefix=ARCHIVE_RUN_PREFIX):
+    for run_id in journaled:
         data = manager.read_run_journal(product, run_id) if run_id in complete else None
         if data is None:
             continue
@@ -479,7 +497,8 @@ def _recorded_archive(
 
     Raises:
         ControlPlaneCorruptionError: A record is malformed, or two archives name the inventory.
-        ArchiveRefusedError: A release's zip artifact fails its check.
+        ArchiveRefusedError: A release's zip artifact fails its check, or the run record of a
+            journaled archive run cannot be read.
     """
     if release is not None and _is_zip_release(release):
         return _release_archive(manager, product, release)
@@ -517,7 +536,8 @@ def _base_inventory_id(
     one its record names, else the one the archive run that took it recorded.
 
     Raises:
-        ArchiveRefusedError: `since` names neither, or its base has no digest inventory.
+        ArchiveRefusedError: `since` names neither, or its base has no digest inventory, or
+            the run record of a journaled archive run cannot be read.
         ControlPlaneCorruptionError: A release or snapshot record, or a journal, is malformed.
     """
     from firecube.core.controlplane.releases import RELEASE_KIND_COPIED

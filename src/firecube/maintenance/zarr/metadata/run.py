@@ -66,7 +66,6 @@ from firecube.maintenance.zarr.metadata.installed import (
     _step_plan,
 )
 from firecube.maintenance.zarr.metadata.journal import (
-    _JOURNALED,
     _RUN_PREFIX,
     _baseline,
     _history,
@@ -94,6 +93,7 @@ if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.product.open import Product
     from firecube.core.storage.session import StorageSession
+    from firecube.maintenance.zarr._journal import JournaledRun
 
 
 def _classified(
@@ -271,8 +271,8 @@ def _dry_run(
     product: str,
     step: ZarrMetadataRevision,
     identity: tuple[str, str],
-    history: Sequence[tuple[Any, _Journal]],
-    resume: tuple[Any, _Journal] | None,
+    history: Sequence[tuple[JournaledRun, _Journal]],
+    resume: tuple[JournaledRun, _Journal] | None,
     allow: Collection[str],
     report: Callable[[str], None],
 ) -> ZarrMetadataRevisionResult:
@@ -353,7 +353,7 @@ def _run(
     step: ZarrMetadataRevision,
     identity: tuple[str, str],
     options_digest: str,
-    resume: tuple[Any, _Journal] | None,
+    resume: tuple[JournaledRun, _Journal] | None,
     allow: Collection[str],
     ad_hoc: bool,
     note: str | None,
@@ -384,7 +384,7 @@ def _run(
         "journal": _journal_path(run_id),
         "allow": sorted(allow),
     }
-    started = interrupted and resume is not None and resume[0].status != _JOURNALED
+    started = interrupted and resume is not None and resume[0].is_recorded
 
     def record_failure(error: str) -> None:
         nonlocal started

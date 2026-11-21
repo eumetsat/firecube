@@ -377,6 +377,7 @@ def rebuild_index_record(
     finally:
         if run_created:
             try:
+                # Index rebuild keeps its own handling of an ended run, so it opts out of the guard.
                 if completed:
                     chunk_manager.record_run_terminal(
                         product=product_name,
@@ -386,6 +387,7 @@ def rebuild_index_record(
                         size=0,
                         meta=run_meta,
                         status="complete",
+                        refuse_ended=False,
                     )
                 else:
                     chunk_manager.record_run_failed(
@@ -396,6 +398,7 @@ def rebuild_index_record(
                         size=0,
                         meta=run_meta,
                         error="rebuild aborted",
+                        refuse_ended=False,
                     )
             except Exception as exc:
                 logger.error("rebuild run termination failed: %s", exc)

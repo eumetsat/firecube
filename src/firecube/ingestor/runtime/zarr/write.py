@@ -418,9 +418,8 @@ def _restore_group_attrs(
     group: str,
     attrs: dict[str, Any],
     zarr_format: int,
-    keep_written: bool = False,
 ) -> None:
-    """Restore stored group attrs after a write; `keep_written` keeps the keys the write added."""
+    """Restore the stored group attrs as a whole after an append."""
     root = zarr.open_group(
         **zarr_store.zarr_kwargs(),
         mode="r+",
@@ -428,7 +427,7 @@ def _restore_group_attrs(
         use_consolidated=False,
     )
     zarr_group = cast(Any, root[str(group)])
-    zarr_group.attrs.put({**dict(zarr_group.attrs), **attrs} if keep_written else attrs)
+    zarr_group.attrs.put(attrs)
 
 
 _INHERITED_COORD_ENCODING_KEYS = ("dtype", "units", "calendar", "_FillValue")
@@ -611,12 +610,24 @@ def write_dataset_to_zarr(
 
     ds_to_write = ds
     pre_write_group_attrs: dict[str, Any] | None = None
-    if mode == "a" or to_zarr_mode != mode:
+    if mode == "a":
         pre_write_group_attrs = _snapshot_group_attrs(
             zarr_store=zarr_store,
             group=group,
             zarr_format=zarr_format,
         )
+    elif to_zarr_mode != mode:
+        # xarray replaces the group attributes with the dataset's. A root first write
+        # publishes the stored keys together with the plugin's, the plugin's value
+        # winning, so a failed write never leaves the stored keys dropped.
+        stored_attrs = _snapshot_group_attrs(
+            zarr_store=zarr_store,
+            group=group,
+            zarr_format=zarr_format,
+        )
+        if stored_attrs:
+            ds_to_write = ds.copy(deep=False)
+            ds_to_write.attrs = {**stored_attrs, **ds.attrs}
     if mode == "a":
         if preflight_compare_zarr_store is not None:
             _preflight_compare_static_vars(
@@ -669,32 +680,19 @@ def write_dataset_to_zarr(
         "align_chunks": True,
     }
 
-    root_first_write = to_zarr_mode != mode
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Consolidated metadata is currently not part in the Zarr format 3 specification",
+        )
+        if mode == "a":
+            ds_to_write.to_zarr(**to_zarr_common, append_dim=time_dim)
+        elif encoding is not None:
+            ds_to_write.to_zarr(**to_zarr_common, encoding=encoding)
+        else:
+            ds_to_write.to_zarr(**to_zarr_common)
 
-    try:
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                message="Consolidated metadata is currently not part in the Zarr format 3 specification",
-            )
-            if mode == "a":
-                ds_to_write.to_zarr(**to_zarr_common, append_dim=time_dim)
-            elif encoding is not None:
-                ds_to_write.to_zarr(**to_zarr_common, encoding=encoding)
-            else:
-                ds_to_write.to_zarr(**to_zarr_common)
-    finally:
-        # A root first write keeps the stored keys even when to_zarr raises.
-        if root_first_write and pre_write_group_attrs is not None:
-            _restore_group_attrs(
-                zarr_store=zarr_store,
-                group=group,
-                attrs=pre_write_group_attrs,
-                zarr_format=zarr_format,
-                keep_written=True,
-            )
-
-    if not root_first_write and pre_write_group_attrs is not None:
+    if pre_write_group_attrs is not None:
         _restore_group_attrs(
             zarr_store=zarr_store,
             group=group,

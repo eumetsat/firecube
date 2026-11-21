@@ -118,6 +118,7 @@ class SpanRecorder:
         if storage_summary is not None and storage_summary.bytes is not None:
             storage_bytes = storage_summary.bytes
 
+        # Ingest keeps its own handling of an already ended run for now.
         self._chunk_manager.record_run_terminal(
             product=product,
             run_id=run_id,
@@ -128,6 +129,7 @@ class SpanRecorder:
             status="complete",
             slot_range=slot_range,
             slot_group=slot_group,
+            refuse_ended=False,
         )
         post_terminal_events_recorded = False
         prior_spans: list[Any] = []
@@ -227,6 +229,7 @@ class SpanRecorder:
             raise ManifestError("Run failure registration must occur on the main thread.")
         meta = dict(slice_meta)
         meta["run_id"] = run_id
+        # Ingest keeps its own handling of an already ended run for now.
         self._chunk_manager.record_run_failed(
             product=product,
             run_id=run_id,
@@ -235,6 +238,7 @@ class SpanRecorder:
             size=0,
             meta=meta,
             error=error,
+            refuse_ended=False,
         )
 
     def record_batch_success(

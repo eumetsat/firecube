@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -56,7 +58,7 @@ def test_read_run_entry_missing_dir_returns_none(tmp_path: Path) -> None:
     assert entry is None
 
 
-def test_read_run_entry_orphan_dir_returns_orphan_entry(tmp_path: Path) -> None:
+def test_read_run_entry_missing_meta_with_segments_is_damaged(tmp_path: Path) -> None:
     tmp_root = tmp_path
     reader = _reader(tmp_root)
     run_dir_path = _run_dir(tmp_root, "product.zarr", "orphan")
@@ -72,12 +74,12 @@ def test_read_run_entry_orphan_dir_returns_orphan_entry(tmp_path: Path) -> None:
     )
 
     assert entry is not None
-    assert entry["status"] == "orphaned"
+    assert entry["status"] == "damaged"
     assert entry["error"] == "missing_run_meta"
     assert entry["parts"] == 1
 
 
-def test_read_run_entry_malformed_json_behavior(tmp_path: Path) -> None:
+def test_read_run_entry_malformed_json_with_segments_is_damaged(tmp_path: Path) -> None:
     tmp_root = tmp_path
     reader = _reader(tmp_root)
     run_dir_path = _run_dir(tmp_root, "product.zarr", "malformed")
@@ -94,22 +96,41 @@ def test_read_run_entry_malformed_json_behavior(tmp_path: Path) -> None:
     )
 
     assert entry is not None
-    assert entry["status"] == "orphaned"
+    assert entry["status"] == "damaged"
     assert entry["error"] == "unreadable_run_meta"
     assert entry["parts"] == 1
 
 
-def test_read_run_entry_pending_empty_meta_no_segments_returns_none(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("age_s", "damaged"),
+    [(0, False), (119, False), (120, True), (121, True), (300, True)],
+    ids=["just_written", "119s", "120s", "121s", "300s"],
+)
+def test_read_run_entry_empty_meta_no_segments_is_pending_then_damaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, age_s: int, damaged: bool
+) -> None:
     """A zero-byte run.json with no WAL segments is a peer's first meta write
-    still in flight, not corruption: skip it exactly as if the file did not
-    exist yet. Regression for the 12-pod startup race where a resume guard
-    crashed with ControlPlaneCorruptionError ("Expecting value: ... char 0")
-    while another pod was between open("w") and json.dump."""
+    still in flight while it is under 120 seconds old: skip it exactly as if
+    the file did not exist yet (regression for the 12-pod startup race where a
+    resume guard crashed on "Expecting value: ... char 0"). From 120 seconds on,
+    whatever the reader's stale threshold, no writer is still creating it and
+    the run is damaged: under 120 is pending, 120 itself is not.
+
+    The clock is frozen at a fixed instant, so the boundary rows are exact, and the
+    run directory gets the opposite age from run.json (old while the file is young,
+    fresh once the file is old), so only run.json's mtime can give the right answer.
+    The rows below 120 seconds pass on the unfixed code."""
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: float(now))
     tmp_root = tmp_path
     reader = _reader(tmp_root)
     run_dir_path = _run_dir(tmp_root, "product.zarr", "pending")
     run_dir_path.mkdir(parents=True)
-    (run_dir_path / "run.json").write_text("", encoding="utf-8")
+    meta = run_dir_path / "run.json"
+    meta.write_text("", encoding="utf-8")
+    os.utime(meta, (now - age_s, now - age_s))
+    dir_time = now if damaged else now - 3600
+    os.utime(run_dir_path, (dir_time, dir_time))
     run_dir = StorageUri.from_local_path(run_dir_path)
 
     entry = reader.read_run_entry(
@@ -119,13 +140,18 @@ def test_read_run_entry_pending_empty_meta_no_segments_returns_none(tmp_path: Pa
         run_id="pending",
     )
 
-    assert entry is None
+    if damaged:
+        assert entry is not None
+        assert entry["status"] == "damaged"
+        assert entry["parts"] == 0
+    else:
+        assert entry is None
 
 
-def test_read_run_entry_garbage_meta_no_segments_still_raises(tmp_path: Path) -> None:
-    """Non-empty unparseable run.json without segments stays a hard error:
-    the pending-meta tolerance is scoped to zero-byte files only, so genuine
-    corruption still surfaces."""
+def test_read_run_entry_garbage_meta_no_segments_is_damaged_not_raised(tmp_path: Path) -> None:
+    """A non-empty unparseable run.json without segments is a damaged run,
+    returned as an entry with a reason. The reader raises only for a storage
+    error, never for the content of a record."""
     tmp_root = tmp_path
     reader = _reader(tmp_root)
     run_dir_path = _run_dir(tmp_root, "product.zarr", "garbage")
@@ -133,10 +159,14 @@ def test_read_run_entry_garbage_meta_no_segments_still_raises(tmp_path: Path) ->
     (run_dir_path / "run.json").write_text("{NOT VALID JSON", encoding="utf-8")
     run_dir = StorageUri.from_local_path(run_dir_path)
 
-    with pytest.raises(Exception, match="Expecting"):
-        reader.read_run_entry(
-            product="product.zarr",
-            run_dir=run_dir,
-            run_uri=run_dir.to_str(),
-            run_id="garbage",
-        )
+    entry = reader.read_run_entry(
+        product="product.zarr",
+        run_dir=run_dir,
+        run_uri=run_dir.to_str(),
+        run_id="garbage",
+    )
+
+    assert entry is not None
+    assert entry["status"] == "damaged"
+    assert entry["error"] == "unreadable_run_meta"
+    assert entry["parts"] == 0
