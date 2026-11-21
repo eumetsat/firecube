@@ -58,8 +58,9 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - The `run_completed` record of an ingest and the span records do not carry it.
 - A product can hold an exclusive maintenance claim, with the domain
   `<product>:maintenance:exclusive`. The call
-  `ChunkManager.acquire_exclusive_maintenance` takes it. It refuses while
-  another claim or another run that is not terminal exists on the product.
+  `ChunkManager.acquire_exclusive_maintenance` takes it.   It refuses while
+  another claim, or another run that is not terminal or is damaged, exists on
+  the product.
   The claim binds the label that the store records, so a second spelling of the
   product URI cannot bypass it.
 - A recorded writer now refuses to run while another owner holds the exclusive
@@ -454,9 +455,94 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     blocks.
   - The capability `StagedUploads` lists and deletes the staging files that a
     stopped local write leaves. Only local bindings report it.
+- A run record that Firecube cannot read as a valid record is now `damaged`. A
+  run is `complete`, `failed`, `abandoned`, `started` or `damaged`. The statuses
+  `orphaned` and `unknown` no longer exist. A zero-byte `run.json` with no event
+  segments is no run for 120 seconds after its last change. After that it is
+  damaged. If Firecube cannot read the file's age, the record is damaged at once.
+  - A damaged run blocks every writer that a started run blocks. The maintenance
+    and resume refusals name the run and print the command that abandons it. The
+    exit code is 1. The refusal of an ingest to a fresh output names no run and
+    no command.
+  - A damaged run is never stale. `firecube chunks runs abandon --all-stale`
+    skips it and lists it as skipped.
+  - `firecube chunks runs list` shows the run with the status `damaged` and the
+    reason. `--status damaged` selects these runs. `--status started` does not.
+  - `firecube chunks runs abandon --run-id` abandons a damaged run. This
+    includes a run with no readable `run.json` and no event segments.
+  - If a damaged run has event segments, it can have completed. The abandon
+    then needs `--yes-i-really-mean-it`, also in a terminal. Without the flag it
+    exits 2 and writes nothing.
+  - The abandon leaves the spans of the run out of a full replay of the log. A
+    compact cache keeps them until `firecube chunks compact rebuild`. The data
+    stays in the store.
+  - The page "Abandon A Damaged Run" in the operator documentation describes
+    the recovery.
 
 ### Changed
 
+- Ten maintenance commands now follow one lifecycle. The commands are:
+  - `release create`, `snapshot restore` and `adopt`.
+  - `zarr metadata set`, `zarr metadata apply` and `zarr metadata consolidate`.
+  - `zarr upgrade` and `zarr rechunk`.
+  - `archive create` and `archive restore`.
+  - Each command checks the product before it does any work. A held claim, an
+    unfinished run or a damaged run refuses the command with exit 1. The
+    message names the claim owner or the run.
+  - A dry run makes the same check and exits with the same code as the real run.
+    It takes no claim and writes nothing.
+  - A command that has nothing to do reports it only after the check. Before,
+    some commands reported it while a claim or an unfinished run blocked the
+    product.
+  - If you press Ctrl-C during a real run, the command records the run as
+    failed, releases the claim and exits 130. Run the command again. It needs no
+    abandon.
+  - A hard kill still leaves the run started and the claim held. A hard kill
+    during `archive create` leaves the claim held and no run record. Follow
+    "Recover Runs And Claims" in the operator documentation.
+  - `adopt` now takes the exclusive maintenance claim. A kill between its two
+    records therefore leaves a run that `chunks runs abandon` releases.
+  - A command that keeps a journal writes the start record first, then the
+    journal, then its first change to the store. This holds for
+    `snapshot restore`, `zarr metadata set`, `zarr metadata apply`,
+    `zarr upgrade` and `zarr rechunk`.
+- If the completion record of `firecube release create` cannot be written, the
+  command now exits 70 and records the run as failed. The release is already
+  current. Run the command again. It reports that the release is current.
+  Before, the command exited 0 and warned that the run stayed started.
+- `adopt_product` in `firecube.operations` now raises
+  `ExclusiveMaintenanceRefusedError` when a claim, an unfinished run or a
+  damaged run blocks the product. The error carries the claim ids in `claims`
+  and the run ids in `runs`. Before, `adopt_product` took no claim.
+- A writer of this version writes run events with the `schema_version` `v3`.
+  It still reads `v2` events. The first run that it starts on a store also
+  upgrades the store. There is no migration command.
+  - The writer scans the runs of the store once. It writes the marker
+    `.firecube/active/<run id>` for each run that is not terminal or is damaged.
+    Then it creates the store mark `.firecube/active.json`.
+  - Each run of this version has its own marker from before its first record
+    until after its terminal record. A kill leaves a marker without a run
+    record, or a marker beside a terminal run. It never leaves an unfinished run
+    without a marker.
+  - Firecube v0.1.8 refuses a run event with another schema version. After the
+    upgrade and one complete run, v0.1.8 refuses a plain ingest, a resume
+    ingest and an ingest with `force_reingest=true` and no slot range. The
+    refusal comes before any write. A store whose runs of this version all
+    failed does not refuse v0.1.8.
+  - A parallel-pod ingest of v0.1.8, which is `force_reingest=true` with a slot
+    range, is not refused before it writes. It reads no run first. It can write a
+    run and a chunk before it fails.
+  - Stop every older writer of a store before the first writer of this version
+    starts. The refusal above does not cover the parallel-pod ingest. Going back
+    to v0.1.8 on an upgraded store is not supported.
+  - The checks for an unfinished or damaged run now read the markers. They run
+    when an ingest or a maintenance command starts. On an upgraded store they
+    list `.firecube/active/`. When the listing succeeds, they read only the marked
+    runs. Before, they read every run record.
+  - Known limit: on S3 through `fsspec`, an append ingest into a store with many
+    runs sends more requests than before the markers. An empty `active/` prefix
+    on S3 through `fsspec` sends the check to a scan of every run record. The replay of the write spans then
+    reads every run record a second time. Removing both reads is open work.
 - `firecube plugins create` generates a plugin that imports only `firecube.sdk`.
   The plugin requires `firecube>=0.1.9`. It carries the test
   `tests/test_import_boundary.py`, which fails on any other Firecube import. An
@@ -693,12 +779,19 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ### Fixed
 
-- A GenericZarr first write to the root group keeps the attributes that the
-  store holds. It merges the keys of the dataset with the stored keys, and the
-  stored value wins for a key in both. Before, the write replaced a stored value
-  with the value of the dataset. If the write raises an exception, the stored
-  keys stay. An append is unchanged: it restores the stored attributes as a
-  whole and adds no new key of the dataset.
+- A GenericZarr first write to an existing root group now keeps the stored
+  attributes that the dataset does not set. Before, the write replaced the
+  stored attributes with those of the dataset.
+  - For a key in both, the value of the plugin wins. A value that
+    `firecube zarr metadata set` wrote is therefore replaced on a first write.
+  - A stored key that the plugin does not set stays.
+  - If the write raises an exception, the stored keys that the plugin does not
+    set stay. A key that the plugin sets can already hold its value. The write
+    does not roll it back. A retry ends with the retry's value for every key it
+    sets.
+  - An append is unchanged. It restores the stored attributes as a whole and
+    adds no key of the dataset.
+  - A first write to a group other than the root is unchanged.
 - Every command that starts observability now shuts it down when its Click
   context closes. Before, a later command in the same process kept the log
   stream of the first command. This affects a caller that runs several commands
@@ -706,6 +799,16 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - A second `configure_tracing` after `shutdown_tracing` in one process now
   installs a live tracer provider. Before, it kept the shut-down provider and
   logged an already-shutdown warning.
+  - A tracer that your code requested before `shutdown_tracing` stays bound to
+    the shut-down provider. It exports no later span. Call
+    `opentelemetry.trace.get_tracer` again after the reconfigure.
+- Firecube no longer takes over or shuts down a tracer provider that it did
+  not create. Before, Firecube added its processors to the provider that your
+  application had installed, and `shutdown_tracing` shut that provider down.
+  - If your application installed an OpenTelemetry `TracerProvider`, Firecube
+    leaves it as it is. Your provider exports the Firecube spans.
+  - `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_DEBUG` add no Firecube exporter to
+    your provider. Configure the exporter on your provider.
 - `firecube zarr metadata apply` ignores the root attribute
   `firecube_last_modifier` when it compares a document with the result of a
   run. It now agrees with `list`. Take a snapshot while an earlier run of the
@@ -715,13 +818,24 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   terminal or a claim is held on the product. The message names the run and
   `firecube chunks runs abandon`. Before, a rerun that found the documents in
   place printed that nothing is written. A dry run is unchanged.
-- `firecube zarr metadata list` and `apply` refuse an orphaned journaled run,
-  and name the run. The `run.json` of such a run is missing or unreadable beside
-  event segments. A journal whose run was never recorded, with no `run.json` and
-  no segments, is still read as a journaled run.
-- `firecube chunks runs abandon` exits 1 with a named error when the `run.json`
-  cannot be parsed and the run has no event segments. It exited 70
-  before. If event segments exist, the command abandons the run.
+- `firecube zarr metadata list` and `apply` refuse a journaled run whose run
+  record is damaged, and name the run. A journal whose run was never recorded,
+  with no `run.json` and no segments, is still read as a journaled run.
+- `firecube zarr metadata apply` compares every Zarr metadata document as
+  canonical JSON when it resumes an interrupted run. Key order and whitespace
+  do not count. Before, only the root document ignored them, and a
+  document below the root had to match byte for byte.
+- A Zarr metadata revision whose `AttributePatch` sets a value that JSON cannot
+  carry is refused at plan time. An example is a NumPy scalar or array. The
+  command exits 1, names the key and writes nothing. Before, the run failed
+  later with exit 70.
+- The JSON log formatter writes `asctime` in UTC. Before, it wrote the local
+  time of the process followed by the letter `Z`.
+- A command no longer exits 70 for a run record that it cannot read. It exits 1
+  and names the run. See the entry on damaged runs under Added.
+- Firecube refuses to continue when it cannot list the runs of a product.
+  Before, a failed listing of `.firecube/runs/` read as no runs, and a writer
+  went ahead.
 - The journal of a snapshot restore carries `schema_version` `v1`. Firecube
   refuses a restore journal without it.
 - `firecube release verify` and a rerun of a pinned release report

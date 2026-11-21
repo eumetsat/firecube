@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Literal
 
@@ -184,6 +185,12 @@ def age_run(run_dir: Path, seconds: float) -> None:
         os.utime(path, (stat.st_atime - seconds, stat.st_mtime - seconds))
 
 
+def unmark_store(store: Path) -> None:
+    """Remove the store mark and the run markers, so a writer on it runs the full scan."""
+    shutil.rmtree(store / ".firecube" / "active", ignore_errors=True)
+    (store / ".firecube" / "active.json").unlink(missing_ok=True)
+
+
 def write_damaged_run(store: Path, *, label: str, run_id: str, case: str, age_s: float = 0) -> Path:
     """Build an intact complete run in ``store``, damage it as ``case`` says, return its directory.
 
@@ -191,6 +198,7 @@ def write_damaged_run(store: Path, *, label: str, run_id: str, case: str, age_s:
     """
     run_dir = write_intact_run(store, label=label, run_id=run_id)
     damage_run(run_dir, case)
+    unmark_store(store)  # a run damaged behind the markers' back is found by the full scan only
     if age_s:
         age_run(run_dir, age_s)
     return run_dir

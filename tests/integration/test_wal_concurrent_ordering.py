@@ -51,8 +51,8 @@ import pytest
 from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
+    RUN_EVENT_SCHEMA_VERSION,
     RUNS_DIRNAME,
-    SCHEMA_VERSION,
 )
 from firecube.core.errors import ControlPlaneCorruptionError
 from tests.helpers.storage import make_test_binding
@@ -262,9 +262,9 @@ def _parse_wal_events(tmp_path: Path) -> list[dict[str, Any]]:
                 raise AssertionError(
                     f"WAL segment {path} contains malformed JSON at line {line_no}: {exc}"
                 ) from exc
-            assert event.get("schema_version") == SCHEMA_VERSION, (
+            assert event.get("schema_version") == RUN_EVENT_SCHEMA_VERSION, (
                 f"WAL event in {path}:{line_no} has unexpected schema_version "
-                f"{event.get('schema_version')!r}; expected {SCHEMA_VERSION!r}"
+                f"{event.get('schema_version')!r}; expected {RUN_EVENT_SCHEMA_VERSION!r}"
             )
             events.append(event)
     return events

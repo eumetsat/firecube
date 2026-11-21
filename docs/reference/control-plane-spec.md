@@ -7,12 +7,14 @@ specification, not a guide: a reader with no Firecube installation can parse
 normative.
 
 Each document type has its own format version. Every JSON document carries its
-own `schema_version` field, with one exception. The archive create journal
-carries no version field.
+own `schema_version` field, with two exceptions. The archive create journal
+and the active-run marker carry no version field.
 
 | Surface | Version |
 |---|---|
-| Control-plane envelope: `schema.json`, run records, WAL events, compact cache, `LATEST.json` | `v2` |
+| Control-plane envelope: `schema.json`, run records, compact cache, `LATEST.json` | `v2` |
+| WAL events | `v3` written, `v2` and `v3` read |
+| Store mark: `active.json` | `v1` |
 | Index records: `index/current.json`, `slot_index/current.json` | `v1` |
 | Metadata snapshots: manifests, records and `metadata/refs/latest.json` | `v1` |
 | Release records and the release ref `releases/refs/current.json` | `v2` |
@@ -34,6 +36,8 @@ The control plane lives inside the product root, in a directory named
     runs/<run_id>/events-NNNNN.jsonl   WAL segments for that run, NNNNN from 00000
     runs/<run_id>/plan.json      Journal of a Zarr metadata revision run, an archive create run or a snapshot restore run
     runs/rechunked-<uuid>/plan.json    Completeness record of a rechunk run
+    active.json                  Store mark, created once
+    active/<name>                Active-run marker, one file per run that is not terminal
     claims/<digest>.json         Write claims, one file per claimed write domain
     compact/compact-<generation>.jsonl       Projected chunk records
     compact/compact-<generation>.meta.json   Compact cache metadata
@@ -50,7 +54,8 @@ The control plane lives inside the product root, in a directory named
     releases/inventories/<hash>.json   Inventory of the objects of the product at one cut
 ```
 
-Only the directories a product has used exist. A serial ingest without a
+Only the directories a product has used exist. A store that no run of this
+version has written has no `active/` directory and no `active.json`. A serial ingest without a
 declared index has no `index/` directory. A product with no compact cache
 rebuild has no `compact/` directory. A product with no snapshot has no
 `metadata/` directory. A release run creates the `releases/` directory when it
@@ -73,7 +78,7 @@ JSON. Writers publish through
 a temporary object followed by an atomic rename (local filesystems) or a
 conditional put (object stores).
 
-Some writes create a file and never replace it. `schema.json`,
+Some writes create a file and never replace it. `schema.json`, `active.json`,
 claim files, `index/current.json`, `slot_index/current.json` and release records
 fail when the file already exists. The journal `plan.json` fails too, unless the existing
 file holds the same bytes.
@@ -187,7 +192,7 @@ compaction. `firecube chunks runs list` and the admission of a writer judge
 - Its bytes are not UTF-8.
 - A line does not parse as JSON.
 - A line is JSON but not an object.
-- An event does not carry the `schema_version` of the format, `"v2"`.
+- An event does not carry the `schema_version` of the format, `"v2"` or `"v3"`.
 
 A torn tail is a last line of a segment that has no trailing newline and does
 not parse. A torn tail is not damage in two positions:
@@ -274,7 +279,7 @@ Segments are immutable once sealed. Every event carries this envelope:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | `"v2"` |
+| `schema_version` | string | `"v3"` when written. A reader accepts `"v2"` and `"v3"`. |
 | `event_id` | string | Unique event identifier |
 | `event_type` | string | One of the event types below |
 | `product` | string | Logical product name |
@@ -282,6 +287,10 @@ Segments are immutable once sealed. Every event carries this envelope:
 | `timestamp` | number | Unix timestamp (seconds) |
 | `record` | object | Event-type-specific payload |
 | `meta` | object | Optional; omitted when empty |
+
+Only the version of the event envelope is `v3`. The `schema_version` of
+`run.json` stays `"v2"`. The `schema_version` of a chunk record inside
+`record` stays `"v2"`.
 
 Event types:
 
@@ -311,6 +320,119 @@ The `index_ensured` payload records `run_id`, `product`, `identity_hash`, the
 sorted `axis_kinds` and `groups` of the declaration, an ISO 8601 `timestamp`,
 and an `outcome` that is one of `created`, `matched_existing`,
 `conflict_refused`, or `rebuilt`.
+
+## Active-run markers
+
+The marker files let a reader ask whether any run is unfinished without reading
+every run record. The question is "is any run started or damaged?".
+
+### Marker: `active/<name>`
+
+A marker names a run that can be unfinished. `<name>` is the run id with `%`
+written `%25`, then `/` written `%2F`. A reader MUST take the run id from the
+name by reversing both changes. The marker is the JSON object
+`{"run_id": "<run id>"}`. It has no `schema_version`. A writer replaces it
+atomically.
+
+Only the writer of a run removes its marker. A reader MUST NOT remove one,
+because a run id can start again.
+
+### Store mark: `active.json`
+
+The file holds `{"schema_version": "v1"}`. It states that every run directory
+that is not terminal has a marker. A directory that holds no run yet counts.
+The file lives apart from `product.json`. A writer creates it only if it is
+absent. It never replaces it.
+
+### Write order
+
+A writer that starts a run takes these steps in this order:
+
+1. Stamp the product label in `product.json`. A store that records another label refuses the writer.
+2. If `active.json` is absent, scan `runs/` once. Write a marker for each run that is started or damaged. Write one for each directory that holds no run yet. Then create `active.json`.
+3. Write the marker of the run.
+4. Create `schema.json` if it is absent.
+5. Write `run.json` with the status `started`.
+6. Write the events in segments.
+
+If a run cannot be read in step 2, the writer creates no `active.json`. A later
+writer scans again. A writer that resumes a run that is not terminal skips steps
+2 and 5.
+
+A writer that ends a run takes these steps:
+
+1. Write the last segment.
+2. Replace `run.json` with the terminal status.
+3. Remove the marker.
+
+If the removal fails, the writer logs a warning and leaves the marker.
+
+### Crash windows
+
+A run of this version has its marker from before its first record until after
+its terminal record. A crash therefore leaves one of these states:
+
+| The crash falls | The store holds | The question |
+|---|---|---|
+| Between steps 3 and 5 | A marker and no run record | Reports no unfinished run for that marker |
+| After step 5, before the terminal `run.json` | A marker and a `started` run | Reports the run as unfinished |
+| After the terminal `run.json`, before the removal | A marker and a terminal run | Reads the run and skips it |
+
+A crash never leaves a run that is not terminal without a marker. A writer
+that is older than this version leaves no marker. See
+[Stop the older writers](#stop-the-older-writers).
+
+### The question
+
+On a store with `active.json`, the question lists `active/` and reads the
+`run.json` of each marked run. It reads the directory of a run only when
+`run.json` is absent, empty or damaged. It answers from the marked runs that
+are not terminal. If every run record is intact, this costs one listing and one
+read for each marked run. A missing, empty or damaged `run.json` can add listings
+and requests for the modification time.
+
+The question runs the full scan of `runs/` instead in these cases:
+
+- The store has no `active.json`.
+- The mark-presence check fails.
+- The listing of `active/` raises an error.
+- A marker name is no run id, or a marked run cannot be read.
+
+An absent `active/` directory triggers the full scan only when the listing
+raises an error. On S3 through `fsspec`, an empty prefix raises
+`FileNotFoundError`. A marked store with no marker then always takes the full
+scan. The full scan reads one `run.json` for each run.
+
+On the `obstore` driver, the listing of an empty prefix returns an empty list.
+The question reads that list as no unfinished run and does not scan. A marked
+store that lost its markers can therefore hide an unfinished run on `obstore`.
+
+A writer that asks also repairs the store. After a full scan of an unmarked
+store, it writes the missing markers and creates `active.json`. After a fallback
+on a marked store, it writes the markers it found missing. A dry run and a
+read-only command write nothing.
+
+### Stop the older writers
+
+A writer from before this version writes no marker and no `v3` event. Two
+writers that upgrade one store at the same time lose no run. Each upgrader
+writes its markers before it tries to create `active.json`. Every older writer
+MUST stop before the first writer of this version starts.
+
+### Restore
+
+A restore of a single ZIP archive copies neither `active.json` nor a marker. The
+runs that it copies carry no markers. The restore removes `active.json` from its
+target, and keeps the marker of its own run. The next writer of the restored
+store scans every run and marks the store.
+
+A restore of an incremental ZIP chain is an exception. It copies the archived
+`active.json` back and restores no markers. The next writer trusts that mark, so
+an unfinished run in the chain stays unseen until a full scan runs.
+
+A Tensogram restore removes `active.json`. It replays each run with archived
+spans through the event writer, and a replayed run that is not terminal gets a marker. The next writer
+scans every run and marks the store.
 
 ## Claims
 
@@ -565,7 +687,8 @@ The keys of a `release_create` run mean:
 A `release_create` run is recorded as started before its first write. A kill
 therefore leaves a started record that names the artifact. A reader finds the
 partial artifact through that record. The inventory of a release leaves out the
-records of the release run itself.
+records of the release run itself. It also leaves out the marker of that run,
+because the terminal record removes the marker.
 
 A rerun of a `pinned` release checks its version pins before it makes the
 release current. It refuses when a pinned version is lost. It refuses when the

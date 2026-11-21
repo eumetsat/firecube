@@ -204,7 +204,12 @@ File upstream at `https://github.com/ecmwf/tensogram` if Phase 1 implementation 
 
 ### §16 — Wave 2: LSM active-run index + completed-slots bitmap for O(range) resume-guard
 
-- UNDECIDED
+- UNDECIDED. The active-run markers exist since 2026-11-21. The rest is open.
+
+- **Built (2026-11-21):** The markers `.firecube/active/<run_id>` and the store mark `.firecube/active.json` exist. The writer takes the order of the structural design below. The run events carry the `schema_version` `v3`. One question, `ChunkManager.unfinished_runs`, answers from the markers. The spec is `docs/reference/control-plane-spec.md`.
+- **Measured result (2026-11-21, measured, `fsspec` driver, S3 through moto):** The markers did not cut the cost of an append ingest. With 1000 earlier runs it sent 8133 requests against 4123 before the markers. With 100 earlier runs it sent 931 against 522. The design predicted about 2,100 at 1000 runs. The `obstore` driver is not measured.
+- **Why (measured at 100 runs):** Two defects cause it. First, an empty `active/` prefix does not exist on S3. The listing fails, and the question falls back to the full scan of every run record. Second, that scan does not fill the run-entry cache, so the replay of the write spans reads every run record again.
+- **Left:** (1) A rule for the empty prefix. A sentinel object inside `active/` is one option. The rule must also tell a store whose markers were deleted from a store with none. (2) Fill the run-entry cache from the scan. (3) A new measurement at 10, 100 and 1000 runs on both drivers, with the baseline of 4123 requests. (4) The completed-slots bitmap and the span index. (5) A reader or sweep that removes a stale marker. None of the five is built.
 
 - **Goal:** Reduce `ResumeGuard.enforce()` from O(N) to O(range) by adding a derived read-model (per DESIGN §27) that captures active runs and completed slots without depending on full run-directory enumeration. Wave 1 (commit `7847254`) added memoization as a short-term fix; Wave 2 replaces the underlying scan with a purpose-built index.
 

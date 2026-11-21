@@ -567,6 +567,8 @@ class ManifestWalWriter:
             run_stale_threshold_s=self._repo.run_stale_threshold_s,
             slot_range=slot_range,
             slot_group=slot_group,
+            # The one start path: a store this version has not marked is upgraded first.
+            before_start=lambda: self._repo.ensure_store_marked(product),
         )
         self._repo._writers[key] = writer
         return writer

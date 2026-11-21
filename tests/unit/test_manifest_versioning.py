@@ -22,7 +22,7 @@ from tests.helpers.storage import make_test_binding
 
 
 def test_control_plane_schema_version(tmp_path):
-    """Verify that `.firecube/` WAL and the compact cache carry schema_version='v2'."""
+    """Verify that `.firecube/` event envelopes carry schema_version='v3'; the v2 records and the compact cache keep 'v2'."""
     workspace = tmp_path / "workspace"
     output_root = tmp_path / "repo"
     output_root.mkdir()
@@ -75,7 +75,7 @@ def test_control_plane_schema_version(tmp_path):
         )
     assert len(lines) >= 3
     for event in lines:
-        assert event["schema_version"] == "v2"
+        assert event["schema_version"] == "v3"
         assert "event_type" in event
         assert event["record"]["schema_version"] == "v2"
 

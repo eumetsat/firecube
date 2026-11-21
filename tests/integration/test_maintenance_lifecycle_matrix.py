@@ -38,6 +38,7 @@ from firecube.cli.main import cli
 from firecube.core.controlplane.types import WriteDomain
 from firecube.core.product.open import open_product
 from tests.helpers.kill import KILLED, WINDOWS, run_command
+from tests.helpers.runs import unmark_store
 from tests.helpers.storage import stamp_test_label
 
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
@@ -426,6 +427,7 @@ def _stage_refusal(store: Path, label: str, state: str, stack) -> None:
         run_dir = store / ".firecube" / "runs" / "damaged-run"
         run_dir.mkdir(parents=True)
         (run_dir / "run.json").write_text("{not json")
+        unmark_store(store)  # the full scan finds it; the markers cannot
         return
     product = stack.enter_context(
         open_product(store.as_uri(), format="zarr", product_name=label, require_label=False)
@@ -462,6 +464,17 @@ def test_dry_run_exits_with_the_code_of_the_real_run_on_an_admission_refusal(tmp
 
     assert (real.exit_code, dry.exit_code) == (1, 1), f"real: {real.output}\ndry: {dry.output}"
     assert blocker[state] in real.output and blocker[state] in dry.output
+
+
+def test_rechunk_never_marks_its_source_store_though_it_shares_the_target_label(tmp_path):
+    world = ROWS["rechunk"].build(tmp_path)
+    source = world.claimed[0]
+    (source / ".firecube/active.json").unlink(missing_ok=True)
+    result = CliRunner().invoke(cli, world.real)
+    assert result.exit_code == 0, result.output
+    assert not (source / ".firecube/active.json").exists()
+    assert not list((source / ".firecube/active").glob("*"))
+    assert _runs(world.control), "the target records its own run"
 
 
 @pytest.mark.parametrize("name", [*ROWS, "preallocate"])

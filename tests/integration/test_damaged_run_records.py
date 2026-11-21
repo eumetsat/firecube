@@ -42,6 +42,7 @@ from tests.helpers.runs import (
     damage_run,
     run_dir_of,
     write_damaged_run,
+    write_intact_run,
 )
 
 pytestmark = pytest.mark.integration
@@ -196,6 +197,16 @@ def test_ingest_refuses_a_damaged_run_and_names_it(tmp_path: Path, case: str) ->
     assert sorted(p.name for p in (store / ".firecube" / "runs").iterdir()) == before, (
         "the refused ingest recorded a run"
     )
+
+
+def test_ingest_refuses_a_started_run_damaged_in_place_behind_its_marker(tmp_path: Path) -> None:
+    assert _ingest(tmp_path).exit_code == 0
+    store = tmp_path / "t.zarr"
+    run_dir = write_intact_run(store, label=LABEL, run_id=RUN_ID, status="started")
+    damage_run(run_dir, "run_json_not_json_with_segments")
+    assert (store / ".firecube" / "active" / RUN_ID).exists(), "the run has no marker"
+
+    _assert_refused_naming_the_run(_ingest(tmp_path, "--option", "resume_existing=true"))
 
 
 @BY_RUN_JSON_CASE

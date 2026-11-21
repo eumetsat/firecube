@@ -131,7 +131,7 @@ def test_populated_product_counts_runs_and_spans_slot_range(tmp_path: Path) -> N
 
     assert guard.last_metrics is not None
     summary = guard.last_metrics.as_summary()
-    assert summary["resume_guard_runs_enumerated"] == 10
+    assert summary["resume_guard_runs_enumerated"] == 0
     assert summary["resume_guard_spans_scanned"] == 2
     assert summary["resume_guard_enforce_duration_s"] > 0.0
 
@@ -149,7 +149,7 @@ def test_populated_product_counts_runs_and_spans_legacy_path(tmp_path: Path) -> 
 
     assert guard.last_metrics is not None
     summary = guard.last_metrics.as_summary()
-    assert summary["resume_guard_runs_enumerated"] == 5
+    assert summary["resume_guard_runs_enumerated"] == 0
     assert summary["resume_guard_spans_scanned"] == 3
     assert summary["resume_guard_enforce_duration_s"] >= 0.0
 

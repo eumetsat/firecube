@@ -43,6 +43,21 @@ Run listings are sorted.
 A golden file stores, per document, the sha256 of its canonical normalised JSON and a short
 summary. A mismatch prints the normalised document.
 
+One difference from the recorded 36b4e660 cells is expected and stated here, not recorded:
+the first writer of this version on a store that holds no store mark creates it. After an
+append ingest or a release create the cube therefore holds the file ``.firecube/active.json``
+with the document ``{"schema_version": "v1"}``, and a release inventory lists that file as one
+more row (``objects=31`` instead of ``objects=30``). For those two commands the test first
+requires that the cube held no mark before the command, then removes exactly the mark (file,
+document, inventory row) from the observed state and compares what is left with the unchanged
+recorded cell. A second difference, or a mark that is missing, still fails. The other commands
+write no mark and are compared as recorded.
+
+The ``main`` cube is written by whatever ``main`` resolves to when the tests run; the golden
+file records that commit as its writer. If ``main`` moves to a tree that already writes the
+mark, the cube holds the mark before the command and the precondition above fails, which means
+the ``main`` cells must be recaptured and this exception dropped for them.
+
 To recapture, run ``FIRECUBE_RECAPTURE_GOLDEN=<commit> uv run pytest <this module> -m
 "slow or not slow"`` in a tree whose ``src`` is that commit. The run refuses any other tree,
 refuses a command that does not exit 0, writes the commit and the writer commits of the
@@ -87,6 +102,10 @@ COMMANDS = (
 )
 STALE_COMMANDS = {"stale_runs_list_json", "stale_sweep"}
 CONTENT_ADDRESSED_PREFIXES = ("metadata/", "releases/inventories/")
+# The commands whose first run of this version on an unmarked store creates the store mark.
+MARKING_COMMANDS = {"append_ingest", "release_create"}
+STORE_MARK_FILE = "active.json"
+STORE_MARK_DOCUMENT = {"schema_version": "v1"}
 
 # One preallocate run and one ingest run, by shape, as the cubes are written.
 EXPECTED_RUNS = [
@@ -217,6 +236,24 @@ def _check_sizes(cube: Path, documents: dict[str, Any]) -> dict[str, Any]:
     return checked
 
 
+def _remove_store_mark(files: list[str], *document_sets: dict[str, Any]) -> None:
+    """Remove exactly the store mark from an observed state, failing when it is not all there.
+
+    The mark is the file, the document and, in every release inventory, the one row for it.
+    """
+    assert STORE_MARK_FILE in files, "the command wrote no store mark"
+    files.remove(STORE_MARK_FILE)
+    for documents in document_sets:
+        assert documents.pop(STORE_MARK_FILE) == STORE_MARK_DOCUMENT
+        for name, document in documents.items():
+            if name.startswith("releases/inventories/"):
+                rows = [
+                    r for r in document["objects"] if r["key"] != f".firecube/{STORE_MARK_FILE}"
+                ]
+                assert len(rows) == len(document["objects"]) - 1, f"{name} lacks the mark row"
+                document["objects"] = rows
+
+
 def _stale_the_ingest_run(cube: Path) -> None:
     """Turn the ingest run of ``cube`` into a started run last heard from in 1970."""
     for run_json in (cube / ".firecube" / "runs").glob("*slot=*/run.json"):
@@ -250,18 +287,28 @@ def _commands(cube: Path, tmp_path: Path) -> dict[str, list[str]]:
     }
 
 
-def _observe(original: Path, command: str, tmp_path: Path) -> tuple[int, dict[str, Any], str]:
-    """Run ``command`` on a copy of ``original``; return exit code, normalised state, stderr."""
+def _observe(
+    original: Path, command: str, tmp_path: Path, expect_store_mark: bool = False
+) -> tuple[int, dict[str, Any], str]:
+    """Run ``command`` on a copy of ``original``; return exit code, normalised state, stderr.
+
+    With ``expect_store_mark`` the cube must hold no mark before the command, and the state
+    returned is the observed one without the mark the command created.
+    """
     copy = tmp_path / "cube.zarr"
     shutil.copytree(original, copy)
     if command in STALE_COMMANDS:
         _stale_the_ingest_run(copy)
-    before_documents, _, _ = _read_state(copy)
+    before_documents, before_files, _ = _read_state(copy)
+    if expect_store_mark:
+        assert STORE_MARK_FILE not in before_files, "the cube already holds a store mark"
 
     completed = run_cli(current_tree(), *_commands(copy, tmp_path)[command])
 
     documents, files, events = _read_state(copy)
     checked = _check_sizes(copy, documents)
+    if expect_store_mark:
+        _remove_store_mark(files, documents, checked)
     roots = {
         copy.as_uri(): "<CUBE_URI>",
         copy.as_posix(): "<CUBE>",
@@ -400,9 +447,12 @@ def cube(
 def test_command_on_existing_cube_matches_recorded_output_and_state(
     cube: tuple[str, Path], command: str, tmp_path: Path
 ) -> None:
-    """The tree under test treats a cube written by an older tree as it did at 36b4e660."""
+    """The tree under test treats a cube written by an older tree as it did at 36b4e660.
+
+    The one stated exception is the store mark that a first ingest or release creates.
+    """
     kind, original = cube
-    exit_code, state, stderr = _observe(original, command, tmp_path)
+    exit_code, state, stderr = _observe(original, command, tmp_path, command in MARKING_COMMANDS)
 
     golden = json.loads((GOLDEN_DIR / f"{kind}.json").read_text())
     recorded = golden["cells"][command]

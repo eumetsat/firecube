@@ -45,8 +45,13 @@ import firecube.maintenance.zarr.metadata.adopt as adopt_module
 import firecube.maintenance.zarr.metadata.run as run_module
 from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
+from firecube.core.controlplane._wal_reader import WalReader
 from firecube.core.controlplane.claims import ClaimHandle
-from firecube.core.controlplane.types import exclusive_maintenance_domain
+from firecube.core.controlplane.types import (
+    MAINTENANCE_OP_SCRUB,
+    MAINTENANCE_OP_SNAPSHOT_RESTORE,
+    exclusive_maintenance_domain,
+)
 from firecube.core.errors import (
     ConfigurationError,
     ProductLabelMismatchError,
@@ -2244,8 +2249,11 @@ def test_killed_restore_is_recovered_by_runs_abandon_and_the_rerun_converges(tmp
     assert _tree(store, firecube=False) == original
 
 
-def test_restore_of_a_snapshot_from_an_earlier_run_of_the_same_revision_keeps_it_applied(tmp_path):
-    store = _store(tmp_path, 3)
+@FORMATS
+def test_restore_of_a_snapshot_from_an_earlier_run_of_the_same_revision_keeps_it_applied(
+    tmp_path, fmt
+):
+    store = _store(tmp_path, fmt)
     _apply(store, RETITLE)
     ids = set(_snapshot_ids(store))
     _cli(store, "snapshot", "take")
@@ -2393,6 +2401,54 @@ def test_runs_abandon_by_id_succeeds_for_a_run_with_unparseable_run_json_and_no_
     assert _attrs(store)["title"] == "After"
 
 
+def _fail_run_json_read(monkeypatch, run_id: str) -> None:
+    """Make the storage read of one run's `run.json` raise, as a flaky object store does."""
+    real = WalReader._read_run_json
+
+    def read(self, uri):
+        if run_id in uri.to_str():
+            raise OSError("planted storage read failure")
+        return real(self, uri)
+
+    monkeypatch.setattr(WalReader, "_read_run_json", read)
+
+
+def test_list_refuses_a_completed_restore_whose_run_record_the_storage_cannot_read(
+    tmp_path, monkeypatch
+):
+    store, before_id, _ = _revised_store(tmp_path, 3)
+    _snapshot_restore(store, before_id)
+    ((run_id, _),) = _runs(store, RESTORE_RUNS).items()
+    _fail_run_json_read(monkeypatch, run_id)
+
+    result = _cli(store, "zarr", "metadata", "list", exit_code=1)
+
+    assert run_id in result.output
+
+
+@pytest.mark.parametrize(
+    ("run_id", "unreadable"),
+    [("snapshot-restore-storage-unreadable", True), ("ingest-unfinished", False)],
+    ids=["unreadable-restore-run", "unfinished-run-of-another-command"],
+)
+def test_snapshot_restore_refuses_an_unfinished_or_unreadable_run_and_writes_nothing(
+    tmp_path, monkeypatch, run_id, unreadable
+):
+    store, before_id, _ = _revised_store(tmp_path, 3)
+    op = MAINTENANCE_OP_SNAPSHOT_RESTORE if unreadable else MAINTENANCE_OP_SCRUB
+    with _open(store) as product:
+        product.manager.record_maintenance_started(
+            product=product.label, run_id=run_id, op=op, scope_meta={}
+        )
+    if unreadable:
+        _fail_run_json_read(monkeypatch, run_id)
+    held = _tree(store)
+
+    _snapshot_restore(store, before_id, exit_code=1)
+
+    assert _tree(store) == held
+
+
 @pytest.mark.parametrize(
     "value",
     [np.float32(1.5), np.int64(7), np.array([1, 2, 3])],
@@ -2446,6 +2502,36 @@ def test_rerun_after_a_reserialised_document_compares_canonical_json_at_every_no
 
     assert "already applied" in result.output and run_id in result.output
     assert list(_runs(store)) == [run_id]
+
+
+@FORMATS
+def test_rerun_refuses_a_foreign_stamp_on_an_array_document_the_step_changed(tmp_path, fmt):
+    """Only the root document's stamp is ignored: the same key on an array is a hand edit."""
+    store = _store(tmp_path, fmt)
+    _apply(store, RETITLE)
+    path = store / ARRAY_DOC[fmt]
+    document = json.loads(path.read_text())
+    document.get("attributes", document)["firecube_last_modifier"] = {"run_id": "foreign"}
+    path.write_text(json.dumps(document))
+    edited = _tree(store)
+
+    refusal = _apply(store, RETITLE, exit_code=1).output
+
+    assert "already applied" not in refusal and ARRAY_DOC[fmt] in refusal
+    assert _tree(store) == edited
+
+
+@FORMATS
+def test_rerun_is_applied_when_the_root_is_back_to_its_bytes_from_before_an_adopted_step(
+    tmp_path, fmt
+):
+    store = _store(tmp_path, fmt, applied=True)
+    path = store / {2: ".zattrs", 3: "zarr.json"}[fmt]
+    unstamped = path.read_bytes()
+    assert "adopted" in _apply(store, RETITLE).output  # the run changes the root only by its stamp
+    path.write_bytes(unstamped)
+
+    assert "already applied" in _apply(store, RETITLE).output
 
 
 @pytest.mark.s3

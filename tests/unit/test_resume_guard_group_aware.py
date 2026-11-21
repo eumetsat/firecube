@@ -57,7 +57,7 @@ def _make_run(
 
 def _make_guard(runs: list[RunInfo]) -> ResumeGuard:
     chunk_manager = MagicMock()
-    chunk_manager.list_runs.return_value = runs
+    chunk_manager.unfinished_runs.return_value = (runs, [])
     chunk_manager.list_chunks.return_value = []
     return ResumeGuard(
         plugin_name="test_product",

@@ -65,7 +65,7 @@ def test_resume_guard_no_bypass(tmp_path: Path) -> None:
     session = make_test_session(tmp_path, product="product.zarr")
 
     chunk_manager = MagicMock()
-    chunk_manager.list_runs.return_value = []
+    chunk_manager.unfinished_runs.return_value = ([], [])
     chunk_manager.list_chunks.return_value = [MagicMock(meta={"plugin": "test"})]
 
     storage_ctx = MagicMock()

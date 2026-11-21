@@ -26,11 +26,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from firecube.core.controlplane.types import (
+    ACTIVE_DIRNAME,
+    ACTIVE_MARK_FILENAME,
     CLAIMS_DIRNAME,
     CONTROL_DIRNAME,
     PRODUCT_LABEL_FILENAME,
     RUNS_DIRNAME,
     SCHEMA_FILENAME,
+    active_marker_name,
 )
 from firecube.core.errors import ConfigurationError
 
@@ -40,6 +43,10 @@ if TYPE_CHECKING:
 
 PRODUCT_LABEL_KEY = f"{CONTROL_DIRNAME}/{PRODUCT_LABEL_FILENAME}"
 """The product key of the label stamp, relative to the product root."""
+ACTIVE_MARK_KEY = f"{CONTROL_DIRNAME}/{ACTIVE_MARK_FILENAME}"
+"""The product key of the store mark, relative to the product root."""
+ACTIVE_PREFIX = f"{CONTROL_DIRNAME}/{ACTIVE_DIRNAME}/"
+"""The key prefix of the active-run markers, relative to the product root."""
 
 
 def refuse_other_product_label(session: StorageSession, label: str) -> None:
@@ -81,7 +88,8 @@ def clear_target(target_path: Path, *, keep_run_id: str | None) -> None:
 
     The kept entries are ``.firecube/claims/``, ``.firecube/schema.json``,
     ``.firecube/product.json`` and, when ``keep_run_id`` is given,
-    ``.firecube/runs/<keep_run_id>/``.
+    ``.firecube/runs/<keep_run_id>/`` and its marker ``.firecube/active/<keep_run_id>``.
+    The store mark ``.firecube/active.json`` goes, so the next writer scans every run.
 
     Raises:
         ConfigurationError: If the target, a kept entry or a directory holding one
@@ -91,8 +99,25 @@ def clear_target(target_path: Path, *, keep_run_id: str | None) -> None:
     kept = {control / CLAIMS_DIRNAME, control / SCHEMA_FILENAME, control / PRODUCT_LABEL_FILENAME}
     if keep_run_id is not None:
         kept.add(control / RUNS_DIRNAME / keep_run_id)
+        kept.add(control / ACTIVE_DIRNAME / active_marker_name(keep_run_id))
     _refuse_symlinked_kept_paths(target_path, kept)
     _remove_all_except(target_path, kept)
+
+
+def is_active_run_key(key: str) -> bool:
+    """Tell whether a product key is the store mark or an active-run marker.
+
+    A restore copies neither: the runs it copies carry no markers, so the store stays unmarked.
+    """
+    return key == ACTIVE_MARK_KEY or key.startswith(ACTIVE_PREFIX)
+
+
+def remove_store_mark(target_path: Path) -> None:
+    """Remove the store mark of the local restore target, so the next writer scans every run.
+
+    The restore's own run marked a store that had no mark when it started.
+    """
+    (target_path / ACTIVE_MARK_KEY).unlink(missing_ok=True)
 
 
 def _refuse_symlinked_kept_paths(target_path: Path, kept: set[Path]) -> None:

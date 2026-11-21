@@ -34,14 +34,17 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
+from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 from tests.helpers.older_release import release_tree, run_cli
 from tests.helpers.runs import write_intact_run
+from tests.helpers.storage import make_test_binding
 from tests.unit._helpers.counting_fs import admission_requests
 
 pytestmark = pytest.mark.integration
@@ -285,6 +288,28 @@ def test_run_started_between_another_writers_upgrade_scan_and_mark_stays_discove
         CliRunner().invoke(cli, ["chunks", "runs", "abandon", *flags, "--yes-i-really-mean-it"])
         result = _ingest(store, (100, 200))
         assert (result.exit_code != 0 and left in result.output) if left else result.exit_code == 0
+
+
+def test_pending_run_at_upgrade_is_unfinished_after_its_window(tmp_path: Path) -> None:
+    """A pending run.json at the first new writer's upgrade is still reported once it is damaged."""
+    store = tmp_path / "cube.zarr"
+    (store / ".firecube/runs/pending").mkdir(parents=True)
+    (store / ".firecube/runs/pending/run.json").touch()
+    binding = make_test_binding(tmp_path, product=store.name, label="p")
+    manager = ChunkManager(binding=binding, workspace=tmp_path)
+    record: dict[str, Any] = {"product": "p", "run_id": "first", "output_path": store.as_uri()}
+    record |= {"output_format": "zarr", "size": 0, "meta": {}}
+    manager.record_run_started(**record)
+    manager.record_run_terminal(**record, status="complete")
+
+    with patch("firecube.core.controlplane._run_state.time.time", return_value=time.time() + 121):
+        fast, _ = manager.unfinished_runs(product="p")
+        full, _ = manager.scan_runs(product="p")
+    manager.close()
+
+    unfinished = [(r.run_id, r.status) for r in full if r.status != "complete"]
+    assert unfinished == [("pending", "damaged")]
+    assert [(r.run_id, r.status) for r in fast] == unfinished
 
 
 def _archive_of(tmp_path: Path) -> Path:

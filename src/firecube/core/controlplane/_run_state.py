@@ -241,15 +241,29 @@ class SegmentParse:
     damage: str | None = None
 
 
+def run_json_needs_segment_listing(raw: bytes | None) -> bool:
+    """Tell whether the state `classify_run_json` gives these `run.json` bytes depends on segments.
+
+    Only an absent `run.json` and one that decodes to blank text are judged by whether the
+    run directory lists a segment.
+    """
+    if raw is None:
+        return True
+    try:
+        return not raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return False
+
+
 def parse_run_segment(
-    data: bytes, *, location: str, allow_torn_tail: bool, schema_version: str
+    data: bytes, *, location: str, allow_torn_tail: bool, schema_versions: Collection[str]
 ) -> SegmentParse:
     """Parse the bytes of one event segment, one JSON event per line.
 
     With `allow_torn_tail`, a last line without a newline that does not parse is a write
     cut short and ends the parse. Bytes that are not UTF-8, or any other line that does not
-    parse, is not a JSON object, or records another `schema_version`, are damage.
-    `location` names the segment in the message.
+    parse, is not a JSON object, or records a `schema_version` outside `schema_versions`,
+    are damage. `location` names the segment in the message.
     """
     try:
         decoded = data.decode("utf-8")
@@ -277,7 +291,7 @@ def parse_run_segment(
                 damage=f"Corrupt WAL event in {location} at line {index + 1}: not a JSON object",
             )
         found = event.get("schema_version")
-        if found != schema_version:
+        if not isinstance(found, str) or found not in schema_versions:
             return SegmentParse(
                 events, damage=f"Unsupported event schema version in {location}: {found}"
             )

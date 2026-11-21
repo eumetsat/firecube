@@ -63,7 +63,7 @@ def _make_guard(chunk_manager: MagicMock) -> ResumeGuard:
 
 def _make_chunk_manager(runs: list[RunInfo]) -> MagicMock:
     chunk_manager = MagicMock()
-    chunk_manager.list_runs.return_value = runs
+    chunk_manager.unfinished_runs.return_value = (runs, [])
     chunk_manager.list_chunks.return_value = []
     return chunk_manager
 
@@ -140,7 +140,7 @@ def test_same_range_with_force_reingest_allows_without_run_scan():
     )
 
     guard.log.warning.assert_not_called()  # pyright: ignore[reportAttributeAccessIssue]
-    chunk_manager.list_runs.assert_not_called()
+    chunk_manager.unfinished_runs.assert_not_called()
     chunk_manager.list_chunks.assert_not_called()
 
 

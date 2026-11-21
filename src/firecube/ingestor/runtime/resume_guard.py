@@ -22,7 +22,14 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from firecube.core.controlplane._run_state import RunState, describe_damage
-from firecube.core.errors import Message, Operation, Param, Placeholder, PluginOption
+from firecube.core.errors import (
+    ControlPlaneCorruptionError,
+    Message,
+    Operation,
+    Param,
+    Placeholder,
+    PluginOption,
+)
 from firecube.core.observability.metrics import ResumeGuardMetrics, resume_guard_span
 from firecube.core.zarr.validation import validate_group_with_fs
 from firecube.ingestor.errors import RangeOverlapError, ResumeConflictError
@@ -146,7 +153,11 @@ class ResumeGuard:
         )
 
     def _record_runs_enumerated(self, *, product: str, metrics: ResumeGuardMetrics) -> None:
-        """Read cache size defensively; tolerates MagicMock chunk_managers in existing tests."""
+        """Add the run entries the guard read through the cache, defensively.
+
+        Tolerates MagicMock chunk_managers in existing tests. The unfinished-run question
+        reads outside the cache and counts the runs it returns itself.
+        """
         repo = getattr(self.chunk_manager, "repo", None)
         cache = getattr(repo, "_run_entries_cache", None) if repo is not None else None
         if cache is None or not hasattr(cache, "entries_by_product"):
@@ -156,7 +167,7 @@ class ResumeGuard:
         except (AttributeError, TypeError):
             return
         if isinstance(entries, list):
-            metrics.runs_enumerated = len(entries)
+            metrics.runs_enumerated += len(entries)
 
     def _enforce(
         self,
@@ -186,6 +197,8 @@ class ResumeGuard:
                     resume_existing=resume_existing,
                     slot_range=slot_range,
                     new_slot_group=slot_group,
+                    upgrade=getattr(getattr(ctx, "execution", None), "dry_run", False) is not True,
+                    metrics=metrics,
                 )
             except ResumeConflictError:
                 self._log_decision(
@@ -517,9 +530,25 @@ class ResumeGuard:
         resume_existing: bool = False,
         slot_range: tuple[int, int] | None = None,
         new_slot_group: str | None = None,
+        upgrade: bool = False,
+        metrics: ResumeGuardMetrics | None = None,
     ) -> None:
-        """Block if any conflicting non-terminal runs exist for this product+plugin."""
-        non_terminal = self.chunk_manager.list_runs(product=product, non_terminal=True)
+        """Block if any conflicting non-terminal runs exist for this product+plugin.
+
+        Asks the one unfinished-run question. With `upgrade`, an unmarked store is marked on
+        the way; a dry run passes False and writes nothing.
+
+        Raises:
+            ControlPlaneCorruptionError: A run of the product cannot be read.
+        """
+        non_terminal, unreadable = self.chunk_manager.unfinished_runs(
+            product=product, upgrade=upgrade
+        )
+        if unreadable:
+            listed = ", ".join(f"{run_id} ({error})" for run_id, error in unreadable)
+            raise ControlPlaneCorruptionError(f"runs of product {product} cannot be read: {listed}")
+        if metrics is not None:
+            metrics.runs_enumerated += len(non_terminal)
         if not non_terminal:
             return
         # Note: ResumeGuard._enforce no longer reaches this branch under force_reingest.

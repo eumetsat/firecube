@@ -42,6 +42,7 @@ from firecube.core.controlplane._content_addressed import (
     sha256_hex,
 )
 from firecube.core.controlplane.types import (
+    ACTIVE_DIRNAME,
     CLAIMS_DIRNAME,
     CONTROL_DIRNAME,
     INVENTORIES_DIRNAME,
@@ -49,6 +50,7 @@ from firecube.core.controlplane.types import (
     RUNS_DIRNAME,
     Inventory,
     InventoryObject,
+    active_marker_name,
     canonical_json_bytes,
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message
@@ -114,7 +116,8 @@ def excluded_from_inventory(
 
     Claims, local publication temporaries and atomic-writer temporaries below
     `.firecube/` are left out. With *exclude_run*, so are the keys under
-    `.firecube/runs/<exclude_run>/`.
+    `.firecube/runs/<exclude_run>/` and the run's active-run marker, which its terminal
+    record removes.
 
     Raises:
         ManifestError: On s3 the key contains `?versionId=`; on a remote product its
@@ -147,7 +150,10 @@ def excluded_from_inventory(
         )
     if key.startswith(_CLAIMS_PREFIX) or _is_writer_temporary(key):
         return True
-    if exclude_run is not None and key.startswith(_run_records_prefix(exclude_run)):
+    if exclude_run is not None and (
+        key.startswith(_run_records_prefix(exclude_run))
+        or key == f"{CONTROL_DIRNAME}/{ACTIVE_DIRNAME}/{active_marker_name(exclude_run)}"
+    ):
         return True
     if product_root.protocol == "file" and _LOCAL_STAGING_SUFFIX.search(key.rsplit("/", 1)[-1]):
         raise ManifestError(

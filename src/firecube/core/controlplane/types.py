@@ -36,7 +36,13 @@ from firecube.core.errors import ManifestError
 from firecube.core.slot_index import SlotAxis, SlotIndexModel
 
 SCHEMA_VERSION = "v2"
+RUN_EVENT_SCHEMA_VERSION: Final = "v3"
+"""The event-level `schema_version` every run event is written with; v0.1.8 refuses it."""
+READABLE_RUN_EVENT_SCHEMA_VERSIONS: Final = frozenset({SCHEMA_VERSION, RUN_EVENT_SCHEMA_VERSION})
+"""The event-level `schema_version` values a reader accepts."""
 CONTROL_DIRNAME = ".firecube"
+ACTIVE_DIRNAME = "active"
+ACTIVE_MARK_FILENAME = "active.json"
 LATEST_POINTER = "LATEST.json"
 COMPACT_DIRNAME = "compact"
 RUNS_DIRNAME = "runs"
@@ -84,6 +90,17 @@ INDEX_ENSURED_OUTCOMES = frozenset(
 )
 
 STATE_DELETED_BY_FIRECUBE: Final[int] = 2
+
+
+def active_marker_name(run_id: str) -> str:
+    """Return the file name of the active-run marker of `run_id`: one path segment."""
+    return run_id.replace("%", "%25").replace("/", "%2F")
+
+
+def run_id_of_active_marker(name: str) -> str:
+    """Return the run id that an active-run marker file name names."""
+    return name.replace("%2F", "/").replace("%25", "%")
+
 
 # NOTE: legacy slot-index attrs live in core/slot_index.py alongside SlotIndexModel; resolved-index attrs live here alongside ResolvedIndexRecord. Both follow the pattern "co-locate reserved attr constants with the type that uses them".
 INDEX_DIRNAME = "index"
@@ -322,7 +339,7 @@ class ChunkEvent:
     def to_dict(self) -> dict[str, Any]:
         """Serialize the event to a JSON-compatible dict for WAL storage."""
         payload = {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": RUN_EVENT_SCHEMA_VERSION,
             "event_id": self.event_id,
             "event_type": self.event_type,
             "product": self.product,

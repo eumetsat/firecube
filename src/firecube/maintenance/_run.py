@@ -206,10 +206,15 @@ class MaintenanceRun:
         if self._started:
             raise RuntimeError(f"run {self.run_id} has started, so it has something to do")
 
-    def _refuse_blocked(self, manager: ChunkManager, product: str, *, held: str | None) -> None:
+    def _refuse_blocked(
+        self, manager: ChunkManager, product: str, *, held: str | None, upgrade: bool = False
+    ) -> None:
         """Raise the admission refusal for one product, or return when nothing blocks it.
 
         `held` names the claim domain the run holds on the product, which never blocks.
+        `upgrade` lets the unfinished-run question mark an unmarked store; only a check made
+        under the run's own claim on its recording product passes it, so the read-only
+        admission and a source product are never marked.
         """
         from firecube.core.controlplane.manager import (
             holder_absent_message,
@@ -225,8 +230,8 @@ class MaintenanceRun:
             and not is_exclusive_maintenance_holder(claim, product=product, holder_run_id=holder)
         ]
         exempt = {self.run_id, holder}
-        runs, unreadable = manager.scan_runs(product=product)
-        unfinished = [run for run in runs if not run.is_terminal and run.run_id not in exempt]
+        runs, unreadable = manager.unfinished_runs(product=product, upgrade=upgrade)
+        unfinished = [run for run in runs if run.run_id not in exempt]
         unread = [(run_id, error) for run_id, error in unreadable if run_id not in exempt]
         if blocking or unfinished or unread:
             raise ExclusiveMaintenanceRefusedError(
@@ -340,7 +345,12 @@ class MaintenanceRun:
                     self._acquire(manager, product, domain, registry)
                     if product == self.product and self.holder_run_id is not None:
                         self._refuse_lost_holder(manager)
-                    self._refuse_blocked(manager, product, held=domain.identifier)
+                    self._refuse_blocked(
+                        manager,
+                        product,
+                        held=domain.identifier,
+                        upgrade=manager is self.manager and product == self.product,
+                    )
             self._holding = True
             yield self
             if self._started and not self._ended:

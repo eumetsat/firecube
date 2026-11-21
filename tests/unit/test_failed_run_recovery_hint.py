@@ -54,7 +54,7 @@ def _make_guard(chunk_manager: MagicMock | None = None) -> ResumeGuard:
 def test_append_force_reingest_message_says_overwrite():
     """With force_reingest=True on an append run, the decision reason must say 'overwrite'."""
     chunk_manager = MagicMock()
-    chunk_manager.list_runs.return_value = []
+    chunk_manager.unfinished_runs.return_value = ([], [])
     chunk_manager.list_chunks.return_value = [_make_span()]
     guard = _make_guard(chunk_manager)
 
@@ -85,7 +85,7 @@ def test_append_force_reingest_message_says_overwrite():
 def test_append_resume_existing_message_says_skip():
     """With resume_existing=True on an append run, the decision reason must say 'skip'."""
     chunk_manager = MagicMock()
-    chunk_manager.list_runs.return_value = []
+    chunk_manager.unfinished_runs.return_value = ([], [])
     chunk_manager.list_chunks.return_value = [_make_span()]
     guard = _make_guard(chunk_manager)
 

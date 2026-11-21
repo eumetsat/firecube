@@ -1163,11 +1163,14 @@ def retained(versioned: Any, monkeypatch) -> tuple[dict[str, tuple[str, bool]], 
 
     def spy(self: ChunkManager, product: str, inventory: Any) -> str:
         own = f".firecube/runs/{runs[0]}/"
+        marker = f".firecube/active/{runs[0]}"  # its terminal record removes it
         cut.update(
             {
                 k: v
                 for k, v in _latest(versioned).items()
-                if not k.startswith((".firecube/claims/", own)) and not k.endswith(_TMP)
+                if not k.startswith((".firecube/claims/", own))
+                and k != marker
+                and not k.endswith(_TMP)
             }
         )
         return real(self, product, inventory)
@@ -1184,6 +1187,8 @@ def retained(versioned: Any, monkeypatch) -> tuple[dict[str, tuple[str, bool]], 
     _put(versioned, f"c/{_TMP}")
     _s3_cli(versioned, "release", "create", "1.0", "--retain-versions")
     monkeypatch.setattr(ChunkManager, "write_inventory", real)
+    own_marker = _latest(versioned).get(f".firecube/active/{runs[0]}")
+    assert own_marker is None or own_marker[1], "the release run left its own marker live"
     return cut, superseded
 
 

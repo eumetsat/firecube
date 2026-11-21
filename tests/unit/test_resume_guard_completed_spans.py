@@ -39,7 +39,7 @@ def _make_span(*, ranges=None, group: str | None = None, key: str = "span-1"):
 
 def _make_guard(spans):
     chunk_manager = MagicMock()
-    chunk_manager.list_runs.return_value = []
+    chunk_manager.unfinished_runs.return_value = ([], [])
     chunk_manager.list_chunks.return_value = spans
     return ResumeGuard(
         plugin_name="test_product",

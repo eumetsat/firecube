@@ -20,9 +20,12 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from firecube.core.controlplane._active import remove_marker, write_marker
+from firecube.core.controlplane._run_state import classify_entry, is_terminal_status
 from firecube.core.controlplane.product_label import stamp_product_label
 from firecube.core.controlplane.types import (
     DEFAULT_RUN_STALE_THRESHOLD_S,
@@ -93,6 +96,10 @@ class RunEventWriter:
 
     The constructor stamps the product label on a store without one. It raises
     `ProductLabelMismatchError` when the store records another label.
+
+    A writer that creates the run, or resumes one that is not terminal, writes the run's
+    active-run marker before its first record. `finalize` with a terminal status removes
+    the marker after the terminal record (see `_active`).
     """
 
     def __init__(
@@ -108,7 +115,14 @@ class RunEventWriter:
         run_stale_threshold_s: int = DEFAULT_RUN_STALE_THRESHOLD_S,
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
+        before_start: Callable[[], None] | None = None,
     ) -> None:
+        """Bind the writer to one run and write what a new or unfinished run needs.
+
+        Args:
+            before_start: Called after the label check and before the marker, only when
+                the writer creates the run; the WAL writer upgrades the store there.
+        """
         self._fs = fs
         self._control_uri = control_uri
         self._product = product
@@ -147,6 +161,12 @@ class RunEventWriter:
 
         # Refuse another product's label before this writer makes a directory or a record.
         stamp_product_label(self._fs, control_uri, product)
+        if resume_meta is None and before_start is not None:
+            before_start()
+        # The marker precedes every record of a run that is not terminal (see `_active`).
+        self._holds_marker = resume_meta is None or not classify_entry(resume_meta).is_terminal
+        if self._holds_marker:
+            write_marker(self._fs, control_uri, run_id)
         try:
             self._fs.makedirs(control_uri, exist_ok=True)  # pyright: ignore[reportAttributeAccessIssue]
         except Exception:
@@ -219,7 +239,7 @@ class RunEventWriter:
         error: str | None = None,
         timestamps_skipped: int = 0,
     ) -> None:
-        """Flush remaining events, mark the run as terminal, and write final metadata."""
+        """Flush remaining events, write final metadata, then remove the marker of a terminal run."""
         self._status = status
         self._updated_at = time.time()
         self.flush()
@@ -228,6 +248,9 @@ class RunEventWriter:
             completed=True,
             timestamps_skipped=timestamps_skipped,
         )
+        if self._holds_marker and is_terminal_status(status):
+            remove_marker(self._fs, self._control_uri, self._run_id)
+            self._holds_marker = False
 
     def _discover_next_part_index(self) -> int:
         try:

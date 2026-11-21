@@ -1,23 +1,43 @@
 # Done
 
-## 2026-11-12 — The third review of the release design canon is closed
+## 2026-11-21 — One run-record rule, one maintenance lifecycle and active-run markers
 
-**Decision.** D20 to D30 (2026-11-12 to 2026-11-19). Every finding of the third review is fixed, limited, or recorded as a known limit.
+**Decision.** The decisions of 2026-11-20 fix three causes of the findings in the review of 2026-11-20 on the branch `132-zarr-layout-migration`. The causes were several judgements of a run record, several lifecycles of the maintenance commands, and no rule for root attributes. Active-run markers and a new run-event schema follow. The base is commit `36b4e660`.
 
-- D22: a GenericZarr first write to the root group merges the keys of the dataset with the stored keys, and the stored value wins. A raised exception keeps the stored keys. An append is unchanged and adds no new key (commit `89ed8473`). The merge revises D2 of 2026-11-11 for the root first write only.
-- D23, D25 and R3-6: `zarr metadata apply` ignores `firecube_last_modifier` when it compares documents (commit `02a7ba35`). A rerun of `snapshot restore` refuses while a restore run is open or a claim is held (commit `197fce8c`). `list` and `apply` refuse an orphaned journaled run, `chunks runs abandon` exits 1 for an unreadable `run.json` of a run with no event segments, and the restore journal carries `schema_version` `v1` (commit `10fb686d`).
-- R3-9: a second `configure_tracing` after `shutdown_tracing` installs a live provider (commit `c4dbd25b`).
-- D26 and D30: `release verify` reports `lifecycle: changed` only when the lifecycle cannot be read or a rule expires noncurrent versions of the product (commit `95464048`). The pinned checks run under the claim before the start record and the snapshot (commit `a9ed0e5d`).
-- D28: the stale sweep skips a maintenance run whose exclusive claim is fresh. A record for a run that another writer recorded as terminal raises `RunAlreadyTerminalError`. The writer that ended a run can still continue it, and the read-then-replace limit stays. `release create` exits 1 when another process abandoned its run (commits `37318787` and `c5ef86b2`).
-- D21, D24, D27 and D29 add no code. Pre-digest journals stay unhandled. The second run scan stays. The recovery of a partial release file is documented only. Archive-class transitions are a documented limit.
+- Run records: one classifier, `src/firecube/core/controlplane/_run_state.py`, judges every run. A run is `complete`, `failed`, `abandoned`, `started` or `damaged`. The statuses `orphaned` and `unknown` are gone. A damaged run blocks writers, is never stale, and is abandoned by `chunks runs abandon --run-id`. The abandon needs `--yes-i-really-mean-it` when the run has event segments. An architecture test holds that no other code compares a run status (commit `5ec9b384`).
+- Run records, listing: a failed listing of `.firecube/runs/` raises. Before, it read as no runs.
+- Docs: `docs/operations/chunk-manager/abandon-damaged-run.md` and the section "Run states" of `docs/reference/control-plane-spec.md` state the damaged-run rule. `plans/DESIGN.md` states the damaged-run rule and the lifecycle order.
+- Lifecycle: `MaintenanceRun` in `src/firecube/maintenance/_run.py` runs ten commands in one order: preflight, admission, claim, start record, work, guarded completion or failure, claim release. The commands are `release create`, `snapshot restore`, `adopt`, `zarr metadata set`, `apply` and `consolidate`, `zarr upgrade`, `zarr rechunk`, `archive create` and `archive restore`. A dry run makes the same admission and exits with the same code. A command reports "nothing to do" only after admission. Ctrl-C records the run as failed, releases the claim and exits 130. A failed completion record of `release create` exits 70. `adopt` takes the exclusive maintenance claim.
+- Lifecycle, journals: the helpers of the journals of Zarr maintenance runs live once in `src/firecube/maintenance/zarr/_journal.py`. `zarr upgrade` shrank from 1183 to 1110 lines (ran, `wc -l`). A journal without a schema version or without digests is refused as one that an unreleased version wrote.
+- Lifecycle, terminal records: `record_run_terminal` and `record_run_failed` refuse a run that another process ended, unless the caller passes `refuse_ended=False`. Ingest and `zarr index rebuild` pass it. The guard was tried on ingest (commit `c106fcb3`) and reverted (commit `0b524a9b`). It cost 2 more storage requests on the fsspec driver and 3 more on the obstore driver per ingest. The cost held at every history size. `plans/TODO.md` records the open work.
+- Root attributes: a GenericZarr first write to an existing root group merges the keys of the dataset with the stored keys. The value of the plugin wins for a key in both. A stored key that the plugin does not set stays. An append and a first write to another group are unchanged (commit `fd5ac8f7`). This replaces the rule of commit `89ed8473`, where the stored value won.
+- Tracing: Firecube leaves a tracer provider that a host installed alone, and never shuts it down (commit `1feaeffd`). A tracer cached before a reconfigure still stops exporting. `plans/TODO.md` records it, because no one-line fix exists.
+- Three further fixes: `AttributePatch` refuses a value that JSON cannot carry at plan time, with exit 1 (commits `160916c0` and `9e81ac0d`). A resumed `zarr metadata apply` compares every Zarr metadata document as canonical JSON (commits `bca4ae90` and `631fcadc`). The JSON log formatter writes `asctime` in UTC (commit `d9b53660`).
+- Markers: a writer of this version writes `.firecube/active/<run id>` before the first record of a run and removes it after the terminal record. The first run on a store scans it once, marks each run that is not terminal, and creates `.firecube/active.json`. Run events carry the schema version `v3` (commits `50684315` and `83713371`). This entry covers the writing of markers only.
+- Evidence (ran, 2026-11-21): the tests of `tests/integration/test_older_writer_on_upgraded_store.py` pass, 6 of 6. A v0.1.8 ingest in the plain, resume and slot-less force modes is refused after one complete run of this version, before any write. A v0.1.8 forced ingest with a slot range is not refused before it writes. The tests of the root first write in `tests/integration/test_append_group_attrs_first_write_wins.py` pass, 13 of 13. The refusal of a NumPy value in a patch passes, 3 of 3. The completion failure of `release create` passes, 1 of 1.
+- Evidence (measured, local): one append ingest on the fsspec driver made 162, 522 and 4123 requests at 10, 100 and 1000 prior runs. That count is without the guard. It made 164, 524 and 4125 with the guard. The obstore counts were 173, 713 and 6114 without it, and 176, 716 and 6117 with it. The FCI single-pod wall time had a median of 24.86 s without the guard and 24.66 s with it, 5 runs each. Each median lies inside the spread of the other.
+- Open: `plans/TODO.md` records the ingest guard, the cached tracer and the run-history scan.
+
+---
+
+## 2026-11-12 — The review findings of the release design canon are closed
+
+**Decision.** The decisions of 2026-11-12 to 2026-11-19 close the review findings of the release design canon. Every finding is fixed, limited, or recorded as a known limit.
+
+- Root attributes: a GenericZarr first write to an existing root group merges the keys of the dataset with the stored keys. The value of the plugin wins for a key in both, and a stored key that the plugin does not set stays. A raised exception keeps the stored keys. An append is unchanged and adds no new key (commit `fd5ac8f7`, 2026-11-21). The first merge, commit `89ed8473`, let the stored value win. The entry of 2026-11-21 replaced that rule.
+- Restore and metadata checks: `zarr metadata apply` ignores `firecube_last_modifier` when it compares documents (commit `02a7ba35`). A rerun of `snapshot restore` refuses while a restore run is open or a claim is held (commit `197fce8c`). `list` and `apply` refused an orphaned journaled run, `chunks runs abandon` exited 1 for an unreadable `run.json` of a run with no event segments, and the restore journal carries `schema_version` `v1` (commit `10fb686d`). The damaged-run rule of 2026-11-21 replaced the first two rules.
+- Tracing: a second `configure_tracing` after `shutdown_tracing` installs a live provider (commit `c4dbd25b`).
+- Release lifecycle check: `release verify` reports `lifecycle: changed` only when the lifecycle cannot be read or a rule expires noncurrent versions of the product (commit `95464048`). The pinned checks run under the claim before the start record and the snapshot (commit `a9ed0e5d`).
+- Stale sweep and terminal records: the stale sweep skips a maintenance run whose exclusive claim is fresh. A record for a run that another writer recorded as terminal raises `RunAlreadyTerminalError`. The writer that ended a run can still continue it, and the read-then-replace limit stays. `release create` exits 1 when another process abandoned its run (commit `37318787`). Commit `c5ef86b2` adds tests that an unreadable run record gets no outcome write. It changes no source file.
+- Four findings add no code. Pre-digest journals stay unhandled. The second run scan stays. The recovery of a partial release file is documented only. Archive-class transitions are a documented limit. A later entry (2026-11-21) refuses a journal without digests as one that an unreleased version wrote.
 - Documented: the pages under `docs/operations/` and `docs/guides/plugins/` for Zarr metadata revisions, the release pages and the maintenance index follow these commits.
-- Open: `plans/TODO.md`, section "Open after the canon review, round 3".
+- Open: `plans/TODO.md`, section "Open limits and costs of the release design canon work (2026-11-12 to 2026-11-19)".
 
 ---
 
 ## 2026-11-12 — The ingest attribute check is withdrawn and reversed
 
-**Decision.** Section 7.4 of the release design canon, as revised on 2026-11-11, withdraws the check that refused an ingest which gave an owned attribute another value. The maintainer decided D1 on 2026-11-11. Ingest and `zarr preallocate` keep the attribute behaviour of `v0.1.8`. The entry of 2026-11-11 stays as history.
+**Decision.** Section 7.4 of the release design canon, as revised on 2026-11-11, withdraws the check that refused an ingest which gave an owned attribute another value. The decision of 2026-11-11 stands. Ingest and `zarr preallocate` keep the attribute behaviour of `v0.1.8`. The entry of 2026-11-11 stays as history.
 
 - Removed: `attribute_ownership.py`, its hooks in the ingest path, the control-plane reads that only the check used, and the ad-hoc line of an ingest. Commit `af3b3ab6` ("revert(ingest): withdraw the ingest attribute-ownership check") reverses `54d36822`.
 - Removed: the tests of the check. Commit `9a333436` ("test(ingest): withdraw the ingest attribute-ownership tests") reverses `d249bf32` and `6681d1ea`.
@@ -28,25 +48,25 @@
 
 ## 2026-11-12 — A GenericZarr first write to a root group keeps its attributes
 
-**Decision.** D2 (2026-11-11). A GenericZarr first write to an existing root group keeps the attributes already there, as the append path does. Commit `b6fcf06e` ("fix(zarr): keep root group attributes on a GenericZarr first write") writes the arrays with mode `a` and restores the group attributes read before the write. Commit `467c0764` adds the test. The crash window between the write and the restore is open in `plans/TODO.md`.
+**Decision.** Decision of 2026-11-11. A GenericZarr first write to an existing root group keeps the attributes already there, as the append path does. A later entry (2026-11-21) replaced this rule: the value of the plugin now wins for a key in both, and the stored-only keys stay. Commit `b6fcf06e` ("fix(zarr): keep root group attributes on a GenericZarr first write") writes the arrays with mode `a` and restores the group attributes read before the write. Commit `467c0764` adds the test. The crash window between the write and the restore is open in `plans/TODO.md`.
 
 ---
 
 ## 2026-11-12 — A snapshot restore marks the metadata revisions it undid
 
-**Decision.** D2a (2026-11-11), section 7.7 of the release design canon. A completed Zarr metadata revision records a digest of the value it wrote for each changed key. A completed snapshot restore records the keys it rewrote to another value, with the digest it wrote. The latest write per key decides. Commit `e8de64e4` ("feat(metadata): list and re-apply a revision a snapshot restore undid") adds `revision_history.py` in `src/firecube/maintenance/zarr/metadata/`.
+**Decision.** Section 7.7 of the release design canon, decided 2026-11-11. A completed Zarr metadata revision records a digest of the value it wrote for each changed key. A completed snapshot restore records the keys it rewrote to another value, with the digest it wrote. The latest write per key decides. Commit `e8de64e4` ("feat(metadata): list and re-apply a revision a snapshot restore undid") adds `revision_history.py` in `src/firecube/maintenance/zarr/metadata/`.
 
 - `zarr metadata list` shows an undone metadata revision as `undone`, with the keys the restore rewrote.
 - `zarr metadata apply` accepts an undone metadata revision again. Before, it refused with "neither the planned before nor after state".
 - Only `apply` and `list` read the state. `depends_on`, release records and ingest do not.
-- Limit: the order of the records is wall clock (decision D7, 2026-11-11). `plans/TODO.md` records it.
+- Limit: the order of the records is wall clock (decision of 2026-11-11). `plans/TODO.md` records it.
 - Commit `3f2878a0` ("refactor(metadata): name the Zarr metadata revision in messages") replaces "migration step" in the refusal texts.
 
 ---
 
 ## 2026-11-12 — A killed `release create` is recoverable
 
-**Decision.** D4 (2026-11-11). Commit `b2dcff58` records the run as started under the exclusive claim, before the snapshot. Its subject is "fix(release): record a release run as started so a killed create is recoverable". The inventory leaves out the records of the run that takes it. After a kill, `chunks runs abandon` frees the claim. A rerun can then proceed. A rerun of a pinned release checks its pins before it makes the release current (D10).
+**Decision.** Decision of 2026-11-11. Commit `b2dcff58` records the run as started under the exclusive claim, before the snapshot. Its subject is "fix(release): record a release run as started so a killed create is recoverable". The inventory leaves out the records of the run that takes it. After a kill, `chunks runs abandon` frees the claim. A rerun can then proceed. A rerun of a pinned release checks its pins before it makes the release current (decision of 2026-11-11).
 
 - Commits `ef5dd435` and `3b8355ff` add the tests.
 - Open: a kill between the claim and the start record. `plans/TODO.md` records it.
@@ -55,7 +75,7 @@
 
 ## 2026-11-12 — A pinned release refuses an expiring or unreadable lifecycle
 
-**Decision.** D17 and D18 (2026-11-11). Commit `eb5a5274` ("fix(release): refuse a pinned release on an expiring or unreadable lifecycle") makes `release create --retain-versions` refuse in two cases. The refusals write nothing.
+**Decision.** Decisions of 2026-11-11. Commit `eb5a5274` ("fix(release): refuse a pinned release on an expiring or unreadable lifecycle") makes `release create --retain-versions` refuse in two cases. The refusals write nothing.
 
 - An enabled lifecycle rule expires noncurrent versions and covers the prefix of the product.
 - The lifecycle of the bucket cannot be read. The message names the permission `s3:GetLifecycleConfiguration`.
@@ -64,7 +84,7 @@
 
 ## 2026-11-12 — The release verification result says `objects` and `versioning`
 
-**Decision.** D6 and D11 (2026-11-11). Commit `a2efb6a2` ("refactor(release): rename the retention check to the objects check") renames the module `retention.py` to `verify.py`, `RetentionVerification` to `ObjectVerification` and `verify_retention` to `verify_objects`. The JSON key `retention` is now `objects`. The nested field `retention` is now `versioning`, and the text line `retention:` is now `versioning:`. No alias exists. `--retain-versions` keeps its name. The fields `backup_chain` and `broken_at` are gone, because nothing produced a broken chain. Commit `d877e35c` moves the tests.
+**Decision.** Decisions of 2026-11-11. Commit `a2efb6a2` ("refactor(release): rename the retention check to the objects check") renames the module `retention.py` to `verify.py`, `RetentionVerification` to `ObjectVerification` and `verify_retention` to `verify_objects`. The JSON key `retention` is now `objects`. The nested field `retention` is now `versioning`, and the text line `retention:` is now `versioning:`. No alias exists. `--retain-versions` keeps its name. The fields `backup_chain` and `broken_at` are gone, because nothing produced a broken chain. Commit `d877e35c` moves the tests.
 
 ---
 
@@ -76,7 +96,7 @@
 
 ## 2026-11-12 — Every command that starts observability also shuts it down
 
-**Decision.** D13 and D20 (2026-11-11). A command that starts observability also shuts it down when its Click context closes. Commit `4f01f88e` ("fix(cli): shut observability down when a command's context closes") adds `start_observability` in `src/firecube/cli/_observability.py`, and each command group calls it. Before, the flag of the process stayed set. The next command in the same process kept the log stream of the first one.
+**Decision.** Decisions of 2026-11-11. A command that starts observability also shuts it down when its Click context closes. Commit `4f01f88e` ("fix(cli): shut observability down when a command's context closes") adds `start_observability` in `src/firecube/cli/_observability.py`, and each command group calls it. Before, the flag of the process stayed set. The next command in the same process kept the log stream of the first one.
 
 - The tests are in `tests/cli/test_observability_lifecycle.py` (commit `840b38b1`).
 - `tests/architecture/test_cli_boundary.py` gains one row for the helper and loses eight stale rows (commit `1f745ab9`).
@@ -89,10 +109,10 @@
 
 **Decision.** Step 5 of the release design canon (2026-11-10) reworks release, archive, snapshot and ad-hoc Zarr metadata revisions, and adds the ownership rule for attributes. The canon wins over every earlier record. Firecube offers no ACID, branches or time travel, and `plans/DESIGN.md` states the goal.
 
-- Release: `release create` takes exactly one of `--output` and `--retain-versions`. A copied release writes a ZIP archive or a plain Zarr store and verifies it against the inventory before it writes the record. A pinned release records the S3 version id of each object. The record is schema `v2`, create-only, and holds the snapshot, the inventory, the artifact and the applied Zarr metadata revisions (P12, 2026-11-10). A release writes no Zarr document and no root attribute.
+- Release: `release create` takes exactly one of `--output` and `--retain-versions`. A copied release writes a ZIP archive or a plain Zarr store and verifies it against the inventory before it writes the record. A pinned release records the S3 version id of each object. The record is schema `v2`, create-only, and holds the snapshot, the inventory, the artifact and the applied Zarr metadata revisions (2026-11-10). A release writes no Zarr document and no root attribute.
 - Release: `release verify` reads only the artifact or the pins. `release diff` compares a release with the live cube or with another release. `release export` copies a pinned release to a store or a ZIP file. `open_release_store` in `firecube.operations` reads a pinned release.
 - Release: the plugin names a version attribute in the class variable `VERSION_ATTRIBUTE`. The release refuses a version that differs from it, and writes nothing into it.
-- Archive: zip is the default format. Tensogram creation is deprecated and v0.2.0 removes it. `archive create --since` writes an incremental archive. Every create of a product records its snapshot, inventory, archive URI, archive digest and predecessor (D8, 2026-11-10). The store-to-store container in `src/firecube/core/archive/store/` serves releases.
+- Archive: zip is the default format. Tensogram creation is deprecated and v0.2.0 removes it. `archive create --since` writes an incremental archive. Every create of a product records its snapshot, inventory, archive URI, archive digest and predecessor (decision of 2026-11-10). The store-to-store container in `src/firecube/core/archive/store/` serves releases.
 - Snapshot: `snapshot take --inventory` adds a digest inventory. `snapshot restore` puts the metadata documents back, as the recorded operation `snapshot_restore`. It refuses the alias `latest` and a changed data layout. The source of `zarr rechunk` must be pinned by an inventoried snapshot or a pinned release, and the refusal names `snapshot take --inventory`.
 - Zarr metadata revision: `zarr metadata set` makes an ad-hoc metadata revision with a generated id, `KEY=JSON` values and `--note`. The built-in `firecube:set-attrs` is gone. A metadata revision takes a snapshot before it writes and none after. The contract has no `from_release` and no `to_release`.
 - Ownership: the store owns every attribute key that a completed Zarr metadata revision changed, and an ingest that gives another value refuses. DirectZarr checks once at run start. GenericZarr checks each batch after its build, as canon section 7.6 sets (2026-11-11). The check adds no storage request and no second build. A `snapshot restore` releases the keys of metadata revisions that its snapshot predates. The code withdrew this check on 2026-11-12 (entry "The ingest attribute check is withdrawn and reversed").
@@ -117,13 +137,13 @@
 
 ## 2026-11-10 — Maintenance engines moved to `src/firecube/maintenance/`
 
-**Decision.** The release design canon, section 10 (2026-11-10), moves the maintenance engines out of `src/firecube/ingestor/runtime/`. This supersedes question Q1 of 2026-11-07, which kept the code where it was and put the facade over it. The move is a set of renames. Behaviour does not change.
+**Decision.** The release design canon, section 10 (2026-11-10), moves the maintenance engines out of `src/firecube/ingestor/runtime/`. This supersedes the decision of 2026-11-07 that kept the code where it was and put the facade over it. The move is a set of renames. Behaviour does not change.
 
 - Moved: `migrate.py` and `migrations/set_attrs.py` are now `maintenance/zarr/metadata/revision.py` and `set_attrs.py`.
 - Moved: `upgrade.py` is now `maintenance/zarr/upgrade/upgrade.py`. `rechunk.py` and `rechunk_v2.py` are now `maintenance/zarr/rechunk/rechunk.py` and `v2.py`.
 - Moved: `release.py`, `release_retention.py` and `release_versions.py` are now `maintenance/release/release.py`, `retention.py` and `versions.py`. `archive.py` is now `maintenance/archive/archive.py`.
 - Unchanged: `firecube.operations` stays the one door for the CLI and for library callers. No old path keeps an alias.
-- Edited: the lines of `AGENTS.md` that name a moved path, by decision D6 (2026-11-10). `plans/DESIGN.md` and `plans/TODO.md` name the new paths.
+- Edited: the lines of `AGENTS.md` that name a moved path, by the decision of 2026-11-10. `plans/DESIGN.md` and `plans/TODO.md` name the new paths.
 - Older entries that name an old path stay as history.
 
 ---
@@ -135,7 +155,7 @@
 - Commands: `migrate adopt` is `firecube adopt`. `migrate run` is `zarr metadata apply`. `migrate list` is `zarr metadata revisions`. `migrate status` is `zarr metadata list`. `zarr metadata set` is the ad-hoc door. `adopt` records its observability through the root callback, so it adds no gate row.
 - Flags: `-t/--target` names the existing product and `--output` names the new one. `zarr rechunk` takes `--output` and no `-i/--input-data`. Its JSON key `target` is now `output`.
 - Names: `MigrationStep` is `ZarrMetadataRevision`, `MetadataPlan` is `ZarrMetadataPlan`, and the entry-point group is `firecube.zarr.metadata.revisions`. `migrate_product` is `apply_zarr_metadata_revision`. `list_migrations` is `list_applied_zarr_metadata_revisions`, and `load_migration_steps` is `load_zarr_metadata_revisions`.
-- Stored values: decision D4 (2026-11-10) gives each command its own operation. The operations are `zarr_metadata_revision`, `zarr_upgrade` and `zarr_rechunk`, with the run id prefixes `zarr-metadata-revision-`, `upgrade-` and `rechunk-`. One constant for all three would have labelled an upgrade as a metadata revision.
+- Stored values: the decision of 2026-11-10 gives each command its own operation. The operations are `zarr_metadata_revision`, `zarr_upgrade` and `zarr_rechunk`, with the run id prefixes `zarr-metadata-revision-`, `upgrade-` and `rechunk-`. One constant for all three would have labelled an upgrade as a metadata revision.
 - Vocabulary: the docs policy writes "metadata revision" or "Zarr metadata revision" and never the bare word "revision" for that meaning.
 - Documented: the pages `migrate.md`, `migrate-an-adopted-store.md`, `write-a-migration-step.md` and `migration.md` are now `zarr-metadata.md`, `change-metadata-of-an-adopted-store.md`, `write-a-zarr-metadata-revision.md` and `zarr-metadata-revision.md`.
 
@@ -145,18 +165,18 @@
 
 **Decision.** Step 1 of the release design canon (2026-11-10) closes the stale consolidated image that `zarr upgrade` followed by an append left. An upgraded cube carries an image in the root `zarr.json`. An append grew the arrays and left the image, so the default reader returned the old shape.
 
-- Added: `firecube zarr metadata consolidate` and `consolidate_zarr_metadata` in `firecube.operations`. By decision D7 (2026-11-10) the command rebuilds the image of every group that already has one, the deepest group first and the root last. A cube with no image exits 0 and writes nothing. The run holds the exclusive maintenance claim and is recorded as `zarr_metadata_consolidate`.
+- Added: `firecube zarr metadata consolidate` and `consolidate_zarr_metadata` in `firecube.operations`. By the decision of 2026-11-10 the command rebuilds the image of every group that already has one, the deepest group first and the root last. A cube with no image exits 0 and writes nothing. The run holds the exclusive maintenance claim and is recorded as `zarr_metadata_consolidate`.
 - Added: one ingest warning per run that grows or adds an array under an image it does not refresh. It names the command. The engine reports the growth as data and the ingest command logs the text, because the gate `tests/architecture/test_cli_boundary.py` forbids command text in runtime strings. The warning covers the DirectZarr and the GenericZarr paths.
 - Fixed: `strict_compare.py` and `rechunk.py` read a v3 codec chain through one reader, `read_codec_chain`. A chain with a codec after `sharding_indexed` is now sharded in both. Seven other sites keep their own parse and are in `plans/TODO.md`.
 - Tested: the stale-image warning, the command and the two fixes of the rechunk admission (a denied label read and an unvalidated journaled scratch location).
 - Documented: `docs/operations/zarr-metadata-consolidate.md`, a qualified symlink rule and a command-level scratch statement in `docs/operations/zarr-rechunk.md`, and a warning in the notebook `docs/showcase/zarr-v2-to-v3.ipynb`.
-- Open: `plans/TODO.md` records the review items 5, 11, 12 and 13 of 2026-11-09 by decision D5, and three limits of the new command and warning.
+- Open: `plans/TODO.md` records the review items 5, 11, 12 and 13 of 2026-11-09, and three limits of the new command and warning.
 
 ---
 
 ## 2026-11-10 — Layout record and plugin layout profiles removed
 
-**Decision.** The release design canon, section 9 (2026-11-10), removes the layout record and the plugin layout profiles. This supersedes the ledger decision L13 (2026-11-08) and the decision of 2026-11-09 to keep the profiles. The record compared the cube with a copy of itself. The check it wanted exists in `verify_array_spec`.
+**Decision.** The release design canon, section 9 (2026-11-10), removes the layout record and the plugin layout profiles. This supersedes the layout record decision of 2026-11-08 and the decision of 2026-11-09 to keep the profiles. The record compared the cube with a copy of itself. The check it wanted exists in `verify_array_spec`.
 
 - Removed: the file `.firecube/layout.json`, its ingest refusal, `layout_record.py` and `stored_layout.py`.
 - Removed: the `layout_profiles` declaration on `BaseIngestor`, its validation, the registry lookup, `zarr rechunk --profile` and the profile output of `plugins describe`.
@@ -169,26 +189,26 @@
 
 ## 2026-11-09 — Layout migration branch: fixes B1 to B3
 
-**Decision.** The whole-branch review of `132-zarr-layout-migration` found three blockers. The maintainer decided on 2026-11-09 to fix them on the branch (D1) and to keep the plugin layout profiles as they are. The B2 comparison is the record against the stored layout, before the first payload write (D2).
+**Decision.** The whole-branch review of `132-zarr-layout-migration` found three blockers. The decision of 2026-11-09 was to fix them on the branch and to keep the plugin layout profiles as they are. The B2 comparison is the record against the stored layout, before the first payload write.
 
 - B1. `zarr rechunk` resolves a local target and scratch location to its real path. It refuses a target or scratch location that lies inside the source, holds the source, or lies inside any existing product. A resume checks the scratch location of its journal in the same way. A refusal exits 2. The ancestor probe reads a label strictly, so a denied read stops the command before a write.
 - B2. When a layout record exists, `ingest` reads the stored layout and compares it with the record before the first write. Any difference except an array that only one side holds refuses and names `zarr rechunk`. Shape and key encoding stay excluded. A cube without a record behaves as before.
 - B3 and N1. A directory that holds only `.zattrs` or `.zmetadata` counts as v2 evidence. `refuse_v2_metadata` refuses it, and `zarr compare --strict` reports a store with those documents beside `zarr.json` as holding both formats.
-- Commit 1ca5c543 fixed N10 (pyright errors in the branch tests) earlier.
+- Commit 1ca5c543 fixed the pyright errors in the branch tests earlier.
 - `plans/TODO.md` records the open review notes and the test gaps of these fixes.
 
 ---
 
 ## 2026-11-09 — Zarr layout migration: work completed on branch 132-zarr-layout-migration
 
-**Decision.** The branch `132-zarr-layout-migration` implements the plan `2026-11-08-zarr-layout-migration` on the base 67129a9. It adds `zarr upgrade`, `zarr rechunk`, `zarr compare --strict`, the layout record `.firecube/layout.json`, plugin layout profiles, `release create --inventory` and the writer admission guard `refuse_v2_metadata`. The decisions L1 to L16 (2026-11-08) are in the entry below. This entry records what was built, how it was reviewed, what was measured and what the maintainer ruled during the work.
+**Decision.** The branch `132-zarr-layout-migration` implements the plan `2026-11-08-zarr-layout-migration` on the base 67129a9. It adds `zarr upgrade`, `zarr rechunk`, `zarr compare --strict`, the layout record `.firecube/layout.json`, plugin layout profiles, `release create --inventory` and the writer admission guard `refuse_v2_metadata`. The layout decisions of 2026-11-08 are in the entry below. This entry records what was built, how it was reviewed, what was measured and what was ruled during the work.
 
-**Nodes.** The plan has 39 nodes. Nodes n7 and n8 were dropped. Each other node that changes code, tests or docs had a review before its commit. The verdicts below are the last round of each node.
+**Nodes.** The plan has 39 nodes. Nodes n7 and n8 were dropped. Each other node that changes code, tests or docs had a review before its commit. The verdicts below are the last verdict of each node.
 
 - APPROVE: n1, n6, n9, n10, n13, n19, n22, n24, n28, n29, n33, n39.
 - APPROVE WITH NOTES: n2, n3, n4, n5, n12, n14, n15, n16, n17, n18, n20, n21, n23, n25, n26, n27, n34, n38.
-- REJECT, then fixed without another round: n11, n30 and n32. The last review of n11 was a REJECT. A mechanical lint fix closed it, and the decisions ledger records that closure. The blocker of n30 was a `RecursionError` in the record hook for a codec configuration nested 1100 levels deep. The maintainer ruled that the fix needed no fourth round (2026-11-09). The blocker of n32 was one false sentence on a fill value. The fix was checked by running the four orders of the example.
-- Node n31 (profile tests) is done at HEAD 11989003. Its round-2 verdict is APPROVE WITH NOTES. Nodes n35 (records and docs) and n37 (final gates) are open at the time of writing. Node n36 holds the evidence runs below.
+- REJECT, then fixed without another review: n11, n30 and n32. The last review of n11 was a REJECT. A mechanical lint fix closed it, and the decisions ledger records that closure. The blocker of n30 was a `RecursionError` in the record hook for a codec configuration nested 1100 levels deep. The ruling of 2026-11-09 was that the fix needed no further review. The blocker of n32 was one false sentence on a fill value. The fix was checked by running the four orders of the example.
+- Node n31 (profile tests) is done at HEAD 11989003. Its last verdict is APPROVE WITH NOTES. Nodes n35 (records and docs) and n37 (final gates) are open at the time of writing. Node n36 holds the evidence runs below.
 
 **Evidence.** The runs below used HEAD b391dd7d on worker-1, with zarr 3.2.1 and a working tree that was not clean. The record is an untracked record, which is not a tracked path. Exit codes, counts, wall times and maximum resident sets are measured. The expected resident set, the memory budget and the worker count are plan figures.
 
@@ -202,11 +222,11 @@
 - The v2 export of the same copy with `--zarr-format 2 --shards none --codec zstd:level=3` exited 0 in 19.06 s with a maximum resident set of 594,908 kB (measured). It wrote 45 documents and 87 MB. zarr-python 2.18.7 in a separate environment read all 20 arrays. Dtype, shape and the sha256 of the values equal those of the v3 read on 20 of 20 arrays.
 - Not run (stated by the record). No S3 run, no obstore run, no v2 source, no run at a later HEAD.
 
-**Maintainer rulings during the work.**
+**Rulings during the work.**
 
 - n7 and n8 dropped (2026-11-08). A failed run's claims are released by `chunks runs abandon` already. The change relabelled `failed` as `abandoned` and caused two blockers in review. The repro test of n7 was removed. `plans/TODO.md` records the reason and the two options.
-- n15 widened (2026-11-08). The maintainer approved streaming of the inventory and of `release verify`, so a 3 GiB object no longer needs 3 GiB of memory. The widening covers `src/firecube/core/controlplane/inventories.py` and `src/firecube/core/filesystem/`. `--archive` keeps its whole-object read.
-- Test budget raised from 4000 to 5000 (2026-11-08). Tests that review demanded after mutants survived took the plan to +4062 lines (measured by `tdd budget`). The frozen plan file still reads 4000.
+- n15 widened (2026-11-08). Streaming of the inventory and of `release verify` was approved, so a 3 GiB object no longer needs 3 GiB of memory. The widening covers `src/firecube/core/controlplane/inventories.py` and `src/firecube/core/filesystem/`. `--archive` keeps its whole-object read.
+- Test budget raised from 4000 to 5000 (2026-11-08). Tests that review demanded after mutants survived took the plan to +4062 lines (measured by the budget script of the plan). The frozen plan file still reads 4000.
 - `ingest --profile` dropped (2026-11-09). The layout record, its write at the end of the first ingest and the archive handling stay. `zarr rechunk --profile` is the way to apply a profile. `plans/TODO.md` records profile application at creation.
 
 **Deviations from the plan, kept.**
@@ -215,47 +235,47 @@
 - The reader of the stored layout is `src/firecube/ingestor/runtime/stored_layout.py`. The import boundary test forbids `templates/` from importing the layout modules.
 - The completeness record of a rechunk lives in the run journal slot `.firecube/runs/rechunked-<uuid>/plan.json`.
 - A zip release counts as an inventory guarantee for a rechunk source, because its inventory covers the whole payload.
-- `--memory-budget` is a plan figure. It counts the target encode buffers and one decoded source chunk per worker. It excludes the source-side read buffers of the store library. The review noted that the maintainer had not yet approved this weaker contract. `plans/TODO.md` records the gap.
+- `--memory-budget` is a plan figure. It counts the target encode buffers and one decoded source chunk per worker. It excludes the source-side read buffers of the store library. The review noted that this weaker contract was not yet approved. `plans/TODO.md` records the gap.
 
 ---
 
-## 2026-11-08 — Zarr layout migration: decisions L1 to L16
+## 2026-11-08 — Zarr layout migration: the layout decisions
 
-**Decision.** The maintainer decided on 2026-11-08 how Firecube changes the layout of an existing Zarr cube. The base is commit 67129a9. The work adds `zarr upgrade`, `zarr rechunk`, `zarr compare --strict` and a layout record. The IDs below are the decisions of the plan `2026-11-08-zarr-layout-migration`.
+**Decision.** The decision of 2026-11-08 sets how Firecube changes the layout of an existing Zarr cube. The base is commit 67129a9. The work adds `zarr upgrade`, `zarr rechunk`, `zarr compare --strict` and a layout record. The list below holds the decisions of the plan `2026-11-08-zarr-layout-migration`.
 
-- L1 (2026-11-08). A v2 export gives integer arrays the `.zarray` fill value `null` and writes every chunk, or the export refuses. A time-valued int64 array with a NaT fill keeps its fill.
-- L2 (2026-11-08). No store holds v2 and v3 metadata once a Firecube command completes. A v2 export is a rechunk into a new target with v2 documents only. `zarr upgrade` writes the v3 documents, verifies them, then deletes every v2 document. The result is an ordinary writable v3 cube.
-- L2 (2026-11-08), writers. The data writers refuse a v2 store and a store that holds both formats, before any write. The writers are `ingest`, `zarr preallocate`, `zarr slots`, `zarr multires` and `zarr consolidate-time-coord`. The commands that the workflow needs on a v2 store keep working: `migrate adopt`, `release create` and `snapshot`. A dual store exists only mid-upgrade, and the upgrade journal resumes it.
-- L3 (2026-11-08). `zarr upgrade` and `zarr rechunk` take no `--write-mode` and build no `ExecutionParams`. A library caller that passes a write mode is refused.
-- L4 (2026-11-08). A rechunk is one run in one process, under the exclusive maintenance claim of the source. `--workers N` runs threads, and each thread owns a disjoint set of target shards. The default is 4, because 16 threads gained nothing in the measurement. Multi-pod rechunk is deferred to `plans/TODO.md`, because one exclusive claim cannot span pods.
-- L5 (2026-11-08). `--replace` is out of the first version. `plans/TODO.md` records it as deferred with the reason.
-- L6 (2026-11-08). `zarr upgrade` and `zarr rechunk` refuse a source with no recorded label. The refusal names `migrate adopt`.
-- L7 (2026-11-08). A rechunk source must have a current release. The release carries S3 version ids (`--retain-versions`) or a digest inventory. With version ids, the copy reads by version id. With an inventory, the copy is checked against it after the payload, at the cost of one extra source read. A new `release create --inventory` writes the inventory without a zip archive. A backup (`--archive`) stays optional. The workflow is adopt if needed, release, rechunk.
-- L8 (2026-11-08). `zarr compare` keeps `--strict`. It is bit-exact, and differences exit 1. The exit-code table says that only `advise compliance --strict` uses code 3.
-- L9 (2026-11-08). A layout admits hours as time units only on a regular, described time axis. Step counts are always admitted. Any other unit is refused at plan time.
-- L10 (2026-11-08). The first version covers local and S3 storage, with the fsspec and obstore drivers and parity tests. It covers root and nested groups, numeric and datetime dtypes, and the codecs bytes, zstd, blosc, crc32c and sharding. The v2 readers are zarr-python 2.18 and xarray. Anything else is refused at plan time with a structured `Message`.
-- L11 (2026-11-08). No relink and no default compromise layout. The source stays canonical. The target records its source URI, source release version and snapshot id in its run. One plugin step does not bundle a relayout phase with an attribute phase.
-- L12 (2026-11-08). The plugin repositories own the acceptance against real cubes. The core tests use the fixture plugin in `tests/fixtures/firecube_test_plugins`.
-- L13 (2026-11-08). A cube records its resolved layout once, create-only, in `.firecube/layout.json`. A fresh cube records the resolved profile of the plugin, or the `ingest --profile` value. A cube with no record records its stored layout at its first ingest, with no new refusal. The existing drift checks stay. The built behaviour differs from the plan wording: an ingest compares nothing against an existing record. The run refuses only when another writer creates a conflicting record meanwhile, and it names `zarr rechunk`. `zarr upgrade` creates no record and keeps an existing one. The key encoding is recorded and not compared.
-- L14 (2026-11-08). Release-derived layouts are dropped from this work. `plans/TODO.md` records the missing link from a release record to its copies.
-- L15 (2026-11-08). A rechunk target inherits the label of the source. `--product-name` sets another label.
-- L16 (2026-11-08). `zarr compare --strict` checks semantic equality. It also checks each declared v2 crosswalk row against its rule.
-- Revision (2026-11-08). The maintainer revised L4 (2026-11-08) after the first plan review, because one exclusive claim cannot be shared across pods.
-- Deferred. `plans/TODO.md` holds L4 (2026-11-08), L5 (2026-11-08) and L14 (2026-11-08), the ETag `If-Match` source reads with the obstore `info` ETag fix, and version-pinned reads on the obstore driver.
+- Fill. A v2 export gives integer arrays the `.zarray` fill value `null` and writes every chunk, or the export refuses. A time-valued int64 array with a NaT fill keeps its fill.
+- Format. No store holds v2 and v3 metadata once a Firecube command completes. A v2 export is a rechunk into a new target with v2 documents only. `zarr upgrade` writes the v3 documents, verifies them, then deletes every v2 document. The result is an ordinary writable v3 cube.
+- Format, writers. The data writers refuse a v2 store and a store that holds both formats, before any write. The writers are `ingest`, `zarr preallocate`, `zarr slots`, `zarr multires` and `zarr consolidate-time-coord`. The commands that the workflow needs on a v2 store keep working: `migrate adopt`, `release create` and `snapshot`. A dual store exists only mid-upgrade, and the upgrade journal resumes it.
+- Parameters. `zarr upgrade` and `zarr rechunk` take no `--write-mode` and build no `ExecutionParams`. A library caller that passes a write mode is refused.
+- Threads. A rechunk is one run in one process, under the exclusive maintenance claim of the source. `--workers N` runs threads, and each thread owns a disjoint set of target shards. The default is 4, because 16 threads gained nothing in the measurement. Multi-pod rechunk is deferred to `plans/TODO.md`, because one exclusive claim cannot span pods.
+- Replace. `--replace` is out of the first version. `plans/TODO.md` records it as deferred with the reason.
+- Label. `zarr upgrade` and `zarr rechunk` refuse a source with no recorded label. The refusal names `migrate adopt`.
+- Source. A rechunk source must have a current release. The release carries S3 version ids (`--retain-versions`) or a digest inventory. With version ids, the copy reads by version id. With an inventory, the copy is checked against it after the payload, at the cost of one extra source read. A new `release create --inventory` writes the inventory without a zip archive. A backup (`--archive`) stays optional. The workflow is adopt if needed, release, rechunk.
+- Compare. `zarr compare` keeps `--strict`. It is bit-exact, and differences exit 1. The exit-code table says that only `advise compliance --strict` uses code 3.
+- Units. A layout admits hours as time units only on a regular, described time axis. Step counts are always admitted. Any other unit is refused at plan time.
+- Coverage. The first version covers local and S3 storage, with the fsspec and obstore drivers and parity tests. It covers root and nested groups, numeric and datetime dtypes, and the codecs bytes, zstd, blosc, crc32c and sharding. The v2 readers are zarr-python 2.18 and xarray. Anything else is refused at plan time with a structured `Message`.
+- Relink. No relink and no default compromise layout. The source stays canonical. The target records its source URI, source release version and snapshot id in its run. One plugin step does not bundle a relayout phase with an attribute phase.
+- Acceptance. The plugin repositories own the acceptance against real cubes. The core tests use the fixture plugin in `tests/fixtures/firecube_test_plugins`.
+- Layout record. A cube records its resolved layout once, create-only, in `.firecube/layout.json`. A fresh cube records the resolved profile of the plugin, or the `ingest --profile` value. A cube with no record records its stored layout at its first ingest, with no new refusal. The existing drift checks stay. The built behaviour differs from the plan wording: an ingest compares nothing against an existing record. The run refuses only when another writer creates a conflicting record meanwhile, and it names `zarr rechunk`. `zarr upgrade` creates no record and keeps an existing one. The key encoding is recorded and not compared.
+- Release link. Release-derived layouts are dropped from this work. `plans/TODO.md` records the missing link from a release record to its copies.
+- Target label. A rechunk target inherits the label of the source. `--product-name` sets another label.
+- Strict compare. `zarr compare --strict` checks semantic equality. It also checks each declared v2 crosswalk row against its rule.
+- Revision (2026-11-08). The threads decision of 2026-11-08 was revised, because one exclusive claim cannot be shared across pods.
+- Deferred. `plans/TODO.md` holds the multi-pod rechunk and `--replace` on `zarr rechunk`. It holds the release link to derived copies, the ETag `If-Match` source reads with the obstore `info` ETag fix, and version-pinned reads on the obstore driver.
 
 ---
 
 ## 2026-11-08 — Migration contract lives in `core/zarr` and is exported from `firecube.sdk`
 
-**Decision.** The maintainer decided on 2026-11-08 that the Zarr metadata-migration contract moves to `src/firecube/core/zarr/migration.py`. Behaviour does not change, and `firecube.sdk` keeps exporting the seven names. The base is commit 2cc589b. This supersedes the row "`firecube.migrations`" of the 2026-11-05 zarr-layout-migration handoff, which made the contract internal.
+**Decision.** The decision of 2026-11-08 is that the Zarr metadata-migration contract moves to `src/firecube/core/zarr/migration.py`. Behaviour does not change, and `firecube.sdk` keeps exporting the seven names. The base is commit 2cc589b. This supersedes the row "`firecube.migrations`" of the 2026-11-05 zarr-layout-migration handoff, which made the contract internal.
 
 - Contract. The seven names are `MigrationStep`, `StoreView`, `AttributePatch`, `MetadataPlan`, `ReleaseRecord`, `ABSENT` and `NodeView`. A step author implements them and registers a step through the `firecube.migrations` entry-point group.
 - Home. The contract is Zarr by construction. `StoreView` wraps `NodeView`, which carries `zarr_format`, the fill value and the storage keys. The executor branches on `zarr_format` 2 and 3. The module imports nothing from `ingestor`.
 - Door. The door stays `firecube.sdk`. The verb `migrate_product` lives once in `firecube.operations`. The CLI and the planned user API both call it, so the two cannot drift.
 - Reason for the door. A step author uses the contract in the same way an ingestor author uses the plugin contract. The contract therefore belongs to the plugin-author door.
-- P12 of 2026-11-05 stands.
+- The public API of the migration step contract, decided on 2026-11-05, stands.
 - No shim. The old path `firecube.ingestor.contracts.migration` is in no `__all__`, and no plugin imports it. The Option Aliases rule of `plans/STYLE.md` applies.
-- Reviews. Two independent reviews were taken. One recommended `firecube.operations` as the door. The other recommended the plugin-author door, with Alembic and Django as precedent. The maintainer ruled for `firecube.sdk`.
+- Reviews. Two independent reviews were taken. One recommended `firecube.operations` as the door. The other recommended the plugin-author door, with Alembic and Django as precedent. The ruling of 2026-11-08 chose `firecube.sdk`.
 - No changelog entry. The change is an internal file move, and the public names and the door are unchanged.
 - What stays open. The executor and the built-in step `set-attrs` stay in `src/firecube/ingestor/runtime/`. The executor imports two release helpers from `src/firecube/ingestor/runtime/release.py`, so a move to core would fail the core independence test. Their move is the open item "plugin-free operations to core".
 
@@ -263,36 +283,36 @@
 
 ## 2026-11-08 — `firecube.sdk` is the one import module for plugins, and the two `api` modules are deprecated
 
-**Decision.** The maintainer decided on 2026-11-08 that plugins import from `firecube.sdk`. The modules `firecube.ingestor.api` and `firecube.core.api` keep every name and warn until v0.2.0. The base is commit 127ed11. The IDs below are the decisions of the plan `2026-11-08-sdk-door-and-api-deprecation`.
+**Decision.** The decision of 2026-11-08 is that plugins import from `firecube.sdk`. The modules `firecube.ingestor.api` and `firecube.core.api` keep every name and warn until v0.2.0. The base is commit 127ed11. The list below holds the decisions of the plan `2026-11-08-sdk-door-and-api-deprecation`.
 
-- D1 (maintainer, 2026-11-08). The plugin import module is `firecube.sdk`. The name `firecube.plugin` is too close to the entry-point group `firecube.plugins`. The name `firecube.api` would be a third module called `api`.
-- D2 (maintainer, 2026-11-08). `firecube.sdk` carries every name that is plugin-facing by nature. Plugins exist that this repository does not see. A name stays out when the old module exported engine machinery by accident. The 102 names are in `src/firecube/sdk.py`, and 39 names stay out (P1).
-- D3 (maintainer, 2026-11-08). Exception to the Option Aliases rule of `plans/STYLE.md`. The rule forbids a shim and a transition period. The maintainer set it aside. Reason: plugins outside this repository need a release to migrate. Both old modules keep every name and warn.
-- D4 (maintainer, 2026-11-08). Every warning names v0.2.0 as the removal release. The `EngineConfig` warning uses the same version.
-- D5 (maintainer, 2026-11-08). The warning shows at run time and in the editor. A `DeprecationWarning` fires on use. A stub file marks functions with `@deprecated` from `typing_extensions`.
-- D6 (maintainer, 2026-11-08). `CHANGELOG.md` lists the old modules under `Deprecated`.
-- D7 (maintainer, 2026-11-08). The release is 0.1.9. The maintainer set aside the line of `plans/RELEASE.md` that requires a patch bump to stay backward compatible. The branch includes breaking changes listed under Changed and Removed in `CHANGELOG.md`.
-- S1. A codemod moved every import of the old modules in the tests and fixture plugins to `firecube.sdk`. A run with `-W error::DeprecationWarning` proves that no warning fires inside Firecube. The test configuration holds no warning filter.
-- S2. A stub file `api.pyi` beside each old module re-exports classes, constants and aliases plainly. Only functions carry `@deprecated`. A deprecated class in a stub must be a subclass. An instance from the new module would then not match an annotation of the old module. A type checker never flags a constant or an alias.
-- S2, amended (maintainer, 2026-11-08). The function declarations sit in the companion stubs `_api_deprecated.pyi` of each package. `api.pyi` re-exports them. Reason: a function declared inline in the stub made griffe drop the docstrings of 3 functions in `firecube.ingestor.api` and 19 in `firecube.core.api`.
-- S3. The scaffolder writes a boundary test, `tests/test_import_boundary.py`, into a generated plugin. The test allows only `firecube.sdk`.
-- S4 and S5 (maintainer, 2026-11-08). Declined. The old modules do not forward the moved execution parameters `write_mode` and `slot_*`. The hard refusals stay. The command `firecube chunks` gets no `--product-name` alias.
-- S6. Templates take names from `firecube.sdk`, which loads the templates lazily, so no import cycle exists. Templates take the names outside `firecube.sdk` from their defining modules.
-- S7. The new behaviour tests extend existing test files.
-- P1. The list of 102 names is the `__all__` of `src/firecube/sdk.py`. All 32 names that the five external plugin repositories import are in it.
-- P2. Each old module warns once per process. The first name accessed decides. If that name is not in `firecube.sdk`, the text adds that the sdk does not carry it.
-- P3 and P4. The module is `src/firecube/sdk.py`, beside `src/firecube/operations.py`. The reference page is `docs/reference/plugin-sdk.md`.
-- P5 and P9. The marker constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED` join `firecube.operations`, which the CLI gate admits. The module is new and unreleased, so the addition costs no compatibility.
-- P6. `typing_extensions>=4.5` is a declared dependency. Release 4.5 is the first with `deprecated`.
-- P7. `canonical_coordinate_value` stays importable from `firecube.ingestor.api`, with the warning, though `__all__` does not list it.
-- P8. A test that covers new behaviour runs once against commit 127ed11 and must fail there. The failing output is kept as evidence.
+- Import module. The plugin import module is `firecube.sdk`. The name `firecube.plugin` is too close to the entry-point group `firecube.plugins`. The name `firecube.api` would be a third module called `api`.
+- Names. `firecube.sdk` carries every name that is plugin-facing by nature. Plugins exist that this repository does not see. A name stays out when the old module exported engine machinery by accident. The 102 names are in `src/firecube/sdk.py`, and 39 names stay out.
+- Alias exception. Exception to the Option Aliases rule of `plans/STYLE.md`. The rule forbids a shim and a transition period. The decision sets the rule aside. Reason: plugins outside this repository need a release to migrate. Both old modules keep every name and warn.
+- Removal release. Every warning names v0.2.0 as the removal release. The `EngineConfig` warning uses the same version.
+- Warning. The warning shows at run time and in the editor. A `DeprecationWarning` fires on use. A stub file marks functions with `@deprecated` from `typing_extensions`.
+- Changelog. `CHANGELOG.md` lists the old modules under `Deprecated`.
+- Release. The release is 0.1.9. The decision sets aside the line of `plans/RELEASE.md` that requires a patch bump to stay backward compatible. The branch includes breaking changes listed under Changed and Removed in `CHANGELOG.md`.
+- Test imports. A codemod moved every import of the old modules in the tests and fixture plugins to `firecube.sdk`. A run with `-W error::DeprecationWarning` proves that no warning fires inside Firecube. The test configuration holds no warning filter.
+- Stub files. A stub file `api.pyi` beside each old module re-exports classes, constants and aliases plainly. Only functions carry `@deprecated`. A deprecated class in a stub must be a subclass. An instance from the new module would then not match an annotation of the old module. A type checker never flags a constant or an alias.
+- Stub files, amended (2026-11-08). The function declarations sit in the companion stubs `_api_deprecated.pyi` of each package. `api.pyi` re-exports them. Reason: a function declared inline in the stub made griffe drop the docstrings of 3 functions in `firecube.ingestor.api` and 19 in `firecube.core.api`.
+- Scaffolder. The scaffolder writes a boundary test, `tests/test_import_boundary.py`, into a generated plugin. The test allows only `firecube.sdk`.
+- Forwarding and alias (2026-11-08). Declined. The old modules do not forward the moved execution parameters `write_mode` and `slot_*`. The hard refusals stay. The command `firecube chunks` gets no `--product-name` alias.
+- Templates. Templates take names from `firecube.sdk`, which loads the templates lazily, so no import cycle exists. Templates take the names outside `firecube.sdk` from their defining modules.
+- Tests. The new behaviour tests extend existing test files.
+- Names. The list of 102 names is the `__all__` of `src/firecube/sdk.py`. All 32 names that the five external plugin repositories import are in it.
+- Warning text. Each old module warns once per process. The first name accessed decides. If that name is not in `firecube.sdk`, the text adds that the sdk does not carry it.
+- Module. The module is `src/firecube/sdk.py`, beside `src/firecube/operations.py`. The reference page is `docs/reference/plugin-sdk.md`.
+- Marker constants. The marker constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED` join `firecube.operations`, which the CLI gate admits. The module is new and unreleased, so the addition costs no compatibility.
+- Dependency. `typing_extensions>=4.5` is a declared dependency. Release 4.5 is the first with `deprecated`.
+- Coordinate value. `canonical_coordinate_value` stays importable from `firecube.ingestor.api`, with the warning, though `__all__` does not list it.
+- Fail-first. A test that covers new behaviour runs once against commit 127ed11 and must fail there. The failing output is kept as evidence.
 - What stays open. The removal is the item "Remove the modules `firecube.ingestor.api` and `firecube.core.api` in v0.2.0" in `plans/TODO.md`.
 
 ---
 
 ## 2026-11-08 — `EngineConfig` forwards moved-field reads with a warning until v0.2.0
 
-**Decision.** The maintainer decided on 2026-11-08 that existing plugins keep working. A read of a moved field on the `EngineConfig` of a run returns the value of the run and emits a `DeprecationWarning`. Firecube will remove the forward in v0.2.0. This amends the tombstone and the no-alias bullets of the entry "`ExecutionParams` defaults to `direct`, and `EngineConfig` refuses the moved fields" below. The base is commit 5942d26.
+**Decision.** The decision of 2026-11-08 is that existing plugins keep working. A read of a moved field on the `EngineConfig` of a run returns the value of the run and emits a `DeprecationWarning`. Firecube will remove the forward in v0.2.0. This amends the tombstone and the no-alias bullets of the entry "`ExecutionParams` defaults to `direct`, and `EngineConfig` refuses the moved fields" below. The base is commit 5942d26.
 
 - Exception to the shim rule. `plans/STYLE.md` forbids a forwarding shim. This is a time-limited exception with one removal date, v0.2.0.
 - Reads. During a run, a read of one of the eight moved fields returns the `ExecutionParams` value. The warning names `ctx.execution.<field>` and v0.2.0.
@@ -306,29 +326,29 @@
 
 ## 2026-11-08 — `ExecutionParams` defaults to `direct`, and `EngineConfig` refuses the moved fields
 
-**Decision.** This entry supersedes the `staged` default of the 2026-11-07 entries "CLI and API building blocks" and "One CLI surface". Nothing shipped with that default, so `CHANGELOG.md` replaces its entry. The maintainer approved both changes on 2026-11-08.
+**Decision.** This entry supersedes the `staged` default of the 2026-11-07 entries "CLI and API building blocks" and "One CLI surface". Nothing shipped with that default, so `CHANGELOG.md` replaces its entry. Both changes were approved on 2026-11-08.
 
 - Default. `ExecutionParams.write_mode` defaults to `direct`. The parameter defaults of `resolve_dataset_target` and `BaseIngestor.resolve_output_uri` match it.
-- Reason (D2). The scaffolder defaults to `direct`. The `staged` mode earns its workspace only on a remote target. The CLI stays explicit, and `--write-mode` stays required.
-- Cost (D2). An SDK caller that sets no mode loses the checks that only `staged` makes. These are the sparse-window refusal, the incomplete-units and promotion checks in the engine, and the second fresh-target check before upload. The first fresh-target check runs in both modes.
+- Reason. The scaffolder defaults to `direct`. The `staged` mode earns its workspace only on a remote target. The CLI stays explicit, and `--write-mode` stays required.
+- Cost. An SDK caller that sets no mode loses the checks that only `staged` makes. These are the sparse-window refusal, the incomplete-units and promotion checks in the engine, and the second fresh-target check before upload. The first fresh-target check runs in both modes.
 - Trigger. A smoke run failed 79 rows. A plugin read `engine_config.write_mode`. Commit 9580758 moved that field, so the read raised a bare `AttributeError`. The ingest exited 70.
-- Tombstones. `EngineConfig` refuses all eight moved fields: `write_mode`, `dry_run`, `slot_start`, `slot_end`, `slot_size`, `slot_group`, `static_owner_slot_start` and `suppress_static_emission_for_non_owner`. Construction raises `ConfigurationError` naming `ExecutionParams(<field>=...)`. A read raises `ConfigurationError` naming `ctx.execution.<field>`. A read in a hook that runs before the batches, such as `discover_source_files`, exits 2. A read inside the batch-processing hook (`_process_batch`) fails that batch, and the run exits 1. The message is the same in both cases (D5).
+- Tombstones. `EngineConfig` refuses all eight moved fields: `write_mode`, `dry_run`, `slot_start`, `slot_end`, `slot_size`, `slot_group`, `static_owner_slot_start` and `suppress_static_emission_for_non_owner`. Construction raises `ConfigurationError` naming `ExecutionParams(<field>=...)`. A read raises `ConfigurationError` naming `ctx.execution.<field>`. A read in a hook that runs before the batches, such as `discover_source_files`, exits 2. A read inside the batch-processing hook (`_process_batch`) fails that batch, and the run exits 1. The message is the same in both cases.
 - No alias. `EngineConfig` holds no reference to the run, so a forwarding property has no run to read from and returns a default silently. `plans/STYLE.md` forbids such shims.
-- Propagation (D3). The read refusal passes through `hasattr` and `getattr` with a default, because `hasattr` swallows `AttributeError` only. A compatibility read that silently takes a default is what the refusal exists to stop. A test pins it.
+- Propagation. The read refusal passes through `hasattr` and `getattr` with a default, because `hasattr` swallows `AttributeError` only. A compatibility read that silently takes a default is what the refusal exists to stop. A test pins it.
 - What stays open. The reads in the AOD and FCI plugins are outside this repository.
 
 ---
 
 ## 2026-11-07 — CLI and API building blocks: `firecube.operations` and `open_product`
 
-**Decision.** The CLI calls one public Python facade, `firecube.operations`. A library caller reaches the same operations with the same refusals. The decisions D1 to D6 of 2026-11-07 govern it.
+**Decision.** The CLI calls one public Python facade, `firecube.operations`. A library caller reaches the same operations with the same refusals. The decisions of 2026-11-07 below govern it.
 
-- D1. `open_product` and `Product` are in `src/firecube/core/product/open.py`. The function reads the recorded label and refuses a store with another label or none. It closes the manager it built. The refusal is a core error that the root error boundary maps to exit 2. `src/firecube/cli/_product.py`, `recorded_identity`, `session_identity` and `check_recorded_label` are deleted.
-- D2. The precedence rules are pure core functions. `resolve_product_name` applies the order of the product name. `resolve_slot_window` applies the slot window rule. Both raise `ConfigurationError` and import no Click.
-- D3. An operation takes the `Product` as its first argument. The CLI opens the product and passes it. A library caller does the same.
-- D4. There is one facade, and no operation moves. The code stays where it is. The facade re-exports it.
-- D5. The facade is the module `src/firecube/operations.py`. It has 56 exports with canonical names and no alias. A moved name leaves no alias.
-- D6. The CLI import gate is check 7 of `tests/architecture/test_cli_boundary.py`. It allows only `firecube.cli*`, `firecube.operations`, `firecube.core.api`, `firecube.ingestor.api` and `firecube.core.errors`. Every other import is a tagged row. A new violation is not given a row.
+- Product. `open_product` and `Product` are in `src/firecube/core/product/open.py`. The function reads the recorded label and refuses a store with another label or none. It closes the manager it built. The refusal is a core error that the root error boundary maps to exit 2. `src/firecube/cli/_product.py`, `recorded_identity`, `session_identity` and `check_recorded_label` are deleted.
+- Precedence. The precedence rules are pure core functions. `resolve_product_name` applies the order of the product name. `resolve_slot_window` applies the slot window rule. Both raise `ConfigurationError` and import no Click.
+- Signature. An operation takes the `Product` as its first argument. The CLI opens the product and passes it. A library caller does the same.
+- Facade. There is one facade, and no operation moves. The code stays where it is. The facade re-exports it.
+- Module. The facade is the module `src/firecube/operations.py`. It has 56 exports with canonical names and no alias. A moved name leaves no alias.
+- Gate. The CLI import gate is check 7 of `tests/architecture/test_cli_boundary.py`. It allows only `firecube.cli*`, `firecube.operations`, `firecube.core.api`, `firecube.ingestor.api` and `firecube.core.errors`. Every other import is a tagged row. A new violation is not given a row.
 - Behaviour that changed. `archive create` and `archive restore` take `dry_run` and share one preflight with the real run. The real run checks again under the claim. `adopt_product` owns the label. `EngineConfig(write_mode=...)` raises `ConfigurationError`. `resolve_storage_config` exports nothing to the environment by default. The user-visible list is in `CHANGELOG.md`.
 - Evidence. `tests/architecture/test_cli_boundary.py` holds the import gate. `tests/cli/test_click_error_boundary.py` pins the operation table of the error boundary. `tests/unit/test_cli_zarr_preallocate.py` holds the run id shape test.
 - What stays open. The items under "Open after the CLI and API building blocks plan (2026-11-07)" in `plans/TODO.md`.
@@ -341,31 +361,31 @@
 
 - Label record (n2, n3, 2026-11-06). The first control-plane write creates `.firecube/product.json`. Nothing rewrites it. A store without it takes the label that its run records and held claims agree on. A writer, a claim read or a facade method that names another label raises `ProductLabelMismatchError`. The CLI never infers the label from the URI path. Rules: `plans/DESIGN.md`.
 - Unlabelled stores (n7, n9, n12, 2026-11-07). Every command that reads the recorded label refuses a store that records none. The refusal exits 2 and names `migrate adopt`. `zarr slots` refuses a name that differs from the recorded label. `ingest`, `zarr preallocate` and `zarr slots` read the label before any work.
-- Exclusivity (n2, 2026-11-06). The exclusive maintenance claim binds the recorded label. A second spelling of the URI no longer bypasses it. `chunks delete` binds each store by its recorded label. A probe showed that a label different from the directory name deleted the object of a sibling store. The maintainer widened n7 to `deletion.py` on 2026-11-07.
+- Exclusivity (n2, 2026-11-06). The exclusive maintenance claim binds the recorded label. A second spelling of the URI no longer bypasses it. `chunks delete` binds each store by its recorded label. A probe showed that a label different from the directory name deleted the object of a sibling store. The scope was widened to `deletion.py` on 2026-11-07.
 - Flags (n6 to n12, 2026-11-07). `-t/--target` replaces `-s` and `--source` on `archive create`, `-p` and `--product` on `advise`, `catalog intake`, `parquet` and `zarr validate`, and `-n` and `--product-name` on `chunks`. The rework drops `--output-format`, `--option dry_run` and `chunks --quiet`. A rename hint names the new spelling. `plans/STYLE.md` records that 1.0 drops the hints.
 - Exit codes (n4, n5, 2026-11-07). One table behind a root error boundary, with the root option `--debug`. Library `ValueError` refusals exit 70 until the sites raise `ConfigurationError` (`plans/TODO.md`).
 - Formats and dry runs (n19, n20, 2026-11-07). `-f/--format` takes `table`, `json` or `csv` on every command that has it. `--dry-run` exists on `ingest`, `snapshot take`, `migrate run`, `migrate adopt`, `release create`, `zarr multires`, `zarr index rebuild` and `zarr preallocate`. `migrate run`, `migrate adopt` and `release create` ask for confirmation on a terminal and need `--yes-i-really-mean-it` off a terminal.
-- Execution parameters (n14, 2026-11-07). `ExecutionParams` is public in `firecube.ingestor.api` and holds the write mode, the slot window and the dry run. The plugin class owns the output format. An SDK run without a write mode uses staged (superseded 2026-11-08: the default is `direct`). The maintainer widened the scope to `src/firecube/cli/zarr/_common.py` on 2026-11-07.
+- Execution parameters (n14, 2026-11-07). `ExecutionParams` is public in `firecube.ingestor.api` and holds the write mode, the slot window and the dry run. The plugin class owns the output format. An SDK run without a write mode uses staged (superseded 2026-11-08: the default is `direct`). The scope was widened to `src/firecube/cli/zarr/_common.py` on 2026-11-07.
 - `default_product_name` (n12, 2026-11-07). The engine consumes the key before plugin option validation (commit f9d0d4e). The ledger kept this change beyond the node because the precedence statement is untestable without it. Reverse with `git revert f9d0d4e`.
 - Fixed with the rework. The label-split bypass of exclusive maintenance, the exit codes of `parquet validate` and `zarr consolidate-time-coord`, and the refusal text for a half credential. `zarr compare` reports `attrs[<key>] <left> != <right>` and treats equal NaN attrs as equal.
-- Test budget (2026-11-07). The maintainer raised the test budget from 900 to 1700 added lines for this run. The count passed 1700 before the last tester nodes ended.
+- Test budget (2026-11-07). The test budget was raised from 900 to 1700 added lines for this run. The count passed 1700 before testing ended.
 - What stays open. The items under "Open after the CLI surface rework (2026-11-07)" in `plans/TODO.md`.
 
 ---
 
 ## 2026-11-06 — Conditional claim transitions and the lost-claim stop
 
-**Decision.** Every transition of `FilesystemClaimService` is a compare-and-swap against the revision it last read, through the new `ConditionalWrite` capability of both storage drivers. A claim record has `state` (`held` or `released`), `incarnation` and `revision`. A run that loses a claim records the loss in a run-level latch, admits no further batch and records `failed` with `ClaimLostError`. The decisions of 2026-11-05 and the later decisions of the maintainer on 2026-11-06 govern it.
+**Decision.** Every transition of `FilesystemClaimService` is a compare-and-swap against the revision it last read, through the new `ConditionalWrite` capability of both storage drivers. A claim record has `state` (`held` or `released`), `incarnation` and `revision`. A run that loses a claim records the loss in a run-level latch, admits no further batch and records `failed` with `ClaimLostError`. The decisions of 2026-11-05 and the later decisions of 2026-11-06 govern it.
 
 - Cause. The claim service read a record and then wrote or deleted it in a second operation. A heartbeat rewrote the file in place. A stale handle, a `clear_claim` call and a sweep could delete the claim of a successor. A listing error read as no claims. Nothing stopped a run that lost its claim from writing the next batch.
 - Closed in `plans/TODO.md`. The entry "Claim transitions are check-then-act" and the heartbeat-truncation entry. Also the claim clauses of four entries: listings that fail open, `clear_claim` and the sweep, a heartbeat that outlives release, and discarded maintenance handles.
 - Protocol. Acquire creates the record or replaces a `released` one. A heartbeat replaces its own revision and re-reads once when the response is lost. Release waits at most `stale_threshold_s` for the write in flight, and otherwise raises `ClaimReleaseError`. Clear and sweep retire the revision they read.
 - Local targets. Each compare runs under the permanent guard file `.firecube-claims.lock` and a process lock. NFS is not supported.
-- S3 (decision of the maintainer, 2026-11-06, which replaces the plan of 2026-11-05 to delete S3 claims conditionally). No S3 binding reports `CompareDelete`, because Ceph RGW ignores `If-Match` on `DeleteObject`. An S3 release replaces the record with a `released` one. The drivers send the ETag in `If-Match` without quotes, because RGW refuses a quoted value.
+- S3 (decision of 2026-11-06, which replaces the plan of 2026-11-05 to delete S3 claims conditionally). No S3 binding reports `CompareDelete`, because Ceph RGW ignores `If-Match` on `DeleteObject`. An S3 release replaces the record with a `released` one. The drivers send the ETag in `If-Match` without quotes, because RGW refuses a quoted value.
 - Evidence (ran). A conformance run on a Ceph RGW endpoint passed 30 of 30 cases and left its scratch prefix empty. The two RGW behaviours above came from its first runs. The reproduction tests of `tests/integration/test_claim_transitions.py` failed on the unchanged tree and pass after the change.
 - Cost (measured). On a local target, a heartbeat took 684.8 us (`fsspec`) and 775.1 us (`obstore`) with the compare-and-swap write. The blind rewrite took 34.4 us and 89.3 us. Each figure is the median of 3 runs of 1,000 beats.
 - Rollout rule. Stop or drain every writer of a product that runs the old version before the new version writes to it.
-- Run latch. The run owns one latch for every claim of an ingest run, GenericZarr included. The run reads each held claim once before the success record. A takeover after that read and before the `complete` record is not excluded (accepted by the maintainer, 2026-11-06).
+- Run latch. The run owns one latch for every claim of an ingest run, GenericZarr included. The run reads each held claim once before the success record. A takeover after that read and before the `complete` record is not excluded (accepted 2026-11-06).
 - What stays open. Fencing of data writes, released claim files on S3, and the weak coverage of the lost-response heartbeat. Each has an entry in `plans/TODO.md`.
 
 ---
@@ -387,27 +407,27 @@
 
 **Decision.** The ZIP archive code and the Tensogram code now sit in one package, `src/firecube/core/archive/`. `zip/archive.py` and `zip/backup_chain.py` were `core/zarr/zip_archive.py` and `core/zarr/zip_chain.py`. `tensogram/` was `core/tensogram/`. The package is a namespace, with no shared interface and no re-export from an old path. The retention feature has one vocabulary. An "incremental backup" holds the objects new or changed since the previous release. A "full backup" starts a backup chain. The "previous release" replaces the "base". The code names are `BackupChainError`, `resolve_backup_chain`, `restore_backup_chain`, `ChainBackup`, `MODE_INCREMENTAL` and `MAX_CHAIN_BACKUPS`. Behaviour is unchanged except for the renamed names and text. The version retention moved to `src/firecube/ingestor/runtime/release_versions.py`.
 
-Decisions settled with the maintainer (2026-11-04):
+Decisions settled on 2026-11-04:
 
-- M1. The layout is `core/archive/` with `_common.py`, `zip/{archive,backup_chain,marker}.py` and `tensogram/` moved unchanged.
-- M2. The names are `BackupChainError` and `ChainBackup`.
-- M3. The persisted names are renamed now, with no reader for the old spelling. The marker keys are `mode` (value `incremental`), `previous_release`, `previous_backup_uri`, `previous_backup_digest` and `deleted_keys`. The record retention keys are `mode` (value `incremental`), `previous_release` and `deleted_key_count`. `chain_length` is unchanged. The feature had not shipped.
-- M4. No test covers an old-marker archive, because no such archive was written.
-- M5. The version retention moves to its own module in this series.
-- M6. The test budget is 60 lines, counted from 40cce07, with signed commits, one per node, and no push.
+- Layout. The layout is `core/archive/` with `_common.py`, `zip/{archive,backup_chain,marker}.py` and `tensogram/` moved unchanged.
+- Class names. The names are `BackupChainError` and `ChainBackup`.
+- Persisted names. The persisted names are renamed now, with no reader for the old spelling. The marker keys are `mode` (value `incremental`), `previous_release`, `previous_backup_uri`, `previous_backup_digest` and `deleted_keys`. The record retention keys are `mode` (value `incremental`), `previous_release` and `deleted_key_count`. `chain_length` is unchanged. The feature had not shipped.
+- Old markers. No test covers an old-marker archive, because no such archive was written.
+- Version retention. The version retention moves to its own module in this series.
+- Budget and commits. The test budget is 60 lines, counted from 40cce07, with signed commits, one per node, and no push.
 
 Implementation decisions (2026-11-04):
 
-- P1. The moves and the two extractions form one code node and one test-path node, committed together, so no commit leaves the suite red.
-- P2. `zip/marker.py` holds the marker constants, the exact key set, `read_zip_marker`, `marker_problem` and `deleted_key_problem`. It removes a lazy import cycle.
-- P3. `_common.py` holds `clear_target`, which the ZIP restore and the Tensogram restore share.
-- P4. The three architecture scan lists add `core/archive/zip`, so the ZIP files keep their coverage.
-- P5. The restore heading is "Restore An Incremental Backup Chain", anchor `#restore-an-incremental-backup-chain`.
-- P6. The definition sentence of the incremental backup is on the create-a-release page only. The other pages link to it.
-- P7. Progress text reads `full backup <path> holds N objects, B bytes` and `incremental backup <path> holds …`.
-- P8. Two audit findings ride along: one mapping comparison replaces a bare assert loop in `tests/integration/test_release_command.py`, and the stale `metadata_snapshots.py` entry leaves `plans/TODO.md`.
-- P9. Every old-word gate is a `git grep` over tracked `*.py` and `*.md` files.
-- P10. Docs builds of the nodes write to their own `--site-dir` under `/tmp`, so no node writes the `site/` of the repository.
+- Commit grouping. The moves and the two extractions form one code node and one test-path node, committed together, so no commit leaves the suite red.
+- Marker module. `zip/marker.py` holds the marker constants, the exact key set, `read_zip_marker`, `marker_problem` and `deleted_key_problem`. It removes a lazy import cycle.
+- Shared helper. `_common.py` holds `clear_target`, which the ZIP restore and the Tensogram restore share.
+- Scan lists. The three architecture scan lists add `core/archive/zip`, so the ZIP files keep their coverage.
+- Restore heading. The restore heading is "Restore An Incremental Backup Chain", anchor `#restore-an-incremental-backup-chain`.
+- Definition. The definition sentence of the incremental backup is on the create-a-release page only. The other pages link to it.
+- Progress text. Progress text reads `full backup <path> holds N objects, B bytes` and `incremental backup <path> holds …`.
+- Audit findings. Two audit findings ride along: one mapping comparison replaces a bare assert loop in `tests/integration/test_release_command.py`, and the stale `metadata_snapshots.py` entry leaves `plans/TODO.md`.
+- Old-word gates. Every old-word gate is a `git grep` over tracked `*.py` and `*.md` files.
+- Docs builds. Docs builds of the nodes write to their own `--site-dir` under `/tmp`, so no node writes the `site/` of the repository.
 
 Open: `release.py` stays at 756 lines, over the split rule of `plans/STYLE.md` (`plans/TODO.md`). The staged-promotion "delta" keeps its word.
 
@@ -417,29 +437,29 @@ Open: `release.py` stays at 756 lines, over the split rule of `plans/STYLE.md` (
 
 **Decision.** A release can retain the chunk bytes it names. `release create --archive <file uri>` writes a zip archive. The archive is full when the current release retains no zip archive or `--archive-full` is set. Otherwise it is a delta against that release. `release create --retain-versions` records the S3 version id of each object on a versioned bucket instead. Both rest on one create-only inventory manifest under `.firecube/releases/inventories/`. The work is on the branch `135-request-firecube-release-retain-and-restore-the-chunk-bytes-of-a-release`, from main b2ec92c.
 
-Decisions settled with the maintainer (2026-11-04):
+Decisions settled on 2026-11-04:
 
-- D1. The archive binds through `release create --archive` and is written under the exclusive claim of the release (P9 names the run id).
-- D2. A local archive is hashed by default. Remote archives are out of scope.
-- D3. The delta zip archive is in.
-- D4. `--retain-versions` supports the fsspec driver only. The obstore driver refuses with a `Message`.
-- D5. The inventory covers every object of the product except `.firecube/claims/` and publication temporaries. A restored chain equals the inventory, not the live product. The record, the pointer and the completed run of the release arrive in the next delta.
-- D6. A delta archive carries one reserved root entry, `firecube-archive.json`. Restore and validate never write it into the product. `archive info` prints it.
-- D7. `release verify` on S3 sends one HEAD per listed version. `--sample N` samples N random versions. The output says which ran.
-- D8. The test budget is 600 lines. Each node is one signed commit.
+- Binding. The archive binds through `release create --archive` and is written under the exclusive claim of the release. The archive write has its own run id, below.
+- Hashing. A local archive is hashed by default. Remote archives are out of scope.
+- Delta archive. The delta zip archive is in.
+- Drivers. `--retain-versions` supports the fsspec driver only. The obstore driver refuses with a `Message`.
+- Inventory. The inventory covers every object of the product except `.firecube/claims/` and publication temporaries. A restored chain equals the inventory, not the live product. The record, the pointer and the completed run of the release arrive in the next delta.
+- Marker. A delta archive carries one reserved root entry, `firecube-archive.json`. Restore and validate never write it into the product. `archive info` prints it.
+- Verification. `release verify` on S3 sends one HEAD per listed version. `--sample N` samples N random versions. The output says which ran.
+- Budget. The test budget is 600 lines. Each node is one signed commit.
 
-Implementation decisions (2026-11-04). The maintainer accepted P6 and P9:
+Implementation decisions (2026-11-04). Two plan choices were accepted: the rerun rule and the run of the archive write.
 
-- P1. No automatic full archive. A delta is taken whenever the previous release has a zip retention. `--archive-full` forces a full archive. The record holds `chain_length`.
-- P2. The record holds `deleted_count`. The list of deleted keys lives in the archive marker only.
-- P3. The marker of a delta names its base version, base archive URI and base archive digest. A chain restore follows the markers and needs no product records, so it works on an empty target.
-- P4. A delta holds every object whose digest differs from the base inventory or is new, and every Zarr metadata document whatever its digest.
-- P5. The publication order is: stamps, image, snapshot, inventory, archive, record, pointer.
-- P6. A rerun never reuses an archive. It refuses a file at the `--archive` path before it takes the inventory. After the operator deletes the file, the rerun takes a fresh inventory and archive. Metadata equality is not chunk equality, so no test of an old archive could prove it matches.
-- P7. The `retention` key is optional on read and additive on the v1 record. `ReleaseRecord` gains `retention` with the default `None`.
-- P8. Every archive is written from the frozen inventory key set, never from a fresh listing.
-- P9. The archive write is its own `archive-create-<uuid4>` run. Its scope meta names the release run as `holder_run_id`. It runs inside the exclusive claim of the release.
-- P10. An object with a missing, empty or `"null"` current version id refuses `--retain-versions`. The lifecycle configuration is recorded when readable, else `"unavailable"`. `release verify` reports `lifecycle: changed` on a difference.
+- Full archive. No automatic full archive. A delta is taken whenever the previous release has a zip retention. `--archive-full` forces a full archive. The record holds `chain_length`.
+- Deleted keys. The record holds `deleted_count`. The list of deleted keys lives in the archive marker only.
+- Delta marker. The marker of a delta names its base version, base archive URI and base archive digest. A chain restore follows the markers and needs no product records, so it works on an empty target.
+- Delta content. A delta holds every object whose digest differs from the base inventory or is new, and every Zarr metadata document whatever its digest.
+- Publication order. The publication order is: stamps, image, snapshot, inventory, archive, record, pointer.
+- Rerun. A rerun never reuses an archive. It refuses a file at the `--archive` path before it takes the inventory. After the operator deletes the file, the rerun takes a fresh inventory and archive. Metadata equality is not chunk equality, so no test of an old archive could prove it matches.
+- Retention key. The `retention` key is optional on read and additive on the v1 record. `ReleaseRecord` gains `retention` with the default `None`.
+- Frozen key set. Every archive is written from the frozen inventory key set, never from a fresh listing.
+- Archive run. The archive write is its own `archive-create-<uuid4>` run. Its scope meta names the release run as `holder_run_id`. It runs inside the exclusive claim of the release.
+- Version ids. An object with a missing, empty or `"null"` current version id refuses `--retain-versions`. The lifecycle configuration is recorded when readable, else `"unavailable"`. `release verify` reports `lifecycle: changed` on a difference.
 
 Dropped options:
 
@@ -449,8 +469,8 @@ Dropped options:
 
 Decisions made in review and visible in the code:
 
-- A rerun never reuses an archive (P6). The handoff proposed a rehash and a reuse. Plan review showed that reuse binds old bytes to a new inventory.
-- The archive publishes with no-clobber semantics (2240329). `zarr_to_zip` links the verified file into place when `overwrite` is false. The maintainer widened the scope to `zip_archive.py` for this. The cost is a failure on a filesystem without hard links (`plans/TODO.md`).
+- A rerun never reuses an archive. The handoff proposed a rehash and a reuse. Plan review showed that reuse binds old bytes to a new inventory.
+- The archive publishes with no-clobber semantics (2240329). `zarr_to_zip` links the verified file into place when `overwrite` is false. The scope was widened to `zip_archive.py` for this. The cost is a failure on a filesystem without hard links (`plans/TODO.md`).
 - The chain resolves before the restore claim opens (6258fd0). `resolve_chain` refuses a missing or invalid link before any target write or run record.
 - `apply_chain` restores the base itself and not through `zip_to_zarr`. `zip_to_zarr` reopens the archive by path, so a swapped base file could replace the one the digest named.
 - A restore deletes through `StorageSession.delete_literal`. It deletes one object and expands no glob character. `StorageSession.delete` is recursive and stays unused for this.
@@ -469,7 +489,7 @@ Commits:
 - 6258fd0: chain restore.
 - 87c448e: the CLI.
 
-Gate before merge, not done. The maintainer must run the `--retain-versions` tests once against a real RGW endpoint and record the RGW version here. The review probes of version retention ran against moto only, and moto differs from AWS for a null version and a suspended bucket.
+Gate before merge, not done. Run the `--retain-versions` tests once against a real RGW endpoint, and record the RGW version here. The review probes of version retention ran against moto only, and moto differs from AWS for a null version and a suspended bucket.
 
 What stays open is in `plans/TODO.md`, under "Open after the release chunk retention plan":
 
@@ -488,12 +508,12 @@ The operator barrier stays open too. The inventory is exact only while the opera
 
 - Snapshots (469a52e, 469a52e). The store is `.firecube/metadata/` under `core/controlplane/`, behind the `ChunkManager` facade. Blobs, manifests and records are content-addressed and create-only, and the ref `refs/latest.json` is published last. A snapshot is `coherent` only under the exclusive claim, else `observation`. `firecube snapshot take|list|show|diff` is the CLI. Nothing deletes a blob.
 - Documents (4963ab1). `publish_raw` replaces one document, v3 or v2, only while the stored bytes have the digest the writer planned against. `build_consolidated_image` builds the root image as a pure function. The image is rebuilt from the planned after-state and published last. A non-root group with its own image refuses the plan. Zarr's `consolidate_metadata` is the oracle in tests only.
-- Executor (4963ab1, 4963ab1, 4963ab1). `migrate_product` takes the exclusive claim, takes a coherent snapshot, plans against it and writes the after bytes as blobs and the plan as `runs/<run id>/plan.json`. It then writes the documents with the image last and takes a second snapshot. A rerun resumes from the journal and never plans again. The identity of an applied step is `(step id, distribution, version)`. The latest completed run of a step id decides, by its options digest. The same id at another version is refused (decision P10).
-- Classifier (decision P8). A patch sorts its attributes into physical (never changed), interpretation (`--allow interpretation`), descriptive (allowed) and unknown (`--allow unknown`). The lists are constants in `migrate.py`. Plugins extend the descriptive class only, through `descriptive_keys`.
-- Releases (042fd8a, 042fd8a). A release binds a version string to one coherent snapshot. The record is `.firecube/releases/<key>.json`, create-only, and `refs/current.json` is written last. The key encodes `%`, `/` and a leading `.` (decision P18). A step that sets `to_release` creates the release in its own run (decision P14). `release verify` sees metadata drift only (decision P20).
-- Public API (decision P12). `MigrationStep`, `StoreView`, `AttributePatch`, `MetadataPlan`, `ReleaseRecord`, `NodeView` and `ABSENT` are exported from `firecube.ingestor.api`.
-- Reserved root attributes (decisions P9 and P23). `firecube_last_modifier` and `firecube_release` join `RESERVED_ROOT_ATTRS`, so a plugin can no longer declare them. The changelog records it under "Changed". The maintainer decides at release time whether the release is a patch or a minor version (`plans/RELEASE.md`).
-- Maintenance check (decisions P3 and P4, 81f2167, 81f2167). `zarr multires` and `zarr consolidate-time-coord` check the exclusive claim once at their start. The migrate and release executors check it before every document write. The check passes when the claim is absent, so the operator pages tell the maintenance owner to stop the other writers first.
+- Executor (4963ab1, 4963ab1, 4963ab1). `migrate_product` takes the exclusive claim, takes a coherent snapshot, plans against it and writes the after bytes as blobs and the plan as `runs/<run id>/plan.json`. It then writes the documents with the image last and takes a second snapshot. A rerun resumes from the journal and never plans again. The identity of an applied step is `(step id, distribution, version)`. The latest completed run of a step id decides, by its options digest. The same id at another version is refused.
+- Classifier. A patch sorts its attributes into physical (never changed), interpretation (`--allow interpretation`), descriptive (allowed) and unknown (`--allow unknown`). The lists are constants in `migrate.py`. Plugins extend the descriptive class only, through `descriptive_keys`.
+- Releases (042fd8a, 042fd8a). A release binds a version string to one coherent snapshot. The record is `.firecube/releases/<key>.json`, create-only, and `refs/current.json` is written last. The key encodes `%`, `/` and a leading `.`. A step that sets `to_release` creates the release in its own run. `release verify` sees metadata drift only.
+- Public API. `MigrationStep`, `StoreView`, `AttributePatch`, `MetadataPlan`, `ReleaseRecord`, `NodeView` and `ABSENT` are exported from `firecube.ingestor.api`.
+- Reserved root attributes. `firecube_last_modifier` and `firecube_release` join `RESERVED_ROOT_ATTRS`, so a plugin can no longer declare them. The changelog records it under "Changed". Release time decides whether the release is a patch or a minor version (`plans/RELEASE.md`).
+- Maintenance check (81f2167, 81f2167). `zarr multires` and `zarr consolidate-time-coord` check the exclusive claim once at their start. The migrate and release executors check it before every document write. The check passes when the claim is absent, so the operator pages tell the maintenance owner to stop the other writers first.
 - Evidence. `tests/unit/test_metadata_snapshots.py` covers capture, diff facets and the coherent claim. `tests/integration/test_migrate_command.py` covers the migrate commands against the fixture steps of `tests/fixtures/firecube_test_plugins`. `tests/cli/test_per_command_contracts.py` holds the contract rows of the three groups (fb71d12). The docs build and `tests/sdk` cover the new reference page and the spec layout (`tests/sdk/test_control_plane_spec_consistency.py`).
 - What stays open (`plans/TODO.md`). The fsspec `find` defect for names with `#` or `?` stays open. So do the failed migrate run that cannot be abandoned and the maintenance check that accepts an absent claim. The once-per-version step identity, snapshot retention, `ensure_slot_index_model` and the smaller items stay open too.
 
@@ -513,16 +533,16 @@ The operator barrier stays open too. The inventory is exact only while the opera
 - Fix found in review (40236c9). A preallocate with no coordinate or engine-owned array had no run admission before its first write, so an exclusive acquirer could succeed during it. It now records its gated `run_started` first. Side effect: such a preallocate is a live serial run for its whole span, and peer slot-range ingests are refused (`plans/TODO.md`).
 - Also fixed in `deletion.py` (40236c9). Claims of earlier products were not released on a later conflict, and dropped handles let the heartbeat rewrite the claim file. The code now calls `handle.release()`.
 - Docs (0d3787f, 0d3787f, 0d3787f, 0d3787f). The control-plane spec, the operator pages, `recover.md` and the changelog carry the change.
-- Evidence. Each of the eight work packages (n1 to n8) went through an independent code review. The final round approved each one with notes.
+- Evidence. Each of the eight work packages (n1 to n8) went through an independent code review. The final review approved each one with notes.
 - Fail-first. Mutation runs failed first for n5 (8 substitutions), n6 (2 image mutants) and n8 (2 probes). They did so for n7 too (3 mutation plugins, the claim-read mutant and the cached-listing mutant).
-- Gap in the evidence. The cases of 600f737 and 600f737 were not shown failing first. The branch added about 1000 test lines against a budget of 450 (+1039 at the second review round of n7). The maintainer owns the budget.
+- Gap in the evidence. The cases of 600f737 and 600f737 were not shown failing first. The branch added about 1000 test lines against a budget of 450 (+1039 when the step was reviewed).
 - What stays open. `plans/TODO.md` keeps the findings of this plan. They are the `compact_status` record count, the direct-write `Malformed URI` failure and the `stac_discovery` replacement risk. They are also the `zarr index rebuild` traceback, the holder that cannot archive or delete, the unchecked writers and the heartbeat rewrite. The rest are the two pointer defects, the diagrams and the test gaps. Nothing calls `acquire_exclusive_maintenance` yet.
 
 **Addendum (close-out, same branch, base 0d3787f).** The close-out fixes supersede the bullets above that name the loser branch, the `compact_status` count, the `zarr index rebuild` traceback and the holder as open.
 
-- Accepted. The foundations added 1044 test lines against a budget of 450. The maintainer accepted the overrun and the tests were not trimmed. The budget did not price the 82 rename edits and the 16 contract rows, which the line count includes as added lines.
-- Left as they are (the maintainer decided). The subjects of 0d3787f (80 characters), 0d3787f (73) and 0d3787f (72) are over the 71-character gate. 40236c9 is kept: a preallocate without a coordinate records its start and checks the exclusive claim before its first write. The changelog no longer calls the slot-window refusal new.
-- Close-out test budget. The plan header says 190. The maintainer raised it to 210 during the holder fix. The close-out tests add 200 gross lines against 210.
+- Accepted. The foundations added 1044 test lines against a budget of 450. The overrun was accepted and the tests were not trimmed. The budget did not price the 82 rename edits and the 16 contract rows, which the line count includes as added lines.
+- Left as they are (decided). The subjects of 0d3787f (80 characters), 0d3787f (73) and 0d3787f (72) are over the 71-character gate. 40236c9 is kept: a preallocate without a coordinate records its start and checks the exclusive claim before its first write. The changelog no longer calls the slot-window refusal new.
+- Close-out test budget. The plan header says 190. It was raised to 210 during the holder fix. The close-out tests add 200 gross lines against 210.
 - Fixed, with commit ids. 40236c9, 40236c9 and 40236c9 are tests. 40236c9 makes the loser branch of `ensure_resolved_index` check the exclusive claim at its entry, and makes `zarr index rebuild` render the refusal and exit 1. 600f737 makes `compact_status` read the meta file through the stored-path conversion. A missing or unreadable meta file raises `ManifestError`, and `chunks compact status` exits 1. 0d3787f fixes the changelog. 40236c9 adds the keyword-only `holder_run_id` to `create_archive`, `execute_deletion` and `delete_spans`. 0d3787f fixes the control-plane spec and the recovery page.
 - Holder rules. With `holder_run_id`, the listing lets through only the exclusive claim that the holder owns. A holder without that claim is refused, also when the claim vanishes after the operation's own claim is acquired. `archive create` given `holder_run_id` on a store that is not a product is refused. Archive restore by the holder stays refused.
 - Not reproduced. The symlink loop of `enumerate_metadata_documents` does not hang. The fsspec local driver types a symlinked directory `other`, and obstore raises an error. No fix was made. A probe on 2026-11-03 against both drivers showed this.
@@ -630,7 +650,7 @@ The operator barrier stays open too. The inventory is exact only while the opera
 - Row G10 of the AOD run holds the accepted CF time-encoding loss of the `.tgm` restore.
 - The follow-ups the plan did not fix are in `plans/TODO.md`, "Root-cube smoke follow-ups (2026-10-26)".
 
-**Test budget (measured).** The tests grew by +1203 lines against a budget of 900 on 2026-10-26, after commit `224292c`, base `9f02535`. An earlier measurement read +1199. The budget is missed by 303. The maintainer rules on the miss. The pins that review demanded account for much of the overshoot. No test was deleted to reach the number.
+**Test budget (measured).** The tests grew by +1203 lines against a budget of 900 on 2026-10-26, after commit `224292c`, base `9f02535`. An earlier measurement read +1199. The budget is missed by 303. The miss is open for a ruling. The pins that review demanded account for much of the overshoot. No test was deleted to reach the number.
 
 **Exception to `plans/DESIGN.md:9`.** The control-plane rule requires every caller, tests included, to use the `ChunkManager` facade. The facade has no producer of chunk-type records, because they exist only in legacy manifests. Two test setups therefore call `manager.repo._writer(...)` to write such records.
 
@@ -671,13 +691,13 @@ The exception covers these two setups only. A new test does not inherit it.
 - `e159147` `feat(zarr): write CF-calendar time coordinates`. Coordinate materialization, re-materialization checks, region writer, DirectZarr startup check, preallocate, validation, consolidation and the tensogram refusal.
 - `b8e422c` `feat(append,chunks): calendar append order and time-range refusals`.
 - `docs(calendar): document CF calendar time axes`. Hash pending. This entry belongs to it.
-- Maintainer choices. The branch lands as four commits in this order, each green at its own position. A pre-registered performance allowance applies. One recorder allowance applies: the traceback of `test_indexed_write_error_fails_ingest_with_compilation_error#0`, for line numbers and the new reason suffix of `IndexedWriteCompilationError`. The branch adds at most 1,500 test lines.
+- Choices. The branch lands as four commits in this order, each green at its own position. A pre-registered performance allowance applies. One recorder allowance applies: the traceback of `test_indexed_write_error_fails_ingest_with_compilation_error#0`, for line numbers and the new reason suffix of `IndexedWriteCompilationError`. The branch adds at most 1,500 test lines.
 - Design choice on tests. The branch keeps a curated test set. The 45 test paths of 77 add 7,689 lines. A scratch worktree runs every test that 77 added or changed against the landed source before each commit. So the assertions of 77 stay checked as evidence.
 - Design choices on code. The refusals carry fields (`Datetime64RangeError`, `DuplicateAxisInstantError`, `CoordinateRelabelError`, `UnparseableSpanBoundsError.spans`, `CalendarArchiveError`). Nothing is exported from a facade.
 - Read-only checks and pure helpers are in new modules. Every write stays in `coord_materialization.py`.
 - A moved name leaves no alias. Only `CalendarArchiveError` joins the conversion errors of `create_archive`. The change also covers the preflight and the dry-run facts. The legacy nanosecond check reads the stored coordinate before `ensure_group`.
 - Performance prediction. The same job on the base of 77 measured these extra calls. S0 open +12, S0 `os.listdir` +1, W1 open +18, W1 `os.listdir` +2, W2 open +92, W2 open at root +2, W2 `os.listdir` +10, W3 open +18, W3 `os.listdir` +2. Every other row is 0.
-- The noise allowance is 5 for W2 open, 2 for W2 open at root and 1 for each other row. A row outside its allowance stops the run until a maintainer rules.
+- The noise allowance is 5 for W2 open, 2 for W2 open at root and 1 for each other row. A row outside its allowance stops the run until a ruling.
 
 **Coverage.**
 
@@ -707,7 +727,7 @@ The exception covers these two setups only. A new test does not inherit it.
 
 **Decision.** Two signed commits, nothing pushed, each revertable alone. E `9576ad3` `refactor(errors): carry refusal facts and render commands in the CLI` (105 files, +2811 -766: code, tests, `CHANGELOG.md`, `AGENTS.md`, `plans/DESIGN.md`). D `docs(plans): record structured errors` (`plans/TODO.md`, `plans/DONE.md`): hash pending. Base `573748a`. A refusal below `cli/` now carries facts instead of shell text. `str(error)` is the library sentence; one renderer under `cli/` rebuilds it with flags and runnable commands taken from the live Click definitions. `core/hints.py` is gone, Click is out of `core/` and `ingestor/`, and the boundary gate has no `UNTIL structured-errors` row.
 
-- Maintainer choices. The test budget is 550 lines. Commands that ran with extra text print only the command (text changes 1 to 5 below). The commit edits `cli/chunks/_delete.py`. Preallocate's two cleanup failures keep the facts in the log line and print the command on stderr through `warn`. The eight help and scaffold hints that do not run stay (`plans/TODO.md`). One commit E and one records commit D land. The plan proceeds without `review-4c.md`, which did not exist yet. Commits use `git commit -sS`. The two `UNTIL unscheduled` input-filter rows join the boundary gate. The `cli/main.py` ceiling row stays.
+- Choices. The test budget is 550 lines. Commands that ran with extra text print only the command (text changes 1 to 5 below). The commit edits `cli/chunks/_delete.py`. Preallocate's two cleanup failures keep the facts in the log line and print the command on stderr through `warn`. The eight help and scaffold hints that do not run stay (`plans/TODO.md`). One commit E and one records commit D land. The plan proceeds without `review-4c.md`, which did not exist yet. Commits use `git commit -sS`. The two `UNTIL unscheduled` input-filter rows join the boundary gate. The `cli/main.py` ceiling row stays.
 - Design choices inside them.
     - `Message` plus the parts `Param`, `PluginOption`, `Operation`, `CommandName`, `Placeholder`, with `FirecubeError.message`, `.recovery` and `.context` (`RefusalContext`) in `src/firecube/core/errors.py`.
     - `render` in `src/firecube/cli/_recovery.py`, imported lazily through `cli/_errors.py`, so start-up loads no new module.
@@ -736,7 +756,7 @@ The exception covers these two setups only. A new test does not inherit it.
     - Text change 17, by class: no Click boundary catches some refusals. They reach the operator as a traceback that ends in the library sentence (sites in `plans/TODO.md`).
     - Text change 18, by class: `PipelineResult.error`, persisted run errors and log lines hold the library sentence.
     - Text change 19, library only: `str(exc)` names parameters, config errors are not `click.UsageError`, and `PipelineFailedBatchesError` is a `FirecubeError`.
-    - Text change 20 (maintainer-approved): the line numbers of the traceback frames of `test_indexed_write_error_fails_ingest_with_compilation_error#0` shifted by 22 lines in `direct_zarr.py`.
+    - Text change 20 (approved): the line numbers of the traceback frames of `test_indexed_write_error_fails_ingest_with_compilation_error#0` shifted by 22 lines in `direct_zarr.py`.
 - Corrections to the brief. The pipeline workers are a thread pool (`engine.py:598`), so nothing pickles a `PipelineResult`. 16 of 17 field-carrying exceptions fail a pickle round trip anyway (`plans/TODO.md`). The scanner of the gate missed module constants, `warn` arguments and the failed-batches tail. The conversion of the command-naming strings covered them. The 57 strings of generated scaffolding in `ingestor/devtools` stay. `core/hints.py` is gone and `cli/_rename_hints.py` is unrelated. One test that parses every rendered command against the real CLI replaces "the hints sweep". The `--show-options` `ValueError` of `configure.py` is text change 17, not a CLI repro.
 - Approved widenings. `src/firecube/ingestor/runtime/index_record.py` joined the conversion (`warn(str(exc))` and `detail=str(exc)` flattened the legacy-record `Message`). `src/firecube/ingestor/runtime/zarr/append_failure.py` joined it too: `AppendBatchFailed` became a `FirecubeError` that keeps the cause's `Message`, because the batch-failure line lost `firecube zarr validate` (the independent review reproduced it through `ingest`).
 - Edit across modules inside the scope of the change. `ResolvedIndexAttrsConflictError` is a `ManifestError` subclass in `core/errors.py`. Two sites of `manager.py` raise it. It is the discriminator that `zarr index rebuild` catches. The first design probed current state and could convert an unrelated `ManifestError`.
@@ -745,8 +765,8 @@ The exception covers these two setups only. A new test does not inherit it.
 
 - Red runs (ran, at `573748a`, `repro/`): the CLI group had 14 failing `test_repro_*` ids, one per broken hint, through the real CLI (`r1.txt`). The batch-path group had 5 failing ids (`tb.txt`). The config-contract group had 6 failing ids (`tc.txt`), with 3 unchanged-CLI cases green.
 - Tests added since `573748a`: 547 lines by `git diff --numstat 573748a 9576ad3 -- tests/`, of the 550 budget. The line caps moved between test groups inside the 550.
-- Replay (ran). Baseline pair, `base-1` against `base-2`: 861 records, no problems. Final pair `final-1` against `final-2`: 876 keys, 0 problems, 0 candidate-only keys. `base-1` against `final-1`: 15 candidate-only keys (the new tests) and 21 raw problems. The problems fall to 0 after 32 allowances. Each allowance names one of text changes 1, 2, 4, 5, 9, 10, 11, 12, 15, 18 and 20. Text change 20 covers four frames of one stderr. The maintainer approved one frame, and the other three shifted by the same 22 lines. The start-up module diff is the module rename of the input-filter rows only.
-- Review. An independent review read every code, test and prose change. Most changes had two rounds. Two changes had one round. One change had three. The reviews ended APPROVE or APPROVE WITH NOTES. Every REJECT closed before completion.
+- Replay (ran). Baseline pair, `base-1` against `base-2`: 861 records, no problems. Final pair `final-1` against `final-2`: 876 keys, 0 problems, 0 candidate-only keys. `base-1` against `final-1`: 15 candidate-only keys (the new tests) and 21 raw problems. The problems fall to 0 after 32 allowances. Each allowance names one of text changes 1, 2, 4, 5, 9, 10, 11, 12, 15, 18 and 20. Text change 20 covers four frames of one stderr. One frame was approved, and the other three shifted by the same 22 lines. The start-up module diff is the module rename of the input-filter rows only.
+- Review. An independent review read every code, test and prose change. The final verdicts were APPROVE or APPROVE WITH NOTES. Every REJECT closed before completion.
 - Not in this entry: the full lane, ruff, pyright and the revert checks, which run after this commit.
 
 **Findings.**
@@ -762,9 +782,9 @@ The exception covers these two setups only. A new test does not inherit it.
 - C3: `zarr_to_tgm` sorts groups, data variables and coordinates by name (data variables before coordinates). An explicit `group` is unchanged. Existing archives restore as before.
 - C4: the live-metadata scanner resolves calls through `zarr.api.synchronous` and `zarr.api.asynchronous` (dotted, aliased, name-imported, bare `import zarr.api.<module>`). It counts a `**name` as passing the flag only when the name is bound once to a qualifying dict display and never mutated. No new hit in `src/firecube`; the three `PERMANENT` rows are unchanged.
 
-**Decision.** The maintainer's choices and the design choices inside them, short.
+**Decision.** The choices and the design choices inside them, short.
 
-- Maintainer choices. Item 1 fixes both group-object reads. Item 2 never creates a snapshot and refreshes one that exists. A plain `xr.open_zarr` on a restored store then warns about a slower fallback read. The scanner tightening is done here, as C4. The test budget is 220 lines. Commits use `git commit -sS`, one-line subjects, one commit per item, and the records in a final commit.
+- Choices. Item 1 fixes both group-object reads. Item 2 never creates a snapshot and refreshes one that exists. A plain `xr.open_zarr` on a restored store then warns about a slower fallback read. The scanner tightening is done here, as C4. The test budget is 220 lines. Commits use `git commit -sS`, one-line subjects, one commit per item, and the records in a final commit.
 - The full path is built as `seed_touched_data_chunks` builds it.
 - Item 1 is a quiet-failure fix, because a missed lookup fails quietly.
 - The other group-object reads stay. They are recorded in `plans/TODO.md`.
@@ -790,7 +810,7 @@ The exception covers these two setups only. A new test does not inherit it.
 - Replay (ran). The judge `order_only.py` accepts only an `archive info` or `archive list` record of a `.tgm` that differs in order alone, compared per group block; checked on four synthetic pairs and four adversarial ones, and on 4b's known result (2 order-only, 3 other).
 - Baseline pair, `base-1` against `base-2` (855 records each): 1 difference, order-only (`test_full_archive_restore_cycle`, call 3). That is item 3's symptom at the baseline.
 - Final pair, `final-1` against `final-2` (861 records each), no allowance: 0 problems. The order is the same on every run.
-- `base-1` against `final-1`: 4 problems and 6 candidate-only keys (the new tests). Three problems are order-only in `archive info` and `archive list` of a `.tgm` (`test_archive_info_shows_groups` call 1, and `test_full_archive_restore_cycle` calls 2 and 3). One is other: `test_archive_info_shows_groups` call 0, the `archive create` summary line `Groups:`, now `Alpha, Beta` where it was `Beta, Alpha`. The maintainer accepted it. No rule or allowance was written.
+- `base-1` against `final-1`: 4 problems and 6 candidate-only keys (the new tests). Three problems are order-only in `archive info` and `archive list` of a `.tgm` (`test_archive_info_shows_groups` call 1, and `test_full_archive_restore_cycle` calls 2 and 3). One is other: `test_archive_info_shows_groups` call 0, the `archive create` summary line `Groups:`, now `Alpha, Beta` where it was `Beta, Alpha`. It was accepted. No rule or allowance was written.
 - Not in this entry: the full lane and the revert checks, which run after this commit.
 
 **Findings.**
@@ -828,7 +848,7 @@ The exception covers these two setups only. A new test does not inherit it.
 - `append.py:184` (`_read_existing_append_values`) has no caller in `src`, and `group_exists` ignores `group` in its fallback. Both stay as they are and are recorded in `plans/TODO.md`.
 - G1 amends `CHANGELOG.md` and updates `AGENTS.md`, `plans/DESIGN.md` and `plans/TEST.md`. G2 closes the `plans/TODO.md` entry for the sweep.
 - Descent. A group reached as `root["G"]` or through `require_group` keeps its own snapshot when the root was opened live. So a decision that reads below the root follows three rules. It reads each array by its full path from a live group. It lists a group's children only after opening that group with `use_consolidated=False`. It walks descendants by reopening every group with `use_consolidated=False` and listing it at depth 0. The walk never relies on `members(max_depth=None, use_consolidated_for_children=False)`. The sync `Group.members` of zarr 3.2.1 accepts that flag and does not pass it on. Sites: `state.py`, `staged_metadata.py` and the zip walks.
-- The converter fallback (`converter.py` `_open_group_dataset`, after a `KeyError` naming `dimension_names`) still trusts a group's own snapshot through `_group_from_root`. It is recorded and `converter.py` is not edited (maintainer ruling, revision of the first choice).
+- The converter fallback (`converter.py` `_open_group_dataset`, after a `KeyError` naming `dimension_names`) still trusts a group's own snapshot through `_group_from_root`. It is recorded and `converter.py` is not edited (ruling that revised the first choice).
 - Opens that already passed the flag before the sweep were not audited for descent. This is recorded.
 
 **Corrections to the brief.**
@@ -836,14 +856,14 @@ The exception covers these two setups only. A new test does not inherit it.
 - Firecube writes consolidated metadata in two places, `_consolidate_metadata_best_effort` (`write.py`, only when `zarr_consolidate` is true, GenericZarr only) and the refresh in `coord_consolidation.py`; `append.py:995-996` never runs on zarr 3. The sweep changes neither.
 - W1 to W3 run the DirectZarr fixture and never consolidate, so no judge sees the live-read cost on a consolidated store.
 - `staged_metadata.py:96` was a data-loss path: seeding copies the target root `zarr.json` byte for byte, snapshot included, then reads workspace children through it; a target grown from 8 to 12 under a snapshot of 8 was seeded only to 8 (probe ran). The loss at promotion is inferred, not run.
-- A flag at the root does not reach a group's own snapshot (review round 1).
+- A flag at the root does not reach a group's own snapshot (found when the live-read sweep was reviewed).
 
 **Coverage.**
 
 - Red runs (ran, on `cfcbe27` source, `repro/`): rA 5 failing ids, rB 7, rC 10, and the architecture test red with exactly 21 offenders and no stale row (`repro/ta.txt`); one bogus row failed as a stale row (`repro/ta-stale.txt`).
 - Tests added since `cfcbe27`: 368 added lines by `git diff --numstat cfcbe27 -- tests/` at G1, of the 370 budget. Two existing tests changed without weakening: `tests/unit/test_chunk_manager_slot_index.py` (call dictionary) and the transient-read leaf name in the seed test.
-- Replay (ran): 852 base keys compared, 5 problems, 3 candidate-only keys. Three problems are the tree path in output text (`cc4b-base` against `cc4b-work`). Two are the variable order in `archive info` and `archive list` of a `.tgm` in `test_full_archive_restore_cycle` (`DSR,FWI` became `FWI,DSR`). The maintainer accepted all five.
-- Perf (ran): at zero allowance the judge failed on S0, W1, W2 and W3 by 1 to 2 events. The events were W2 open +1 and W3 mkdir +2. Three more interleaved rounds each failed by 1 to 2 events, on different events. The maintainer accepted this. The cost on consolidated stores is calculated, not run. On a 5-node store, the survey probes measured these read counts. Zarr takes 4 reads against 11. Xarray takes 1 read against 4.
+- Replay (ran): 852 base keys compared, 5 problems, 3 candidate-only keys. Three problems are the tree path in output text (`cc4b-base` against `cc4b-work`). Two are the variable order in `archive info` and `archive list` of a `.tgm` in `test_full_archive_restore_cycle` (`DSR,FWI` became `FWI,DSR`). All five were accepted.
+- Perf (ran): at zero allowance the judge failed on S0, W1, W2 and W3 by 1 to 2 events. The events were W2 open +1 and W3 mkdir +2. Three more interleaved rounds each failed by 1 to 2 events, on different events. This was accepted. The cost on consolidated stores is calculated, not run. On a 5-node store, the survey probes measured these read counts. Zarr takes 4 reads against 11. Xarray takes 1 read against 4.
 - Baseline failure, recorded not fixed: `tests/integration/test_cli_input_data_presence.py::test_override_discovery_no_input_data_succeeds` fails in the multi-file recording at `cfcbe27` and at `573748a`. The plugin-registry reload in `tests/integration/test_cli_zarr_preallocate_slot_index.py` leaves the registry with a stale class.
 
 **Findings.**
@@ -864,13 +884,13 @@ The exception covers these two setups only. A new test does not inherit it.
 - Three items stay as they were and are recorded in `plans/TODO.md`. Create's `manager.close()` is unguarded and can replace a pending error (restore guards it). A refused restore claim records the run started and failed. Admission is list-then-claim.
 - `archive list` on a `.tgm` keeps its interleaving. `open_tgm_listing` is a context manager whose listing decodes each message's metadata as the command iterates. It decodes the objects when asked. So a late decode failure leaves the lines before it on stdout. `tests/unit/test_cli_archive_safety.py` pins it. The pin failed on a planted eager listing.
 - `IndexRebuildResult` stays as `rebuild_index_record`'s return value for Python callers (`tests/integration/test_cli_index_rebuild.py` reads it). Rendering the CLI from it would print the two stdout lines after the terminal record, which the ordering test pins.
-- Start-up: exactly four new modules at `import firecube.cli.main` (`firecube.cli.archive._common`, `._create`, `._restore`, `._inspect`), accepted by the maintainer.
+- Start-up: exactly four new modules at `import firecube.cli.main` (`firecube.cli.archive._common`, `._create`, `._restore`, `._inspect`), accepted.
 - The five command decorators changed from `@archive.command(` to `@click.command(` with the same arguments, because the group imports the commands; the other order is circular.
 
 **Coverage.**
 
 - The replay compares CLI output, streams, exit codes and log records of every CliRunner call; it does not capture persisted run records or WAL events, which the existing tests hold.
-- Replay (ran): 618 recorded CLI calls against the `cfcbe27` baseline. AB: 0 problems. C: 0 problems with the allowances. There are three kinds of allowance. Four stdout records have the backfill line moved. Two sentences swap the old advice text for the new. The maintainer waived two rules on 2026-10-19. The run-id rule covers only `tests/integration/test_archive_restore_audit.py::test_successful_restore_appears_in_chunks_runs_list_cli`, call 1, stdout. The group-order rule covers only `tests/integration/test_tensogram_archive.py::test_multigroup_archive_restore_cycle`, calls 0 and 1, stdout and stderr. Seven planted changes checked the differ: create, restore stream, info, validate, list, restore warning and claim refusal text. It reported each of them. A wrong-field allowance still differed. A right-field allowance did not differ. The control did not differ.
+- Replay (ran): 618 recorded CLI calls against the `cfcbe27` baseline. AB: 0 problems. C: 0 problems with the allowances. There are three kinds of allowance. Four stdout records have the backfill line moved. Two sentences swap the old advice text for the new. Two rules were waived on 2026-10-19. The run-id rule covers only `tests/integration/test_archive_restore_audit.py::test_successful_restore_appears_in_chunks_runs_list_cli`, call 1, stdout. The group-order rule covers only `tests/integration/test_tensogram_archive.py::test_multigroup_archive_restore_cycle`, calls 0 and 1, stdout and stderr. Seven planted changes checked the differ: create, restore stream, info, validate, list, restore warning and claim refusal text. It reported each of them. A wrong-field allowance still differed. A right-field allowance did not differ. The control did not differ.
 - Start-up (ran): `bash EV/recorder/startup_check.sh EV/startup-new.txt` exits 0 on AB's tree, so the only added modules are the four above.
 - Tests added since `cfcbe27`: 350 lines of the 350 budget (AB 250, C 100). Reproductions failed before each fix: the two backfill cases (`tests/integration/test_consolidate_time_coord_command.py`) and the advice tests of `test_cli_index_verify.py` and `test_direct_zarr_resolved_index.py`. The recovery steps in the advice were run on scratch products and each ended in VERIFIED.
 
@@ -906,7 +926,7 @@ The exception covers these two setups only. A new test does not inherit it.
 - The replay compares CLI output, streams, exit codes and log records of every CliRunner call on `cfcbe27` against the final tree; it does not capture persisted run records or WAL events, which the existing tests that read them hold.
 - Replay (`final.jsonl`, `final-raw.txt`; ran): 546 records, 542 base keys. Without allowances 4 problems, all the suffix. With `allow-b.args` 0 problems. 4 records carry the suffix and 4 keys exist only in the candidate (the new tests). The differ was checked by planted changes (`planted/`: consolidate text, consolidate exit, rebuild stream, verify text, index refusal each differ; the control does not).
 - Start-up: `import firecube.cli.main` loads 1545 modules against 1546 on `cfcbe27` (`startup-modules.txt`).
-- Tests added since `cfcbe27`: 768 lines by `git diff --numstat cfcbe27 -- tests/`. The line counts are: gate 440, index tests 137, consolidation reproduction 25, consolidation tests and patch repoint 103, host Protocol test and markers 63. The maintainer raised the budget from 650 to 800. The test budget check reads the frozen 650 in the plan header and reports over budget.
+- Tests added since `cfcbe27`: 768 lines by `git diff --numstat cfcbe27 -- tests/`. The line counts are: gate 440, index tests 137, consolidation reproduction 25, consolidation tests and patch repoint 103, host Protocol test and markers 63. The budget was raised from 650 to 800. The test budget check reads the frozen 650 in the plan header and reports over budget.
 - The gate: red on the clean tree for every test but the tag test, green with rows, and stale rows, a malformed tag and a swapped token each fail (`gate/red.txt`, `gate/stale.txt`).
 - The reproduction of the consolidation symptom failed before the fix and passes after it (`repro/rc-red.txt`): `tests/integration/test_cross_regime_marker_refusals.py::test_consolidate_refuses_coord_managed_despite_stale_consolidated_metadata`.
 
@@ -968,14 +988,14 @@ Both operations are half-open `[start, end)` throughout. `firecube.core.controlp
 - `tests/unit/test_cli_zarr_preallocate.py`: a live run reports through `report` and `warn` and writes nothing to stdout or stderr. A dry run calls `on_dry_run_group` once per bounded group and creates no array. An out-of-group window raises `SlotWindowError` before any array exists.
 - `tests/unit/test_cli_zarr_slots.py`: one `GroupSlotPlan` per bounded group with a lazy `ranges()`. `SlotPlanBlockedError`. `SlotPlanCeilingError` and the override.
 
-The plan measured behaviour and did not assert it (measured). 484 recorded `CliRunner` calls of the CLI-driving tests ran on the final tree and on `b07aa49`. 484 normalised records compare equal under the recorded allowances: the parenthetical of `cfcbe27` (4 calls) and two differences that the maintainer accepted. The first difference is the log `lineno` of `configure.py`, which moved with the added code. The second is a thread race over which of two parallel batches logs a failure in `tests/integration/test_chunk_ownership_races.py`. The recording covers stdout, stderr, exit code, exception type, `firecube` log records and descriptor-level writes. The harness has limits. It masks path-dependent identity digests when they are well-formed 64-hex. It re-serialises parallel-run JSON after sorting object lists. It decodes stderr and descriptor bytes with replacement. Its clock and 32-hex normalisation is broader than the identified fields. The allowances apply to every string field.
+The plan measured behaviour and did not assert it (measured). 484 recorded `CliRunner` calls of the CLI-driving tests ran on the final tree and on `b07aa49`. 484 normalised records compare equal under the recorded allowances: the parenthetical of `cfcbe27` (4 calls) and two differences that were accepted. The first difference is the log `lineno` of `configure.py`, which moved with the added code. The second is a thread race over which of two parallel batches logs a failure in `tests/integration/test_chunk_ownership_races.py`. The recording covers stdout, stderr, exit code, exception type, `firecube` log records and descriptor-level writes. The harness has limits. It masks path-dependent identity digests when they are well-formed 64-hex. It re-serialises parallel-run JSON after sorting object lists. It decodes stderr and descriptor bytes with replacement. Its clock and 32-hex normalisation is broader than the identified fields. The allowances apply to every string field.
 
 **Results.** Performance against a same-job `b07aa49` control, five runs per scenario (measured).
 
 - The performance judge reported FAIL on the final tree. The judge allows no increase in the median of any counted event.
 - W2 `open` is 10820 against 10819. W2 `os.scandir` is 45 against 44.
 - The +1 `open` is in the `zarr preallocate` step: 1958 on the control and 1959 on the final tree, in 20 of 20 runs. The count is repeatable. Other event counts vary by run. For example, `os.scandir` in W2 ranged from 40 to 48 per run across both trees.
-- The maintainer accepted the +1 `open`. The gate text stays.
+- The +1 `open` is accepted. The gate text stays.
 - The ingest-window step keeps its median `open` count in all four measured rounds (8860 or 8861 on both trees).
 - The cause is one more module file, `firecube.ingestor.runtime.preallocate`, opened once per preallocate process (inferred, not measured).
 - Start-up modules: 1546, equal to the baseline. S0 (`firecube --help`) is identical on every counted event.
@@ -993,7 +1013,7 @@ The plan measured behaviour and did not assert it (measured). 484 recorded `CliR
 
 **Decision.** Symptom 1: a staged promotion reverted a concurrent `zarr preallocate` fill. A slot of the time coordinate went back to NaT, and every exit code was 0. Seeding copies the coordinate's chunks into the workspace as a snapshot. Promotion PUT that copy as `unclaimed`. `b07aa49` closed it. A data object of a managed time coordinate is planned UNCHANGED with reason `engine-managed`. Promotion never compares it and never PUTs it. The rule covers only the configured time coordinate (`time_dim_name`), and only when its final-target `zarr.json` marks it preallocated or coordinate-managed. No other array is classified, marked or not. An unmarked time coordinate's staged PUT is how a run's timestamps reach the target. A mutant that skipped every coordinate chunk failed four existing staged tests. The write session classifies two sets. One is the coordinates that seeding reported, through a new one-method Protocol, `_SeededCoordinates`. The other is the coordinate of each group the run wrote. It reads one target `zarr.json` per candidate. An invalid marker state raises `SchemaDriftError` before the target is touched.
 
-**Decision.** Symptom 2: `firecube archive restore --overwrite` deleted the target before it validated the archive. The delete took `.firecube/` and the restore's own claim with it. An invalid archive deleted the original. A second restore without `--overwrite` saw no claim and wrote beside the first. `b07aa49` closed it. The zip restore parses every `zarr.json` entry before any delete. The `.tgm` restore reads the message count, the version of message 0 and the structure. An overwrite on a local target keeps `.firecube/claims/`, `.firecube/schema.json` and `.firecube/runs/<keep_run_id>/`. It deletes the rest of the old control plane. A symlink at the target or on a kept path raises `ConfigurationError` before any delete. For library callers of `tgm_to_zarr`, `parse_target` refuses a relative target before any delete. A remote `.tgm` target is unchanged, and its root group still uses mode `"w"`. The CLI keeps one manager, one recorder and the claim handle for the whole restore. It records `started` after the claim and releases the claim by handle in `finally`. A failure to record the failure, to release the claim or to close the manager prints a `Warning:` line. It never replaces the restore error. A failure to record the start, or to record the success, surfaces as the error itself. The CLI still attempts to record the failure and releases the claim. The maintainer chose to replace in place and not to stage and swap (2026-10-18). The residual is in `plans/TODO.md`.
+**Decision.** Symptom 2: `firecube archive restore --overwrite` deleted the target before it validated the archive. The delete took `.firecube/` and the restore's own claim with it. An invalid archive deleted the original. A second restore without `--overwrite` saw no claim and wrote beside the first. `b07aa49` closed it. The zip restore parses every `zarr.json` entry before any delete. The `.tgm` restore reads the message count, the version of message 0 and the structure. An overwrite on a local target keeps `.firecube/claims/`, `.firecube/schema.json` and `.firecube/runs/<keep_run_id>/`. It deletes the rest of the old control plane. A symlink at the target or on a kept path raises `ConfigurationError` before any delete. For library callers of `tgm_to_zarr`, `parse_target` refuses a relative target before any delete. A remote `.tgm` target is unchanged, and its root group still uses mode `"w"`. The CLI keeps one manager, one recorder and the claim handle for the whole restore. It records `started` after the claim and releases the claim by handle in `finally`. A failure to record the failure, to release the claim or to close the manager prints a `Warning:` line. It never replaces the restore error. A failure to record the start, or to record the success, surfaces as the error itself. The CLI still attempts to record the failure and releases the claim. The choice of 2026-10-18 is to replace in place and not to stage and swap. The residual is in `plans/TODO.md`.
 
 **Decision.** Symptom 3: `zip_to_zarr` deleted `target` and wrote to `session.product.product_uri`. Nothing compared the two. `b07aa49` closed it. `require_target_is_product` in `src/firecube/core/uris.py` raises `ConfigurationError` when the two differ. `zip_to_zarr` calls it first. `tgm_to_zarr` calls it after `require_tensogram` when a session is passed. It is a refusal and not a single identity, because dropping `target` would change the CLI calls.
 
@@ -1005,10 +1025,10 @@ The plan measured behaviour and did not assert it (measured). 484 recorded `CliR
 - Symptom 1: the second regression test failed on the fix tree with one slot reverted (1 failed). The union lane of the second fix passed 145 tests. The merged tree passed 74. The review approved the tests with notes and approved the fix. Its real-host probe showed the DirectZarr host forwarding `time_coord_name` `"t"` and classifying `g/t` and `h/nested/t`.
 - Symptom 3: red on 300a3cc (two `DID NOT RAISE ConfigurationError` at `tests/architecture/test_storage_flows.py:532`). After the fix, 73 tests passed. The review approved. It probed normalization variants and the CLI binding, and both were equal.
 - Perf change: `measure` printed 234 against a limit of 240. One test patched `publish_document` and now patches `update_document`. The review approved with notes.
-- Symptom 2: the regression tests showed 10 failed on b07aa49. After the fix, 102 tests passed on its lane and 68 on the merged tree. The review rejected twice. The first blocker was a symlinked `.firecube` or `.firecube/runs` that the delete followed. The second was a remote `.tgm` root-group restore that kept stale arrays. Round 3 approved with notes and found a relative local target that deleted before `parse_target` refused it. The same commit fixed that. A narrow review in round 4 approved with notes.
-- Test budget: the test budget check against base `300a3cc` counts +275 physical test lines against 250. The plan neither trimmed nor loosened it. The maintainer rules.
+- Symptom 2: the regression tests showed 10 failed on b07aa49. After the fix, 102 tests passed on its lane and 68 on the merged tree. The review rejected twice. The first blocker was a symlinked `.firecube` or `.firecube/runs` that the delete followed. The second was a remote `.tgm` root-group restore that kept stale arrays. A later review approved with notes and found a relative local target that deleted before `parse_target` refused it. The same commit fixed that. A narrow final review approved with notes.
+- Test budget: the test budget check against base `300a3cc` counts +275 physical test lines against 250. The plan neither trimmed nor loosened it. The miss is open for a ruling.
 
-**Decision.** Perf delta against v0.1.7 (maintainer ruling, 2026-10-18). The perf job ran `PERF_RUNS=5` on a `git archive` export of the tip and of 300a3cc in the same job. After the allowance, every counted event of the tip is at most the control's. The allowance is one more `open` and one more `open@root` in W3. It is the price of the one target `zarr.json` read per staged promotion. The wall term did not pass at this fixture size of 200 slots. The W3 median of the tip was 1.269 s against an original control at 1.070 s. An interleaved rerun gave control 1.269 s and 1.218 s, and tip 1.218 s and 1.469 s, with one 3.2 s outlier. Rerun control-1 is 1.186 times the original control. Tip-1 is below control-1. The two rerun control medians differ by 1.042 times. The maintainer accepted the counted events as the gate. That acceptance rests on the event counts and does not claim a wall result. The medians below are measured over five runs on Python 3.13.15.
+**Decision.** Perf delta against v0.1.7 (ruling of 2026-10-18). The perf job ran `PERF_RUNS=5` on a `git archive` export of the tip and of 300a3cc in the same job. After the allowance, every counted event of the tip is at most the control's. The allowance is one more `open` and one more `open@root` in W3. It is the price of the one target `zarr.json` read per staged promotion. The wall term did not pass at this fixture size of 200 slots. The W3 median of the tip was 1.269 s against an original control at 1.070 s. An interleaved rerun gave control 1.269 s and 1.218 s, and tip 1.218 s and 1.469 s, with one 3.2 s outlier. Rerun control-1 is 1.186 times the original control. Tip-1 is below control-1. The two rerun control medians differ by 1.042 times. The counted events were accepted as the gate. That acceptance rests on the event counts and does not claim a wall result. The medians below are measured over five runs on Python 3.13.15.
 
 | Event | v0.1.7 | 300a3cc control | Tip |
 |-------|--------|-----------------|-----|
@@ -2933,7 +2953,7 @@ GenericZarrIngestor._process_batch thinned from 143 lines to ~66 lines using bat
 
 All metric schema, tracing helpers, and domain-collector key constants now live in `src/firecube/core/observability/`. The runtime telemetry module (`src/firecube/ingestor/runtime/telemetry.py`) no longer owns `RUN_SUMMARY_SCHEMA`, `TelemetryService`, or any `METRIC_*` constants; it imports what it needs from `core.observability.metrics`. The CLI and engine no longer import OpenTelemetry directly; they call the six facade helpers in `core.observability.tracing`.
 
-### Reviewer findings addressed
+### Findings addressed
 
 - **F1 (CLI OTel leak confirmed):** `src/firecube/cli/main.py` imported `opentelemetry.trace` directly. Replaced with `span` and `set_current_span_attribute` from `firecube.core.observability` (T7).
 - **F2 (schema in runtime confirmed):** `RUN_SUMMARY_SCHEMA`, `TelemetryService`, and all `METRIC_*` constants lived in `src/firecube/ingestor/runtime/telemetry.py`. Moved to `src/firecube/core/observability/metrics.py` (T4/T6).

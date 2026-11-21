@@ -446,8 +446,8 @@ class ChunkManager:
     def acquire_exclusive_maintenance(self, *, product: str, run_id: str) -> ClaimHandle:
         """Acquire the product's exclusive maintenance claim for `run_id`, then verify it is alone.
 
-        Under the claim it lists the product's claims and reads every run from fresh
-        listings. Any other claim, or any other run that is started, damaged or unreadable by
+        Under the claim it lists the product's claims and asks `unfinished_runs` for the runs.
+        Any other claim, or any other run that is started, damaged or unreadable by
         storage, refuses. A listing or read error propagates after the claim is released.
         The caller releases the returned handle; abandoning `run_id`, when it is a recorded
         run, releases it too.
@@ -464,8 +464,8 @@ class ChunkManager:
                 for claim in self.repo.list_product_claims(product=product)
                 if claim.domain != domain.identifier
             ]
-            runs, unreadable = self.repo.scan_runs(product=product)
-            blocking_runs = [run for run in runs if not run.is_terminal and run.run_id != run_id]
+            runs, unreadable = self.unfinished_runs(product=product, upgrade=True)
+            blocking_runs = [run for run in runs if run.run_id != run_id]
             unread = [(other, error) for other, error in unreadable if other != run_id]
             if claims or blocking_runs or unread:
                 details: list[str] = []
@@ -948,11 +948,8 @@ class ChunkManager:
 
         handle = self.acquire_claim(product=product, domain=domain, owner_id=run_id)
         try:
-            all_peers = [
-                peer
-                for peer in self.list_runs(product=product, non_terminal=True)
-                if peer.run_id != run_id
-            ]
+            unfinished = self.repo.unfinished_runs_strict(product=product, upgrade=True)
+            all_peers = [peer for peer in unfinished if peer.run_id != run_id]
             serial_peers = [peer for peer in all_peers if peer.slot_range is None]
             ranged_peers = [peer for peer in all_peers if peer.slot_range is not None]
             # Serial (non-range) runs own the full extent by convention; keep
@@ -1796,8 +1793,8 @@ class ChunkManager:
         sweep continues past any single-run race so one live pod cannot block
         cleanup of unrelated stale runs.
 
-        The sweep lists the product's runs once, then its claims once, from a fresh listing,
-        before it abandons anything. A claim listing error raises ManifestError and abandons
+        The sweep asks `unfinished_runs` once, then lists the claims once, from a fresh listing,
+        before it abandons anything. A run storage cannot read raises ControlPlaneCorruptionError. A claim listing error raises ManifestError and abandons
         nothing.
 
         A damaged run is never abandoned on the ground of age: it lands in `skipped_damaged`,
@@ -1820,10 +1817,11 @@ class ChunkManager:
         abandons nothing.
         """
         result = AbandonSweepResult()
-        runs = self.repo.list_runs(product=product)
-        result.skipped_damaged = [run.run_id for run in runs if run.is_damaged]
-        stale = [run for run in runs if not run.is_terminal and run.stale]
-        terminal = {run.run_id for run in runs if run.is_terminal}
+        # The sweep starts no run, so it never marks a store; an unmarked store gets the full scan.
+        unfinished = self.repo.unfinished_runs_strict(product=product)
+        result.skipped_damaged = [run.run_id for run in unfinished if run.is_damaged]
+        stale = [run for run in unfinished if run.stale]
+        unfinished_ids = {run.run_id for run in unfinished}
         claims = self._list_claims_to_release(
             product=product,
             recovery=lambda: "No run was abandoned; run the sweep again.",
@@ -1842,7 +1840,8 @@ class ChunkManager:
                 product=product,
                 result=result,
                 claims=claims,
-                ended=terminal | set(result.previewed),
+                unfinished=unfinished_ids,
+                ended=set(result.previewed),
                 dry_run=True,
             )
         result.previewed = [run.run_id for run in stale]
@@ -1885,7 +1884,8 @@ class ChunkManager:
             product=product,
             result=result,
             claims=claims,
-            ended=terminal | set(result.abandoned),
+            unfinished=unfinished_ids,
+            ended=set(result.abandoned),
             dry_run=False,
         )
 
@@ -1918,19 +1918,23 @@ class ChunkManager:
         product: str,
         result: AbandonSweepResult,
         claims: list[ClaimInfo],
+        unfinished: set[str],
         ended: set[str],
         dry_run: bool,
     ) -> AbandonSweepResult:
         """Release a sweep's stale claims whose owner resolves to one ended run alone.
 
-        Resolves only owners with a candidate in `ended`, so live runs' claims cost no reads.
+        `unfinished` holds the runs the sweep found started or damaged, and `ended` the ones it
+        abandoned or, in a dry run, would abandon. Resolves only owners with a candidate in
+        `ended` or with no candidate in `unfinished`, so live runs' claims cost no reads.
         A committed sweep trusts the resolved run status; a dry run also counts `ended` runs
         as terminal. Fills the claim fields of `result` and returns it.
         """
         candidates = [
             claim
             for claim in claims
-            if any(candidate in ended for candidate in _owner_candidates(claim.owner_id))
+            if any(c in ended for c in _owner_candidates(claim.owner_id))
+            or not any(c in unfinished for c in _owner_candidates(claim.owner_id))
         ]
 
         def has_ended(run: RunInfo) -> bool:
@@ -2616,6 +2620,18 @@ class ChunkManager:
         """
         return self.repo.scan_runs(product=product)
 
+    def unfinished_runs(
+        self, *, product: str, upgrade: bool = False
+    ) -> tuple[list[RunInfo], list[tuple[str, str]]]:
+        """Return the started and damaged runs, and the runs storage could not read.
+
+        The one question "is any run unfinished or damaged?". A marked store answers from
+        `.firecube/active/`; any other store, or a failed listing, from the full scan. A writer
+        passes `upgrade=True`, which marks an unmarked store; a dry run passes False. A full
+        scan that cannot list `runs/` raises the driver's error.
+        """
+        return self.repo.unfinished_runs(product=product, upgrade=upgrade)
+
     def has_control_plane(self, product: str) -> bool:
         """Return whether the product has `.firecube/schema.json` or any run, from fresh reads."""
         self.repo._ensure_bound()
@@ -2659,7 +2675,7 @@ class ChunkManager:
         """Read every run from fresh listings; refuse when one cannot be read."""
         self.repo._ensure_bound()
         assert self.repo._wal_reader is not None
-        entries, unreadable = self.repo._wal_reader.scan_run_entries(product)
+        entries, unreadable, _pending = self.repo._wal_reader.scan_run_entries(product)
         if unreadable:
             listed = ", ".join(f"{run_id} ({error})" for run_id, error in unreadable)
             raise ManifestError(f"runs of product {product} cannot be read: {listed}")

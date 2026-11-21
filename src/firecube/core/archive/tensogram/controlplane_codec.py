@@ -20,6 +20,7 @@ archives, and deserializes/restores it on the restore path.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections import defaultdict
@@ -145,6 +146,10 @@ def restore_controlplane(
     This is best-effort: individual run failures are logged as warnings
     and do not prevent other runs from being restored.
 
+    It first removes the store mark ``.firecube/active.json``, so the next writer scans
+    every restored run. Each restored run that is not terminal gets its active-run marker
+    from ``RunEventWriter``.
+
     Args:
         state: Deserialized control-plane state dict from
             ``deserialize_controlplane()``.
@@ -155,6 +160,7 @@ def restore_controlplane(
             ``target_path`` values such as ``s3://...``.
     """
     from firecube.core.controlplane.events import RunEventWriter
+    from firecube.core.controlplane.types import ACTIVE_MARK_FILENAME
     from firecube.core.filesystem import StorageFilesystemFull, create_filesystem
     from firecube.core.product.identity import ProductIdentity
     from firecube.core.storage.binding import StorageBinding
@@ -177,6 +183,11 @@ def restore_controlplane(
             )
         ),
     )
+
+    # The restore's own run may have marked a store that had no mark; the runs replayed
+    # below were not there when it scanned.
+    with contextlib.suppress(FileNotFoundError):
+        fs.rm(control_uri.join(ACTIVE_MARK_FILENAME), recursive=False)
 
     product = state.get("product", "unknown")
     spans = state.get("spans", [])

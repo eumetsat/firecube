@@ -39,7 +39,9 @@ from zarr.storage import MemoryStore
 from firecube.core.archive._common import (
     PRODUCT_LABEL_KEY,
     clear_target,
+    is_active_run_key,
     refuse_other_product_label,
+    remove_store_mark,
 )
 from firecube.core.archive.zip.marker import (
     MARKER_ENTRY,
@@ -265,19 +267,24 @@ def zarr_to_zip(
 
 
 def _prepare_target(target_path: Path, *, overwrite: bool, keep_run_id: str | None) -> None:
-    """Same rules as the .tgm restore: a directory holding only .firecube/ is not a store yet."""
-    if not target_path.exists():
-        return
-    if target_path.is_dir() and not (target_path / "zarr.json").exists():
-        return
-    if not overwrite:
-        raise FileExistsError(
-            f"Target Zarr already exists: {target_path}. Use overwrite=True to replace it."
-        )
+    """Same rules as the .tgm restore: a directory holding only .firecube/ is not a store yet.
+
+    A prepared target holds no store mark, so the next writer scans every restored run.
+    """
+    is_store = target_path.exists() and not (
+        target_path.is_dir() and not (target_path / "zarr.json").exists()
+    )
+    if is_store:
+        if not overwrite:
+            raise FileExistsError(
+                f"Target Zarr already exists: {target_path}. Use overwrite=True to replace it."
+            )
+        if target_path.is_dir():
+            clear_target(target_path, keep_run_id=keep_run_id)
+        else:
+            target_path.unlink()
     if target_path.is_dir():
-        clear_target(target_path, keep_run_id=keep_run_id)
-    else:
-        target_path.unlink()
+        remove_store_mark(target_path)
 
 
 def _refuse_unsafe_entries(names: list[str], archive: str) -> None:
@@ -370,8 +377,10 @@ def zip_to_zarr(
     target that records another product label than the archive before any write.
 
     An overwrite then removes the existing store. It keeps ``.firecube/claims/``,
-    ``.firecube/schema.json``, ``.firecube/product.json`` and
-    ``.firecube/runs/<keep_run_id>/``. The copy never replaces a target's label stamp.
+    ``.firecube/schema.json``, ``.firecube/product.json``,
+    ``.firecube/runs/<keep_run_id>/`` and that run's marker. The copy never replaces a
+    target's label stamp. It copies no archived store mark or active-run marker, and the
+    restored store holds no mark, so the next writer scans every run.
 
     Args:
         archive: Local path or ``file://`` URI of the zip archive.
@@ -409,11 +418,15 @@ def zip_to_zarr(
         if (corrupt := zf.testzip()) is not None:
             raise ValueError(f"Corrupt entry {corrupt!r} in archive: {archive}")
         # claims are never archived, but never restore a stale claim either; the marker
-        # is the archive's own entry, never a product key
+        # is the archive's own entry, never a product key; an archived store mark or
+        # active-run marker would describe runs this target does not hold
         keys = sorted(
             k
             for k in names
-            if not k.endswith("/") and not k.startswith(_CLAIMS_PREFIX) and k != MARKER_ENTRY
+            if not k.endswith("/")
+            and not k.startswith(_CLAIMS_PREFIX)
+            and k != MARKER_ENTRY
+            and not is_active_run_key(k)
         )
         is_incremental = _is_incremental_backup(read_zip_marker(str(archive_path)))
         if "zarr.json" not in keys and not is_incremental:

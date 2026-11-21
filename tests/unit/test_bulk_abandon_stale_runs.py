@@ -260,11 +260,10 @@ def test_race_run_becomes_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     ) -> dict[str, Any] | None:
         if run_id == r_race:
             read_counts[r_race] += 1
-        # Call #1 for r_race is the preview inside list_stale_runs; leave state
-        # untouched so both runs appear in ``previewed``. Trigger on the first
-        # targeted re-check to simulate a concurrent finalizer flipping r_race
-        # to terminal between preview and mutation.
-        if run_id == r_race and read_counts[r_race] == 2:
+        # The preview inside list_stale_runs reads no run through read_run_entry, so call #1
+        # for r_race is the first targeted re-check. Trigger on it to simulate a concurrent
+        # finalizer flipping r_race to terminal between preview and mutation.
+        if run_id == r_race and read_counts[r_race] == 1:
             _write_run_json(
                 tmp_path,
                 product=product,
@@ -335,10 +334,9 @@ def test_race_run_receives_fresh_heartbeat(tmp_path: Path, monkeypatch: pytest.M
     ) -> dict[str, Any] | None:
         if run_id == r_race:
             read_counts[r_race] += 1
-        # Trigger on the first targeted re-check, not the preview inside
-        # list_stale_runs; otherwise r_race would be filtered out of
-        # ``previewed`` and the race condition would never be exercised.
-        if run_id == r_race and read_counts[r_race] == 2:
+        # The preview reads no run through read_run_entry, so call #1 is the first targeted
+        # re-check; flipping r_race there, after the preview, exercises the race.
+        if run_id == r_race and read_counts[r_race] == 1:
             _write_run_json(
                 tmp_path,
                 product=product,
@@ -555,10 +553,10 @@ def test_concurrent_all_stale_sweeps_are_idempotent(
     assert len(cached_b_preview) == n_stale
     assert sorted(run.run_id for run in cached_b_preview) == sorted(stale_ids)
 
-    def cached_list_runs_for_b(*, product: str, **_: Any) -> list[Any]:
-        return list(cached_b_preview)
+    def cached_unfinished_runs_for_b(*, product: str, **_: Any) -> tuple[list[Any], list[Any]]:
+        return list(cached_b_preview), []
 
-    monkeypatch.setattr(manager_b.repo, "list_runs", cached_list_runs_for_b)
+    monkeypatch.setattr(manager_b.repo, "unfinished_runs", cached_unfinished_runs_for_b)
 
     original_a_abandon_run = manager_a.repo.abandon_run
     a_call_count = {"n": 0}

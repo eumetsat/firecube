@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from firecube.core.controlplane._active import unfinished_runs, upgrade_store
 from firecube.core.controlplane._compact import (
     read_latest_pointer,
 )
@@ -45,7 +46,7 @@ from firecube.core.controlplane._run_state import (
     classify_entry,
     describe_damage,
 )
-from firecube.core.controlplane._wal_reader import WalReader
+from firecube.core.controlplane._wal_reader import RunReadError, WalReader
 from firecube.core.controlplane._wal_writer import ManifestWalWriter
 from firecube.core.controlplane.claims import FilesystemClaimService
 from firecube.core.controlplane.events import ConsolidatedTimeCoord, RunEventWriter
@@ -204,6 +205,8 @@ class ManifestRepository:
         self._run_entries_cache: _RunEntriesCache | None = None
         self.log = logging.getLogger(f"{__name__}.ManifestRepository")
         self._writers: dict[tuple[str, str], RunEventWriter] = {}
+        # Products whose store mark this repository has seen or written (see `_active`).
+        self._marked_products: set[str] = set()
         self._resolver: _ControlRootResolver | None = None
         self._fs: Any | None = None
         self.claims: FilesystemClaimService | None = None
@@ -433,7 +436,7 @@ class ManifestRepository:
         return self._projection.list_runs(product=product, status=status, non_terminal=non_terminal)
 
     def list_stale_runs(self, *, product: str) -> list[RunInfo]:
-        return [run for run in self.list_runs(product=product, non_terminal=True) if run.stale]
+        return [run for run in self.unfinished_runs_strict(product=product) if run.stale]
 
     def scan_runs(self, *, product: str) -> tuple[list[RunInfo], list[tuple[str, str]]]:
         """Read every run of the product from fresh listings, bypassing the run-entry cache.
@@ -443,8 +446,76 @@ class ManifestRepository:
         """
         self._ensure_bound()
         assert self._wal_reader is not None
-        entries, unreadable = self._wal_reader.scan_run_entries(product)
+        entries, unreadable, _pending = self._wal_reader.scan_run_entries(product)
         return [self._run_info_from_entry(product, entry) for entry in entries], unreadable
+
+    def unfinished_runs(
+        self, *, product: str, upgrade: bool = False
+    ) -> tuple[list[RunInfo], list[tuple[str, str]]]:
+        """Answer "is any run unfinished or damaged?" from the markers, else the full scan.
+
+        Returns the started and damaged runs, and `(run_id, error)` for each run storage
+        could not read. With `upgrade`, an unmarked store is marked on the way (see `_active`).
+        A writer passes `upgrade=True`; a dry run or a read-only command passes False. A full
+        scan that cannot list `runs/` raises the driver's error.
+        """
+        self._ensure_bound()
+        assert self._wal_reader is not None and self._resolver is not None
+        reader, resolver = self._wal_reader, self._resolver
+        control_path, _control_uri = resolver(product)
+
+        def read_run(run_id: str) -> dict[str, Any] | None:
+            try:
+                run_dir, run_uri = run_dir_for(resolver, product, run_id)
+            except ValueError as exc:
+                raise RunReadError(f"marker names no run id: {exc}") from exc
+            return reader.read_fresh_run_entry(
+                product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
+            )
+
+        answer = unfinished_runs(
+            cast(StorageFilesystemFull, self._fs),
+            control_path,
+            read_run=read_run,
+            scan=lambda: reader.scan_run_entries(product),
+            upgrade=upgrade,
+        )
+        if not answer.scanned or (upgrade and not answer.unreadable):
+            self._marked_products.add(product)
+        runs = [self._run_info_from_entry(product, entry) for entry in answer.entries]
+        return runs, answer.unreadable
+
+    def unfinished_runs_strict(self, *, product: str, upgrade: bool = False) -> list[RunInfo]:
+        """Return the started and damaged runs; a run storage cannot read raises.
+
+        Raises:
+            ControlPlaneCorruptionError: One or more runs could not be read, so the answer
+                cannot say that nothing is unfinished.
+        """
+        runs, unreadable = self.unfinished_runs(product=product, upgrade=upgrade)
+        if unreadable:
+            listed = ", ".join(f"{run_id} ({error})" for run_id, error in unreadable)
+            raise ControlPlaneCorruptionError(f"runs of product {product} cannot be read: {listed}")
+        return runs
+
+    def ensure_store_marked(self, product: str) -> None:
+        """Upgrade an unmarked store before a run starts: one full scan, its markers, the mark.
+
+        This repository checks the mark once. A failed check or scan raises, so no run starts.
+        """
+        if product in self._marked_products:
+            return
+        self._ensure_bound()
+        assert self._wal_reader is not None and self._resolver is not None
+        reader = self._wal_reader
+        control_path, _control_uri = self._resolver(product)
+        answer = upgrade_store(
+            cast(StorageFilesystemFull, self._fs),
+            control_path,
+            scan=lambda: reader.scan_run_entries(product),
+        )
+        if answer is None or not answer.unreadable:
+            self._marked_products.add(product)
 
     def abandon_run(
         self, *, product: str, run_id: str, reason: str, meta: dict[str, Any] | None = None
@@ -979,7 +1050,8 @@ class ManifestRepository:
                 "Clear claims explicitly first."
             )
 
-        blocking_runs = [run for run in self.list_runs(product=product) if not run.is_terminal]
+        # A rebuild starts no run, so it never marks a store; an unmarked store gets the full scan.
+        blocking_runs = self.unfinished_runs_strict(product=product)
         if blocking_runs:
             rendered = ", ".join(
                 f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
@@ -1001,6 +1073,7 @@ class ManifestRepository:
             except Exception:
                 self.log.warning("Failed to flush WAL writer on close (events may be lost)")
         self._writers.clear()
+        self._marked_products.clear()
         self._fs_cache.clear()
         self._resolver = None
         self._fs = None
