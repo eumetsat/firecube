@@ -17,79 +17,21 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from firecube.core.controlplane.product_label import check_product_label, stamp_product_label
 from firecube.core.controlplane.types import MAINTENANCE_OP_ADOPT
-from firecube.core.errors import Message, ProductUnderMaintenanceError
+from firecube.core.errors import Message
 from firecube.core.filesystem import StorageFilesystemFull
-from firecube.core.zarr.metadata_documents import MetadataDocument
+from firecube.maintenance._run import MaintenanceRun
 from firecube.maintenance.zarr.metadata.documents import _zarr_format
-from firecube.maintenance.zarr.metadata.errors import _UPGRADE_COMMAND, _error_text
+from firecube.maintenance.zarr.metadata.errors import _UPGRADE_COMMAND
 from firecube.maintenance.zarr.metadata.types import AdoptionResult, _ignore_line
 
 if TYPE_CHECKING:
-    from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.product.open import Product
-
-
-def _adopt(
-    manager: ChunkManager,
-    product: str,
-    documents: Sequence[MetadataDocument],
-    report: Callable[[str], None],
-    warn: Callable[[str], None],
-) -> tuple[str, int]:
-    """Record the `adopt` run that gives a foreign store its control plane; return its id and format."""
-    zarr_format = _zarr_format({document.path: document for document in documents})
-    run_id = f"adopt-{uuid.uuid4()}"
-    scope_meta = {
-        "run_kind": MAINTENANCE_OP_ADOPT,
-        "imported": True,
-        "chunks": "unverified",
-        "zarr_format": zarr_format,
-    }
-    started = False
-    try:
-        manager.record_maintenance_started(
-            product=product, run_id=run_id, op=MAINTENANCE_OP_ADOPT, scope_meta=scope_meta
-        )
-        started = True
-        manager.record_maintenance_completed(
-            product=product, run_id=run_id, op=MAINTENANCE_OP_ADOPT, scope_meta=scope_meta
-        )
-    except Exception as exc:
-        # A refused start is recorded failed by the control plane already.
-        if started or not isinstance(exc, ProductUnderMaintenanceError):
-            try:
-                manager.record_maintenance_failed(
-                    product=product,
-                    run_id=run_id,
-                    op=MAINTENANCE_OP_ADOPT,
-                    scope_meta=scope_meta,
-                    error=str(exc),
-                )
-            except Exception as record_exc:
-                warn(
-                    Message(
-                        "Warning: adoption failure not recorded: {error}",
-                        error=_error_text(record_exc),
-                    )
-                )
-        raise
-    report(f"adopted the store as product {product} (run {run_id}, Zarr format {zarr_format})")
-    if zarr_format == 2:
-        warn(
-            Message(
-                "Warning: the store of product {product} is Zarr format 2. Firecube cannot "
-                "append to it, so ingest and preallocate do not support this store. Upgrade "
-                "it to Zarr format 3 with {upgrade} before you ingest into it.",
-                product=product,
-                upgrade=_UPGRADE_COMMAND,
-            )
-        )
-    return run_id, zarr_format
+    from firecube.core.storage.uri import StorageUri
 
 
 def adopt_product(
@@ -122,40 +64,80 @@ def adopt_product(
         ProductLabelConflictError: The records of an unstamped store name several labels.
         ManifestError: The label stamp or a control-plane record cannot be read.
         MigrationPlanError: The store has no root group document.
+        ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run
+            blocks the adoption; a dry run refuses the same way.
     """
     label = product.label
     manager = product.manager
     fs = cast(StorageFilesystemFull, product.session.fs())
     control_root = product.identity.control_root_uri
     label_recorded = check_product_label(fs, control_root, label) is not None
+    run = MaintenanceRun(
+        manager,
+        product=label,
+        op=MAINTENANCE_OP_ADOPT,
+        run_id=f"adopt-{uuid.uuid4()}",
+        scope_meta={"run_kind": MAINTENANCE_OP_ADOPT, "imported": True, "chunks": "unverified"},
+        warn=warn,
+    )
+    run.admit()
     if manager.has_control_plane(label):
-        report(f"product {label} already has a control plane; nothing to adopt")
-        if not label_recorded and not dry_run:
-            # Such a store, for example a lone schema.json, is not adopted again; stamp it here.
-            stamp_product_label(fs, control_root, label)
-            report(f"recorded product label {label}")
-            label_recorded = True
-        result = AdoptionResult(
-            outcome="already-product", run_id=None, zarr_format=None, label_recorded=label_recorded
-        )
-    elif dry_run:
-        documents = manager.enumerate_metadata_documents(label)
-        zarr_format = _zarr_format({document.path: document for document in documents})
+        return _already_product(run, fs, control_root, label, label_recorded, report, dry_run)
+    documents = manager.enumerate_metadata_documents(label)
+    zarr_format = _zarr_format({document.path: document for document in documents})
+    if dry_run:
         report(
             f"would adopt the store as product {label} in one adopt run "
             f"(Zarr format {zarr_format}); nothing is written"
         )
-        result = AdoptionResult(
+        state = "is recorded" if label_recorded else "would be recorded"
+        report(f"product label {label} {state}")
+        return AdoptionResult(
             outcome="dry-run", run_id=None, zarr_format=zarr_format, label_recorded=label_recorded
         )
-    else:
-        documents = manager.enumerate_metadata_documents(label)
+    with run.claimed():
+        if manager.has_control_plane(label):
+            return _already_product(run, fs, control_root, label, label_recorded, report, dry_run)
+        run.scope_meta["zarr_format"] = zarr_format
         # The run's event writer stamps the label before its first record.
-        run_id, zarr_format = _adopt(manager, label, documents, report, warn)
-        return AdoptionResult(
-            outcome="adopted", run_id=run_id, zarr_format=zarr_format, label_recorded=True
+        run.start()
+        run.complete()
+    report(f"adopted the store as product {label} (run {run.run_id}, Zarr format {zarr_format})")
+    if zarr_format == 2:
+        warn(
+            Message(
+                "Warning: the store of product {product} is Zarr format 2. Firecube cannot "
+                "append to it, so ingest and preallocate do not support this store. Upgrade "
+                "it to Zarr format 3 with {upgrade} before you ingest into it.",
+                product=label,
+                upgrade=_UPGRADE_COMMAND,
+            )
         )
+    return AdoptionResult(
+        outcome="adopted", run_id=run.run_id, zarr_format=zarr_format, label_recorded=True
+    )
+
+
+def _already_product(
+    run: MaintenanceRun,
+    fs: StorageFilesystemFull,
+    control_root: StorageUri,
+    label: str,
+    label_recorded: bool,
+    report: Callable[[str], None],
+    dry_run: bool,
+) -> AdoptionResult:
+    """Report a store that is a product already; record its label when it records none."""
+    run.nothing_to_do()
+    report(f"product {label} already has a control plane; nothing to adopt")
+    if not label_recorded and not dry_run:
+        # Such a store, for example a lone schema.json, is not adopted again; stamp it here.
+        stamp_product_label(fs, control_root, label)
+        report(f"recorded product label {label}")
+        label_recorded = True
     if dry_run:
         state = "is recorded" if label_recorded else "would be recorded"
         report(f"product label {label} {state}")
-    return result
+    return AdoptionResult(
+        outcome="already-product", run_id=None, zarr_format=None, label_recorded=label_recorded
+    )

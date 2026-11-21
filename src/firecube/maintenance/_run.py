@@ -332,11 +332,12 @@ class MaintenanceRun:
             raise RuntimeError("a run takes its claims only after its admission")
         pending: BaseException | None = None
         try:
-            # Each handle the claim service creates here joins `_handles` as it is built, so
-            # an interrupt before the acquire returns still leaves the claim to release.
-            with reporting_claim_loss(_HandleRegistry(self._handles)):
+            # The run's own handle joins `_handles` as the claim service builds it, so an
+            # interrupt before the acquire returns still leaves the claim to release.
+            registry = _HandleRegistry(self._handles, owner_id=self.run_id)
+            with reporting_claim_loss(registry):
                 for manager, product, domain in self._claims:
-                    self._acquire(manager, product, domain)
+                    self._acquire(manager, product, domain, registry)
                     if product == self.product and self.holder_run_id is not None:
                         self._refuse_lost_holder(manager)
                     self._refuse_blocked(manager, product, held=domain.identifier)
@@ -447,13 +448,21 @@ class MaintenanceRun:
         )
         self._ended = True
 
-    def _acquire(self, manager: ChunkManager, product: str, domain: WriteDomain) -> None:
+    def _acquire(
+        self,
+        manager: ChunkManager,
+        product: str,
+        domain: WriteDomain,
+        registry: _HandleRegistry,
+    ) -> None:
         """Acquire one claim into `_handles`; refuse a conflict as the admission refuses."""
+        registry.expected = domain.identifier
         try:
             handle = manager.acquire_claim(
                 product=product, domain=domain, owner_id=self.run_id, describe_conflict=False
             )
-            _register(self._handles, handle)
+            if _owned(handle, self.run_id, domain.identifier):
+                _register(self._handles, handle)
         except ClaimConflictError as exc:
             # The claim was taken since the admission: name its owner as the admission does.
             self._refuse_blocked(manager, product, held=None)
@@ -572,16 +581,29 @@ class MaintenanceRun:
 
 
 class _HandleRegistry(ClaimLossLatch):
-    """A claim-loss latch that adds each claim handle created under it to `handles` at once."""
+    """A claim-loss latch that adds the run's own claim handle to `handles` as it is built.
 
-    def __init__(self, handles: list[ClaimHandle]) -> None:
+    A handle counts as the run's own only when its owner is `owner_id` and its domain is
+    `expected`, the domain the run is acquiring now. Any other handle is ignored.
+    """
+
+    def __init__(self, handles: list[ClaimHandle], *, owner_id: str) -> None:
         super().__init__()
         self._registered = handles
+        self._owner_id = owner_id
+        self.expected: str | None = None
 
     def track(self, handle: ClaimHandle) -> None:
-        """Register `handle` with the run, then track it as the latch does."""
+        """Register and track `handle` when it is the claim the run is acquiring now."""
+        if self.expected is None or not _owned(handle, self._owner_id, self.expected):
+            return  # another owner's claim, built on this thread: never the run's to release
         _register(self._registered, handle)
         super().track(handle)
+
+
+def _owned(handle: ClaimHandle, owner_id: str, domain: str) -> bool:
+    """Tell whether `handle` holds the claim on `domain` for `owner_id`."""
+    return handle.info.owner_id == owner_id and handle.info.domain == domain
 
 
 def _register(handles: list[ClaimHandle], handle: ClaimHandle) -> None:

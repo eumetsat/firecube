@@ -37,8 +37,6 @@ from firecube.core.errors import (
     ControlPlaneCorruptionError,
     ManifestError,
     Message,
-    Operation,
-    Placeholder,
 )
 from firecube.core.zarr.metadata_documents import (
     ABSENT,
@@ -46,6 +44,8 @@ from firecube.core.zarr.metadata_documents import (
     metadata_document_digest,
     parse_node_document,
 )
+from firecube.maintenance._run import MaintenanceRun
+from firecube.maintenance.zarr._journal import _blob_id
 from firecube.maintenance.zarr.metadata.apply import apply_metadata_plan, open_metadata_target
 from firecube.maintenance.zarr.metadata.documents import (
     _group_image,
@@ -59,11 +59,12 @@ from firecube.maintenance.zarr.metadata.errors import (
     SnapshotRestoreRefusedError,
     _error_text,
 )
-from firecube.maintenance.zarr.metadata.journal import _blob_id, _snapshot_documents
+from firecube.maintenance.zarr.metadata.journal import _snapshot_documents
 from firecube.maintenance.zarr.metadata.revision_history import (
     REMOVED_DIGEST,
     RESTORE_RUN_PREFIX,
     KeyDigest,
+    interrupted_restore_writes,
     restore_journal,
     value_digest,
 )
@@ -90,7 +91,8 @@ _LIST_COMMAND: Final = CommandName(("snapshot", "list"), library="ChunkManager.l
 class _RestorePlan:
     documents: tuple[PlannedDocument, ...]
     removed: tuple[tuple[str, str], ...]
-    # Sorted (node path, key, digest of the restored value) the plan rewrites to another value.
+    # Sorted (node path, key, digest of the restored value) the plan rewrites to another value,
+    # or that an interrupted restore journaled with this value and may have written unrecorded.
     rewritten: tuple[KeyDigest, ...] = ()
 
 
@@ -233,23 +235,40 @@ def _attributes(document: MetadataDocument | None) -> dict[str, Any]:
 
 
 def _rewritten_keys(
-    snapshot: Mapping[str, MetadataDocument], live: Mapping[str, MetadataDocument]
+    snapshot: Mapping[str, MetadataDocument],
+    live: Mapping[str, MetadataDocument],
+    interrupted: Mapping[tuple[str, str], str],
 ) -> tuple[KeyDigest, ...]:
-    """Return each (node path, key, digest) whose value the snapshot holds differently from live.
+    """Return each (node path, key, digest) the restore rewrites, live or by an interrupted restore.
 
-    A key one side lacks counts as the removed digest. Equal canonical JSON counts as equal.
+    A key counts when the snapshot holds it differently from live. A key of `interrupted`
+    counts too when the snapshot holds the digest that restore journaled, since it may have
+    written it unrecorded. A key one side lacks counts as the removed digest. Equal canonical
+    JSON counts as equal.
     """
-    found: list[KeyDigest] = []
+    found: dict[tuple[str, str], str] = {}
+    held_attributes: dict[str, dict[str, Any]] = {}
     for path in snapshot.keys() | live.keys():
         if posixpath.basename(path) not in {_V3_NODE, ".zattrs"}:
             continue
+        node = posixpath.dirname(path)
         held, current = _attributes(snapshot.get(path)), _attributes(live.get(path))
+        if path in snapshot:
+            held_attributes[node] = held
         for key in held.keys() | current.keys():
             wanted = value_digest(held[key]) if key in held else REMOVED_DIGEST
             now = value_digest(current[key]) if key in current else REMOVED_DIGEST
             if wanted != now:
-                found.append((posixpath.dirname(path), key, wanted))
-    return tuple(sorted(found))
+                found[(node, key)] = wanted
+    nodes = _by_node(snapshot)
+    for (node, key), digest in interrupted.items():
+        if node not in nodes:
+            continue
+        held = held_attributes.get(node, {})
+        wanted = value_digest(held[key]) if key in held else REMOVED_DIGEST
+        if wanted == digest:
+            found.setdefault((node, key), wanted)
+    return tuple(sorted((node, key, digest) for (node, key), digest in found.items()))
 
 
 def _images(documents: Mapping[str, MetadataDocument]) -> dict[str, bytes]:
@@ -279,10 +298,12 @@ def _plan(
     snapshot_id: str,
     snapshot: Mapping[str, MetadataDocument],
     live_documents: Sequence[MetadataDocument],
+    interrupted: Mapping[tuple[str, str], str],
 ) -> _RestorePlan:
     """Plan the writes and removals that make the live documents the snapshot's.
 
     Node documents go first in path order, then the group images, the root image last.
+    `interrupted` holds the keys interrupted restores journaled, for the rewritten keys.
 
     Raises:
         SnapshotRestoreRefusedError: Either side holds both Zarr formats, or the data layout
@@ -307,7 +328,7 @@ def _plan(
     )
     removed = tuple((path, live[path].digest) for path in sorted(live.keys() - wanted.keys()))
     return _RestorePlan(
-        documents=documents, removed=removed, rewritten=_rewritten_keys(snapshot, live)
+        documents=documents, removed=removed, rewritten=_rewritten_keys(snapshot, live, interrupted)
     )
 
 
@@ -355,47 +376,6 @@ def _report_plan(report: Callable[[str], None], plan: _RestorePlan, *, verb: str
         report(f"{verb} write {item.path}{' (consolidated image)' if item.image else ''}")
 
 
-def _unfinished_restore_runs(manager: ChunkManager, label: str) -> tuple[str, ...]:
-    """Return the ids of the unfinished or unreadable restore runs of the product, sorted.
-
-    A damaged run is not terminal, so it counts as unfinished. A product without a control
-    plane has none.
-    """
-    if not manager.has_control_plane(label):
-        return ()
-    runs, unreadable = manager.scan_runs(product=label)
-    found = {run.run_id for run in runs if not run.is_terminal}
-    found.update(run_id for run_id, _error in unreadable)
-    return tuple(sorted(run_id for run_id in found if run_id.startswith(_RUN_PREFIX)))
-
-
-def _refuse_unfinished_restore(product: Product, snapshot_id: str, run_ids: Sequence[str]) -> None:
-    """Refuse a restore that an unfinished restore run blocks, naming the abandon of each run.
-
-    Raises:
-        SnapshotRestoreRefusedError: Always.
-    """
-    uri = product.identity.product_uri.to_str()
-    lines = [
-        Message(
-            "Product {product} holds unfinished snapshot restore run(s): {runs}. Nothing is "
-            "written. To give up a run, abandon it:",
-            product=product.label,
-            runs=", ".join(run_ids),
-        ),
-        *(
-            Message(
-                "  {abandon}",
-                abandon=Operation(
-                    "abandon_run", target=uri, run_id=run_id, reason=Placeholder('"<reason>"')
-                ),
-            )
-            for run_id in run_ids
-        ),
-    ]
-    raise SnapshotRestoreRefusedError(Message.join("\n", lines), snapshot_id=snapshot_id)
-
-
 def restore_snapshot_for_product(
     product: Product,
     snapshot_id: str,
@@ -411,34 +391,39 @@ def restore_snapshot_for_product(
     A consolidated image keeps the snapshot's bytes unless they are stale; the run then writes
     its rebuild, the root image last. An image that cannot be rebuilt keeps the snapshot's bytes
     unchecked. The run holds the exclusive maintenance claim and takes a coherent snapshot
-    before it writes; restoring that snapshot undoes the run. It plans again under the claim.
-    It records an interruption as a failure; a rerun with the same id finishes the work.
+    before it writes; restoring that snapshot undoes the run. It plans again under the claim
+    and journals the keys it rewrites before its first write. It records an interruption as a
+    failure; a rerun with the same snapshot id finishes the work.
 
     Args:
         product: The open product, from `open_product`.
         snapshot_id: The record id of the snapshot. The moving alias `latest` is refused: a
             run takes a snapshot itself, so a rerun would resolve another one.
-        dry_run: Report the documents a run would write and remove; take no claim, write nothing.
+        dry_run: Run the checks and the admission of a real run, report the documents it
+            would write and remove; take no claim, write nothing.
         report: Receives progress and plan lines.
         warn: Receives each bookkeeping warning line, "Warning: " included.
 
     Returns:
         The outcome, the run, the before snapshot and the documents written and removed. A
-        product that holds the snapshot's documents, with no claim and no unfinished restore
-        run, returns before any claim and records no run.
+        product that holds the snapshot's documents, with no key an interrupted restore
+        journaled and no later restore recorded, records no run.
 
     Raises:
         ProductLabelMismatchError: The store records another label. The call writes nothing.
         SnapshotRestoreRefusedError: The id is `latest`, the snapshot does not exist, the
             snapshot or the product holds both Zarr formats, the data layout changed since it
             was taken (a node added or removed, or its shape, chunks, codecs, data type or fill
-            value changed), a real run finds no control plane, or an unfinished restore run
-            with no claim remains; the refusal names `chunks runs abandon`. The call writes no
-            Zarr document.
-        ClaimConflictError: Another owner holds the exclusive maintenance claim.
-        ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
+            value changed), or the product has documents to change and no control plane; a
+            dry run refuses alike. The call writes no Zarr document.
+        ExclusiveMaintenanceRefusedError: Another claim, or an unfinished or damaged run,
+            exists, also when a claim is taken after the admission. A dry run refuses alike.
+        MigrationRefusedError: The journal or the run record of a journaled restore run
+            cannot be read. No revision journal is read.
         MetadataStateError: A document changed after the plan read it.
         ProductUnderMaintenanceError: The run lost its claim before a write.
+        ClaimLostError: The run lost its claim before its completion was recorded.
+        RunAlreadyTerminalError: Another process abandoned or ended the run.
     """
     label, manager = product.label, product.manager
     if snapshot_id == LATEST:
@@ -455,12 +440,23 @@ def restore_snapshot_for_product(
     fs = cast("StorageFilesystemFull", product.session.fs())
     check_product_label(fs, product.identity.control_root_uri, label)
     resolved, snapshot = _read_snapshot(manager, label, snapshot_id)
-    plan = _plan(label, resolved, snapshot, manager.enumerate_metadata_documents(label))
-    claims = manager.list_claims(product=label)
-    unfinished = _unfinished_restore_runs(manager, label)
-    if unfinished and not claims and not dry_run:
-        _refuse_unfinished_restore(product, snapshot_id, unfinished)
-    if not plan.documents and not plan.removed and not unfinished and not claims:
+    live = manager.enumerate_metadata_documents(label)
+    plan = _plan(label, resolved, snapshot, live, interrupted={})
+    run = MaintenanceRun(
+        manager,
+        product=label,
+        op=MAINTENANCE_OP_SNAPSHOT_RESTORE,
+        run_id=f"{_RUN_PREFIX}{uuid.uuid4()}",
+        scope_meta={"run_kind": MAINTENANCE_OP_SNAPSHOT_RESTORE, "snapshot": resolved},
+        warn=warn,
+    )
+    run.admit()
+    # A restore killed after its writes leaves the snapshot's documents with no completed run
+    # that records them; the rerun records them, so the undone state converges.
+    interrupted = interrupted_restore_writes(manager, label)
+    rewritten = _rewritten_keys(snapshot, _zarr_documents(live), interrupted)
+    if not (plan.documents or plan.removed or rewritten):
+        run.nothing_to_do()
         report(f"product {label} holds the documents of snapshot {resolved}; nothing is written")
         return SnapshotRestoreResult(
             outcome="current",
@@ -471,15 +467,16 @@ def restore_snapshot_for_product(
             removed=(),
         )
     if not manager.has_control_plane(label):
-        message = Message(
-            "the store of product {product} has no control plane; adopt it with {adopt} "
-            "before restoring a snapshot",
-            product=label,
-            adopt=_ADOPT_COMMAND,
+        # A dry run refuses as the real run does: the same checks, the same exit code.
+        raise SnapshotRestoreRefusedError(
+            Message(
+                "the store of product {product} has no control plane; adopt it with {adopt} "
+                "before restoring a snapshot",
+                product=label,
+                adopt=_ADOPT_COMMAND,
+            ),
+            snapshot_id=snapshot_id,
         )
-        if not dry_run:
-            raise SnapshotRestoreRefusedError(message, snapshot_id=snapshot_id)
-        report(message)
     if dry_run:
         _report_plan(report, plan, verb="would")
         return SnapshotRestoreResult(
@@ -490,103 +487,60 @@ def restore_snapshot_for_product(
             documents=tuple(item.path for item in plan.documents),
             removed=tuple(path for path, _digest in plan.removed),
         )
-    return _restore_run(product, snapshot_id=resolved, snapshot=snapshot, report=report, warn=warn)
+    return _restore_run(product, run, snapshot_id=resolved, snapshot=snapshot, report=report)
 
 
 def _restore_run(
     product: Product,
+    run: MaintenanceRun,
     *,
     snapshot_id: str,
     snapshot: Mapping[str, MetadataDocument],
     report: Callable[[str], None],
-    warn: Callable[[str], None],
 ) -> SnapshotRestoreResult:
-    """Claim, record the start, take the before snapshot, plan again, write, record the outcome.
+    """Claim, record the start, take the before snapshot, plan again, journal, write, complete.
 
-    The start is recorded before any write, so an abandon finds the run after a hard exit. The
-    outcome event names the before snapshot; that snapshot's record names the run.
-    It records an interruption as a failure too. Only just before the outcome does the run
-    journal the keys it rewrote, for the replay of undone metadata revisions; a rerun never
-    resumes a journal and plans afresh under a new run id.
+    The start is recorded before the journal and the journal before the first write, so a
+    hard exit at any step leaves a started run that an abandon ends. Only a completed run's
+    journal counts for the undone state. A rerun plans afresh under a new run id. The outcome
+    names the before snapshot; that snapshot's record names the run.
     """
     label, manager = product.label, product.manager
-    op = MAINTENANCE_OP_SNAPSHOT_RESTORE
-    run_id = f"{_RUN_PREFIX}{uuid.uuid4()}"
-    scope_meta: dict[str, Any] = {"run_kind": op, "snapshot": snapshot_id}
-    started = False
-
-    def record_failure(error: str) -> None:
-        try:
-            if not started:
-                manager.record_maintenance_started(
-                    product=label, run_id=run_id, op=op, scope_meta=scope_meta
-                )
-            manager.record_maintenance_failed(
-                product=label, run_id=run_id, op=op, scope_meta=scope_meta, error=error
+    with run.claimed():
+        run.start()
+        before = manager.take_snapshot(
+            label, run_id=run.run_id, trigger=_BEFORE_TRIGGER, consistency="coherent"
+        )
+        run.scope_meta.update(before_snapshot=before.snapshot_id)
+        report(f"before snapshot {before.snapshot_id}")
+        captured = _snapshot_documents(manager, label, before.snapshot_id)
+        interrupted = interrupted_restore_writes(manager, label)
+        plan = _plan(label, snapshot_id, snapshot, captured, interrupted)
+        paths = {item.path for item in plan.documents} | {path for path, _ in plan.removed}
+        run.scope_meta.update(
+            documents=[item.path for item in plan.documents],
+            removed=[path for path, _digest in plan.removed],
+        )
+        _report_plan(report, plan, verb="will")
+        manager.write_run_journal(
+            label, run.run_id, canonical_json_bytes(restore_journal(plan.rewritten))
+        )
+        done: tuple[str, ...] = ()
+        if paths:
+            done = apply_metadata_plan(
+                target=open_metadata_target(session=product.session, manager=manager),
+                owner_id=run.run_id,
+                documents=plan.documents,
+                baseline={d.path: d.digest for d in captured if d.path not in paths},
+                remove=plan.removed,
             )
-        except Exception as exc:
-            warn(
-                Message(
-                    "Warning: snapshot restore failure not recorded: {error}",
-                    error=_error_text(exc),
-                )
-            )
-
-    handle = manager.acquire_exclusive_maintenance(product=label, run_id=run_id)
-    try:
-        try:
-            manager.record_maintenance_started(
-                product=label, run_id=run_id, op=op, scope_meta=scope_meta
-            )
-            started = True
-            before = manager.take_snapshot(
-                label, run_id=run_id, trigger=_BEFORE_TRIGGER, consistency="coherent"
-            )
-            scope_meta.update(before_snapshot=before.snapshot_id)
-            report(f"before snapshot {before.snapshot_id}")
-            captured = _snapshot_documents(manager, label, before.snapshot_id)
-            plan = _plan(label, snapshot_id, snapshot, captured)
-            paths = {item.path for item in plan.documents} | {path for path, _ in plan.removed}
-            scope_meta.update(
-                documents=[item.path for item in plan.documents],
-                removed=[path for path, _digest in plan.removed],
-            )
-            _report_plan(report, plan, verb="will")
-            done: tuple[str, ...] = ()
-            if paths:
-                done = apply_metadata_plan(
-                    target=open_metadata_target(session=product.session, manager=manager),
-                    owner_id=run_id,
-                    documents=plan.documents,
-                    baseline={d.path: d.digest for d in captured if d.path not in paths},
-                    remove=plan.removed,
-                )
-            scope_meta.update(documents_written=len(done))
-            manager.write_run_journal(
-                label, run_id, canonical_json_bytes(restore_journal(plan.rewritten))
-            )
-            manager.record_maintenance_completed(
-                product=label, run_id=run_id, op=op, scope_meta=scope_meta
-            )
-        except BaseException as exc:
-            record_failure(str(exc) or type(exc).__name__)
-            raise
-    finally:
-        try:
-            handle.release()
-        except Exception as exc:
-            warn(
-                Message(
-                    "Warning: claim {claim_domain} not released: {error}",
-                    claim_domain=handle.info.domain,
-                    error=_error_text(exc),
-                )
-            )
+        run.scope_meta.update(documents_written=len(done))
+        run.complete()
     removed = {path for path, _digest in plan.removed}
-    report(f"restored snapshot {snapshot_id}: {len(done)} documents changed in run {run_id}")
+    report(f"restored snapshot {snapshot_id}: {len(done)} documents changed in run {run.run_id}")
     return SnapshotRestoreResult(
         outcome="restored" if done else "current",
-        run_id=run_id,
+        run_id=run.run_id,
         snapshot=snapshot_id,
         before_snapshot=before.snapshot_id,
         documents=tuple(path for path in done if path not in removed),

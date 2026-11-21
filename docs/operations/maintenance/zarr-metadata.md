@@ -42,7 +42,9 @@ call makes an ad-hoc metadata revision. Firecube generates its identifier.
 ## Preview A Run
 
 Add `--dry-run` to print the plan. A dry run takes no claim and writes
-nothing, not even `.firecube/`.
+nothing, not even `.firecube/`. It goes through the same admission as a real
+run. A held claim, an unfinished run or a damaged run refuses it with exit 1.
+The message names the claim owner or the run.
 
 ```bash
 firecube zarr metadata set title="Daily temperature" \
@@ -195,6 +197,18 @@ Error: step 'cli-test:needs-retitle' needs cli-test:retitle applied first
 
 Apply the required metadata revision first. Then run the command again.
 
+The command refuses a plan with a value that JSON cannot carry. Examples are a
+numpy array, a set, bytes, a key that is not a string and a value that holds
+itself. The command exits 1 at plan time and names the key. A real run writes no
+Zarr document and no journal. It has already taken the snapshot before the
+metadata revision, so the control plane keeps that snapshot. A dry run takes no
+snapshot and writes nothing. Tell the plugin author to give the plan plain JSON
+values.
+
+```text
+Error: step 'my-plugin:0.1.0->0.2.0' failed to plan: attribute 'valid_count' is not JSON: it holds a ndarray
+```
+
 To apply a metadata revision from a plugin, run:
 
 ```bash
@@ -330,8 +344,12 @@ Error: step 'my-plugin:0.1.0->0.2.0' ran as my-plugin 0.2.0 in run zarr-metadata
 
 A metadata revision whose entry point has no distribution is refused. If another
 metadata revision or a writer changed the documents of the first run, the
-command refuses. It names the documents whose bytes match neither the planned
-before state nor the planned after state.
+command refuses. It names the documents whose content matches neither the
+planned before state nor the planned after state.
+
+Firecube compares every metadata document of the run as canonical JSON, not
+only the root document. A change of key order or white space alone does not
+block the rerun of an applied metadata revision.
 
 ## Apply A Metadata Revision Again After A Restore
 
@@ -410,12 +428,17 @@ only `zarr metadata list` and `zarr metadata apply`.
 
 ## Recover From An Interrupted Run
 
-A crash can leave the exclusive claim and an unfinished run in place.
+A hard kill can leave the exclusive claim and an unfinished run in place.
+
+If you press Ctrl-C, the command exits 130. Firecube records the run as failed
+and releases the claim. Run the command again. A rerun of `zarr metadata apply`
+carries on from the journal of the failed run, under a new run id. A new call of
+`zarr metadata set` is a new run. Neither needs an abandon.
 
 A run of `zarr metadata set` has a generated id, so a second call never
-resumes it. If a `set` run stopped, go to
+resumes it. If a hard kill stopped a `set` run, go to
 [Give Up An Interrupted Run](#give-up-an-interrupted-run). The steps below
-resume a run of `zarr metadata apply`.
+resume a run of `zarr metadata apply` that a hard kill stopped.
 
 1. Make sure that no process of the run is still running.
 2. List the claim and the run:
@@ -487,11 +510,18 @@ revision. The schema rules of the write path still apply, and the paths differ.
 - With GenericZarr, an append keeps the stored group attributes and logs the
   warning `Group attributes differ from stored; keeping first-write values`. An
   append adds no new key of the plugin to the stored attributes.
-- With GenericZarr, a first write to the root group keeps the keys of the
-  plugin and the stored keys. If both hold a key, the stored value wins.
+- With GenericZarr, a first write to an existing root group keeps the keys of
+  the plugin and the stored keys. If both hold a key, the value of the plugin
+  wins. A stored key that the plugin does not set stays.
+
+A value that you set with `zarr metadata set` is therefore lost in two cases.
+A first write of a GenericZarr plugin to an existing root group replaces it with
+the value of the plugin. A DirectZarr ingest without a slot range does the same
+for group attributes.
 
 To keep an attribute that you changed, change the plugin to declare the new
-value. Ask the plugin author for this change before the next DirectZarr ingest.
+value. Ask the plugin author for this change before the next ingest of either
+kind.
 
 ## Failure Recovery
 
@@ -499,7 +529,7 @@ value. Ask the plugin author for this change before the next DirectZarr ingest.
 |---|---|---|
 | `records no product label. Record one with firecube adopt` (exit 2) | The store was not written by Firecube and is not adopted. The run wrote nothing. | Run `firecube adopt`. See [Adopt A Foreign Store](adopt-a-foreign-store.md). |
 | `Confirmation required: zarr metadata set changes the store` (exit 2) | The run is off a terminal and has no `--yes-i-really-mean-it`. | Preview with `--dry-run`. Then add `--yes-i-really-mean-it`. |
-| `Write-domain claim conflict for …:maintenance:exclusive` | Another run or a crash holds the claim. | Follow [Recover From An Interrupted Run](#recover-from-an-interrupted-run). |
+| `Cannot run … for product …: active write claim(s) exist` (exit 1) | Another run or a crash holds the claim. A dry run refuses alike. | Follow [Recover From An Interrupted Run](#recover-from-an-interrupted-run). |
 | `changes attributes it may not change: … (interpretation)` | The metadata revision touches an interpretation attribute. | Pass `--allow interpretation`, or change the metadata revision. |
 | `changes attributes it may not change: … (unknown)` | The attribute is in no list. | Pass `--allow unknown`, or use a descriptive name. |
 | `changes attributes it may not change: … (physical)` | The metadata revision touches a physical attribute. | Remove the attribute from the metadata revision. No flag overrides this. |
@@ -510,6 +540,7 @@ value. Ask the plugin author for this change before the next DirectZarr ingest.
 | `hold bytes that are neither the planned before nor after state` | A later writer changed the documents of an earlier run. | Restore the documents, or stop the writer that changed them. |
 | `holds its own consolidated metadata` | A sub-group has a consolidated image. | Remove that image. Keep the root image only. |
 | `needs … applied first` (exit 1) | The metadata revision lists a `depends_on` metadata revision that the store has not applied. | Apply the required metadata revision first. |
+| `failed to plan: attribute '…' is not JSON` (exit 1) | The plan holds a value that JSON cannot carry. The run wrote nothing. | Ask the plugin author to give plain JSON values. |
 | `give at least one KEY=JSON to set or one --remove KEY` (exit 2) | The call of `zarr metadata set` names no attribute. | Give a `KEY=JSON` or a `--remove KEY`. |
 
 ## Next Steps

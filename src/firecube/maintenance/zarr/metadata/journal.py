@@ -18,20 +18,21 @@ and blobs they name.
 
 from __future__ import annotations
 
-import json
-import posixpath
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
-from firecube.core.controlplane.types import (
-    CONTROL_DIRNAME,
-    RUN_JOURNAL_FILENAME,
-    RUNS_DIRNAME,
-    canonical_json_bytes,
-)
 from firecube.core.zarr.metadata_documents import MetadataDocument
-from firecube.maintenance.zarr._journal import JournaledRun, journaled_runs
+from firecube.maintenance.zarr._journal import (  # noqa: F401  (re-exported to the metadata modules)
+    _DIGEST_PREFIX,
+    JOURNAL_SCHEMA_VERSION,
+    JournaledRun,
+    _blob_id,
+    _journal_content,
+    _unreleased,
+)
+from firecube.maintenance.zarr._journal import _history as _journal_history
+from firecube.maintenance.zarr._journal import _Journal as _PlanJournal
 from firecube.maintenance.zarr.metadata.errors import MigrationRefusedError
 from firecube.maintenance.zarr.metadata.revision_history import KeyDigest, undone_revisions
 from firecube.maintenance.zarr.metadata.types import PlannedDocument, ZarrMetadataRevisionRun
@@ -41,13 +42,7 @@ if TYPE_CHECKING:
     from firecube.core.product.open import Product
 
 
-JOURNAL_SCHEMA_VERSION: Final = "v1"
-
-
 _RUN_PREFIX: Final = "zarr-metadata-revision-"
-
-
-_DIGEST_PREFIX: Final = "sha256:"
 
 
 @dataclass(frozen=True)
@@ -58,9 +53,12 @@ class _JournalEntry:
     image: bool
 
 
-@dataclass(frozen=True)
-class _Journal:
-    run_id: str
+@dataclass(frozen=True, kw_only=True)
+class _Journal(_PlanJournal):
+    """The journal of one metadata revision run: the step, its plan and the documents."""
+
+    plan_kind: ClassVar[str] = "metadata"
+
     step_id: str
     distribution: str
     version: str
@@ -73,15 +71,12 @@ class _Journal:
     # Sorted (node path, key, value digest) triples the plan sets or removes; the engine's
     # stamps are not listed.
     changed_keys: tuple[KeyDigest, ...]
-    resumed_from: str | None
     overrides: tuple[dict[str, str], ...]
     entries: tuple[_JournalEntry, ...]
 
-    def payload(self) -> dict[str, Any]:
+    def body(self) -> dict[str, Any]:
+        """Return the fields of the plan that the shared envelope does not hold."""
         return {
-            "schema_version": JOURNAL_SCHEMA_VERSION,
-            "plan_kind": "metadata",
-            "run_id": self.run_id,
             "step": {
                 "id": self.step_id,
                 "distribution": self.distribution,
@@ -93,7 +88,6 @@ class _Journal:
             "ad_hoc": self.ad_hoc,
             "note": self.note,
             "changed_keys": _changed_keys_payload(self.changed_keys),
-            "resumed_from": self.resumed_from,
             "overrides": list(self.overrides),
             "documents": [
                 {"path": e.path, "before": e.before, "after": e.after, "image": e.image}
@@ -127,18 +121,25 @@ def _changed_keys_payload(keys: Sequence[KeyDigest]) -> list[dict[str, str]]:
 
 
 def _changed_keys_from(items: Any) -> tuple[KeyDigest, ...]:
-    """Parse journaled `changed_keys`; refuse anything but `{"node_path", "key", "digest"}` strings."""
-    keys = tuple((item["node_path"], item["key"], item["digest"]) for item in items)
+    """Parse journaled `changed_keys`; refuse anything but `{"node_path", "key", "digest"}` strings.
+
+    Raises:
+        ValueError: An item holds no digest, so an unreleased version of Firecube wrote it.
+        TypeError: A part is not a string.
+    """
+    keys: list[KeyDigest] = []
+    for item in items:
+        if isinstance(item, dict) and "digest" not in item:
+            raise _unreleased("digest")
+        keys.append((item["node_path"], item["key"], item["digest"]))
     if not all(isinstance(part, str) for key in keys for part in key):
         raise TypeError("changed_keys holds a node path, key or digest that is not a string")
-    return keys
+    return tuple(keys)
 
 
 def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
     try:
-        content = json.loads(data)
-        if content.get("schema_version") != JOURNAL_SCHEMA_VERSION or content["run_id"] != run_id:
-            raise ValueError("schema version or run id does not match")
+        content = _journal_content(run_id, data, plan_kind=_Journal.plan_kind)
         step = content["step"]
         digest = step.get("options_digest")
         ad_hoc, note = content["ad_hoc"], content["note"]
@@ -171,35 +172,24 @@ def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
         raise MigrationRefusedError(f"the journal of run {run_id} cannot be read: {exc}") from exc
 
 
-def _blob_id(digest: str) -> str:
-    return digest.removeprefix(_DIGEST_PREFIX)
-
-
 def _history(manager: ChunkManager, product: str) -> list[tuple[JournaledRun, _Journal]]:
     """Read every migration run that has a journal, oldest first; refuse an unreadable one.
 
     A journaled run whose run record is damaged is unreadable. A journal whose start was
     never recorded is dated by its before snapshot.
     """
-    runs, unreadable = manager.scan_runs(product=product)
-    journaled = manager.list_run_journals(product, prefix=_RUN_PREFIX)
-    recorded, damaged = journaled_runs(runs, set(journaled))
-    broken = [item for item in unreadable if item[0].startswith(_RUN_PREFIX)] + damaged
-    if broken:
-        named = ", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken))
-        raise MigrationRefusedError(f"migration runs of product {product} cannot be read: {named}")
-    history: list[tuple[JournaledRun, _Journal]] = []
-    for run_id in journaled:
-        data = manager.read_run_journal(product, run_id)
-        if data is None:
-            continue
-        journal = _journal_from_bytes(run_id, data)
-        run = recorded.get(run_id)
-        if run is None:
-            taken = manager.read_snapshot(product, journal.before_snapshot).record.taken_at
-            run = JournaledRun(run_id=run_id, started_at=taken, state=None)
-        history.append((run, journal))
-    return sorted(history, key=lambda item: (item[0].started_at, item[0].run_id))
+
+    def taken_at(journal: _Journal) -> float:
+        return manager.read_snapshot(product, journal.before_snapshot).record.taken_at
+
+    return _journal_history(
+        manager,
+        product,
+        prefix=_RUN_PREFIX,
+        parse=_journal_from_bytes,
+        refuse=MigrationRefusedError,
+        unrecorded_at=taken_at,
+    )
 
 
 def list_applied_zarr_metadata_revisions(
@@ -259,10 +249,6 @@ def _snapshot_documents(
     ]
 
 
-def _journal_path(run_id: str) -> str:
-    return posixpath.join(CONTROL_DIRNAME, RUNS_DIRNAME, run_id, RUN_JOURNAL_FILENAME)
-
-
 def _journal_entries(
     journal: _Journal, manager: ChunkManager, product: str, *, with_data: bool = True
 ) -> list[PlannedDocument]:
@@ -287,17 +273,12 @@ def _baseline(manager: ChunkManager, product: str, journal: _Journal) -> dict[st
     return {entry.path: entry.digest for entry in snapshot.documents}
 
 
-def _write_journal(
-    manager: ChunkManager, product: str, journal: _Journal, planned: Sequence[PlannedDocument]
-) -> None:
-    """Store every after document as a blob, read each back, then create the journal."""
+def _journal_blobs(planned: Sequence[PlannedDocument]) -> list[tuple[str, str, bytes]]:
+    """Return `(path, after digest, bytes)` of each planned document that changes."""
+    blobs: list[tuple[str, str, bytes]] = []
     for item in planned:
         if item.before == item.after:
             continue
         assert item.data is not None
-        blob_id = manager.write_metadata_blob(product, item.data)
-        if f"{_DIGEST_PREFIX}{blob_id}" != item.after:
-            raise MigrationRefusedError(f"the blob of {item.path} does not match its digest")
-        # An existing blob is trusted on create; reading it back checks its bytes.
-        manager.read_metadata_blob(product, blob_id)
-    manager.write_run_journal(product, journal.run_id, canonical_json_bytes(journal.payload()))
+        blobs.append((item.path, item.after, item.data))
+    return blobs

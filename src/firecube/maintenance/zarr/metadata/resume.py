@@ -129,36 +129,36 @@ def _no_stamp_agreement(journal: _Journal) -> Container[str]:
 
 
 def _unstamped(path: str, raw: bytes) -> str:
-    """Return the digest of a document's bytes with the root `firecube_last_modifier` removed.
+    """Return the digest of a document's canonical JSON, the root stamp removed.
 
-    Only the root attributes change: `zarr.json`, `.zattrs`, and the root `.zattrs` entry of
-    a v2 image. Every other field stays as stored. Other documents and bytes that do not
-    parse keep their stored digest.
+    Key order and whitespace do not change the digest. Only the root attributes lose
+    `firecube_last_modifier`: `zarr.json`, `.zattrs`, and the root `.zattrs` entry of a v2
+    image. Bytes that do not parse or serialise as a JSON object, such as an escaped lone
+    surrogate, keep their stored digest.
     """
-    if path not in _ROOT_STAMPED:
-        return metadata_document_digest(raw)
     try:
         content = json.loads(raw)
+        if not isinstance(content, dict):
+            return metadata_document_digest(raw)
+        if path in _ROOT_STAMPED:
+            if path == _V2_IMAGE:
+                entries = content.get("metadata")
+                holder = entries.get(_V2_ATTRS) if isinstance(entries, dict) else None
+            elif path == _V3_NODE:
+                holder = content.get("attributes")
+            else:
+                holder = content
+            if isinstance(holder, dict):
+                holder.pop(LAST_MODIFIER_ATTR, None)
+        return metadata_document_digest(canonical_json_bytes(content))
     except (ValueError, RecursionError):
         return metadata_document_digest(raw)
-    if not isinstance(content, dict):
-        return metadata_document_digest(raw)
-    if path == _V2_IMAGE:
-        entries = content.get("metadata")
-        holder = entries.get(_V2_ATTRS) if isinstance(entries, dict) else None
-    elif path == _V3_NODE:
-        holder = content.get("attributes")
-    else:
-        holder = content
-    if isinstance(holder, dict):
-        holder.pop(LAST_MODIFIER_ATTR, None)
-    return metadata_document_digest(canonical_json_bytes(content))
 
 
 def _stamp_agreement(manager: ChunkManager, product: str) -> Callable[[_Journal], Container[str]]:
     """Return a reader of the journaled paths that match the store but for the last-modifier stamp.
 
-    A later run of the same revision, or a restore of an earlier run's snapshot, leaves
+    Documents compare as canonical JSON, so key order and whitespace do not count. A later run of the same revision, or a restore of an earlier run's snapshot, leaves
     the documents of a completed run with another stamp. `list` ignores the stamp, so
     `apply` ignores it too. A path counts only when the live document and the journaled
     after document both exist. The read runs only when called.
@@ -190,7 +190,7 @@ def _stamp_agreement(manager: ChunkManager, product: str) -> Callable[[_Journal]
 def _classify_stamped(
     live: Mapping[str, str], journal: _Journal, agreement: Callable[[_Journal], Container[str]]
 ) -> dict[str, list[str]]:
-    """Classify the journal, counting a document that differs only in the stamp as after."""
+    """Classify the journal, counting a document that differs only in the stamp or the JSON layout as after."""
     states = _classify_journal(live, journal)
     if states[_BEFORE] or states[_THIRD]:
         agreed = agreement(journal)
@@ -269,7 +269,7 @@ def _prior_runs(
     identity check still reads it. The runs after the latest completed run decide first: a started or failed one with
     other options refuses. Then the latest completed run, with the same options and its
     after state still in the store, means applied; a document that differs from the
-    journaled one only in the root `firecube_last_modifier` counts as that state, read
+    journaled one only in the root `firecube_last_modifier` or in canonical JSON layout counts as that state, read
     through `stamp_agreement`. A completed upgrade after that run
     carries its after state into v3 documents, read from `upgrades` only when the
     journaled documents are gone or changed. Otherwise the latest unfinished,

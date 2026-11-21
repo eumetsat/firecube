@@ -92,8 +92,10 @@ no plugin resolved, version attribute not checked
 ## Preview A Release
 
 Add `--dry-run` to see what the command would write and what the product does not
-meet. A dry run makes its refusals from reads only. It writes nothing, hashes no
-object and asks no confirmation.
+meet. A dry run makes its refusals from reads only. It writes nothing and asks no
+confirmation. A dry run of a new release hashes no object. A dry run that resumes
+a copied release verifies the artifact against the inventory, which reads its
+entries. It goes through the same admission as the real run. A held claim, an unfinished run or a damaged run refuses it with exit 1.
 
 ```bash
 firecube release create 2.0.0 \
@@ -313,11 +315,19 @@ give it. These rules apply when the version already has a record:
 - If the live metadata differs from the snapshot of the record, the command is
   refused and names the first differing paths.
 
-In each refusal, choose another version. A rerun of a pinned release that no
-longer holds is refused with this text:
+In each refusal that names a changed artifact, a changed snapshot, a lost pin or
+a newer release, choose another version. If the refusal says that no pinned
+version is lost, the bucket settings changed. Restore the recorded versioning and
+lifecycle of the bucket. Then run the release again. The refusal reads:
 
 ```text
-Error: Release '2.0' is recorded, and its version pins do not hold: 0 of 25 pinned versions lost, bucket versioning unchanged, lifecycle changed. A record is never rewritten, so it is not made current; choose another version.
+Error: Release '2.0' is recorded, and no pinned version is lost, but the bucket changed: versioning unchanged, lifecycle changed. Restore the recorded versioning and lifecycle of the bucket, then run the release again.
+```
+
+If a pinned version is lost, the refusal reads:
+
+```text
+Error: Release '2.0' is recorded, and its version pins do not hold: 3 of 25 pinned versions lost, bucket versioning unchanged, lifecycle unchanged. A record is never rewritten, so it is not made current; choose another version.
 ```
 
 If a run fails after it wrote the artifact and before it wrote the record, the run
@@ -327,16 +337,18 @@ command again to finish the release.
 
 ### Recover A Killed Run
 
+If you press Ctrl-C, the command exits 130. Firecube records the run as failed
+and releases the claim. Run the command again. The rerun needs no abandon.
+
 A process that is killed outright leaves the claim in place. The run recorded
 itself as started before its first write, so `chunks runs abandon` releases the
 claim. The next `release create` is refused and names the run:
 
 ```text
-Error: Write-domain claim conflict for MY_PRODUCT:maintenance:exclusive (owner=release-…, stale=false)
-Owner release-… is run release-… (status: started).
-If no process of that owner is running, clear the claim:
+Error: Cannot run release_create for product MY_PRODUCT: active write claim(s) exist: MY_PRODUCT:maintenance:exclusive (owner=release-…); non-terminal or unreadable run(s) exist: release-… (status=started).
+If no process of release-… is running, clear the claim MY_PRODUCT:maintenance:exclusive:
   firecube chunks claims clear --target file:///data/products/MY_PRODUCT.zarr --domain MY_PRODUCT:maintenance:exclusive --force
-or abandon run release-…, which releases the claims it alone owns:
+or abandon run release-… (status: started), which releases the claims it alone owns:
   firecube chunks runs abandon --target file:///data/products/MY_PRODUCT.zarr --run-id release-… --reason "<reason>"
 ```
 
@@ -407,9 +419,10 @@ Error: Target file already exists: /data/releases/MY_PRODUCT-2.0.0.zip
 
 A kill in the short window between the claim and the record of the start leaves a
 claim that no run record names. `chunks runs abandon` cannot release it, and it
-exits 1 with `Run '…' not found`. The next `release create` refuses. The refusal
-says `Owner release-… is not a recorded run of this product.` It prints only the
-command that clears the claim. Add `--yes-i-really-mean-it` to that command when you run it
+exits 1 with `Run '…' not found`. The next `release create` refuses with the line
+`Cannot run release_create for product MY_PRODUCT: active write claim(s) exist.`
+The refusal prints only the command that clears the claim, and no abandon
+command. Add `--yes-i-really-mean-it` to that command when you run it
 off a terminal:
 
 ```bash
@@ -652,12 +665,13 @@ To read a copied release, open its artifact. See
 | `Release '…' exists and records …, not …` | The record names another artifact. | Choose another version. |
 | `… was recorded after it` | A newer release exists. | Choose another version. |
 | `exists and names snapshot …, and the store's metadata no longer matches it` | The metadata changed after the release. | Choose another version. |
-| `Write-domain claim conflict for …:maintenance:exclusive` or `Product … is under exclusive maintenance by …` (dry run) | Another run, or a killed run, holds the claim. | Follow [Recover A Killed Run](#recover-a-killed-run). |
+| `Cannot run release_create for product …: active write claim(s) exist`, also on a dry run | Another run, or a killed run, holds the claim. | Follow [Recover A Killed Run](#recover-a-killed-run). |
 | `--retain-versions needs an s3 product on the fsspec storage driver` | The product is not on S3, or the driver is `obstore`. | Use `--storage-driver fsspec` on an S3 product. |
 | `has versioning absent` (or `suspended`) | The bucket does not keep versions. | Enable versioning. Run the command again. |
 | `The lifecycle rule '…' of the bucket … expires noncurrent versions` | An enabled rule would remove the versions that the release pins. | Disable the rule or limit it to another prefix. Run the command again. |
 | `The lifecycle of the bucket … cannot be read` | The credentials lack `s3:GetLifecycleConfiguration`. | Grant the permission. Run the command again. |
-| `Release '…' is recorded, and its version pins do not hold` | A pin is lost, the bucket versioning differs from the record, or the lifecycle cannot be read or expires noncurrent versions. | Choose another version. |
+| `Release '…' is recorded, and its version pins do not hold` | A pinned version is lost. | Choose another version. |
+| `Release '…' is recorded, and no pinned version is lost, but the bucket changed` | The versioning or the lifecycle of the bucket differs from the record. | Restore the recorded versioning and lifecycle. Run the command again. |
 | `… current objects of … have no usable version id` | Objects were written before versioning. | Copy each object over itself. Run the command again. |
 | `Release '…' is copied` (from `release export`) | The release has no pins. | Use its artifact. |
 | `… is gone, so the object it pins is lost` | A pinned version no longer exists. | Restore the version, or use another release. |
@@ -681,8 +695,8 @@ file system, keep the record name within the name limit of the file system minus
   run. A failed store artifact on local storage can leave empty directories.
 - Do not run two exports to one store destination at the same time. They can
   remove keys of each other.
-- A dry run hashes no object. It does not prove that the artifact will equal the
-  inventory.
+- A dry run of a new release hashes no object. It does not prove that the
+  artifact will equal the inventory.
 - A pinned release needs the bucket to keep the pinned versions. Firecube cannot
   prevent a deletion of a version.
 

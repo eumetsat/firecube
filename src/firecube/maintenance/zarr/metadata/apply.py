@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Final
 
 from firecube.core.controlplane.types import (
     MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE,
@@ -28,13 +28,13 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.errors import Message
 from firecube.core.zarr.metadata_documents import ABSENT, MetadataDocument
+from firecube.maintenance._run import MaintenanceRun
 from firecube.maintenance.zarr._refusal import MetadataStateError
 from firecube.maintenance.zarr._target import MetadataTarget, open_metadata_target
 from firecube.maintenance.zarr.metadata.documents import _refreshed_image
 from firecube.maintenance.zarr.metadata.errors import (
     _ADOPT_COMMAND,
     MetadataConsolidationRefusedError,
-    _error_text,
 )
 from firecube.maintenance.zarr.metadata.types import (
     MetadataConsolidationResult,
@@ -230,23 +230,34 @@ def consolidate_zarr_metadata(
 
     Returns:
         The outcome, the run and the documents written. A store without an image, or with
-        a current one, returns before any claim and records no run.
+        a current one, returns after admission, takes no claim and records no run.
 
     Raises:
         MetadataConsolidationRefusedError: The store holds both Zarr formats, or a real
             run finds no control plane. No metadata document is written.
         MigrationPlanError: The store has no root group, or an image cannot be built.
-        ClaimConflictError: Another owner holds the exclusive maintenance claim.
-        ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
+        ExclusiveMaintenanceRefusedError: Another claim, or an unfinished or damaged run,
+            blocks the run, also under a dry run.
         MetadataStateError: A document changed after the plan read it.
         ProductUnderMaintenanceError: The run lost its claim before the write.
     """
     label, manager = product.label, product.manager
     planned = _refreshed_image(label, manager.enumerate_metadata_documents(label))
+    run = MaintenanceRun(
+        manager,
+        product=label,
+        op=MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE,
+        run_id=f"{_CONSOLIDATE_RUN_PREFIX}{uuid.uuid4()}",
+        warn=warn,
+    )
+    # A claim held on a store that has no control plane yet, such as an adoption's, blocks too.
+    run.admit()
     if planned is None:
+        run.nothing_to_do()
         report(f"product {label} carries no consolidated metadata image; nothing is written")
         return MetadataConsolidationResult(outcome="no-image", run_id=None, documents=())
     if not planned:
+        run.nothing_to_do()
         report(
             f"every consolidated metadata image of product {label} is current; nothing is written"
         )
@@ -274,76 +285,45 @@ def consolidate_zarr_metadata(
         for path in paths:
             report(f"would write {path}")
         return MetadataConsolidationResult(outcome="dry-run", run_id=None, documents=paths)
-    return _consolidate_run(product, report=report, warn=warn)
+    return _consolidate_run(run, product, report=report)
 
 
 def _consolidate_run(
-    product: Product, *, report: Callable[[str], None], warn: Callable[[str], None]
+    run: MaintenanceRun, product: Product, *, report: Callable[[str], None]
 ) -> MetadataConsolidationResult:
-    """Claim, plan again, record the start, write the images, then record the outcome."""
+    """Claim, plan again, record the start, write the images, then record the outcome.
+
+    The run writes no journal: it rewrites images derived from the live documents.
+    """
     label, manager = product.label, product.manager
-    op = MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE
-    run_id = f"{_CONSOLIDATE_RUN_PREFIX}{uuid.uuid4()}"
-    scope_meta: dict[str, Any] = {"run_kind": op}
-    started = False
-
-    def record_failure(error: str) -> None:
-        try:
-            if not started:
-                manager.record_maintenance_started(
-                    product=label, run_id=run_id, op=op, scope_meta=scope_meta
+    with run.claimed():
+        # Another process may have written since the first read: plan again under the claim.
+        documents = manager.enumerate_metadata_documents(label)
+        planned = _refreshed_image(label, documents)
+        if not planned:
+            run.nothing_to_do()
+            if planned is None:
+                report(
+                    f"product {label} carries no consolidated metadata image; nothing is written"
                 )
-            manager.record_maintenance_failed(
-                product=label, run_id=run_id, op=op, scope_meta=scope_meta, error=error
+                return MetadataConsolidationResult(outcome="no-image", run_id=None, documents=())
+            report(
+                f"every consolidated metadata image of product {label} is current; "
+                "nothing is written"
             )
-        except Exception as exc:
-            warn(
-                Message(
-                    "Warning: consolidation failure not recorded: {error}", error=_error_text(exc)
-                )
-            )
-
-    handle = manager.acquire_exclusive_maintenance(product=label, run_id=run_id)
-    try:
-        try:
-            # Another process may have written since the first read: plan again under the claim.
-            documents = manager.enumerate_metadata_documents(label)
-            planned = _refreshed_image(label, documents)
-            items = planned or ()
-            scope_meta.update(documents=[item.path for item in items])
-            manager.record_maintenance_started(
-                product=label, run_id=run_id, op=op, scope_meta=scope_meta
-            )
-            started = True
-            written: tuple[str, ...] = ()
-            if items:
-                paths = {item.path for item in items}
-                written = apply_metadata_plan(
-                    target=open_metadata_target(session=product.session, manager=manager),
-                    owner_id=run_id,
-                    documents=items,
-                    baseline={d.path: d.digest for d in documents if d.path not in paths},
-                )
-            scope_meta.update(documents_written=len(written))
-            manager.record_maintenance_completed(
-                product=label, run_id=run_id, op=op, scope_meta=scope_meta
-            )
-        except Exception as exc:
-            record_failure(str(exc))
-            raise
-    finally:
-        try:
-            handle.release()
-        except Exception as exc:
-            warn(
-                Message(
-                    "Warning: claim {claim_domain} not released: {error}",
-                    claim_domain=handle.info.domain,
-                    error=_error_text(exc),
-                )
-            )
-    outcome: Literal["consolidated", "current", "no-image"] = (
-        "no-image" if planned is None else "consolidated" if written else "current"
+            return MetadataConsolidationResult(outcome="current", run_id=None, documents=())
+        run.scope_meta.update(documents=[item.path for item in planned])
+        run.start()
+        paths = {item.path for item in planned}
+        written = apply_metadata_plan(
+            target=open_metadata_target(session=product.session, manager=manager),
+            owner_id=run.run_id,
+            documents=planned,
+            baseline={d.path: d.digest for d in documents if d.path not in paths},
+        )
+        run.scope_meta.update(documents_written=len(written))
+        run.complete()
+    report(f"wrote {', '.join(written) or 'no documents'} in run {run.run_id}")
+    return MetadataConsolidationResult(
+        outcome="consolidated" if written else "current", run_id=run.run_id, documents=written
     )
-    report(f"wrote {', '.join(written) or 'no documents'} in run {run_id}")
-    return MetadataConsolidationResult(outcome=outcome, run_id=run_id, documents=written)

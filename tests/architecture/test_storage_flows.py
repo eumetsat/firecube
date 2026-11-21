@@ -582,7 +582,10 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
     expected = {o["key"]: o["digest"] for o in inventory["objects"]}
     assert "gone/zarr.json" not in expected and "new/zarr.json" in expected
     assert {"grow/c/0/0", "shrink/c/0"} <= set(expected)
-    assert digests(target) == expected
+    stamp = ".firecube/product.json"  # restore stamps the label under its claim: new stamped_at
+    labels = {json.loads((root / stamp).read_text())["product"] for root in (target, source)}
+    assert labels == {"p.zarr"}
+    assert {**digests(target), stamp: expected[stamp]} == expected
 
 
 @pytest.mark.parametrize("entry", ["zip_to_zarr", "tgm_to_zarr"])

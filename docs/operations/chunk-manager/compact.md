@@ -120,6 +120,8 @@ Expected output resembles:
 
 The key `snapshot_path` keeps its name. Its value names the file in `compact/`.
 
+If you abandoned a damaged run, rebuild the cache. See [Abandon A Damaged Run](abandon-damaged-run.md).
+
 ## Upgrade From A Store With The Old Layout
 
 Firecube 0.1.8 and earlier kept the cache in `.firecube/snapshots/` and the
@@ -147,7 +149,7 @@ their names. They still use the word `snapshot`.
 |---|---|---|
 | `No compact cache found` | The store has no cache, or only the old layout. | Run `firecube chunks compact rebuild`. |
 | `Compact cache rebuild skipped ... another rebuild is already in progress` | The file `compact.lock` exists. | Wait for the other rebuild. If no rebuild runs, delete `.firecube/compact/compact.lock`. |
-| Rebuild fails | The event log is corrupt or missing. | See [Post-Crash Recovery](post-crash-recovery.md). |
+| Rebuild fails | The event log is corrupt or missing. | If `chunks runs list --status damaged` shows a run, see [Abandon A Damaged Run](abandon-damaged-run.md). |
 
 ## Next Steps
 

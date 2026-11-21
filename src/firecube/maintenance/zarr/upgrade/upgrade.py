@@ -23,30 +23,24 @@ store write lets an interrupted run resume.
 from __future__ import annotations
 
 import itertools
-import json
 import math
 import posixpath
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
 from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     MAINTENANCE_OP_ZARR_UPGRADE,
-    RUN_JOURNAL_FILENAME,
-    RUNS_DIRNAME,
-    canonical_json_bytes,
     exclusive_maintenance_domain,
 )
 from firecube.core.errors import (
     ConfigurationError,
     FirecubeError,
     Message,
-    Operation,
     Param,
-    Placeholder,
     ProductLabelMissingError,
 )
 from firecube.core.zarr.crosswalk import CrosswalkRefusal, CrosswalkRefusedError, to_v3
@@ -59,7 +53,17 @@ from firecube.core.zarr.metadata_documents import (
     metadata_document_digest,
     parse_node_document,
 )
-from firecube.maintenance.zarr._journal import JournaledRun, journaled_runs
+from firecube.maintenance._run import MaintenanceRun
+from firecube.maintenance.zarr._journal import (
+    JournaledRun,
+    _blob_id,
+    _history,
+    _Journal,
+    _journal_content,
+    _journal_path,
+    _unreleased,
+    _write_journal,
+)
 from firecube.maintenance.zarr._refusal import MetadataStateError
 from firecube.maintenance.zarr._target import open_metadata_target
 
@@ -86,10 +90,7 @@ __all__ = [
 UPGRADE_RUN_PREFIX: Final = "upgrade-"
 """The prefix of every upgrade run id; metadata revision runs and release bindings use others."""
 
-JOURNAL_SCHEMA_VERSION: Final = "v1"
-_PLAN_KIND: Final = "zarr-upgrade"
 _RUN_KIND: Final = MAINTENANCE_OP_ZARR_UPGRADE
-_DIGEST_PREFIX: Final = "sha256:"
 _V3_NODE: Final = "zarr.json"
 _V2_GROUP: Final = ".zgroup"
 _V2_ARRAY: Final = ".zarray"
@@ -173,7 +174,7 @@ class UpgradeResult:
         before_snapshot: The snapshot the plan was made from, or `None`.
         created: The v3 documents the plan writes, in write order, the root last.
         deleted: The v2 documents the plan deletes, in delete order, the root last.
-        resumed_from: The interrupted or failed run whose journal the run carried on, or `None`.
+        resumed_from: The failed or abandoned run whose journal the run carried on, or `None`.
     """
 
     outcome: Literal["upgraded", "already-v3", "dry-run"]
@@ -193,6 +194,12 @@ class _Create:
     after: str
     data: bytes | None = None
 
+    @property
+    def raw(self) -> bytes:
+        """Return the planned bytes; a journal read back holds them after `_with_data`."""
+        assert self.data is not None
+        return self.data
+
 
 @dataclass(frozen=True)
 class _Delete:
@@ -207,36 +214,30 @@ class _Plan:
     every_chunk: tuple[NodeView, ...]
 
 
-@dataclass(frozen=True)
-class _Journal:
-    run_id: str
+@dataclass(frozen=True, kw_only=True)
+class _UpgradeJournal(_Journal):
+    plan_kind: ClassVar[str] = "zarr-upgrade"
+
     before_snapshot: str
-    resumed_from: str | None
     create: tuple[_Create, ...]
     delete: tuple[_Delete, ...]
 
-    def payload(self) -> dict[str, Any]:
+    def body(self) -> dict[str, Any]:
         return {
-            "schema_version": JOURNAL_SCHEMA_VERSION,
-            "plan_kind": _PLAN_KIND,
-            "run_id": self.run_id,
             "before_snapshot": self.before_snapshot,
-            "resumed_from": self.resumed_from,
             "create": [{"path": item.path, "after": item.after} for item in self.create],
             "delete": [{"path": item.path, "before": item.before} for item in self.delete],
         }
 
 
-def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
+def _journal_from_bytes(run_id: str, data: bytes) -> _UpgradeJournal:
+    """Parse an upgrade journal; refuse one whose entry lacks its digest as an unreleased one."""
     try:
-        content = json.loads(data)
-        if (
-            content.get("schema_version") != JOURNAL_SCHEMA_VERSION
-            or content.get("plan_kind") != _PLAN_KIND
-            or content["run_id"] != run_id
-        ):
-            raise ValueError("schema version, plan kind or run id does not match")
-        return _Journal(
+        content = _journal_content(run_id, data, plan_kind=_UpgradeJournal.plan_kind)
+        for section, digest in (("create", "after"), ("delete", "before")):
+            if any(isinstance(item, dict) and digest not in item for item in content[section]):
+                raise _unreleased("digest")
+        return _UpgradeJournal(
             run_id=run_id,
             before_snapshot=str(content["before_snapshot"]),
             resumed_from=content["resumed_from"],
@@ -446,39 +447,23 @@ def _require_every_chunk(
 # --- runs and journals --------------------------------------------------------------
 
 
-def _journal_path(run_id: str) -> str:
-    return posixpath.join(CONTROL_DIRNAME, RUNS_DIRNAME, run_id, RUN_JOURNAL_FILENAME)
-
-
-def _history(manager: ChunkManager, product: str) -> list[tuple[JournaledRun, _Journal]]:
+def _upgrade_history(
+    manager: ChunkManager, product: str
+) -> list[tuple[JournaledRun, _UpgradeJournal]]:
     """Read every upgrade run that has a journal, oldest first; refuse an unreadable one.
 
-    A journaled run whose run record is damaged is unreadable.
+    A journal whose start was never recorded is dated by its before snapshot.
     """
-    runs, unreadable = manager.scan_runs(product=product)
-    journaled = manager.list_run_journals(product, prefix=UPGRADE_RUN_PREFIX)
-    recorded, damaged = journaled_runs(runs, set(journaled))
-    broken = [item for item in unreadable if item[0].startswith(UPGRADE_RUN_PREFIX)] + damaged
-    if broken:
-        raise UpgradeRefusedError(
-            Message(
-                "Upgrade runs of product {product} cannot be read: {runs}",
-                product=product,
-                runs=", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken)),
-            )
-        )
-    history: list[tuple[JournaledRun, _Journal]] = []
-    for run_id in journaled:
-        data = manager.read_run_journal(product, run_id)
-        if data is None:
-            continue
-        journal = _journal_from_bytes(run_id, data)
-        run = recorded.get(run_id)
-        if run is None:
-            taken = manager.read_snapshot(product, journal.before_snapshot).record.taken_at
-            run = JournaledRun(run_id=run_id, started_at=taken, state=None)
-        history.append((run, journal))
-    return sorted(history, key=lambda item: (item[0].started_at, item[0].run_id))
+    return _history(
+        manager,
+        product,
+        prefix=UPGRADE_RUN_PREFIX,
+        parse=_journal_from_bytes,
+        refuse=UpgradeRefusedError,
+        unrecorded_at=lambda journal: (
+            manager.read_snapshot(product, journal.before_snapshot).record.taken_at
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -522,7 +507,7 @@ def completed_upgrades(manager: ChunkManager, product: str) -> tuple[UpgradeMap,
             deleted={item.path: item.before for item in journal.delete},
             created={item.path: item.after for item in journal.create},
         )
-        for run, journal in _history(manager, product)
+        for run, journal in _upgrade_history(manager, product)
         if run.state is RunState.COMPLETE
     )
 
@@ -531,34 +516,50 @@ def _digests(documents: Iterable[MetadataDocument]) -> dict[str, str]:
     return {document.path: document.digest for document in documents}
 
 
-def _wrote_something(live: Mapping[str, str], journal: _Journal) -> bool:
+def _wrote_something(live: Mapping[str, str], journal: _UpgradeJournal) -> bool:
     """Whether some planned v3 document exists; a run deletes nothing before it writes them all.
 
     A v2 document gone while no v3 one exists is an edit of the v2 store, not a write
-    of the run, so it never makes a failed run pending.
+    of the run, so it never makes a failed or abandoned run pending.
     """
     return any(item.path in live for item in journal.create)
 
 
-def _pending(
-    history: Sequence[tuple[JournaledRun, _Journal]], live: Mapping[str, str]
-) -> tuple[JournaledRun, _Journal] | None:
+_Pending = tuple[JournaledRun, _UpgradeJournal]
+
+
+def _pending(history: Sequence[_Pending], live: Mapping[str, str]) -> _Pending | None:
     """Return the latest run whose journal the store still carries, or `None`.
 
     Runs before the latest completed run were carried on or superseded by it. An
-    unfinished run is pending. A failed or unrecorded run is pending only while the
-    store holds what it wrote; otherwise it left nothing and a new plan replaces it.
+    unfinished run is pending. A failed, abandoned or unrecorded run is pending only while
+    the store holds what it wrote; otherwise it left nothing and a new plan replaces it.
     """
     for run, journal in reversed(history):
         if run.state is RunState.COMPLETE:
             return None
-        if run.state is RunState.ABANDONED:
-            continue
-        if _resumable_in_place(run):
-            return run, journal
-        if _wrote_something(live, journal):
+        if _resumable_in_place(run) or _wrote_something(live, journal):
             return run, journal
     return None
+
+
+def _started_unjournaled(
+    manager: ChunkManager, product: str, history: Sequence[_Pending]
+) -> str | None:
+    """Return the latest started upgrade run that holds no journal, or `None`.
+
+    The start record precedes the journal, so such a run wrote nothing and resumes under its id.
+    """
+    journaled = {run.run_id for run, _journal in history}
+    runs, _unreadable = manager.scan_runs(product=product)
+    started = [
+        run
+        for run in runs
+        if run.run_id.startswith(UPGRADE_RUN_PREFIX)
+        and run.run_id not in journaled
+        and not (run.is_terminal or run.is_damaged)
+    ]
+    return max(started, key=lambda run: (run.started_at, run.run_id)).run_id if started else None
 
 
 @dataclass(frozen=True)
@@ -575,14 +576,12 @@ def _resumable_in_place(run: JournaledRun) -> bool:
 
 
 def _classify(
-    live: Mapping[str, str],
-    journal: _Journal,
-    baseline: Mapping[str, str],
-    *,
-    advise_abandon: bool,
-    product_uri: str,
+    live: Mapping[str, str], journal: _UpgradeJournal, baseline: Mapping[str, str]
 ) -> _State:
     """Classify every journaled document; refuse a third state, drift, or deletes before creates.
+
+    A rerun carries on an abandoned run's plan, so an abandon clears no third state, and
+    the refusal names none.
 
     Raises:
         MetadataStateError: A document holds bytes the journal does not plan, an
@@ -609,31 +608,19 @@ def _classify(
         third = sorted(state.deleted)
     if not third:
         return state
-    recovery: str | Message = ""
-    if advise_abandon:
-        recovery = Message(
-            " To give up the interrupted run, abandon it:\n  {abandon}",
-            abandon=Operation(
-                "abandon_run",
-                target=product_uri,
-                run_id=journal.run_id,
-                reason=Placeholder('"<reason>"'),
-            ),
-        )
     raise MetadataStateError(
         Message(
             "Upgrade run {run_id} stopped part way, and {listed} now hold bytes that are "
-            "neither its before nor its after state.{recovery}",
+            "neither its before nor its after state.",
             run_id=journal.run_id,
             listed=", ".join(third),
-            recovery=recovery,
         ),
         paths=tuple(third),
         run_id=journal.run_id,
     )
 
 
-def _baseline(manager: ChunkManager, product: str, journal: _Journal) -> dict[str, str]:
+def _baseline(manager: ChunkManager, product: str, journal: _UpgradeJournal) -> dict[str, str]:
     snapshot = manager.read_snapshot(product, journal.before_snapshot)
     return {entry.path: entry.digest for entry in snapshot.documents}
 
@@ -646,34 +633,17 @@ def _snapshot_documents(
         MetadataDocument(
             path=entry.path,
             kind=entry.kind,
-            raw=manager.read_metadata_blob(product, entry.digest.removeprefix(_DIGEST_PREFIX)),
+            raw=manager.read_metadata_blob(product, _blob_id(entry.digest)),
             digest=entry.digest,
         )
         for entry in snapshot.documents
     ]
 
 
-def _write_journal(manager: ChunkManager, product: str, journal: _Journal) -> None:
-    """Store every planned v3 document as a blob, read each back, then create the journal."""
-    for item in journal.create:
-        assert item.data is not None
-        blob_id = manager.write_metadata_blob(product, item.data)
-        if f"{_DIGEST_PREFIX}{blob_id}" != item.after:
-            raise UpgradeRefusedError(
-                Message("The blob of {document} does not match its digest.", document=item.path)
-            )
-        # An existing blob is trusted on create; reading it back checks its bytes.
-        manager.read_metadata_blob(product, blob_id)
-    manager.write_run_journal(product, journal.run_id, canonical_json_bytes(journal.payload()))
-
-
-def _with_data(manager: ChunkManager, product: str, journal: _Journal) -> _Journal:
+def _with_data(manager: ChunkManager, product: str, journal: _UpgradeJournal) -> _UpgradeJournal:
     """Load the journaled v3 bytes from their blobs, each checked against its digest."""
     create = tuple(
-        replace(
-            item,
-            data=manager.read_metadata_blob(product, item.after.removeprefix(_DIGEST_PREFIX)),
-        )
+        replace(item, data=manager.read_metadata_blob(product, _blob_id(item.after)))
         for item in journal.create
     )
     return replace(journal, create=create)
@@ -740,19 +710,22 @@ def upgrade_product(
 ) -> UpgradeResult:
     """Upgrade a Zarr v2 product to Zarr v3 in place, as one recorded maintenance run.
 
-    The run holds the exclusive maintenance claim and takes a coherent snapshot. It plans
-    one `zarr.json` per v2 node from the crosswalk, the root last. A root `.zmetadata`
-    becomes the consolidated image of the root `zarr.json`. The run journals the plan
-    before the first store write, then creates every `zarr.json`. It compares the v2
-    view with the v3 view bit for bit. It then deletes every v2 document, the root last,
-    and takes no second snapshot: the journal holds the after state. It never writes a
-    chunk. A failed comparison removes
-    the v3 documents the run wrote. An interrupted run resumes from its journal, and so
-    does a failed run whose documents remain.
+    The run admits itself, takes the exclusive maintenance claim, records its start and
+    takes a coherent snapshot. It plans one `zarr.json` per v2 node from the crosswalk,
+    the root last. A root `.zmetadata` becomes the consolidated image of the root
+    `zarr.json`. The run journals the plan before the first store write, then creates
+    every `zarr.json`. It compares the v2 view with the v3 view bit for bit. It then
+    deletes every v2 document, the root last, and takes no second snapshot: the journal
+    holds the after state. It never writes a chunk. A failed comparison removes the v3
+    documents the run wrote.
+
+    An unfinished run resumes under its own id, from its journal or, when it holds none
+    yet, from a new plan. A new run carries on the journal of a failed or abandoned run
+    whose documents remain. Any exception, an interrupt included, records the run failed.
 
     Args:
         product: The open product, from `open_product`. The store must record its label.
-        dry_run: Plan, check chunk presence and report; write nothing and take no claim.
+        dry_run: Plan, check chunk presence, admit and report; write nothing, take no claim.
         write_mode: Refuses any value: the upgrade takes no write mode.
         execution: Refuses any value: the upgrade builds no `ExecutionParams`.
         report: Receives progress and plan lines.
@@ -766,53 +739,169 @@ def upgrade_product(
         ProductLabelMissingError: The store records no product label.
         CrosswalkRefusedError: A node cannot cross into v3; the error lists every refusal.
         MissingChunkError: An array with a null v2 fill lacks a stored chunk.
-        UpgradeRefusedError: The store holds both formats and no unfinished upgrade run
-            planned them, or its v2 documents are inconsistent.
+        UpgradeRefusedError: The store holds both formats and no upgrade run planned them,
+            its v2 documents are inconsistent, or its upgrade runs changed under the claim.
         UpgradeVerificationError: The two views differ; the v3 documents are removed.
         MetadataStateError: A journaled document holds a third state, or another document
             changed since the plan.
-        ClaimConflictError: Another owner holds the exclusive maintenance claim.
-        ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
+        ExclusiveMaintenanceRefusedError: Another claim, or an unfinished or damaged run,
+            blocks the run at its admission or under its claim.
         ProductUnderMaintenanceError: The run lost its claim before a document write or delete.
+        ClaimLostError: The run lost its claim before its completion record.
     """
     _refuse_execution(write_mode, execution)
-    manager = product.manager
-    label = product.label
-    product_uri = product.identity.product_uri.to_str()
+    manager, label = product.manager, product.label
     if manager.recorded_product_label() is None:
-        raise ProductLabelMissingError(product_uri)
-    documents = manager.enumerate_metadata_documents(label)
-    live = _digests(documents)
-    pending = _pending(_history(manager, label), live)
-    if pending is not None:
-        run, journal = pending
-        state = _classify(
-            live,
-            journal,
-            _baseline(manager, label, journal),
-            advise_abandon=_resumable_in_place(run),
-            product_uri=product_uri,
-        )
-        if dry_run:
-            return _dry_resume(run, journal, state, report)
-        return _run(product, pending=pending, report=report, warn=warn)
-    v3, v2 = _formats(documents)
-    if not v2 and v3:
-        report(f"product {label} holds Zarr v3 metadata only; nothing to upgrade")
-        return UpgradeResult(
-            outcome="already-v3",
-            run_id=None,
-            before_snapshot=None,
-            created=(),
-            deleted=(),
-        )
-    if v2 and v3:
-        raise _refuse_dual(product_uri, v3, v2)
-    plan = _plan(documents)
-    _require_every_chunk(product.session.fs(), product.identity.product_uri, plan.every_chunk)
+        raise ProductLabelMissingError(product.identity.product_uri.to_str())
+    survey = _survey(product)
+    plan: _Plan | None = None
+    if survey.pending is None and survey.upgrade:
+        plan = _plan(survey.documents)
+        _require_every_chunk(product.session.fs(), product.identity.product_uri, plan.every_chunk)
+    resumed_id, recorded = _resume_id(product, survey)
+    run_id = resumed_id or f"{UPGRADE_RUN_PREFIX}{uuid.uuid4()}"
+    scope_meta: dict[str, Any] = {"run_kind": _RUN_KIND, "journal": _journal_path(run_id)}
+    run = MaintenanceRun(
+        manager,
+        product=label,
+        op=MAINTENANCE_OP_ZARR_UPGRADE,
+        run_id=run_id,
+        scope_meta=scope_meta,
+        warn=warn,
+    )
+    run.admit()
+    if not survey.upgrade:
+        return _nothing_to_do(run, report)
     if dry_run:
-        return _dry_plan(plan, report)
-    return _run(product, pending=None, report=report, warn=warn)
+        return _dry_plan(plan, report) if plan is not None else _dry_resume(survey, report)
+    with run.claimed():
+        # Another process may have changed the store since the first read: decide again under the claim.
+        again = _survey(product)
+        if (_key(again), _resume_id(product, again)[0]) != (_key(survey), resumed_id):
+            raise UpgradeRefusedError(
+                Message(
+                    "The upgrade runs of product {product} changed while run {run_id} waited "
+                    "for its claim; run the upgrade again.",
+                    product=label,
+                    run_id=run_id,
+                )
+            )
+        if not again.upgrade:
+            return _nothing_to_do(run, report)
+        run.start(recorded=recorded)
+        journal = _journal(product, run_id, again.pending, report)
+        scope_meta.update(
+            before_snapshot=journal.before_snapshot, resumed_from=journal.resumed_from
+        )
+        created, deleted = _apply(product, journal, run_id=run_id, report=report)
+        scope_meta.update(documents_written=created, documents_deleted=deleted)
+        run.complete()
+    report(f"upgraded product {label} to Zarr v3 in run {run_id}")
+    return UpgradeResult(
+        outcome="upgraded",
+        run_id=run_id,
+        before_snapshot=journal.before_snapshot,
+        created=tuple(item.path for item in journal.create),
+        deleted=tuple(item.path for item in journal.delete),
+        resumed_from=journal.resumed_from,
+    )
+
+
+@dataclass(frozen=True)
+class _Survey:
+    """What the store holds: its journaled upgrade runs, the pending one, and its documents.
+
+    Attributes:
+        upgrade: True while v2 documents remain or a pending run has work left.
+    """
+
+    history: tuple[_Pending, ...]
+    pending: _Pending | None
+    state: _State | None
+    documents: tuple[MetadataDocument, ...]
+    upgrade: bool
+
+
+def _survey(product: Product) -> _Survey:
+    """Read the documents and the upgrade journals; classify the pending run.
+
+    Raises:
+        UpgradeRefusedError: The store holds both formats and no upgrade run planned them.
+        MetadataStateError: A document of the pending run holds a third state.
+    """
+    manager, label = product.manager, product.label
+    documents = tuple(manager.enumerate_metadata_documents(label))
+    live = _digests(documents)
+    history = tuple(_upgrade_history(manager, label))
+    pending = _pending(history, live)
+    if pending is not None:
+        state = _classify(live, pending[1], _baseline(manager, label, pending[1]))
+        return _Survey(history, pending, state, documents, upgrade=True)
+    v3, v2 = _formats(documents)
+    if v2 and v3:
+        raise _refuse_dual(product.identity.product_uri.to_str(), v3, v2)
+    return _Survey(history, None, None, documents, upgrade=not v3)
+
+
+def _key(survey: _Survey) -> str | None:
+    return None if survey.pending is None else survey.pending[1].run_id
+
+
+def _resume_id(product: Product, survey: _Survey) -> tuple[str | None, bool]:
+    """Return the id of the unfinished run the run resumes, and whether its start is recorded.
+
+    A store with nothing to upgrade resumes no run, so an unfinished run there blocks admission.
+    """
+    if not survey.upgrade:
+        return None, False
+    if survey.pending is not None and not survey.pending[0].is_terminal:
+        return survey.pending[0].run_id, survey.pending[0].is_recorded
+    started = _started_unjournaled(product.manager, product.label, survey.history)
+    return started, started is not None
+
+
+def _journal(
+    product: Product, run_id: str, pending: _Pending | None, report: Callable[[str], None]
+) -> _UpgradeJournal:
+    """Return the plan the run carries out, journaled before the first store write.
+
+    A run resumed in place keeps its journal. A run that carries on a terminal run's plan,
+    or plans from a new before snapshot, stores its own journal.
+    """
+    manager, label = product.manager, product.label
+    if pending is not None:
+        journal = _with_data(manager, label, pending[1])
+        report(f"resuming the plan of upgrade run {pending[1].run_id}")
+        if journal.run_id == run_id:
+            return journal
+        journal = replace(journal, run_id=run_id, resumed_from=pending[1].run_id)
+    else:
+        before = manager.take_snapshot(
+            label, run_id=run_id, trigger="upgrade-before", consistency="coherent"
+        )
+        plan = _plan(_snapshot_documents(manager, label, before.snapshot_id))
+        _require_every_chunk(product.session.fs(), product.identity.product_uri, plan.every_chunk)
+        journal = _UpgradeJournal(
+            run_id=run_id,
+            resumed_from=None,
+            before_snapshot=before.snapshot_id,
+            create=plan.create,
+            delete=plan.delete,
+        )
+        report(f"before snapshot {before.snapshot_id}")
+        _report_plan(report, journal.create, journal.delete)
+    blobs = [(item.path, item.after, item.raw) for item in journal.create]
+    _write_journal(manager, label, journal, blobs, refuse=UpgradeRefusedError)
+    return journal
+
+
+def _nothing_to_do(run: MaintenanceRun, report: Callable[[str], None]) -> UpgradeResult:
+    """Report a store that holds v3 documents only, after the run's admission."""
+    run.nothing_to_do()
+    report(f"product {run.product} holds Zarr v3 metadata only; nothing to upgrade")
+    return UpgradeResult(
+        outcome="already-v3", run_id=None, before_snapshot=None, created=(), deleted=()
+    )
 
 
 def _report_plan(
@@ -824,10 +913,10 @@ def _report_plan(
         report(f"delete {item.path}")
 
 
-def _dry_resume(
-    run: JournaledRun, journal: _Journal, state: _State, report: Callable[[str], None]
-) -> UpgradeResult:
+def _dry_resume(survey: _Survey, report: Callable[[str], None]) -> UpgradeResult:
     """Report what resuming a journaled run would do; write nothing."""
+    assert survey.pending is not None and survey.state is not None
+    (run, journal), state = survey.pending, survey.state
     report(
         f"would resume upgrade run {run.run_id}: {len(state.absent)} of "
         f"{len(journal.create)} v3 documents to write, {len(state.present)} of "
@@ -893,7 +982,7 @@ def _verify(product: Product, report: Callable[[str], None]) -> tuple[str, ...]:
 
 
 def _publish(
-    target: MetadataTarget, owner_id: str, journal: _Journal, absent: Iterable[str]
+    target: MetadataTarget, owner_id: str, journal: _UpgradeJournal, absent: Iterable[str]
 ) -> int:
     from firecube.core.zarr.guard import metadata_authority
 
@@ -906,11 +995,10 @@ def _publish(
         for item in journal.create:
             if item.path not in todo:
                 continue
-            assert item.data is not None
             target.manager.require_exclusive_maintenance(product=target.product, owner_id=owner_id)
             try:
                 metadata_authority.publish_raw(
-                    authority, target.store, item.path, item.data, expect=ABSENT
+                    authority, target.store, item.path, item.raw, expect=ABSENT
                 )
             except metadata_authority.DocumentPreconditionError as exc:
                 raise _changed(item.path, owner_id) from exc
@@ -951,157 +1039,8 @@ def _changed(path: str, run_id: str) -> MetadataStateError:
     )
 
 
-def _run(
-    product: Product,
-    *,
-    pending: tuple[JournaledRun, _Journal] | None,
-    report: Callable[[str], None],
-    warn: Callable[[str], None],
-) -> UpgradeResult:
-    """Admit, journal, write, verify, delete and record one upgrade run.
-
-    An unfinished or unrecorded run resumes under its own id; a failed one under a new id.
-    """
-    manager = product.manager
-    label = product.label
-    product_uri = product.identity.product_uri.to_str()
-    interrupted = pending is not None and not pending[0].is_terminal
-    run_id = (
-        pending[1].run_id
-        if interrupted and pending is not None
-        else f"{UPGRADE_RUN_PREFIX}{uuid.uuid4()}"
-    )
-    resumed_key = None if pending is None else pending[1].run_id
-    scope_meta: dict[str, Any] = {"run_kind": _RUN_KIND, "journal": _journal_path(run_id)}
-    started = interrupted and pending is not None and pending[0].is_recorded
-
-    def record_failure(error: str) -> None:
-        nonlocal started
-        try:
-            if not started:
-                manager.record_maintenance_started(
-                    product=label,
-                    run_id=run_id,
-                    op=MAINTENANCE_OP_ZARR_UPGRADE,
-                    scope_meta=scope_meta,
-                )
-                started = True
-            manager.record_maintenance_failed(
-                product=label,
-                run_id=run_id,
-                op=MAINTENANCE_OP_ZARR_UPGRADE,
-                scope_meta=scope_meta,
-                error=error,
-            )
-        except Exception as exc:
-            warn(Message("Warning: upgrade failure not recorded: {error}", error=_text(exc)))
-
-    handle = manager.acquire_exclusive_maintenance(product=label, run_id=run_id)
-    try:
-        # Another process may have changed the store since the first read: decide again under the claim.
-        history = _history(manager, label)
-        documents = manager.enumerate_metadata_documents(label)
-        current = _pending(history, _digests(documents))
-        if (None if current is None else current[1].run_id) != resumed_key:
-            raise UpgradeRefusedError(
-                Message(
-                    "The upgrade runs of product {product} changed while run {run_id} waited "
-                    "for its claim; run the upgrade again.",
-                    product=label,
-                    run_id=run_id,
-                )
-            )
-        # Refusals before the run is recorded leave an interrupted run resumable or abandonable.
-        if pending is not None:
-            _classify(
-                _digests(documents),
-                pending[1],
-                _baseline(manager, label, pending[1]),
-                advise_abandon=_resumable_in_place(pending[0]),
-                product_uri=product_uri,
-            )
-        else:
-            v3, v2 = _formats(documents)
-            if v2 and v3:
-                raise _refuse_dual(product_uri, v3, v2)
-            if v3:
-                report(f"product {label} holds Zarr v3 metadata only; nothing to upgrade")
-                return UpgradeResult(
-                    outcome="already-v3",
-                    run_id=None,
-                    before_snapshot=None,
-                    created=(),
-                    deleted=(),
-                )
-        try:
-            if pending is not None:
-                journal = _with_data(manager, label, pending[1])
-                if not interrupted:
-                    # A failed run is terminal: a new run carries its plan on.
-                    journal = replace(journal, run_id=run_id, resumed_from=pending[1].run_id)
-                    _write_journal(manager, label, journal)
-                report(f"resuming the plan of upgrade run {pending[1].run_id}")
-            else:
-                before = manager.take_snapshot(
-                    label, run_id=run_id, trigger="upgrade-before", consistency="coherent"
-                )
-                plan = _plan(_snapshot_documents(manager, label, before.snapshot_id))
-                _require_every_chunk(
-                    product.session.fs(), product.identity.product_uri, plan.every_chunk
-                )
-                journal = _Journal(
-                    run_id=run_id,
-                    before_snapshot=before.snapshot_id,
-                    resumed_from=None,
-                    create=plan.create,
-                    delete=plan.delete,
-                )
-                report(f"before snapshot {before.snapshot_id}")
-                _report_plan(report, journal.create, journal.delete)
-                _write_journal(manager, label, journal)
-            scope_meta.update(
-                before_snapshot=journal.before_snapshot, resumed_from=journal.resumed_from
-            )
-            if not started:
-                manager.record_maintenance_started(
-                    product=label,
-                    run_id=run_id,
-                    op=MAINTENANCE_OP_ZARR_UPGRADE,
-                    scope_meta=scope_meta,
-                )
-                started = True
-            created, deleted = _apply(product, journal, run_id=run_id, report=report)
-            scope_meta.update(documents_written=created, documents_deleted=deleted)
-            manager.record_maintenance_completed(
-                product=label, run_id=run_id, op=MAINTENANCE_OP_ZARR_UPGRADE, scope_meta=scope_meta
-            )
-        except Exception as exc:
-            record_failure(str(exc))
-            raise
-        report(f"upgraded product {label} to Zarr v3 in run {run_id}")
-        return UpgradeResult(
-            outcome="upgraded",
-            run_id=run_id,
-            before_snapshot=journal.before_snapshot,
-            created=tuple(item.path for item in journal.create),
-            deleted=tuple(item.path for item in journal.delete),
-            resumed_from=journal.resumed_from,
-        )
-    finally:
-        try:
-            handle.release()
-        except Exception as exc:
-            warn(
-                Message(
-                    "Warning: claim {claim_domain} not released: {error}",
-                    claim_domain=handle.info.domain,
-                    error=_text(exc),
-                )
-            )
-
-
 def _apply(
-    product: Product, journal: _Journal, *, run_id: str, report: Callable[[str], None]
+    product: Product, journal: _UpgradeJournal, *, run_id: str, report: Callable[[str], None]
 ) -> tuple[int, int]:
     """Write the absent v3 documents, verify unless deletes began, delete the present v2 ones.
 
@@ -1114,10 +1053,9 @@ def _apply(
             verify against the plan at the end.
     """
     manager, label = product.manager, product.label
-    product_uri = product.identity.product_uri.to_str()
     baseline = _baseline(manager, label, journal)
     live = _digests(manager.enumerate_metadata_documents(label))
-    state = _classify(live, journal, baseline, advise_abandon=False, product_uri=product_uri)
+    state = _classify(live, journal, baseline)
     target = open_metadata_target(session=product.session, manager=manager)
     created = _publish(target, run_id, journal, state.absent)
     report(f"wrote {created} of {len(journal.create)} v3 documents")
@@ -1170,9 +1108,3 @@ def _apply(
             run_id=run_id,
         )
     return created, deleted
-
-
-def _text(exc: BaseException) -> str:
-    """Return the `Message` an exception was raised with, else its text."""
-    first = exc.args[0] if exc.args else None
-    return first if isinstance(first, Message) else str(exc)

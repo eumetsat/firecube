@@ -20,18 +20,21 @@ import json
 import posixpath
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
 from firecube.core.controlplane._run_state import RunState
-from firecube.core.controlplane.types import (
-    CONTROL_DIRNAME,
-    RUN_JOURNAL_FILENAME,
-    RUNS_DIRNAME,
-    canonical_json_bytes,
-)
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message, Param
 from firecube.core.storage.uri import StorageUri
-from firecube.maintenance.zarr._journal import JournaledRun, journaled_runs
+from firecube.maintenance.zarr._journal import (
+    JOURNAL_SCHEMA_VERSION,
+    JournaledRun,
+    _journal_content,
+    _unreleased,
+)
+from firecube.maintenance.zarr._journal import (
+    _history as _journal_history,
+)
+from firecube.maintenance.zarr._journal import _Journal as _PlanJournal
 from firecube.maintenance.zarr.rechunk.errors import RechunkRefusedError
 from firecube.maintenance.zarr.rechunk.places import _refuse_scratch
 from firecube.maintenance.zarr.rechunk.plan import _Document
@@ -59,7 +62,6 @@ RECHUNK_RUN_PREFIX: Final = "rechunk-"
 COMPLETENESS_PREFIX: Final = "rechunked-"
 """The prefix of the journal slot that holds a target's completeness record."""
 
-JOURNAL_SCHEMA_VERSION: Final = "v1"
 _PLAN_KIND: Final = "zarr-rechunk"
 _COMPLETE_KIND: Final = "zarr-rechunk-complete"
 _AFTER_TRIGGER: Final = "rechunk-after"
@@ -133,10 +135,12 @@ def _read_completeness(manager: ChunkManager, label: str, record_id: str) -> dic
     return content
 
 
-@dataclass(frozen=True)
-class _Journal:
-    run_id: str
-    resumed_from: str | None
+@dataclass(frozen=True, kw_only=True)
+class _Journal(_PlanJournal):
+    """The plan of one rechunk run: its source, pin, target, layout and documents."""
+
+    plan_kind: ClassVar[str] = _PLAN_KIND
+
     source_uri: str
     source_label: str
     source_format: int
@@ -154,12 +158,9 @@ class _Journal:
     scratch_uri: str
     documents: tuple[_Document, ...]
 
-    def payload(self) -> dict[str, Any]:
+    def body(self) -> dict[str, Any]:
+        """Return the fields of the plan, without the envelope."""
         return {
-            "schema_version": JOURNAL_SCHEMA_VERSION,
-            "plan_kind": _PLAN_KIND,
-            "run_id": self.run_id,
-            "resumed_from": self.resumed_from,
             "source": {
                 "uri": self.source_uri,
                 "label": self.source_label,
@@ -193,14 +194,11 @@ class _Journal:
 
 def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
     try:
-        content = json.loads(data)
-        if (
-            content.get("schema_version") != JOURNAL_SCHEMA_VERSION
-            or content.get("plan_kind") != _PLAN_KIND
-            or content["run_id"] != run_id
-        ):
-            raise ValueError("schema version, plan kind or run id does not match")
+        content = _journal_content(run_id, data, plan_kind=_PLAN_KIND)
         source, target = content["source"], content["target"]
+        documents = content["documents"]
+        if any("digest" not in item for item in documents):
+            raise _unreleased("digest")
         return _Journal(
             run_id=run_id,
             resumed_from=content["resumed_from"],
@@ -220,8 +218,7 @@ def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
             memory_budget=int(content["memory_budget"]),
             scratch_uri=str(content["scratch"]),
             documents=tuple(
-                _Document(path=str(item["path"]), digest=str(item["digest"]))
-                for item in content["documents"]
+                _Document(path=str(item["path"]), digest=str(item["digest"])) for item in documents
             ),
         )
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -232,10 +229,6 @@ def _journal_from_bytes(run_id: str, data: bytes) -> _Journal:
                 error=str(exc),
             )
         ) from exc
-
-
-def _journal_path(run_id: str) -> str:
-    return posixpath.join(CONTROL_DIRNAME, RUNS_DIRNAME, run_id, RUN_JOURNAL_FILENAME)
 
 
 def _completeness_id(run_id: str) -> str:
@@ -253,28 +246,15 @@ def _history(manager: ChunkManager, label: str) -> list[tuple[JournaledRun, _Jou
 
     A journaled run whose run record is damaged is unreadable.
     """
-    runs, unreadable = manager.scan_runs(product=label)
-    journaled = manager.list_run_journals(label, prefix=RECHUNK_RUN_PREFIX)
-    recorded, damaged = journaled_runs(runs, set(journaled))
-    broken = [item for item in unreadable if item[0].startswith(RECHUNK_RUN_PREFIX)] + damaged
-    if broken:
-        raise RechunkRefusedError(
-            Message(
-                "Rechunk runs of product {product} cannot be read: {runs}",
-                product=label,
-                runs=", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken)),
-            )
-        )
-    history: list[tuple[JournaledRun, _Journal]] = []
-    for order, run_id in enumerate(journaled):
-        data = manager.read_run_journal(label, run_id)
-        if data is None:
-            continue
-        journal = _journal_from_bytes(run_id, data)
-        run = recorded.get(run_id) or JournaledRun(
-            run_id=run_id, started_at=float(order), state=None
-        )
-        history.append((run, journal))
+    history = _journal_history(
+        manager,
+        label,
+        prefix=RECHUNK_RUN_PREFIX,
+        parse=_journal_from_bytes,
+        refuse=RechunkRefusedError,
+        unrecorded_at=lambda journal: 0.0,
+    )
+    # A resumed journal sorts after its origin, whatever the start times.
     return sorted(history, key=lambda item: (_chain_depth(item[1], history), item[0].run_id))
 
 
@@ -291,17 +271,13 @@ def _chain_depth(journal: _Journal, history: Sequence[tuple[JournaledRun, _Journ
     return depth
 
 
-def _write_journal(manager: ChunkManager, label: str, journal: _Journal) -> None:
-    """Store every planned document as a blob, read each back, then create the journal."""
+def _blobs(journal: _Journal) -> list[tuple[str, str, bytes]]:
+    """Return `(path, digest, data)` for each planned document, whose bytes the plan holds."""
+    blobs: list[tuple[str, str, bytes]] = []
     for item in journal.documents:
         assert item.data is not None
-        blob_id = manager.write_metadata_blob(label, item.data)
-        if f"{_DIGEST_PREFIX}{blob_id}" != item.digest:
-            raise RechunkRefusedError(
-                Message("The blob of {document} does not match its digest.", document=item.path)
-            )
-        manager.read_metadata_blob(label, blob_id)
-    manager.write_run_journal(label, journal.run_id, canonical_json_bytes(journal.payload()))
+        blobs.append((item.path, item.digest, item.data))
+    return blobs
 
 
 def _with_data(manager: ChunkManager, label: str, journal: _Journal) -> _Journal:
@@ -380,9 +356,10 @@ def _target_state(
     manager = target.manager
     history = _history(manager, target.label)
     if not history:
-        # A run stopped before its journal leaves its claims and the label stamp only.
+        # A run stopped before its journal leaves its run record and the label stamp only.
         runs, unreadable = manager.scan_runs(product=target.label)
-        if runs or unreadable or any(not _is_control(key) for key in keys):
+        foreign = [run for run in runs if not run.run_id.startswith(RECHUNK_RUN_PREFIX)]
+        if foreign or unreadable or any(not _is_control(key) for key in keys):
             raise _refuse_existing(target_uri.to_str(), "it holds objects and no rechunk journal")
         return _TargetState("fresh")
     run, journal = history[-1]

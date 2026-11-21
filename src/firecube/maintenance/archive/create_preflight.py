@@ -16,12 +16,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from firecube.core.controlplane.types import CONTROL_DIRNAME, SCHEMA_FILENAME
+from firecube.core.controlplane.types import (
+    CONTROL_DIRNAME,
+    MAINTENANCE_OP_ARCHIVE_CREATE,
+    SCHEMA_FILENAME,
+)
 from firecube.core.errors import ConfigurationError, Message, Param
-from firecube.maintenance.archive.claims import _admit_maintenance_claim
+from firecube.maintenance.archive.claims import _claim_refusals_as_archive_errors
 from firecube.maintenance.archive.create_paths import _admit_create_paths
 from firecube.maintenance.archive.errors import (
     _ARCHIVE_FORMATS,
@@ -33,7 +38,9 @@ from firecube.maintenance.archive.errors import (
 from firecube.maintenance.archive.incremental import _ArchiveBase, _resolve_base
 
 if TYPE_CHECKING:
+    from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.product.open import Product
+    from firecube.maintenance._run import MaintenanceRun
 
 
 @dataclass(frozen=True)
@@ -84,22 +91,25 @@ def _preflight_create(
     compression: str,
     holder_run_id: str | None,
     since: str | None,
-) -> tuple[ArchiveCreatePlan, _ArchiveBase | None]:
+    new_run: Callable[[ChunkManager], MaintenanceRun],
+) -> tuple[ArchiveCreatePlan, _ArchiveBase | None, MaintenanceRun | None]:
     """Make each refusal of `create_archive` that reads can make, and return its plan.
 
     Reads only: the call takes no claim and writes nothing. The order is the run's: the
-    options, the held claims, the product's label, the archive path and the source, then
-    the base `since` names.
+    options, the admission, the product's label, the archive path and the source, then
+    the base `since` names. A product's run is built by `new_run` on a control plane
+    the call opens.
 
     Returns:
-        The plan, and the base of an incremental archive or `None`.
+        The plan, the base of an incremental archive or `None`, and the admitted run or
+        `None` for a plain store. The caller closes the run's manager.
 
     Raises:
         ValueError: `archive_format` is unknown.
         ConfigurationError: A zip archive gets a group, a variable list or a date, or a
             tensogram archive gets `since`.
         ArchiveClaimError: `holder_run_id` names a store that is not a product, or the
-            product's held claims refuse the claim.
+            admission refuses the product: a held claim, an unfinished or damaged run.
         ProductLabelMismatchError: The product's store records another label than `product`.
         ProductLabelConflictError: An unstamped product's records name several labels.
         ArchiveConversionError: The archive path or the source fails the writer's first checks.
@@ -141,49 +151,46 @@ def _preflight_create(
             product=product.label,
             operation="archive_create",
         )
-    if is_product:
-        # Call-time import, as everywhere in this module: no archive module loads at import.
-        from firecube.core.archive._common import refuse_other_product_label
-
-        manager = product.session.control_plane()
-        try:
-            _admit_maintenance_claim(
-                manager=manager,
-                product=product.label,
-                operation="archive_create",
-                holder_run_id=holder_run_id,
-            )
-        finally:
-            manager.close()
-        # The run's claim refuses another label; a label stamped after this check refuses there.
-        refuse_other_product_label(product.session, product.label)
+    run: MaintenanceRun | None = None
     try:
-        _admit_create_paths(
-            product,
-            archive_path=archive_path,
-            archive_format=archive_format,
-            overwrite=overwrite,
-        )
-    except (FileExistsError, ValueError, ImportError) as exc:
-        # The run wraps the writer's refusals the same way.
-        raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
-    base = None
-    if since is not None:
-        if not is_product:
-            raise ArchiveRefusedError(
-                Message(
-                    "The store {product} is not a product, so no release or snapshot of it "
-                    "names the base {since!r}. Write a full archive without {since_param}.",
-                    product=product.label,
-                    since=since,
-                    since_param=Param("since"),
-                )
-            )
-        manager = product.session.control_plane()
+        if is_product:
+            # Call-time import, as everywhere in this module: no archive module loads at import.
+            from firecube.core.archive._common import refuse_other_product_label
+
+            run = new_run(product.session.control_plane())
+            with _claim_refusals_as_archive_errors(
+                product=product.label, operation=MAINTENANCE_OP_ARCHIVE_CREATE
+            ):
+                run.admit()
+            # The run's claim refuses another label; a label stamped after this check refuses there.
+            refuse_other_product_label(product.session, product.label)
         try:
-            base = _resolve_base(manager, product.label, since, archive_path=archive_path)
-        finally:
-            manager.close()
+            _admit_create_paths(
+                product,
+                archive_path=archive_path,
+                archive_format=archive_format,
+                overwrite=overwrite,
+            )
+        except (FileExistsError, ValueError, ImportError) as exc:
+            # The run wraps the writer's refusals the same way.
+            raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
+        base = None
+        if since is not None:
+            if run is None:
+                raise ArchiveRefusedError(
+                    Message(
+                        "The store {product} is not a product, so no release or snapshot of it "
+                        "names the base {since!r}. Write a full archive without {since_param}.",
+                        product=product.label,
+                        since=since,
+                        since_param=Param("since"),
+                    )
+                )
+            base = _resolve_base(run.manager, product.label, since, archive_path=archive_path)
+    except BaseException:
+        if run is not None:
+            run.manager.close()
+        raise
     plan = ArchiveCreatePlan(
         archive_format=archive_format,
         source=source_uri.to_str(),
@@ -198,4 +205,4 @@ def _preflight_create(
         since=since,
         predecessor=None if base is None else base.predecessor.uri,
     )
-    return plan, base
+    return plan, base, run

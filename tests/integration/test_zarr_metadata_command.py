@@ -59,12 +59,15 @@ from firecube.core.zarr.guard import metadata_authority
 from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
 from firecube.operations import upgrade_product
 from tests.helpers.cli_hints import run_hint
+from tests.helpers.kill import KILLED, run_command
 from tests.helpers.storage import make_test_session
 from tests.integration._staged_helpers import s3_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
 
 RETITLE = "cli-test:retitle"
+# A store write, as the kill harness names it.
+PUBLISH = "firecube.core.zarr.guard.metadata_authority:publish_raw"
 SET_ATTR = "cli-test:set-attr"
 RETITLE_KEYS = {("", "institution"), ("", "title"), ("temp", "long_name")}  # what RETITLE changes
 DOCUMENT_NAMES = {".zarray", ".zattrs", ".zgroup", ".zmetadata", "zarr.json"}
@@ -343,8 +346,10 @@ def test_interrupted_migration_resumes_from_its_journal_or_refuses_a_hand_edit(
         _hand_edit(store, planned)
         edited = _tree(store, firecube=False)
         refusal = _apply(store, RETITLE, exit_code=1).output
-        assert planned in refusal
-        run_hint(refusal, "firecube chunks runs abandon", "--dry-run")
+        assert planned in refusal and run_id in refusal
+        # Abandoning a failed run changes nothing, so the refusal does not offer it; the
+        # hard-killed run, which stays started, is covered by the killed hand-edit test below.
+        assert "chunks runs abandon" not in refusal
         assert _runs(store)[run_id]["status"] == "failed"
         assert _tree(store, firecube=False) == edited
         return
@@ -700,14 +705,42 @@ def test_resumed_run_records_step_distribution_version_and_changed_keys(
 
 
 @FORMATS
-def test_interrupted_ad_hoc_run_is_refused_until_abandoned_then_the_rerun_completes(
-    tmp_path, monkeypatch, fmt
+def test_ctrl_c_during_an_ad_hoc_set_fails_the_run_and_the_rerun_completes_as_a_clean_set_does(
+    tmp_path, monkeypatch, fmt, subtests
 ):
+    clean = _store(tmp_path / "clean", fmt)
+    args = ("--node", "temp", "long_name=Fixed", "--note", "after a crash")
+    _set(clean, *args)
+    store = _store(tmp_path / "crash", fmt)
+    _apply_hurt(store, monkeypatch, "interrupted", "set", *args)  # between two document writes
+    ((run_id, meta),) = _runs(store).items()
+    assert meta["status"] == "failed" and not _claim_files(store)
+
+    # A failed run is terminal: it blocks nothing, and the unique id resumes nothing.
+    _set(store, *args)
+
+    statuses = {k: v["status"] for k, v in _runs(store).items()}
+    assert statuses.pop(run_id) == "failed" and list(statuses.values()) == ["complete"]
+    # The half-written store ends as a clean set leaves it, nothing applied twice.
+    assert _chunks(store) == _chunks(clean)
+    no_stamp = {"firecube_last_modifier": None}  # the stamp names the run, which differs
+    for node in ("", "temp"):
+        with subtests.test(msg=f"attributes of the {node or 'root'} node"):
+            assert _attrs(store, node) | no_stamp == _attrs(clean, node) | no_stamp
+    _assert_reads_agree(store, fmt)
+
+
+@FORMATS
+def test_hard_killed_ad_hoc_run_is_refused_until_abandoned_then_the_rerun_completes(tmp_path, fmt):
     store = _store(tmp_path, fmt)
     args = ("--node", "temp", "long_name=Fixed", "--note", "after a crash")
-    _apply_hurt(store, monkeypatch, "interrupted", "set", *args)  # temp's document, then the image
+    killed = run_command(  # a kill between the first and the second document write
+        ["zarr", "metadata", "set", *args, "--target", store.as_uri(), "--yes-i-really-mean-it"],
+        window="mid_write", writes=(PUBLISH,), mid_write=2,
+    )  # fmt: skip
+    assert killed.returncode == KILLED, killed.stderr[-1500:]
     ((run_id, meta),) = _runs(store).items()
-    assert meta["status"] == "failed"
+    assert meta["status"] == "started"
     before = _tree(store)
 
     refused = _set(store, *args, exit_code=1).output  # the unique id never resumes the run
@@ -724,6 +757,30 @@ def test_interrupted_ad_hoc_run_is_refused_until_abandoned_then_the_rerun_comple
     assert listed == {k: v["status"] for k, v in _runs(store).items()}  # abandoned run listed
     assert _attrs(store, "temp")["long_name"] == "Fixed"
     _assert_reads_agree(store, fmt)
+
+
+@FORMATS
+def test_rerun_of_a_hard_killed_revision_over_a_hand_edit_refuses_and_offers_the_abandon(
+    tmp_path, fmt
+):
+    store = _store(tmp_path, fmt)
+    killed = run_command(  # a kill after the first document, before the second
+        ["zarr", "metadata", "apply", RETITLE, "--target", store.as_uri(), "--yes-i-really-mean-it"],
+        window="mid_write", writes=(PUBLISH,), mid_write=2,
+    )  # fmt: skip
+    assert killed.returncode == KILLED, killed.stderr[-1500:]
+    ((run_id, meta),) = _runs(store).items()
+    assert meta["status"] == "started"
+    planned = {2: "temp/.zattrs", 3: "zarr.json"}[fmt]
+    _hand_edit(store, planned)
+    edited = _tree(store, firecube=False)
+
+    refusal = _apply(store, RETITLE, exit_code=1).output
+
+    assert planned in refusal and run_id in refusal
+    run_hint(refusal, "firecube chunks runs abandon", "--dry-run")
+    assert _runs(store)[run_id]["status"] == "started"
+    assert _tree(store, firecube=False) == edited
 
 
 @pytest.mark.parametrize(

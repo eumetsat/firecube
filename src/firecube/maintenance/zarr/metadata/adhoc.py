@@ -84,10 +84,10 @@ def apply_ad_hoc_zarr_metadata_revision(
     """Set and remove attributes of one node as an ad-hoc Zarr metadata revision.
 
     The call gets a generated unique id that the caller never chooses, so it never
-    matches an earlier run and never resumes one. After an interruption, abandon the
-    unfinished run and call again. The run is recorded like any other metadata revision
-    run, marked ad hoc, with distribution `AD_HOC_DISTRIBUTION` and version
-    `AD_HOC_VERSION`.
+    matches an earlier run and never resumes one. After Ctrl-C the run is recorded
+    failed and a new call may follow. After a hard kill, abandon the started run first.
+    The run is recorded like any other metadata revision run, marked ad hoc, with
+    distribution `AD_HOC_DISTRIBUTION` and version `AD_HOC_VERSION`.
 
     Args:
         product: The open product, from `open_product`.
@@ -112,8 +112,8 @@ def apply_ad_hoc_zarr_metadata_revision(
             removed, JSON cannot encode a value, or the node does not exist.
         AttributeClassError: The plan changes an attribute its class refuses.
         MigrationRefusedError: A real run finds the store without a control plane.
-        ClaimConflictError: Another owner holds the exclusive maintenance claim.
-        ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
+        ExclusiveMaintenanceRefusedError: Another claim, or an unfinished or damaged run,
+            blocks the run, also under a dry run.
         MetadataStateError: Planned documents hold a third state.
     """
     unknown = sorted(set(allow) - ALLOWABLE_CLASSES)

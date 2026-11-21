@@ -19,14 +19,14 @@ writes a fresh target: the payload first, then every metadata document, the root
 The target is Zarr v3, or a Zarr v2 export whose documents `rechunk_v2` plans.
 It then compares the whole target with the source bit for bit, checks the source
 against its pin, and writes a completeness record last. The source is never
-written. A journal in the target, written before the first payload write, lets an
-interrupted run resume.
+written. A journal in the target, written after the run's start record and before the
+first payload write, lets an interrupted run resume.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -34,7 +34,9 @@ from firecube.core.controlplane.types import MAINTENANCE_OP_ZARR_RECHUNK
 from firecube.core.errors import ConfigurationError, Message, Param, ProductLabelMissingError
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.layout import LayoutProfile
-from firecube.maintenance.zarr.rechunk.errors import RechunkRefusedError, RechunkResult, _text
+from firecube.maintenance._run import MaintenanceRun
+from firecube.maintenance.zarr._journal import _journal_path, _write_journal
+from firecube.maintenance.zarr.rechunk.errors import RechunkRefusedError, RechunkResult
 from firecube.maintenance.zarr.rechunk.guarantee import (
     _guarantee,
     _require_complete_source,
@@ -42,13 +44,12 @@ from firecube.maintenance.zarr.rechunk.guarantee import (
 )
 from firecube.maintenance.zarr.rechunk.journal import (
     RECHUNK_RUN_PREFIX,
+    _blobs,
     _Journal,
-    _journal_path,
     _recorded_pin,
     _target_state,
     _verified_record,
     _with_data,
-    _write_journal,
 )
 from firecube.maintenance.zarr.rechunk.places import SCRATCH_SUFFIX, _refuse_places, _refuse_scratch
 from firecube.maintenance.zarr.rechunk.plan import _plan, _report_plan
@@ -56,10 +57,8 @@ from firecube.maintenance.zarr.rechunk.publish import _apply
 from firecube.maintenance.zarr.rechunk.workers import _Guard
 
 if TYPE_CHECKING:
-    from firecube.core.controlplane.claims import ClaimHandle
     from firecube.core.product.open import Product
     from firecube.ingestor.types.context import ExecutionParams
-    from firecube.maintenance.zarr._journal import JournaledRun
     from firecube.maintenance.zarr.rechunk.guarantee import _Guarantee
     from firecube.maintenance.zarr.rechunk.journal import _TargetState
     from firecube.maintenance.zarr.rechunk.plan import _Planned
@@ -165,7 +164,8 @@ def rechunk_product(
             its pin, or the target holds a write temporary or staging file that no
             planned unit or document owns.
             No completeness record is written.
-        ClaimConflictError: Another owner holds an exclusive maintenance claim.
+        ExclusiveMaintenanceRefusedError: Another owner holds a claim on the source or the
+            target, or either holds a started, damaged or unreadable run.
         ProductUnderMaintenanceError: The run lost a claim; its writers stopped.
     """
     from firecube.core.product.open import open_product
@@ -219,6 +219,17 @@ def rechunk_product(
             f"arrays, layout {planned.layout.digest}; {workers} workers"
         )
         state = _target_state(target_product, product, guarantee, planned, warn)
+        run_id, interrupted = _choose_run(state)
+        run = MaintenanceRun(
+            target_product.manager,
+            product=target_product.label,
+            op=MAINTENANCE_OP_ZARR_RECHUNK,
+            run_id=run_id,
+            scope_meta=_scope_meta(run_id, product, guarantee, planned),
+            sources=[(manager, label)],
+            warn=warn,
+        )
+        run.admit()
         if dry_run:
             _report_plan(report, planned.plan)
             report(f"{state.describe()}; nothing is written")
@@ -226,6 +237,9 @@ def rechunk_product(
         return _run(
             product,
             target_product,
+            run=run,
+            first=state,
+            interrupted=interrupted,
             guarantee=guarantee,
             planned=planned,
             scratch_uri=scratch_uri,
@@ -264,50 +278,51 @@ def _result(
     )
 
 
-def _release_all(handles: Sequence[ClaimHandle], warn: Callable[[str], None]) -> None:
-    for handle in reversed(handles):
-        try:
-            handle.release()
-        except Exception as exc:
-            warn(
-                Message(
-                    "Warning: claim {claim_domain} not released: {error}",
-                    claim_domain=handle.info.domain,
-                    error=_text(exc),
-                )
-            )
+def _choose_run(state: _TargetState) -> tuple[str, bool]:
+    """Return the run id and whether the run resumes an unfinished run under that id."""
+    pending = state.pending
+    interrupted = pending is not None and state.kind == "resume" and not pending[0].is_terminal
+    if pending is not None and (state.kind == "complete" or interrupted):
+        return pending[1].run_id, interrupted
+    return f"{RECHUNK_RUN_PREFIX}{uuid.uuid4()}", False
+
+
+def _scope_meta(
+    run_id: str, source: Product, guarantee: _Guarantee, planned: _Planned
+) -> dict[str, Any]:
+    return {
+        "run_kind": _RUN_KIND,
+        "journal": _journal_path(run_id),
+        "source_uri": source.identity.product_uri.to_str(),
+        "source_label": source.label,
+        "source_release": guarantee.release,
+        "source_snapshot": guarantee.snapshot,
+        "guarantee": guarantee.kind,
+        "layout_digest": planned.layout.digest,
+    }
 
 
 def _run(
     source: Product,
     target: Product,
     *,
+    run: MaintenanceRun,
+    first: _TargetState,
+    interrupted: bool,
     guarantee: _Guarantee,
     planned: _Planned,
     scratch_uri: StorageUri,
     report: Callable[[str], None],
     warn: Callable[[str], None],
 ) -> RechunkResult:
-    """Admit both claims, journal, copy, publish, verify, record and complete one run."""
-    first = _target_state(target, source, guarantee, planned, warn)
-    pending = first.pending
-    interrupted = pending is not None and first.kind == "resume" and _resumable_in_place(pending[0])
-    if first.kind == "complete" or interrupted:
-        assert pending is not None
-        run_id = pending[1].run_id
-    else:
-        run_id = f"{RECHUNK_RUN_PREFIX}{uuid.uuid4()}"
-    handles: list[ClaimHandle] = []
-    try:
-        handles.append(
-            source.manager.acquire_exclusive_maintenance(product=source.label, run_id=run_id)
-        )
-        handles.append(
-            target.manager.acquire_exclusive_maintenance(product=target.label, run_id=run_id)
-        )
+    """Hold both claims, journal, copy, publish, verify, record and complete one run."""
+    run_id = run.run_id
+    if first.kind == "complete":
+        return _already_complete(run, target, run_id, guarantee, planned, report)
+    with run.claimed():
         # Another process may have written the target since the first read: decide again.
         again = _target_state(target, source, guarantee, planned, warn)
-        before = None if pending is None else pending[1].run_id
+        before = None if first.pending is None else first.pending[1].run_id
         after = None if again.pending is None else again.pending[1].run_id
         if (again.kind, after) != (first.kind, before) and not (
             first.kind == "fresh" and again.kind == "fresh"
@@ -325,95 +340,35 @@ def _run(
             source.manager, source.label, guarantee, source.identity.product_uri.to_str()
         )
         guard = _Guard(
-            (source.manager, source.label, handles[0]),
-            (target.manager, target.label, handles[1]),
+            (source.manager, source.label, run.handles[0]),
+            (target.manager, target.label, run.handles[1]),
             run_id,
         )
         return _execute(
             source,
             target,
+            run=run,
             guard=guard,
-            run_id=run_id,
             state=again,
             interrupted=interrupted,
             guarantee=guarantee,
             planned=planned,
             scratch_uri=scratch_uri,
             report=report,
-            warn=warn,
         )
-    finally:
-        _release_all(handles, warn)
 
 
-def _resumable_in_place(run: JournaledRun) -> bool:
-    """Whether the run is unfinished, so it resumes under its own id."""
-    return not run.is_terminal
-
-
-def _execute(
-    source: Product,
+def _already_complete(
+    run: MaintenanceRun,
     target: Product,
-    *,
-    guard: _Guard,
     run_id: str,
-    state: _TargetState,
-    interrupted: bool,
     guarantee: _Guarantee,
     planned: _Planned,
-    scratch_uri: StorageUri,
     report: Callable[[str], None],
-    warn: Callable[[str], None],
 ) -> RechunkResult:
-    manager, label = target.manager, target.label
-    pending = state.pending
-    started = interrupted and pending is not None and pending[0].is_recorded
-    scope_meta: dict[str, Any] = {
-        "run_kind": _RUN_KIND,
-        "journal": _journal_path(run_id),
-        "source_uri": source.identity.product_uri.to_str(),
-        "source_label": source.label,
-        "source_release": guarantee.release,
-        "source_snapshot": guarantee.snapshot,
-        "guarantee": guarantee.kind,
-        "layout_digest": planned.layout.digest,
-    }
-
-    def record_failure(error: str) -> None:
-        nonlocal started
-        try:
-            if not started:
-                manager.record_maintenance_started(
-                    product=label,
-                    run_id=run_id,
-                    op=MAINTENANCE_OP_ZARR_RECHUNK,
-                    scope_meta=scope_meta,
-                )
-                started = True
-            manager.record_maintenance_failed(
-                product=label,
-                run_id=run_id,
-                op=MAINTENANCE_OP_ZARR_RECHUNK,
-                scope_meta=scope_meta,
-                error=error,
-            )
-        except Exception as exc:
-            warn(Message("Warning: rechunk failure not recorded: {error}", error=_text(exc)))
-
-    if state.kind == "complete":
-        assert pending is not None
-        found = _verified_record(manager, label, planned.layout.digest)
-        if found is not None:
-            report(f"output {target.identity.product_uri.to_str()} already holds this copy")
-            return _result(
-                "already-complete",
-                run_id,
-                target,
-                guarantee,
-                planned,
-                after_snapshot=found[1].get("after_snapshot"),
-                record=_journal_path(found[0]),
-            )
+    """Report the complete target as it is, after admission, or refuse it if it drifted."""
+    found = _verified_record(target.manager, target.label, planned.layout.digest)
+    if found is None:
         raise RechunkRefusedError(
             Message(
                 "The output {target} records rechunk run {run_id} complete, and its documents "
@@ -422,59 +377,80 @@ def _execute(
                 run_id=run_id,
             )
         )
-    try:
-        if pending is not None:
-            journal = _with_data(manager, label, pending[1])
-            if not interrupted:
-                journal = replace(journal, run_id=run_id, resumed_from=pending[1].run_id)
-                _write_journal(manager, label, journal)
-            report(f"resuming the plan of rechunk run {pending[1].run_id}")
-        else:
-            journal = _Journal(
-                run_id=run_id,
-                resumed_from=None,
-                source_uri=source.identity.product_uri.to_str(),
-                source_label=source.label,
-                source_format=planned.source.zarr_format,
-                release=guarantee.release,
-                snapshot=guarantee.snapshot,
-                guarantee=guarantee.kind,
-                inventory=guarantee.inventory_id,
-                target_uri=target.identity.product_uri.to_str(),
-                target_label=label,
-                layout=planned.layout.to_json(),
-                layout_digest=planned.layout.digest,
-                plan=planned.plan.to_json(),
-                workers=planned.plan.workers,
-                memory_budget=planned.plan.memory_budget,
-                scratch_uri=scratch_uri.to_str(),
-                documents=planned.documents,
-            )
-            _report_plan(report, planned.plan)
-            _write_journal(manager, label, journal)
-        scope_meta.update(resumed_from=journal.resumed_from)
-        if not started:
-            manager.record_maintenance_started(
-                product=label, run_id=run_id, op=MAINTENANCE_OP_ZARR_RECHUNK, scope_meta=scope_meta
-            )
-            started = True
-        after_snapshot, record_path = _apply(
-            source,
-            target,
-            guard=guard,
-            journal=journal,
-            guarantee=guarantee,
-            planned=planned,
-            scratch_uri=StorageUri.parse(journal.scratch_uri),
-            report=report,
+    run.nothing_to_do()
+    report(f"output {target.identity.product_uri.to_str()} already holds this copy")
+    return _result(
+        "already-complete",
+        run_id,
+        target,
+        guarantee,
+        planned,
+        after_snapshot=found[1].get("after_snapshot"),
+        record=_journal_path(found[0]),
+    )
+
+
+def _execute(
+    source: Product,
+    target: Product,
+    *,
+    run: MaintenanceRun,
+    guard: _Guard,
+    state: _TargetState,
+    interrupted: bool,
+    guarantee: _Guarantee,
+    planned: _Planned,
+    scratch_uri: StorageUri,
+    report: Callable[[str], None],
+) -> RechunkResult:
+    manager, label, run_id = target.manager, target.label, run.run_id
+    pending = state.pending
+    if pending is not None:
+        journal = _with_data(manager, label, pending[1])
+        if not interrupted:
+            journal = replace(journal, run_id=run_id, resumed_from=pending[1].run_id)
+    else:
+        journal = _Journal(
+            run_id=run_id,
+            resumed_from=None,
+            source_uri=source.identity.product_uri.to_str(),
+            source_label=source.label,
+            source_format=planned.source.zarr_format,
+            release=guarantee.release,
+            snapshot=guarantee.snapshot,
+            guarantee=guarantee.kind,
+            inventory=guarantee.inventory_id,
+            target_uri=target.identity.product_uri.to_str(),
+            target_label=label,
+            layout=planned.layout.to_json(),
+            layout_digest=planned.layout.digest,
+            plan=planned.plan.to_json(),
+            workers=planned.plan.workers,
+            memory_budget=planned.plan.memory_budget,
+            scratch_uri=scratch_uri.to_str(),
+            documents=planned.documents,
         )
-        scope_meta.update(after_snapshot=after_snapshot, completeness_record=record_path)
-        manager.record_maintenance_completed(
-            product=label, run_id=run_id, op=MAINTENANCE_OP_ZARR_RECHUNK, scope_meta=scope_meta
-        )
-    except BaseException as exc:
-        record_failure(str(exc) or type(exc).__name__)
-        raise
+    run.scope_meta.update(resumed_from=journal.resumed_from)
+    # The start record comes first, so a run that stops before its journal is still recorded.
+    run.start(recorded=interrupted and pending is not None and pending[0].is_recorded)
+    if pending is None:
+        _report_plan(report, planned.plan)
+    if not interrupted:
+        _write_journal(manager, label, journal, _blobs(journal), refuse=RechunkRefusedError)
+    if pending is not None:
+        report(f"resuming the plan of rechunk run {pending[1].run_id}")
+    after_snapshot, record_path = _apply(
+        source,
+        target,
+        guard=guard,
+        journal=journal,
+        guarantee=guarantee,
+        planned=planned,
+        scratch_uri=StorageUri.parse(journal.scratch_uri),
+        report=report,
+    )
+    run.scope_meta.update(after_snapshot=after_snapshot, completeness_record=record_path)
+    run.complete()
     report(f"rechunked {source.label} into {target.identity.product_uri.to_str()} in run {run_id}")
     return _result(
         "rechunked",

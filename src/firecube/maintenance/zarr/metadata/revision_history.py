@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Decide which Zarr metadata revisions a snapshot restore undid.
+"""Decide which Zarr metadata revisions a snapshot restore undid, and what an interrupted restore left.
 
-A revision run records a digest of the value it wrote for each key. A completed restore
-records the keys it rewrote to a different value, with the digest it wrote. The latest write
-per key decides, in wall-clock order of run start.
+A revision run records a digest of the value it wrote for each key. A restore journals the
+keys it rewrites to a different value, with the digest it writes, before its first write.
+Only completed runs decide the undone state. The latest write per key decides, in wall-clock
+order of run start.
 """
 
 from __future__ import annotations
@@ -30,7 +31,11 @@ import numpy as np
 
 from firecube.core.controlplane._run_state import RunState
 from firecube.core.zarr.migration import AttributePatch
-from firecube.maintenance.zarr._journal import journaled_runs
+from firecube.maintenance.zarr._journal import (
+    JOURNAL_SCHEMA_VERSION,
+    _journal_content,
+    journaled_runs,
+)
 from firecube.maintenance.zarr.metadata.errors import MigrationRefusedError
 
 if TYPE_CHECKING:
@@ -78,11 +83,11 @@ def written_digests(patches: Sequence[AttributePatch]) -> dict[tuple[str, str], 
 
 
 def restore_journal(rewritten: Sequence[KeyDigest]) -> dict[str, Any]:
-    """Return the journal payload of a snapshot restore: the keys it rewrote, with digests."""
-    from firecube.maintenance.zarr.metadata.journal import (
-        JOURNAL_SCHEMA_VERSION,
-        _changed_keys_payload,
-    )
+    """Return the journal payload of a snapshot restore: the schema version and the keys it rewrites.
+
+    The payload names no plan kind and no run id; the journal's path names the run.
+    """
+    from firecube.maintenance.zarr.metadata.journal import _changed_keys_payload
 
     return {
         "schema_version": JOURNAL_SCHEMA_VERSION,
@@ -91,16 +96,16 @@ def restore_journal(rewritten: Sequence[KeyDigest]) -> dict[str, Any]:
 
 
 def _restore_digests(run_id: str, data: bytes) -> dict[tuple[str, str], str]:
-    """Parse the journal of a restore run into (node path, key) to digest."""
-    from firecube.maintenance.zarr.metadata.journal import (
-        JOURNAL_SCHEMA_VERSION,
-        _changed_keys_from,
-    )
+    """Parse the journal of a restore run into (node path, key) to digest.
+
+    Raises:
+        MigrationRefusedError: The journal cannot be read; one without a schema version
+            gets the unreleased-version text. The refusal names the run.
+    """
+    from firecube.maintenance.zarr.metadata.journal import _changed_keys_from
 
     try:
-        content = json.loads(data)
-        if content.get("schema_version") != JOURNAL_SCHEMA_VERSION:
-            raise ValueError("schema version does not match")
+        content = _journal_content(run_id, data)
         items = content["rewritten_keys"]
         if not isinstance(items, list):
             raise TypeError("rewritten_keys is not a list")
@@ -111,13 +116,10 @@ def _restore_digests(run_id: str, data: bytes) -> dict[tuple[str, str], str]:
         ) from exc
 
 
-def _completed_restores(
-    manager: ChunkManager, product: str
-) -> list[tuple[tuple[float, str], dict[tuple[str, str], str]]]:
-    """Read the journal of every completed snapshot restore, with the run's order key.
+def _journaled_restores(manager: ChunkManager, product: str) -> list[JournaledRun]:
+    """Return every restore run that holds a journal and whose start was recorded, by run id.
 
-    A journal counts only when the run's recorded state is complete. A journaled restore run
-    whose record cannot be read, or is damaged, is refused, never dropped.
+    A journaled restore run whose record cannot be read, or is damaged, is refused, never dropped.
     """
     journaled = manager.list_run_journals(product, prefix=RESTORE_RUN_PREFIX)
     if not journaled:
@@ -129,15 +131,49 @@ def _completed_restores(
     if broken:
         run_id, why = broken[0]
         raise MigrationRefusedError(f"the record of restore run {run_id} cannot be read: {why}")
+    return [recorded[run_id] for run_id in journaled if run_id in recorded]
+
+
+def _completed_restores(
+    manager: ChunkManager, product: str
+) -> list[tuple[tuple[float, str], dict[tuple[str, str], str]]]:
+    """Read the journal of every completed snapshot restore, with the run's order key.
+
+    A journal counts only when the run's recorded state is complete.
+    """
     restores = []
-    for run_id in journaled:
-        run = recorded.get(run_id)
-        complete = run is not None and run.state is RunState.COMPLETE
-        data = manager.read_run_journal(product, run_id) if complete else None
-        if run is None or data is None:
+    for run in _journaled_restores(manager, product):
+        if run.state is not RunState.COMPLETE:
             continue
-        restores.append(((run.started_at, run_id), _restore_digests(run_id, data)))
+        data = manager.read_run_journal(product, run.run_id)
+        if data is not None:
+            restores.append(((run.started_at, run.run_id), _restore_digests(run.run_id, data)))
     return restores
+
+
+def interrupted_restore_writes(manager: ChunkManager, product: str) -> dict[tuple[str, str], str]:
+    """Return (node path, key) to the digest an interrupted restore journaled and none recorded since.
+
+    An interrupted restore failed or was abandoned, so it may have written its keys
+    without recording them. A key counts when no completed restore that started later
+    journaled it. Reads restore journals only, never a revision journal.
+
+    Raises:
+        MigrationRefusedError: A journaled restore run's record or journal cannot be read.
+    """
+    interrupted = {RunState.FAILED, RunState.ABANDONED}
+    latest: dict[tuple[str, str], tuple[tuple[float, str], str, bool]] = {}
+    for run in _journaled_restores(manager, product):
+        if run.state is not RunState.COMPLETE and run.state not in interrupted:
+            continue
+        data = manager.read_run_journal(product, run.run_id)
+        if data is None:
+            continue
+        order = (run.started_at, run.run_id)
+        for key, digest in _restore_digests(run.run_id, data).items():
+            if key not in latest or latest[key][0] < order:
+                latest[key] = (order, digest, run.state in interrupted)
+    return {key: digest for key, (_order, digest, open_) in latest.items() if open_}
 
 
 def undone_revisions(

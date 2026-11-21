@@ -59,11 +59,15 @@ The command runs these steps, in this order:
 1. It reads the metadata documents of the product and finds every group that
    carries a consolidated image.
 2. It rebuilds the image of each group from the live documents below that group.
-3. It stops, writes nothing and exits 0 if no group carries an image, or if every
-   image already matches its rebuilt bytes.
-4. It takes the exclusive maintenance claim and plans again under the claim.
-5. It writes the images, the deepest group first and the root last.
-6. It records the run as the maintenance operation `zarr_metadata_consolidate`,
+3. It refuses the run if another claim, an unfinished run or a damaged run
+   exists. The refusal exits 1 and names the claim owner or the run. A dry run
+   refuses alike.
+4. It stops, writes nothing and exits 0 if no group carries an image, or if every
+   image already matches its rebuilt bytes. The command reports `no-image` or
+   `current` only after step 3.
+5. It takes the exclusive maintenance claim and plans again under the claim.
+6. It writes the images, the deepest group first and the root last.
+7. It records the run as the maintenance operation `zarr_metadata_consolidate`,
    with the run id prefix `zarr-metadata-consolidate-`.
 
 The command writes an image only while the document still holds the bytes that
@@ -79,7 +83,8 @@ interrupted `firecube zarr upgrade` first. See
 The example refreshes a product, `MY_PRODUCT`, after an append grew the array
 `temperature` from 4 to 6 rows.
 
-1. Preview the run. A dry run writes nothing, takes no claim and records no run:
+1. Preview the run. A dry run writes nothing, takes no claim and records no run.
+   It goes through the same admission as the real run:
 
    ```bash
    firecube zarr metadata consolidate \
@@ -173,14 +178,16 @@ A failure during publication can leave some refreshed images in place. Examples
 are a lost claim and an unplanned document that changes during the run. The
 command does not roll back. Fix the cause and run the command again. The rerun
 plans again from the live documents, skips every image that is current and
-converges. If a kill stopped the run, follow
+converges. If you pressed Ctrl-C, the command exited 130. Firecube recorded the
+run as failed and released the claim, so the rerun needs no recovery. If a hard
+kill stopped the run, follow
 [Recover Runs And Claims](chunk-manager/recover.md) first.
 
 | Symptom | Exit | Meaning | Recovery |
 |---|---|---|---|
 | `records no product label. Record one with firecube adopt` | 2 | The product records no label. | Run `firecube adopt`. Run the command again. |
 | `holds both Zarr v3 and v2 metadata` | 1 | The product holds both formats. | Finish the interrupted `firecube zarr upgrade`. Run the command again. |
-| `Write-domain claim conflict for …:maintenance:exclusive` | 1 | Another run holds the exclusive maintenance claim, or a kill left it. | Follow [Recover Runs And Claims](chunk-manager/recover.md). |
+| `Cannot run zarr_metadata_consolidate for product …: active write claim(s) exist` | 1 | Another run holds the exclusive maintenance claim, or a kill left it. A dry run refuses alike. | Follow [Recover Runs And Claims](chunk-manager/recover.md). |
 | `has no control plane` | 1 | The product records a label but has no control plane. A dry run reports this and writes nothing. | Run `firecube adopt` with the recorded label as `--product-name`. Run the command again. |
 | `anonymous storage access is not supported` | 2 | The command received `--storage-anonymous`. | Remove the flag and configure credentials. |
 

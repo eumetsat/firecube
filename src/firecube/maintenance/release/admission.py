@@ -21,19 +21,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from firecube.core.controlplane._run_state import describe_damage
 from firecube.core.controlplane.types import canonical_json_bytes
-from firecube.core.errors import CommandName, ExclusiveMaintenanceRefusedError, Message, Param
-from firecube.maintenance.release.errors import (
-    _RUN_PREFIX,
-    ReleaseConflictError,
-    ReleaseRefusedError,
-)
+from firecube.core.errors import CommandName, Message, Param
+from firecube.maintenance.release.errors import ReleaseConflictError, ReleaseRefusedError
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.controlplane.releases import StoredRelease
-    from firecube.core.controlplane.types import RunInfo
     from firecube.core.product.open import Product
     from firecube.core.storage.session import StorageSession
     from firecube.core.storage.uri import StorageUri
@@ -313,45 +307,4 @@ def _require_recorded(existing: StoredRelease, *, output: StorageUri | None) -> 
             asked="object version pins" if asked is None else asked,
         ),
         version=existing.version,
-    )
-
-
-def _run_text(run: RunInfo) -> str:
-    """Name a blocking run with its status, and why it is damaged when it is."""
-    if run.is_damaged:
-        return f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
-    return f"{run.run_id} (status={run.status})"
-
-
-def _refuse_held_maintenance(manager: ChunkManager, product: str) -> None:
-    """Refuse, from reads only, what the exclusive maintenance claim of a run would refuse.
-
-    Raises:
-        ProductUnderMaintenanceError: Another owner holds the exclusive maintenance claim.
-        ExclusiveMaintenanceRefusedError: Other claims, or unfinished, damaged or unreadable
-            runs, exist.
-    """
-    manager.check_exclusive_maintenance(product=product, owner_id=f"{_RUN_PREFIX}dry-run")
-    claims = manager.list_claims(product=product)
-    runs, unreadable = manager.scan_runs(product=product)
-    # A damaged run is not terminal, so it blocks as an unfinished run does.
-    unfinished = [run for run in runs if not run.is_terminal]
-    if not (claims or unfinished or unreadable):
-        return
-    details: list[str] = []
-    if claims:
-        named = ", ".join(f"{claim.domain} (owner={claim.owner_id})" for claim in claims)
-        details.append(f"active write claim(s) exist: {named}")
-    if unfinished or unreadable:
-        named = ", ".join(
-            [_run_text(run) for run in unfinished]
-            + [f"{run_id} (unreadable: {error})" for run_id, error in unreadable]
-        )
-        details.append(f"non-terminal or unreadable run(s) exist: {named}")
-    raise ExclusiveMaintenanceRefusedError(
-        f"A release of product {product} would be refused its exclusive maintenance claim: "
-        + "; ".join(details),
-        product=product,
-        claims=[claim.domain for claim in claims],
-        runs=[run.run_id for run in unfinished] + [run_id for run_id, _error in unreadable],
     )

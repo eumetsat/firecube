@@ -393,7 +393,13 @@ def test_killed_command_shows_its_true_state_refuses_a_rerun_and_converges_after
     if row.journals:
         # The order is claim, start record, journal, payload writes.
         journaled = _journals(world.control) - journals_before
-        assert len(journaled) == (0 if window in {"after_claim", "after_start"} else 1), journaled
+        run_ids = {r for r in _runs(world.control) if r not in before}
+        expected = set() if window in {"after_claim", "after_start"} else set(run_ids)
+        if name == "rechunk" and window in {"after_last_write", "after_completion"}:
+            # Rechunk also keeps a completeness record in a slot of its own, `rechunked-<id>`,
+            # written before the completion record.
+            expected |= {f"rechunked-{r.removeprefix('rechunk-')}" for r in run_ids}
+        assert journaled == expected, (journaled, expected)
         if window == "after_journal":
             assert _payload(world.control) == payload_before, "a payload write preceded the journal"
     if world.lists_metadata:

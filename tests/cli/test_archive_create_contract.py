@@ -187,10 +187,9 @@ def test_create_refuses_a_360_day_time_coordinate_and_records_the_run_failed(
     )
     manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
     try:
-        manager.record_run_started(
-            product="product.zarr", run_id="seed", output_path=str(src),
-            output_format="zarr", size=0, meta={},
-        )  # fmt: skip
+        seed = {"product": "product.zarr", "run_id": "seed", "output_path": str(src), "output_format": "zarr", "size": 0, "meta": {}}  # fmt: skip
+        manager.record_run_started(**seed)
+        manager.record_run_terminal(**seed, status="complete")
     finally:
         manager.close()
     args = ["--target", src.as_uri(), "--archive", (tmp_path / "out.tgm").as_uri()]

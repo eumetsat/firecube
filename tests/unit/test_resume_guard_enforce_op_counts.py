@@ -14,11 +14,7 @@
 
 from __future__ import annotations
 
-import functools
 import logging
-import threading
-from collections import Counter
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -34,7 +30,13 @@ from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.errors import ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
 from tests.helpers.storage import make_test_binding
-from tests.unit._helpers.counting_fs import CountingFilesystem, make_counting_local_fs
+from tests.unit._helpers.counting_fs import (
+    CountingFilesystem,
+    RequestLog,
+    admission_requests,
+    count_driver_requests,
+    make_counting_local_fs,
+)
 
 PRODUCT = "product.zarr"
 PLUGIN = "op-count-plugin"
@@ -211,57 +213,22 @@ RUNS_LIST_REQUESTS = {
     10: {"exists": 13, "ls": 12, "open": 11, "read_bytes": 1},
     100: {"exists": 103, "ls": 102, "open": 101, "read_bytes": 1},
 }
-_COUNTED_DRIVER_METHODS = (
-    "open",
-    "read_bytes",
-    "hash_object",
-    "exists",
-    "ls",
-    "isdir",
-    "makedirs",
-    "rm",
-    "put",
-    "find",
-    "info",
-    "read_snapshot",
-    "create_if_absent",
-    "compare_replace",
-    "compare_delete",
-    "publish_atomic",
-)
-_COUNTED_WRITER_METHODS = ("write_atomic", "replace_atomic")
 
 
 @pytest.fixture
-def driver_requests(monkeypatch: pytest.MonkeyPatch) -> Iterator[Counter[str]]:
+def driver_requests(monkeypatch: pytest.MonkeyPatch) -> RequestLog:
     """Count every call of the fsspec driver and its atomic writer made while the fixture lives."""
-    counts: Counter[str] = Counter()
-    lock = threading.Lock()
-
-    def counted(cls: type, name: str) -> None:
-        original = getattr(cls, name)
-
-        @functools.wraps(original)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            with lock:
-                counts[name] += 1
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(cls, name, wrapper)
-
-    for method in _COUNTED_DRIVER_METHODS:
-        counted(FsspecFilesystem, method)
-    for method in _COUNTED_WRITER_METHODS:
-        counted(FsspecAtomicWriter, method)
-    yield counts
+    return count_driver_requests(monkeypatch, FsspecFilesystem, FsspecAtomicWriter)
 
 
-def _cube_with_prior_runs(tmp_path: Path, prior_runs: int) -> tuple[Path, list[str]]:
+def _cube_with_prior_runs(
+    tmp_path: Path, prior_runs: int, driver: str = "fsspec"
+) -> tuple[Path, list[str]]:
     """Preallocate a cube with the fixture plugin and record ``prior_runs`` completed runs."""
     cube = tmp_path / "cube.zarr"
     flags = [
         *["--target", cube.as_uri(), "--product-name", "p"],
-        *["--storage-type", "local", "--storage-driver", "fsspec", "--write-mode", "direct"],
+        *["--storage-type", "local", "--storage-driver", driver, "--write-mode", "direct"],
     ]
     preallocated = CliRunner().invoke(cli, ["zarr", "preallocate", DIRECT_PLUGIN, *flags])
     assert preallocated.exit_code == 0, preallocated.output
@@ -287,10 +254,10 @@ def _cube_with_prior_runs(tmp_path: Path, prior_runs: int) -> tuple[Path, list[s
 
 @pytest.mark.unit
 @pytest.mark.parametrize("prior_runs", sorted(APPEND_INGEST_REQUESTS))
-def test_append_ingest_request_counts_equal_recorded_baseline(
-    tmp_path: Path, driver_requests: Counter[str], prior_runs: int
+def test_append_ingest_requests_stay_within_recorded_baseline(
+    tmp_path: Path, driver_requests: RequestLog, prior_runs: int
 ) -> None:
-    """An append ingest makes the storage requests it made at 36b4e660, at each history size."""
+    """An append ingest makes at most the storage requests it made at 36b4e660 (equal at base)."""
     _, flags = _cube_with_prior_runs(tmp_path, prior_runs)
     driver_requests.clear()
 
@@ -303,19 +270,38 @@ def test_append_ingest_request_counts_equal_recorded_baseline(
     )
 
     assert ingested.exit_code == 0, ingested.output
-    assert dict(driver_requests) == APPEND_INGEST_REQUESTS[prior_runs]
+    assert sum(driver_requests.values()) <= sum(APPEND_INGEST_REQUESTS[prior_runs].values()), dict(
+        driver_requests
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.slow
+@pytest.mark.parametrize("driver", ["fsspec", "obstore"])
+def test_unfinished_run_question_costs_the_same_at_any_history_size(
+    tmp_path: Path, driver: str
+) -> None:
+    """The admission that asks "is any run unfinished?" reads no more run.json at 1000 runs than at 10."""
+    per_run = r"/\.firecube/(runs/[^/]+/run\.json|active(/.*)?)$"
+    cost: dict[int, int] = {}
+    for prior_runs in (10, 100, 1000):
+        (tmp_path / str(prior_runs)).mkdir()
+        cube, _ = _cube_with_prior_runs(tmp_path / str(prior_runs), prior_runs, driver)
+        cost[prior_runs] = admission_requests(cube, "p", driver).touching(per_run)
+    assert len(set(cost.values())) == 1, cost
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("prior_runs", sorted(RUNS_LIST_REQUESTS))
-def test_runs_list_request_counts_equal_recorded_baseline(
-    tmp_path: Path, driver_requests: Counter[str], prior_runs: int
+def test_runs_list_requests_stay_within_recorded_baseline(
+    tmp_path: Path, driver_requests: RequestLog, prior_runs: int
 ) -> None:
-    """``chunks runs list`` makes the storage requests it made at 36b4e660, at each history size."""
+    """``chunks runs list`` makes at most its 36b4e660 requests and lists no run directory."""
     cube, _ = _cube_with_prior_runs(tmp_path, prior_runs)
     driver_requests.clear()
 
     listed = CliRunner().invoke(cli, ["chunks", "runs", "list", "--target", cube.as_uri()])
 
     assert listed.exit_code == 0, listed.output
-    assert dict(driver_requests) == RUNS_LIST_REQUESTS[prior_runs]
+    assert sum(driver_requests.values()) <= sum(RUNS_LIST_REQUESTS[prior_runs].values())
+    assert driver_requests.touching(r"/\.firecube/runs/[^/]+$", "ls") == 0

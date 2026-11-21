@@ -34,8 +34,8 @@ from firecube.core.controlplane.metadata_snapshots import (
     take_snapshot_for_product,
 )
 from firecube.core.errors import (
-    ClaimConflictError,
     ControlPlaneCorruptionError,
+    ExclusiveMaintenanceRefusedError,
     ManifestError,
     ProductLabelMismatchError,
 )
@@ -634,7 +634,7 @@ def test_restore_refuses_while_another_owner_holds_the_exclusive_claim(tmp_path)
         holder = product.manager.acquire_exclusive_maintenance(product="p.zarr", run_id="holder")
         try:
             before = _live(root)
-            with pytest.raises(ClaimConflictError):
+            with pytest.raises(ExclusiveMaintenanceRefusedError):
                 _restore(root, snapshot_id)
             assert _live(root) == before
             assert not _restore_runs(root)
@@ -650,7 +650,7 @@ def test_restore_plans_again_under_the_claim_and_refuses_a_layout_change_made_me
     root = _cube(tmp_path, fmt)
     snapshot_id = _take(root)
     _revise(root)
-    real_acquire, grown = ChunkManager.acquire_exclusive_maintenance, []
+    real_acquire, grown = ChunkManager.acquire_claim, []
 
     def acquire_then_append(self, **kwargs):
         handle = real_acquire(self, **kwargs)
@@ -659,7 +659,7 @@ def test_restore_plans_again_under_the_claim_and_refuses_a_layout_change_made_me
         grown.append(_live(root))
         return handle
 
-    monkeypatch.setattr(ChunkManager, "acquire_exclusive_maintenance", acquire_then_append)
+    monkeypatch.setattr(ChunkManager, "acquire_claim", acquire_then_append)
     with pytest.raises(SnapshotRestoreRefusedError) as refused:
         _restore(root, snapshot_id)
 

@@ -214,7 +214,12 @@ snapshot. It rebuilds an image that is stale. See [Know The Limits](#know-the-li
 ### Preview A Restore
 
 Add `--dry-run`. The command lists the documents that it would write and remove.
-It takes no claim and writes nothing.
+It takes no claim and writes nothing. It goes through the same admission as the
+real run. A held claim, an unfinished run or a damaged run refuses it with
+exit 1, and the message names the claim owner or the run.
+
+On a store with no control plane, the dry run refuses like the real run if the
+documents differ from the snapshot. It exits 1. Run `firecube adopt` first.
 
 ```bash
 firecube snapshot restore <snapshot-id> \
@@ -256,11 +261,13 @@ restored snapshot d32fc7ca5ed70f3e…: 1 documents changed in run snapshot-resto
 
 The run does these steps, in this order:
 
-1. It takes the exclusive maintenance claim of the product.
-2. It records the start of a maintenance run with the id prefix `snapshot-restore-`.
-3. It takes a `coherent` snapshot, the before snapshot. Its trigger is `snapshot-restore-before`.
-4. It plans the writes again and writes the documents. The root image comes last.
-5. It records the end of the run and releases the claim.
+1. It refuses the run if another claim, an unfinished run or a damaged run exists.
+2. It takes the exclusive maintenance claim of the product.
+3. It records the start of a maintenance run with the id prefix `snapshot-restore-`.
+4. It takes a `coherent` snapshot, the before snapshot. Its trigger is `snapshot-restore-before`.
+5. It plans the writes again and records the journal of the keys that it rewrites.
+6. It writes the documents. The root image comes last.
+7. It records the end of the run and releases the claim.
 
 The before snapshot is the way back. To undo the restore, restore the
 identifier on the `before snapshot` line. The run takes no snapshot after the
@@ -270,7 +277,9 @@ snapshot, and so can its undo.
 
 If the product already holds the documents of the snapshot, the command prints
 `product MY_PRODUCT holds the documents of snapshot …; nothing is written`. It
-exits 0, takes no claim and records no run.
+exits 0, takes no claim and records no run. The command prints this line only
+after the admission of step 1. A held claim or an unfinished run refuses the
+command with exit 1 even then.
 
 With `-f json`, the progress lines go to stderr. Stdout holds one object with
 the keys `outcome`, `run_id`, `snapshot`, `before_snapshot`, `documents` and
@@ -318,15 +327,23 @@ back.
 
 ### Rerun After An Interrupt
 
-A rerun never resumes a restore. If a restore stops before it finishes, Firecube
-records the run as failed and releases the claim. Run the same command again with the
-same snapshot identifier. The rerun plans from the live documents and converges
-on the documents of the snapshot, apart from a rebuilt consolidated image. It
-takes a new before snapshot.
+A rerun never resumes a restore. Run the same command again with the same
+snapshot identifier. The rerun plans from the live documents and converges on
+the documents of the snapshot, apart from a rebuilt consolidated image. It takes
+a new before snapshot.
 
-If a hard kill left the claim, follow
-[Recover Runs And Claims](../chunk-manager/recover.md) before the rerun. Another
-claim or an unfinished run refuses the restore with exit 1.
+The run records its start first, then its journal, then its first write to the
+store. The state after an interrupt depends on how the run stopped:
+
+- If you press Ctrl-C, the command exits 130. Firecube records the run as
+  failed and releases the claim. Run the command again. The rerun needs no
+  abandon.
+- If a hard kill stops the process, the run stays started and the claim stays
+  held. The next restore refuses with exit 1. Abandon the run with
+  `chunks runs abandon`. Then run the command again. Follow
+  [Recover Runs And Claims](../chunk-manager/recover.md).
+
+Another claim or an unfinished run refuses the restore with exit 1.
 
 ### Restore And Metadata Revisions
 
@@ -356,25 +373,16 @@ matter, and `NaN` equals `NaN`. The value `true` is not the value `1`.
 A restore that completes and rewrites only some of the keys still marks the
 metadata revision as undone.
 
-An interrupted restore is different. Firecube does not count the keys that the
-interrupted restore wrote. A rerun records only the keys that it still has to
-rewrite. If the interrupted restore already wrote all the keys of a metadata
-revision, `zarr metadata list` can show that metadata revision as complete.
-`snapshot restore` of the same snapshot then exits 0 and prints
-`nothing is written`.
+An interrupted restore is different. Firecube does not count the keys of a
+restore that did not complete. The journal of that restore still names them.
+The restore can have written all the keys of a metadata revision before it
+stopped. Then the documents already match the snapshot.
 
-In that case `zarr metadata apply` exits 1 and refuses. The error says that the
-documents hold bytes that are neither the planned before nor after state. To
-make `zarr metadata apply` work again, restore twice:
-
-1. Restore a snapshot that holds the revised state. Take one with
-   `snapshot take` while the metadata revision is in effect.
-2. Restore the before snapshot of the metadata revision again.
-
-The second restore completes and records its keys, so the list shows the metadata
-revision as undone. Then `zarr metadata apply` applies it again. If the
-interrupted restore left a claim, follow
-[Recover Runs And Claims](../chunk-manager/recover.md) first.
+A rerun of the same snapshot then records a run that writes no document. Firecube
+reads the keys from the journal of the failed or abandoned restore. The run
+completes. `zarr metadata list` then shows the metadata revision as undone.
+`zarr metadata apply` applies it again. After a hard kill, abandon the started
+run before the rerun. See [Rerun After An Interrupt](#rerun-after-an-interrupt).
 
 See [Change Zarr Metadata](zarr-metadata.md) and
 [Change The Metadata Of An Adopted Store](change-metadata-of-an-adopted-store.md).
@@ -392,7 +400,7 @@ See [Change Zarr Metadata](zarr-metadata.md) and
 | `Confirmation required: snapshot restore changes the store` (exit 2) | The command has no terminal and no `--yes-i-really-mean-it`. | Add the flag, or add `--dry-run`. |
 | `the data layout changed since it was taken` (exit 1) | A node appeared or vanished, or its layout changed. The restore wrote nothing. | Restore a snapshot that matches the layout. |
 | `holds both Zarr v3 and v2 metadata` (exit 1) | An interrupted `zarr upgrade` left both formats. The restore wrote nothing. | Finish or run the upgrade again. |
-| `Write-domain claim conflict` (exit 1) | A run holds the claim, or a kill left it. | Follow [Recover Runs And Claims](../chunk-manager/recover.md). |
+| `Cannot run … for product …: active write claim(s) exist` (exit 1) | A run holds the claim, or a kill left it. A dry run refuses alike. | Follow [Recover Runs And Claims](../chunk-manager/recover.md). |
 | `--inventory` exits 1 and names a changed document | A metadata document changed while the command hashed the objects. | Stop the writers. Run the command again. |
 
 ## Next Steps

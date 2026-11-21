@@ -523,7 +523,7 @@ def test_paused_resume_of_an_older_version_cannot_move_current_back(tmp_path, mo
     monkeypatch.setattr(ChunkManager, "publish_current_release", refuse_ref)
     _cli(store, *older, exit_code=70)  # the record of 1.0 is stored, its ref is not
     monkeypatch.undo()
-    real, paused = ChunkManager.acquire_exclusive_maintenance, []
+    real, paused = ChunkManager.acquire_claim, []
 
     def acquire(self: ChunkManager, *a: Any, **k: Any) -> Any:
         if not paused:  # a newer release lands while this resume waits for its claim
@@ -531,7 +531,7 @@ def test_paused_resume_of_an_older_version_cannot_move_current_back(tmp_path, mo
             _release(store, "2.0", tmp_path / "two")
         return real(self, *a, **k)
 
-    monkeypatch.setattr(ChunkManager, "acquire_exclusive_maintenance", acquire)
+    monkeypatch.setattr(ChunkManager, "acquire_claim", acquire)
     _cli(store, *older, exit_code=1)
     monkeypatch.undo()
     pointer = json.loads((store / _RELEASES / "refs/current.json").read_text())
@@ -1152,12 +1152,13 @@ def retained(versioned: Any, monkeypatch) -> tuple[dict[str, tuple[str, bool]], 
     cut: dict[str, tuple[str, bool]] = {}
     real, acquire, runs = (
         ChunkManager.write_inventory,
-        ChunkManager.acquire_exclusive_maintenance,
+        ChunkManager.acquire_claim,
         [],
     )
 
     def spy_acquire(self: ChunkManager, *args: Any, **kwargs: Any) -> Any:
-        runs.append(kwargs["run_id"])  # the release run whose own records the inventory leaves out
+        # the release run whose own records the inventory leaves out
+        runs.extend(o for o in [kwargs["owner_id"]] if o.startswith("release-"))
         return acquire(self, *args, **kwargs)
 
     def spy(self: ChunkManager, product: str, inventory: Any) -> str:
@@ -1171,7 +1172,7 @@ def retained(versioned: Any, monkeypatch) -> tuple[dict[str, tuple[str, bool]], 
         )
         return real(self, product, inventory)
 
-    monkeypatch.setattr(ChunkManager, "acquire_exclusive_maintenance", spy_acquire)
+    monkeypatch.setattr(ChunkManager, "acquire_claim", spy_acquire)
     monkeypatch.setattr(ChunkManager, "write_inventory", spy)
     _adopted(versioned)
     superseded = _put(versioned, "c/0", b"one")
@@ -1364,7 +1365,7 @@ def test_pinned_check_that_refuses_under_the_claim_leaves_no_snapshot_and_no_run
 ):
     _adopted(versioned)
     denied: list[bool] = []
-    real_acquire = ChunkManager.acquire_exclusive_maintenance
+    real_acquire = ChunkManager.acquire_claim
     real_call = FsspecFilesystem._call_s3_api
 
     def acquire(self: ChunkManager, *a: Any, **k: Any) -> Any:
@@ -1386,7 +1387,7 @@ def test_pinned_check_that_refuses_under_the_claim_leaves_no_snapshot_and_no_run
             raise PermissionError("Access Denied")
         return real_call(self, method, **params)
 
-    monkeypatch.setattr(ChunkManager, "acquire_exclusive_maintenance", acquire)
+    monkeypatch.setattr(ChunkManager, "acquire_claim", acquire)
     monkeypatch.setattr(FsspecFilesystem, "_call_s3_api", call)
     before = {key for key, _, _ in _tree(versioned)}
     _s3_cli(versioned, "release", "create", "1.0", "--retain-versions", exit_code=1)
@@ -1395,22 +1396,19 @@ def test_pinned_check_that_refuses_under_the_claim_leaves_no_snapshot_and_no_run
     assert not [k for k in leftovers if "/runs/release-" in k or "/metadata/" in k], leftovers
 
 
-def test_release_warns_that_the_run_is_started_and_must_be_abandoned_when_completion_fails(
+def test_release_whose_completion_record_fails_exits_70_with_a_failed_run_and_a_current_release(
     tmp_path, monkeypatch
 ):
     store = _store(tmp_path, 3)
-    monkeypatch.setattr(ChunkManager, "record_maintenance_completed", Mock(side_effect=OSError))
     args = ("release", "create", "1.0", "--output", (tmp_path / "a").as_uri())
-    out = _cli(store, *args).output  # the release is made current; only the run record is missing
-    lines = out.splitlines()
-    first = next(i for i, line in enumerate(lines) if line.startswith("Warning:"))
-    block = [lines[first]]  # the warning line and its indented continuation lines only
-    for line in lines[first + 1 :]:
-        if not (line[:1].isspace() and line.strip()):
-            break
-        block.append(line)
-    warning = "\n".join(block)
-    assert "started" in warning and "chunks runs abandon" in warning, warning
+    with monkeypatch.context() as broken:
+        broken.setattr(ChunkManager, "record_maintenance_completed", Mock(side_effect=OSError))
+        out = _cli(store, *args, exit_code=70).output  # the release is made current first
+    assert "Error: OSError" in out
+    assert list(_release_runs(store).values()) == ["failed"]  # the run is not left started
+    assert not [p for p in (store / ".firecube" / "claims").iterdir() if p.name != GUARD_FILE_NAME]
+    assert _current(store) == "1.0"
+    assert "current already" in _cli(store, *args).output  # the rerun finds it done
 
 
 @_S3

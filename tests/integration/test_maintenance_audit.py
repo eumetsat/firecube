@@ -335,10 +335,9 @@ def _zip_create_args(tmp_path: Path) -> list[str]:
     _make_dataset().to_zarr(product, group="F024")
     manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
     try:
-        manager.record_run_started(
-            product="product.zarr", run_id="seed", output_path=str(product),
-            output_format="zarr", size=0, meta={},
-        )  # fmt: skip
+        seed = {"product": "product.zarr", "run_id": "seed", "output_path": str(product), "output_format": "zarr", "size": 0, "meta": {}}  # fmt: skip
+        manager.record_run_started(**seed)
+        manager.record_run_terminal(**seed, status="complete")
     finally:
         manager.close()
     out = (tmp_path / "out.zip").as_uri()

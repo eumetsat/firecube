@@ -21,10 +21,12 @@ adoption writes.
 
 - Make sure that you can write to the product.
 - Stop every writer of the product before you run `adopt`,
-  `zarr metadata set`, `zarr metadata apply` or `release create`.
+  `zarr metadata set`, `zarr metadata apply`, `zarr metadata consolidate`,
+  `snapshot restore` or `release create`.
 
-`zarr metadata set`, `zarr metadata apply` and `release create` take the
-exclusive maintenance claim of the product. The claim refuses a Firecube writer that checks it and starts afterwards.
+`adopt`, `zarr metadata set`, `zarr metadata apply` and `release create` take the
+exclusive maintenance claim of the product. So do `snapshot restore`,
+`zarr metadata consolidate`, `zarr upgrade` and `zarr rechunk`. The claim refuses a Firecube writer that checks it and starts afterwards.
 `firecube zarr multires` and `firecube zarr consolidate-time-coord` check it
 once, when they start. See
 [Scheduling And Write Safety](../../concepts/orchestration/write-safety.md#exclusive-maintenance)
@@ -35,8 +37,6 @@ The claim does not stop these writers:
 - a process that already writes, including the process of an abandoned run
 - a command that a plugin adds under `firecube plugins`
 - any process outside Firecube
-
-`adopt` takes no claim. Only you can keep the writers away from it.
 
 If a crash leaves the claim in place, follow
 [Recover Runs And Claims](../chunk-manager/recover.md).
@@ -69,10 +69,28 @@ A dry run writes nothing. It makes the refusals that the page of that command li
 `--dry-run` too. See
 [Inspect And Manage The Resolved Index](../firecube-index.md).
 
-The dry runs of `zarr metadata set`, `zarr metadata apply`, `adopt` and
-`zarr preallocate` do not check for a held exclusive maintenance claim. They
-exit 0 while the real run exits 1. A clean preview of those commands is no proof
-that the product is free.
+Ten commands run on one shared lifecycle:
+
+- `release create`, `snapshot restore`, `adopt`
+- `zarr metadata set`, `zarr metadata apply`, `zarr metadata consolidate`
+- `zarr upgrade`, `zarr rechunk`
+- `archive create`, `archive restore`
+
+A dry run of such a command goes through the same admission as the real run. A held claim, an unfinished run or
+a damaged run refuses the dry run with exit 1. The message names the claim owner
+or the run. A command that has nothing to do reports it only after the
+admission.
+
+The dry run of `zarr preallocate` does not check for a held exclusive
+maintenance claim. It exits 0 while the real run exits 1. A clean preview of
+that command is no proof that the product is free.
+
+If you press Ctrl-C during a real run of such a command, the command exits 130.
+Firecube records the run as failed and releases the claim. Run the command again.
+A hard kill leaves the run started and the claim held. A hard kill during
+`archive create` leaves the claim held and no run record. Follow
+[Recover Runs And Claims](../chunk-manager/recover.md). For `archive create`,
+clear the claim with `chunks claims clear`.
 
 Six commands always ask for confirmation: `zarr metadata set`, `zarr metadata apply`,
 `adopt`, `release create`, `snapshot restore` and `zarr upgrade`. On a terminal, the command asks a question. Off a terminal,

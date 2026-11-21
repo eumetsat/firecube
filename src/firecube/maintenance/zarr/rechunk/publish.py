@@ -26,16 +26,15 @@ from firecube.core.errors import Message
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.layout import ResolvedArrayLayout, ResolvedLayout, unit_grid
 from firecube.core.zarr.metadata_documents import ABSENT, metadata_document_digest
+from firecube.maintenance.zarr._journal import JOURNAL_SCHEMA_VERSION, _journal_path
 from firecube.maintenance.zarr.rechunk.copy import _copy_payload
 from firecube.maintenance.zarr.rechunk.errors import RechunkRefusedError, RechunkVerificationError
 from firecube.maintenance.zarr.rechunk.guarantee import _check_guarantee, _take_snapshot
 from firecube.maintenance.zarr.rechunk.journal import (
     _AFTER_TRIGGER,
     _COMPLETE_KIND,
-    JOURNAL_SCHEMA_VERSION,
     _completeness_id,
     _find_record,
-    _journal_path,
     _live_documents,
 )
 from firecube.maintenance.zarr.rechunk.plan import _expected_layout

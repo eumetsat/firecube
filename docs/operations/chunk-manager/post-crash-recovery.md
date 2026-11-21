@@ -66,6 +66,8 @@ MY_PRODUCT               stale    run-20260710-abc123:F002 MY_PRODUCT:zarr_regio
 MY_PRODUCT               stale    run-20260710-def456:F003 MY_PRODUCT:zarr_region:F003
 ```
 
+A run with the status `damaged` does not show under `--status started`. The sweep in the next steps skips it. Abandon it by its id. See [Abandon A Damaged Run](abandon-damaged-run.md).
+
 If both lists are empty, the product is already clean. Skip to
 [Resume Ingestion](#resume-ingestion).
 
@@ -188,12 +190,16 @@ Verify the product is clean:
 firecube chunks runs list \
   --target "file:///data/products/MY_PRODUCT.zarr" \
   --status started
+firecube chunks runs list \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --status damaged
 firecube chunks claims list --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
 Expected output:
 
 ```text
+No runs found for MY_PRODUCT.zarr.
 No runs found for MY_PRODUCT.zarr.
 No claims found.
 ```
@@ -286,10 +292,10 @@ firecube chunks claims clear \
 |---|---|---|
 | Dry-run shows fewer claims than `claims list` | Some claims are not yet stale. | Wait for the threshold, or use `--domain` + `--force` per claim after confirming the writer is gone. |
 | `Left claim` line in the run sweep output | The claim is fresh, more than one run can own it, or another writer replaced it. | See [Claims the Sweep Leaves](#claims-the-sweep-leaves). Stop its writer before you release the claim. |
-| Dry-run shows fewer runs than `runs list --status started` | Some runs are not yet stale. | Wait, or use `--run-id` per run. |
+| Dry-run shows fewer runs than `runs list --status started` | Some runs are not yet stale. A damaged run shows only under `--status damaged`. | Wait, or use `--run-id` per run. |
 | `claims list` still shows entries after the sweep | A new writer started between steps. | Stop the writer and repeat the sweep. |
 | `runs abandon --all-stale` exits 1 with "could not be listed" | Firecube could not list the claims, so it abandoned no run. | Fix the listing error and run the sweep again. |
-| Compact cache rebuild fails | The event log is corrupt or missing. | See [Compact Cache](compact.md). |
+| Compact cache rebuild fails | The event log is corrupt or missing. | If `chunks runs list --status damaged` shows a run, see [Abandon A Damaged Run](abandon-damaged-run.md). |
 
 ## Resume Ingestion
 

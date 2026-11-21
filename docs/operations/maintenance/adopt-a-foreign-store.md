@@ -58,7 +58,9 @@ zarr format: 2
 
 ## Adopt The Store
 
-1. Preview the adoption. A dry run writes nothing:
+1. Preview the adoption. A dry run writes nothing. It goes through the same
+   admission as the real run. A held claim, an unfinished run or a damaged run
+   refuses it with exit 1:
 
    ```bash
    firecube adopt \

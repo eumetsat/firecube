@@ -16,15 +16,25 @@
 
 from __future__ import annotations
 
+import functools
+import re
+import threading
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.filesystem import create_filesystem
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
+from firecube.core.filesystem.obstore_backend import ObstoreAtomicWriter, ObstoreFilesystem
 from firecube.core.filesystem.protocol import AtomicWriter, StorageFilesystemFull
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
+from tests.helpers.storage import make_test_binding
 
 
 class _CountingAtomicWriter:
@@ -119,6 +129,77 @@ class CountingFilesystem:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._fs, name)
+
+
+class RequestLog(Counter[str]):
+    """Driver calls by method name; ``paths`` holds each call as ``(method, path)``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paths: list[tuple[str, str]] = []
+
+    def clear(self) -> None:
+        super().clear()
+        self.paths.clear()
+
+    def touching(self, pattern: str, *methods: str) -> int:
+        """Count the calls, of ``methods`` when given, whose path matches the regex ``pattern``."""
+        return sum(
+            1
+            for name, path in self.paths
+            if re.search(pattern, path) and (not methods or name in methods)
+        )
+
+
+_DRIVER_METHODS = (
+    *("open", "read_bytes", "hash_object", "exists", "ls", "isdir", "makedirs", "rm", "put"),
+    *("find", "info", "read_snapshot", "create_if_absent", "compare_replace", "compare_delete"),
+    "publish_atomic",
+)
+
+
+def count_driver_requests(
+    monkeypatch: pytest.MonkeyPatch, driver: type, writer: type
+) -> RequestLog:
+    """Count every call of ``driver`` and of its atomic ``writer`` class until the test ends."""
+    log = RequestLog()
+    lock = threading.Lock()
+
+    def counted(cls: type, name: str) -> None:
+        original = getattr(cls, name)
+
+        @functools.wraps(original)
+        def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+            with lock:
+                log[name] += 1
+                target = args[0] if args else next(iter(kwargs.values()), "")
+                log.paths.append((name, str(getattr(target, "path", target))))
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(cls, name, wrapper)
+
+    for method in _DRIVER_METHODS:
+        counted(driver, method)
+    for method in ("write_atomic", "replace_atomic"):
+        counted(writer, method)
+    return log
+
+
+def admission_requests(store: Path, label: str, driver: str = "fsspec") -> RequestLog:
+    """Driver calls of one exclusive-maintenance admission on ``store``: no span replay, no write."""
+    classes = {
+        "fsspec": (FsspecFilesystem, FsspecAtomicWriter),
+        "obstore": (ObstoreFilesystem, ObstoreAtomicWriter),
+    }[driver]
+    binding = make_test_binding(store.parent, product=store.name, driver=driver, label=label)  # type: ignore[arg-type]
+    manager = ChunkManager(binding=binding, workspace=store.parent)
+    with pytest.MonkeyPatch.context() as patch:
+        requests = count_driver_requests(patch, *classes)
+        try:
+            manager.acquire_exclusive_maintenance(product=label, run_id="admission-probe").release()
+        finally:
+            manager.close()
+    return requests
 
 
 def make_counting_local_fs(tmp_path: Path) -> tuple[CountingFilesystem, StorageFilesystemFull]:

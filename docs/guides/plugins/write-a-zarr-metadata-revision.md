@@ -70,6 +70,13 @@ Return the changes as
 objects. Keep [`plan`](../../reference/zarr-metadata-revision.md#firecube.sdk.ZarrMetadataRevision.plan)
 pure.
 
+Give each value in `set` as plain JSON: a string, a number, a boolean, `None`, a
+list or a dict with string keys. Convert a numpy scalar or array with `.item()`
+or `.tolist()`. Firecube refuses a plan with a value that JSON cannot carry, such
+as a numpy array, a set or bytes. It also refuses a value that holds itself. The
+command exits 1 at plan time and names the key. A real run writes no Zarr
+document and no journal, but the snapshot taken before the plan remains.
+
 If the store already holds the values that the metadata revision sets, the plan
 changes nothing. Firecube then writes only its own stamp. The run reports the
 outcome `adopted`.
@@ -175,8 +182,9 @@ schema rules of the write path still apply, and the paths differ.
 - With GenericZarr, an append keeps the stored group attributes and logs the
   warning `Group attributes differ from stored; keeping first-write values`. An
   append adds no new key of the plugin to the stored attributes.
-- With GenericZarr, a first write to the root group keeps the keys of the
-  plugin and the stored keys. If both hold a key, the stored value wins.
+- With GenericZarr, a first write to an existing root group keeps the keys of
+  the plugin and the stored keys. If both hold a key, the value of the plugin
+  wins. A stored key that the plugin does not set stays.
 
 The refusal of the slot-window ingest has this text:
 
@@ -186,7 +194,10 @@ Error: Schema drift for group_path='data/data' field="attrs['long_name']": exist
 
 To keep the value of a metadata revision, declare that value in the schema.
 Declare it before the next DirectZarr ingest without a slot range, because that
-ingest overwrites a changed group attribute.
+ingest overwrites a changed group attribute. For a GenericZarr plugin, declare
+the value before the first write to an existing root group. That write replaces
+a value that an operator set with `zarr metadata set` for each key that the
+plugin sets.
 
 An operator can undo a metadata revision with a snapshot restore. The operator
 can then apply the metadata revision again. See
@@ -317,6 +328,7 @@ The root group now holds `processing_level` `L3` and the attribute
 | Setting `units`, `scale_factor` or another interpretation name | Tell the operator to pass `--allow interpretation`, or leave the change out. |
 | Setting a name that starts with `firecube_` | Remove it. Firecube never lets a metadata revision change these names. |
 | Fixing a released metadata revision and keeping its `id` | Publish the fix under a new `id`. The same id at a new version is refused. |
+| Setting a numpy scalar, a numpy array, a set or bytes | Convert it to plain JSON, for example with `.item()` or `.tolist()`. |
 | Reading the clock or a file in `plan` | Use `view.now` and the `StoreView`. |
 | Declaring another value for a key that a metadata revision changed, in a DirectZarr schema | Declare the value of the metadata revision. A DirectZarr ingest writes the declared value over the stored one. |
 

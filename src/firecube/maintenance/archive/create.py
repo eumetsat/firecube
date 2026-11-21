@@ -24,8 +24,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from firecube.core.controlplane.types import MAINTENANCE_OP_ARCHIVE_CREATE
-from firecube.core.errors import Message
-from firecube.maintenance.archive.claims import _acquire_maintenance_claim, _release_claim
+from firecube.core.errors import ClaimLostError
+from firecube.maintenance._run import MaintenanceRun
+from firecube.maintenance.archive.claims import _claim_refusals_as_archive_errors
 from firecube.maintenance.archive.create_paths import _refuse_existing_archive
 from firecube.maintenance.archive.create_preflight import ArchiveCreatePlan, _preflight_create
 from firecube.maintenance.archive.errors import (
@@ -42,6 +43,7 @@ from firecube.maintenance.archive.incremental import (
 )
 
 if TYPE_CHECKING:
+    from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.product.open import Product
 
 
@@ -74,54 +76,15 @@ class ArchiveCreateResult:
     predecessor: str | None = None
 
 
-def _record_archive_create(
-    *,
-    manager,
-    product: str,
-    run_id: str,
-    scope_meta: dict[str, Any],
-    error: str | None = None,
-) -> None:
-    """Record a finished archive create as a maintenance run of the source product.
+@dataclass(frozen=True)
+class _Written:
+    """The archive `create_archive` wrote, and what the run records about it."""
 
-    Call it after the archive work, so the archive never contains an unfinished
-    run. Record failures propagate to the caller.
-    """
-    manager.record_maintenance_started(
-        product=product, run_id=run_id, op=MAINTENANCE_OP_ARCHIVE_CREATE, scope_meta=scope_meta
-    )
-    if error is None:
-        manager.record_maintenance_completed(
-            product=product, run_id=run_id, op=MAINTENANCE_OP_ARCHIVE_CREATE, scope_meta=scope_meta
-        )
-    else:
-        manager.record_maintenance_failed(
-            product=product,
-            run_id=run_id,
-            op=MAINTENANCE_OP_ARCHIVE_CREATE,
-            scope_meta=scope_meta,
-            error=error,
-        )
-
-
-def _record_archive_create_failure(
-    *,
-    manager,
-    product: str,
-    run_id: str,
-    scope_meta: dict[str, Any],
-    error: str,
-    warn: Callable[[str], None],
-) -> None:
-    """Record a failed archive create, warning on a record failure so the archive error survives."""
-    try:
-        _record_archive_create(
-            manager=manager, product=product, run_id=run_id, scope_meta=scope_meta, error=error
-        )
-    except Exception as exc:
-        warn(
-            Message("Warning: archive create failure not recorded: {error}", error=_error_text(exc))
-        )
+    target: str
+    file_size_bytes: int
+    tgm_result: dict[str, Any] | None
+    scope: _Scope | None
+    digest: str | None
 
 
 @overload
@@ -261,9 +224,12 @@ def create_archive(
             not a product; the call writes nothing. Under the claim, the incremental
             archive would delete a key a chain restore refuses, or the zip archive's bytes
             differ from its inventory; the call records the run as failed.
-        ArchiveClaimError: The product's claims refuse the archive, another owner holds
-            its exclusive maintenance claim, or `holder_run_id` does not hold it or names a
-            plain store; the call records no run. The dry run refuses held claims too.
+        ArchiveClaimError: The product holds a claim of another owner, an unfinished or
+            damaged run, or another owner holds its exclusive maintenance claim; or
+            `holder_run_id` does not hold it or names a plain store. A claim taken since the
+            admission refuses it too. The call records no run. The dry run refuses the same.
+        ClaimLostError: Another process released or took over the run's claim before the
+            record; the call records the run as failed.
         ProductLabelMismatchError: The product's store records another label, before the
             claim or at it; the call records no run. The dry run refuses it too.
         ProductLabelConflictError: An unstamped product's records name several labels; the
@@ -275,31 +241,6 @@ def create_archive(
             for a product, the call first tries to record the run as failed.
         ArchiveRecordError: The call writes the archive, then fails to record the run.
     """
-    plan, base = _preflight_create(
-        product,
-        archive=archive,
-        archive_path=archive_path,
-        archive_format=archive_format,
-        overwrite=overwrite,
-        group=group,
-        variables=variables,
-        start_date=start_date,
-        end_date=end_date,
-        compression=compression,
-        holder_run_id=holder_run_id,
-        since=since,
-    )
-    if dry_run:
-        return plan
-    if since is not None:
-        # The preflight refused an existing path; the run never clobbers one that appears.
-        overwrite = False
-    # A product's run scopes a zip archive by its inventory; a plain store's holds every key.
-    zip_selection: dict[str, Any] = {}
-    # Call-time imports, here and in the zip branch: callers and tests replace the
-    # converters on their modules.
-    from firecube.core.archive.tensogram.converter import CalendarArchiveError, zarr_to_tgm
-
     run_id = f"{ARCHIVE_RUN_PREFIX}{uuid.uuid4()}"
     session = product.session
     product_name = product.label
@@ -317,38 +258,73 @@ def create_archive(
     }
     if holder_run_id is not None:
         scope_meta["holder_run_id"] = holder_run_id
-    scope: _Scope | None = None
-    digest: str | None = None
-    # A plain Zarr store stays a pure read: no claim, no record, nothing written to it.
-    # The call builds and closes its own manager: a handle built outside `open_product`
-    # has no block that would close one.
-    manager = session.control_plane() if plan.is_product else None
-    claim_handle: Any = None
-    tgm_result: dict[str, Any] | None = None
-    try:
-        if manager is not None:
-            _claim_domain, claim_handle = _acquire_maintenance_claim(
-                manager=manager,
-                product=product_name,
-                operation="archive_create",
-                owner_id=run_id,
-                warn=warn,
-                holder_run_id=holder_run_id,
-            )
-        # An archive file written since the preflight refuses here, before the writer and
-        # without a run record. The writer's no-clobber publication still guards the race.
+
+    # A product's run is built on a control plane the preflight opens. The call closes it:
+    # a handle built outside `open_product` has no block that would close one.
+    def new_run(manager: ChunkManager) -> MaintenanceRun:
+        return MaintenanceRun(
+            manager,
+            product=product_name,
+            op=MAINTENANCE_OP_ARCHIVE_CREATE,
+            run_id=run_id,
+            scope_meta=scope_meta,
+            exclusive=False,
+            holder_run_id=holder_run_id,
+            record_after_work=True,
+            warn=warn,
+        )
+
+    plan, base, run = _preflight_create(
+        product,
+        archive=archive,
+        archive_path=archive_path,
+        archive_format=archive_format,
+        overwrite=overwrite,
+        group=group,
+        variables=variables,
+        start_date=start_date,
+        end_date=end_date,
+        compression=compression,
+        holder_run_id=holder_run_id,
+        since=since,
+        new_run=new_run,
+    )
+    if dry_run:
+        if run is not None:
+            run.manager.close()
+        return plan
+    if since is not None:
+        # The preflight refused an existing path; the run never clobbers one that appears.
+        overwrite = False
+    # Call-time imports, here and in the zip branch: callers and tests replace the
+    # converters on their modules.
+    from firecube.core.archive.tensogram.converter import CalendarArchiveError, zarr_to_tgm
+
+    def refuse_late_archive() -> None:
+        """Refuse an archive file written since the preflight, before any run record.
+
+        The writer's no-clobber publication still guards a later race.
+        """
         try:
             _refuse_existing_archive(
                 archive_path, archive_format=archive_format, overwrite=overwrite
             )
         except FileExistsError as exc:
             raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
+
+    def write_archive(manager: ChunkManager | None) -> _Written:
+        """Write the archive; a plain store passes no manager and takes no scope."""
         scope_meta["archive_started_at"] = datetime.now(UTC).isoformat()
         # The zip writer's own verification (RuntimeError) and a filesystem that cannot
         # publish the file (OSError from the no-clobber hard link) are conversion failures.
         zip_writer_errors: tuple[type[Exception], ...] = (
             (RuntimeError, OSError) if archive_format == "zip" else ()
         )
+        scope: _Scope | None = None
+        digest: str | None = None
+        tgm_result: dict[str, Any] | None = None
+        # A product's run scopes a zip archive by its inventory; a plain store's holds every key.
+        zip_selection: dict[str, Any] = {}
         try:
             if manager is not None:
                 scope = _take_scope(
@@ -402,65 +378,60 @@ def create_archive(
             CalendarArchiveError,
             *zip_writer_errors,
         ) as exc:
-            if manager is not None:
-                _record_archive_create_failure(
-                    manager=manager,
-                    product=product_name,
-                    run_id=run_id,
-                    scope_meta=scope_meta,
-                    error=str(exc),
-                    warn=warn,
-                )
             raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
-        except Exception as exc:
-            if manager is not None:
-                _record_archive_create_failure(
-                    manager=manager,
-                    product=product_name,
-                    run_id=run_id,
-                    scope_meta=scope_meta,
-                    error=str(exc),
-                    warn=warn,
-                )
-            raise
-
         scope_meta["file_size_bytes"] = result_file_size_bytes
-        if manager is not None:
-            scope_meta["archive_digest"] = digest
-            journal = (
-                None
-                if scope is None or digest is None
-                else scope.journal(archive=archive, digest=digest)
-            )
-            try:
-                # The journal precedes the completed record, so a completed run always has it.
-                if journal is not None:
-                    manager.write_run_journal(product_name, run_id, journal)
-                _record_archive_create(
-                    manager=manager, product=product_name, run_id=run_id, scope_meta=scope_meta
-                )
-            except Exception as exc:
-                raise ArchiveRecordError(
-                    f"Archive written to {result_target}, but recording it in the control plane "
-                    f"of {source_uri.to_str()} failed: {exc}",
-                    archive=result_target,
-                    product_uri=source_uri.to_str(),
-                ) from exc
-    finally:
-        if manager is not None:
-            try:
-                _release_claim(claim_handle, warn=warn)
-            finally:
-                manager.close()
+        return _Written(result_target, result_file_size_bytes, tgm_result, scope, digest)
+
+    if run is None:
+        # A plain Zarr store stays a pure read: no claim, no record, nothing written to it.
+        refuse_late_archive()
+        written = write_archive(None)
+    else:
+        try:
+            with (
+                _claim_refusals_as_archive_errors(
+                    product=product_name, operation=MAINTENANCE_OP_ARCHIVE_CREATE
+                ),
+                run.claimed(),
+            ):
+                # A refusal before the start records no run: the start comes after it.
+                refuse_late_archive()
+                # The run records its start and its end together, after the work, so the
+                # archive never holds its own unfinished run.
+                run.start()
+                written = write_archive(run.manager)
+                run.check_claims()
+                scope_meta["archive_digest"] = written.digest
+                try:
+                    # The journal precedes the completed record, so a completed run has it.
+                    journal = (
+                        None
+                        if written.scope is None or written.digest is None
+                        else written.scope.journal(archive=archive, digest=written.digest)
+                    )
+                    if journal is not None:
+                        run.manager.write_run_journal(product_name, run_id, journal)
+                    run.complete()
+                except ClaimLostError:
+                    raise
+                except Exception as exc:
+                    raise ArchiveRecordError(
+                        f"Archive written to {written.target}, but recording it in the "
+                        f"control plane of {source_uri.to_str()} failed: {exc}",
+                        archive=written.target,
+                        product_uri=source_uri.to_str(),
+                    ) from exc
+        finally:
+            run.manager.close()
 
     return ArchiveCreateResult(
         archive_format=archive_format,
-        target=result_target,
-        file_size_bytes=result_file_size_bytes,
-        run_id=run_id if manager is not None else None,
-        tgm_summary=tgm_result,
+        target=written.target,
+        file_size_bytes=written.file_size_bytes,
+        run_id=run_id if run is not None else None,
+        tgm_summary=written.tgm_result,
         snapshot=scope_meta.get("snapshot"),
         inventory=scope_meta.get("inventory"),
-        digest=digest,
+        digest=written.digest,
         predecessor=scope_meta.get("predecessor"),
     )

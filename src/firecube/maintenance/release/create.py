@@ -23,18 +23,16 @@ from collections.abc import Callable, Mapping
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast, overload
 
-from firecube.core.controlplane.types import (
-    MAINTENANCE_OP_RELEASE_CREATE,
-    RunAlreadyTerminalError,
-)
-from firecube.core.errors import CommandName, Message, Operation, Placeholder
+from firecube.core.controlplane.releases import RELEASE_KIND_COPIED, RELEASE_KIND_PINNED
+from firecube.core.controlplane.types import MAINTENANCE_OP_RELEASE_CREATE
+from firecube.core.errors import CommandName, Message
+from firecube.maintenance._run import MaintenanceRun
 from firecube.maintenance.release.admission import (
     ArtifactKind,
     _admit_artifact,
     _admit_output,
     _as_release_refusal,
     _check_version,
-    _refuse_held_maintenance,
     _require_match,
     _require_recorded,
     _unmet,
@@ -186,10 +184,9 @@ def create_release_for_product(
         ManifestError: The inventory refuses a key, or the metadata documents changed
             while it was taken.
         ArchiveConversionError: The artifact could not be written; it is removed.
-        ClaimConflictError: Another owner holds the exclusive maintenance claim.
-        ProductUnderMaintenanceError: With `dry_run`, another owner holds the exclusive
-            maintenance claim.
-        ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
+        ExclusiveMaintenanceRefusedError: Another owner holds a claim, or an unfinished or
+            damaged run exists, with `dry_run` as well. A claim taken since the admission
+            raises it too.
     """
     _check_version(version, note)
     kind = _admit_output(version, output, retain_versions)
@@ -228,8 +225,23 @@ def create_release_for_product(
 
             count = preflight_version_inventory(session, version=version)
             report(f"the bucket holds a version id for each of {count} current objects")
+        scope_meta: dict[str, Any] = {
+            "run_kind": MAINTENANCE_OP_RELEASE_CREATE,
+            "version": version,
+            "note": note,
+            "kind": RELEASE_KIND_PINNED if output is None else RELEASE_KIND_COPIED,
+            "artifact": None if output is None else output.to_str(),
+        }
+        run = MaintenanceRun(
+            manager,
+            product=label,
+            op=MAINTENANCE_OP_RELEASE_CREATE,
+            run_id=f"{_RUN_PREFIX}{uuid.uuid4()}",
+            scope_meta=scope_meta,
+            warn=warn,
+        )
+        run.admit()
         if dry_run:
-            _refuse_held_maintenance(manager, label)
             report(f"would record release {version!r} and make it current; nothing is written")
             return new_plan(
                 version=version,
@@ -239,38 +251,21 @@ def create_release_for_product(
                 version_attribute=attribute,
                 unmet=unmet,
             )
-        run_id = f"{_RUN_PREFIX}{uuid.uuid4()}"
-        handle = manager.acquire_exclusive_maintenance(product=label, run_id=run_id)
-        try:
+        with run.claimed():
             return _run(
                 product,
                 manager,
                 label,
+                run,
                 version=version,
                 kind=kind,
                 output=output,
                 note=note,
-                run_id=run_id,
                 report=report,
                 warn=warn,
             )
-        finally:
-            _release_claim(handle, warn)
     finally:
         _close(manager, warn)
-
-
-def _release_claim(handle: Any, warn: Callable[[str], None]) -> None:
-    try:
-        handle.release()
-    except Exception as exc:
-        warn(
-            Message(
-                "Warning: claim {claim_domain} not released: {error}",
-                claim_domain=handle.info.domain,
-                error=_error_text(exc),
-            )
-        )
 
 
 def _resume_state(
@@ -350,6 +345,18 @@ def _require_pins(product: Product, manager: ChunkManager, existing: StoredRelea
     check = verify_versions(product.session, manager, existing, None)
     if check.holds:
         return
+    if not check.lost:
+        raise ReleaseRefusedError(
+            Message(
+                "Release {version!r} is recorded, and no pinned version is lost, but the bucket "
+                "changed: versioning {versioning}, lifecycle {lifecycle}. Restore the recorded "
+                "versioning and lifecycle of the bucket, then run the release again.",
+                version=existing.version,
+                versioning=check.versioning,
+                lifecycle=check.lifecycle,
+            ),
+            version=existing.version,
+        )
     raise ReleaseRefusedError(
         Message(
             "Release {version!r} is recorded, and its version pins do not hold: {lost} of "
@@ -381,7 +388,7 @@ def _existing(
 
     The checks run again under the claim. The run is then recorded as started, and the
     artifact or the version pins are checked against the inventory before the ref is
-    published.
+    published. A dry run makes the same check from reads only.
 
     Raises:
         ReleaseConflictError: The live metadata differs from the record's snapshot.
@@ -393,111 +400,46 @@ def _existing(
     already = ReleaseCreateResult(
         outcome=OUTCOME_ALREADY_CURRENT, run_id=None, release=to_release_record(existing)
     )
-    if _resume_state(manager, label, existing) == "already-current":
+    state = _resume_state(manager, label, existing)
+    run = MaintenanceRun(
+        manager,
+        product=label,
+        op=MAINTENANCE_OP_RELEASE_CREATE,
+        run_id=f"{_RUN_PREFIX}{uuid.uuid4()}",
+        scope_meta={
+            "run_kind": MAINTENANCE_OP_RELEASE_CREATE,
+            "version": version,
+            "kind": existing.kind,
+            "artifact": existing.artifact,
+        },
+        warn=warn,
+    )
+    run.admit()
+    if state == "already-current":
+        run.nothing_to_do()
         report(f"release {version!r} is current already")
         return existing_plan(existing, "already-current") if dry_run else already
     if dry_run:
-        _refuse_held_maintenance(manager, label)
+        # The read-only check the real run makes before its start record.
+        _require_artifact(product, manager, label, existing)
         report(f"would make release {version!r} current; no other file is written")
         return existing_plan(existing, "resume")
-    run_id = f"{_RUN_PREFIX}{uuid.uuid4()}"
-    handle = manager.acquire_exclusive_maintenance(product=label, run_id=run_id)
-    scope_meta: dict[str, Any] = {
-        "run_kind": MAINTENANCE_OP_RELEASE_CREATE,
-        "version": version,
-        "kind": existing.kind,
-        "artifact": existing.artifact,
-    }
-    try:
+    with run.claimed():
         # Read again under the claim: another release may have been recorded or made current.
         if _resume_state(manager, label, existing) == "already-current":
+            run.nothing_to_do()
             report(f"release {version!r} is current already")
             return already
-        started = False
-        try:
-            _record_start(manager, label, run_id, scope_meta)
-            started = True
-            _require_artifact(product, manager, label, existing)
-            manager.publish_current_release(label, version, run_id=run_id)
-        except BaseException as exc:
-            _record_finish(manager, label, run_id, scope_meta, warn, started=started, error=exc)
-            raise
+        _require_artifact(product, manager, label, existing)
+        run.start()
+        manager.publish_current_release(label, version, run_id=run.run_id)
         report(f"release {version!r} recorded before; made it current")
-        scope_meta.update(outcome=OUTCOME_RESUMED, snapshot=existing.snapshot)
-        _record_finish(manager, label, run_id, scope_meta, warn, started=True)
-    finally:
-        _release_claim(handle, warn)
-    report(f"release {version!r} {OUTCOME_RESUMED} in run {run_id}")
+        run.scope_meta.update(outcome=OUTCOME_RESUMED, snapshot=existing.snapshot)
+        run.complete()
+    report(f"release {version!r} {OUTCOME_RESUMED} in run {run.run_id}")
     return ReleaseCreateResult(
-        outcome=OUTCOME_RESUMED, run_id=run_id, release=to_release_record(existing)
+        outcome=OUTCOME_RESUMED, run_id=run.run_id, release=to_release_record(existing)
     )
-
-
-def _record_start(
-    manager: ChunkManager, label: str, run_id: str, scope_meta: Mapping[str, Any]
-) -> None:
-    """Record the run as started before its first write, so an abandon finds it after a kill."""
-    manager.record_maintenance_started(
-        product=label, run_id=run_id, op=MAINTENANCE_OP_RELEASE_CREATE, scope_meta=dict(scope_meta)
-    )
-
-
-def _record_finish(
-    manager: ChunkManager,
-    label: str,
-    run_id: str,
-    scope_meta: Mapping[str, Any],
-    warn: Callable[[str], None],
-    *,
-    started: bool,
-    error: BaseException | None = None,
-) -> None:
-    """Record the run's outcome, and its start when that was not recorded; warn on a failure.
-
-    A failure record refused because the run is terminal warns, so the caller's exception stands.
-
-    Raises:
-        RunAlreadyTerminalError: Another process ended the run before its completion record.
-    """
-    op = MAINTENANCE_OP_RELEASE_CREATE
-    meta = dict(scope_meta)
-    try:
-        if not started:
-            manager.record_maintenance_started(product=label, run_id=run_id, op=op, scope_meta=meta)
-        if error is None:
-            manager.record_maintenance_completed(
-                product=label, run_id=run_id, op=op, scope_meta=meta
-            )
-        else:
-            text = str(error) or type(error).__name__  # an interruption has no message
-            manager.record_maintenance_failed(
-                product=label, run_id=run_id, op=op, scope_meta=meta, error=text
-            )
-    except RunAlreadyTerminalError as exc:
-        if error is None:
-            raise  # the run is not this process's to record; a success would be false
-        warn(
-            Message(
-                "Warning: release run {run_id} failure not recorded: {error}",
-                run_id=run_id,
-                error=_error_text(exc),
-            )
-        )
-    except Exception as exc:
-        warn(
-            Message(
-                "Warning: release run {run_id} not recorded: {error}. The run may stay started; "
-                "to give it up, run {abandon}.",
-                run_id=run_id,
-                error=_error_text(exc),
-                abandon=Operation(
-                    "abandon_run",
-                    target=manager.get_product_root(label),
-                    run_id=run_id,
-                    reason=Placeholder('"<reason>"'),
-                ),
-            )
-        )
 
 
 def _take_inventory(
@@ -661,24 +603,22 @@ def _run(
     product: Product,
     manager: ChunkManager,
     label: str,
+    run: MaintenanceRun,
     *,
     version: str,
     kind: ArtifactKind,
     output: StorageUri | None,
     note: str | None,
-    run_id: str,
     report: Callable[[str], None],
     warn: Callable[[str], None],
 ) -> ReleaseCreateResult:
     """Record the start, take the snapshot and the inventory, write the artifact and the record.
 
-    A kill after the start leaves a started run for an abandon to find, and leaves any
-    partial artifact in place. Any other failure, an interruption included, is recorded.
+    The caller holds the claim of `run`. A kill after the start leaves a started run for
+    an abandon to find, and leaves any partial artifact in place. Any other failure, an
+    interruption included, is recorded.
     """
-    from firecube.core.controlplane.releases import RELEASE_KIND_COPIED, RELEASE_KIND_PINNED
-
-    release_kind = RELEASE_KIND_PINNED if output is None else RELEASE_KIND_COPIED
-    artifact = None if output is None else output.to_str()
+    run_id, scope_meta = run.run_id, run.scope_meta
     # Admitted before the claim; read again under it, so a change in between refuses.
     unmet, _attribute = _unmet(
         product.session, manager, label, version=version, kind=kind, report=None
@@ -691,19 +631,11 @@ def _run(
         from firecube.maintenance.release.versions import preflight_version_inventory
 
         preflight_version_inventory(product.session, version=version)
-    scope_meta: dict[str, Any] = {
-        "run_kind": MAINTENANCE_OP_RELEASE_CREATE,
-        "version": version,
-        "note": note,
-        "kind": release_kind,
-        "artifact": artifact,
-    }
     written: tuple[StoredRelease, Inventory, Mapping[str, bytes]] | None = None
-    started = recorded = False
+    recorded = False
+    # Before the first capture: a start record may write `.firecube/schema.json`.
+    run.start()
     try:
-        # Before the first capture: a start record may write `.firecube/schema.json`.
-        _record_start(manager, label, run_id, scope_meta)
-        started = True
         documents = manager.enumerate_metadata_documents(label)
         snapshot = manager.take_snapshot(
             label, run_id=run_id, trigger=_SNAPSHOT_TRIGGER, consistency="coherent"
@@ -723,10 +655,10 @@ def _run(
         scope_meta["inventory"] = inventory_id
         release = build_release(
             version=version,
-            kind=release_kind,
+            kind=scope_meta["kind"],
             snapshot=snapshot.snapshot_id,
             inventory=inventory_id,
-            artifact=artifact,
+            artifact=scope_meta["artifact"],
             metadata_revisions=applied_metadata_revisions(product),
             note=note,
             run_id=run_id,
@@ -747,7 +679,7 @@ def _run(
         report(f"recorded release {version!r} at snapshot {snapshot.snapshot_id}")
         manager.publish_current_release(label, version, run_id=run_id)
         report(f"release {version!r} is current")
-    except BaseException as exc:
+    except BaseException:
         if (
             written is not None
             and not recorded
@@ -762,10 +694,9 @@ def _run(
                 documents=written[2],
                 warn=warn,
             )
-        _record_finish(manager, label, run_id, scope_meta, warn, started=started, error=exc)
         raise
     outcome: ReleaseOutcome = OUTCOME_CREATED
     scope_meta["outcome"] = outcome
-    _record_finish(manager, label, run_id, scope_meta, warn, started=True)
+    run.complete()
     report(f"release {version!r} {outcome} in run {run_id}")
     return ReleaseCreateResult(outcome=outcome, run_id=run_id, release=to_release_record(release))

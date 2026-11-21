@@ -187,11 +187,13 @@ nav:
       - Compare Zarr Stores: operations/zarr-compare.md
       - Upgrade A Zarr v2 Store To v3: operations/zarr-upgrade.md
       - Rechunk A Zarr Product: operations/zarr-rechunk.md
+      - Refresh Consolidated Zarr Metadata: operations/zarr-metadata-consolidate.md
       - Inspect And Manage The Resolved Index: operations/firecube-index.md
     - ChunkManager:
       - Overview: operations/chunk-manager/index.md
       - Inspect: operations/chunk-manager/inspect.md
       - Recover Runs And Claims: operations/chunk-manager/recover.md
+      - Abandon A Damaged Run: operations/chunk-manager/abandon-damaged-run.md
       - Post-Crash Recovery: operations/chunk-manager/post-crash-recovery.md
       - Delete And Reingest: operations/chunk-manager/delete.md
       - Compact Cache: operations/chunk-manager/compact.md

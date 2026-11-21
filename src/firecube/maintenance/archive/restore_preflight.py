@@ -16,11 +16,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
+from firecube.core.controlplane.types import MAINTENANCE_OP_ARCHIVE_RESTORE
 from firecube.core.uris import local_path_from_target
-from firecube.maintenance.archive.claims import _admit_maintenance_claim
+from firecube.maintenance.archive.claims import _claim_refusals_as_archive_errors
 from firecube.maintenance.archive.errors import (
     _ARCHIVE_FORMATS,
     ArchiveClaimError,
@@ -34,7 +36,9 @@ from firecube.maintenance.archive.restore_source import (
 )
 
 if TYPE_CHECKING:
+    from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.product.open import Product
+    from firecube.maintenance._run import MaintenanceRun
 
 
 @dataclass(frozen=True)
@@ -62,15 +66,18 @@ def _preflight_restore(
     archive_format: str,
     overwrite: bool,
     source: ArchiveRestoreSource | None,
-) -> tuple[ArchiveRestorePlan, ArchiveClaimError | None]:
+    new_run: Callable[[ChunkManager, str], MaintenanceRun],
+) -> tuple[ArchiveRestorePlan, ArchiveClaimError | None, MaintenanceRun]:
     """Make each refusal of `restore_archive` that reads can make, and return its plan.
 
     Reads only: the call takes no claim and writes nothing. In the run's order, it checks
-    the labels, the target's key paths, the held claims, the archive, then the target store.
-    A claim refusal is returned with the plan, unraised, and ends the checks.
+    the labels, the target's key paths, the admission, the archive, then the target store.
+    An admission refusal is returned with the plan, unraised, and ends the checks.
+    `new_run` builds the run from a control plane the call opens and the label.
 
     Returns:
-        The plan, and the held claims' refusal or `None`. The run records a refused run.
+        The plan, the admission's refusal or `None`, and the run. The caller closes the
+        run's manager. The run records a refused run.
 
     Raises:
         ValueError: `archive_format` is unknown, or `source` was read from another path or format.
@@ -105,20 +112,28 @@ def _preflight_restore(
         refuse_symlinked_target(source.backup_chain, product.session)
     target = product.identity.product_uri.to_str()
     plan = ArchiveRestorePlan(source=source, target=target, label=label, overwrite=overwrite)
-    manager = product.session.control_plane()
+    run = new_run(product.session.control_plane(), label)
     try:
-        _admit_maintenance_claim(manager=manager, product=label, operation="archive_restore")
+        with _claim_refusals_as_archive_errors(
+            product=label, operation=MAINTENANCE_OP_ARCHIVE_RESTORE
+        ):
+            run.admit()
     except ArchiveClaimError as exc:
-        return plan, exc
-    finally:
-        manager.close()
+        return plan, exc, run
+    except BaseException:
+        run.manager.close()
+        raise
     try:
         _admit_restore_archive(source)
         _refuse_existing_target(target, archive_format=archive_format, overwrite=overwrite)
     except (FileExistsError, ImportError, ValueError) as exc:
+        run.manager.close()
         # The run wraps the restore's refusals the same way.
         raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
-    return plan, None
+    except BaseException:
+        run.manager.close()
+        raise
+    return plan, None, run
 
 
 def _admit_restore_archive(source: ArchiveRestoreSource) -> None:

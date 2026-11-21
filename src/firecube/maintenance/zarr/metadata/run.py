@@ -32,6 +32,8 @@ from firecube.core.zarr.migration import (
     ZarrMetadataPlan,
     ZarrMetadataRevision,
 )
+from firecube.maintenance._run import MaintenanceRun
+from firecube.maintenance.zarr._journal import _journal_path, _write_journal
 from firecube.maintenance.zarr.metadata.apply import (
     _digests,
     _plan_states,
@@ -55,7 +57,6 @@ from firecube.maintenance.zarr.metadata.errors import (
     _ADOPT_COMMAND,
     MigrationPlanError,
     MigrationRefusedError,
-    _error_text,
 )
 from firecube.maintenance.zarr.metadata.installed import (
     _built_step,
@@ -70,11 +71,10 @@ from firecube.maintenance.zarr.metadata.journal import (
     _baseline,
     _history,
     _Journal,
+    _journal_blobs,
     _journal_entries,
-    _journal_path,
     _JournalEntry,
     _snapshot_documents,
-    _write_journal,
 )
 from firecube.maintenance.zarr.metadata.resume import (
     _already_applied,
@@ -155,8 +155,8 @@ def apply_zarr_metadata_revision(
         MetadataStateError: Planned documents hold a third state.
         MigrationPlanError: The metadata revision refuses its options, JSON cannot encode
             them, it fails to plan, or it plans a change the store cannot take.
-        ClaimConflictError: Another owner holds the exclusive maintenance claim.
-        ExclusiveMaintenanceRefusedError: Other claims or unfinished runs exist.
+        ExclusiveMaintenanceRefusedError: Another claim, or an unfinished or damaged run,
+            blocks the run, also under a dry run; another owner took the claim during the run.
         ProductUnderMaintenanceError: The run lost its exclusive maintenance claim before
             a document write; later documents are not written.
         MigrationRefusedError: A real run finds the store without a control plane, and
@@ -203,6 +203,46 @@ def _apply_step(
     product_uri = product.identity.product_uri.to_str()
     manager = product.manager
     is_product = manager.has_control_plane(label)
+    # A store without a control plane holds no run, so it has no history to read.
+    history = _history(manager, label) if is_product else []
+    applied, resume = None, None
+    if is_product:
+        applied, resume = _prior_runs(
+            history,
+            _digests(manager.enumerate_metadata_documents(label)),
+            step_id,
+            identity,
+            options_digest,
+            product_uri,
+            upgrades=_completed_upgrades(manager, label),
+            stamp_agreement=_stamp_agreement(manager, label),
+            undone=() if ad_hoc else undone_revisions(manager, label, history),
+        )
+    # An interrupted run resumes under its own id, which admission never counts as blocking.
+    # An unrecorded run resumes under its own id too, and its start is recorded then.
+    interrupted = resume is not None and not resume[0].is_terminal
+    run_id = (
+        resume[1].run_id if interrupted and resume is not None else f"{_RUN_PREFIX}{uuid.uuid4()}"
+    )
+    run = MaintenanceRun(
+        manager,
+        product=label,
+        op=MAINTENANCE_OP_ZARR_METADATA_REVISION,
+        run_id=run_id,
+        scope_meta=_scope_meta(
+            run_id=run_id,
+            step_id=step_id,
+            identity=identity,
+            options_digest=options_digest,
+            resume=resume,
+            allow=allow,
+            ad_hoc=ad_hoc,
+            note=note,
+        ),
+        warn=warn,
+    )
+    # A claim held on a store that has no control plane yet, such as an adoption's, blocks too.
+    run.admit()
     if not is_product:
         if not dry_run:
             raise MigrationRefusedError(
@@ -222,20 +262,8 @@ def _apply_step(
                 adopt=_ADOPT_COMMAND,
             )
         )
-    history = _history(manager, label) if is_product else []
-    live = _digests(manager.enumerate_metadata_documents(label))
-    applied, resume = _prior_runs(
-        history,
-        live,
-        step_id,
-        identity,
-        options_digest,
-        product_uri,
-        upgrades=_completed_upgrades(manager, label),
-        stamp_agreement=_stamp_agreement(manager, label),
-        undone=undone_revisions(manager, label, history) if is_product and not ad_hoc else (),
-    )
     if applied is not None:
+        run.nothing_to_do()
         return _already_applied(applied, step_id=step_id, identity=identity, report=report)
     if dry_run:
         return _dry_run(
@@ -249,6 +277,7 @@ def _apply_step(
             report=report,
         )
     return _run(
+        run,
         session=product.session,
         manager=manager,
         product=label,
@@ -257,11 +286,11 @@ def _apply_step(
         identity=identity,
         options_digest=options_digest,
         resume=resume,
+        interrupted=interrupted,
         allow=allow,
         ad_hoc=ad_hoc,
         note=note,
         report=report,
-        warn=warn,
     )
 
 
@@ -344,7 +373,37 @@ def _stamp(
     }
 
 
+def _scope_meta(
+    *,
+    run_id: str,
+    step_id: str,
+    identity: tuple[str, str],
+    options_digest: str,
+    resume: tuple[JournaledRun, _Journal] | None,
+    allow: Collection[str],
+    ad_hoc: bool,
+    note: str | None,
+) -> dict[str, Any]:
+    """Return the scope meta a run records before its journal adds the plan's fields.
+
+    A resumed run records the `ad_hoc`, `note` and options digest of the journal it carries
+    on; the digest is `None` for a legacy journal.
+    """
+    return {
+        "run_kind": MAINTENANCE_OP_ZARR_METADATA_REVISION,
+        "step_id": step_id,
+        "distribution": identity[0],
+        "version": identity[1],
+        "ad_hoc": ad_hoc if resume is None else resume[1].ad_hoc,
+        "note": note if resume is None else resume[1].note,
+        "options_digest": options_digest if resume is None else resume[1].options_digest,
+        "journal": _journal_path(run_id),
+        "allow": sorted(allow),
+    }
+
+
 def _run(
+    run: MaintenanceRun,
     *,
     session: StorageSession,
     manager: ChunkManager,
@@ -354,63 +413,22 @@ def _run(
     identity: tuple[str, str],
     options_digest: str,
     resume: tuple[JournaledRun, _Journal] | None,
+    interrupted: bool,
     allow: Collection[str],
     ad_hoc: bool,
     note: str | None,
     report: Callable[[str], None],
-    warn: Callable[[str], None],
 ) -> ZarrMetadataRevisionResult:
-    """Admit, journal, apply, verify and record one metadata revision run.
+    """Plan, record the start, journal, apply and verify one metadata revision run, once admitted.
 
     An unfinished or unrecorded run resumes under its own id; a failed one under a new id.
     A resumed run records the `ad_hoc`, `note` and changed keys of the journal it carries on.
+    The start record comes before the journal, so no journaled run lacks its record.
     """
     distribution, version = identity
-    # An unrecorded run resumes under its own id too, and its start is recorded now.
-    interrupted = resume is not None and not resume[0].is_terminal
-    run_id = (
-        resume[1].run_id if interrupted and resume is not None else f"{_RUN_PREFIX}{uuid.uuid4()}"
-    )
+    run_id = run.run_id
     resumed_key = None if resume is None else resume[1].run_id
-    scope_meta: dict[str, Any] = {
-        "run_kind": MAINTENANCE_OP_ZARR_METADATA_REVISION,
-        "step_id": step.id,
-        "distribution": distribution,
-        "version": version,
-        "ad_hoc": ad_hoc if resume is None else resume[1].ad_hoc,
-        "note": note if resume is None else resume[1].note,
-        # A resumed run records the digest of the plan it carries on, None for a legacy one.
-        "options_digest": options_digest if resume is None else resume[1].options_digest,
-        "journal": _journal_path(run_id),
-        "allow": sorted(allow),
-    }
-    started = interrupted and resume is not None and resume[0].is_recorded
-
-    def record_failure(error: str) -> None:
-        nonlocal started
-        try:
-            if not started:
-                manager.record_maintenance_started(
-                    product=product,
-                    run_id=run_id,
-                    op=MAINTENANCE_OP_ZARR_METADATA_REVISION,
-                    scope_meta=scope_meta,
-                )
-                started = True
-            manager.record_maintenance_failed(
-                product=product,
-                run_id=run_id,
-                op=MAINTENANCE_OP_ZARR_METADATA_REVISION,
-                scope_meta=scope_meta,
-                error=error,
-            )
-        except Exception as exc:
-            warn(
-                Message("Warning: migration failure not recorded: {error}", error=_error_text(exc))
-            )
-
-    handle = manager.acquire_exclusive_maintenance(product=product, run_id=run_id)
-    try:
+    with run.claimed():
         # Another process may have run the step since the first read: decide again under the claim.
         history = _history(manager, product)
         live = _digests(manager.enumerate_metadata_documents(product))
@@ -426,6 +444,7 @@ def _run(
             undone=() if ad_hoc else undone_revisions(manager, product, history),
         )
         if applied is not None:
+            run.nothing_to_do()
             return _already_applied(applied, step_id=step.id, identity=identity, report=report)
         if (None if current is None else current[1].run_id) != resumed_key:
             raise MigrationRefusedError(
@@ -433,121 +452,93 @@ def _run(
                 f"waited for its claim; run step {step.id!r} again",
                 step_id=step.id,
             )
-        try:
-            verdicts: tuple[AttributeVerdict, ...] = ()
-            if resume is not None:
-                journal = resume[1]
-                if not interrupted:
-                    # A failed run is terminal: a new run carries its plan on.
-                    journal = replace(journal, run_id=run_id, resumed_from=journal.run_id)
-                planned = _journal_entries(journal, manager, product)
-                if not interrupted:
-                    _write_journal(manager, product, journal, planned)
-                report(f"resuming the plan of run {resume[1].run_id}")
-            else:
-                _check_preconditions(step, history)
-                before = manager.take_snapshot(
-                    product,
-                    run_id=run_id,
-                    trigger="zarr-metadata-revision-before",
-                    consistency="coherent",
-                )
-                documents = _snapshot_documents(manager, product, before.snapshot_id)
-                now = datetime.now(UTC)
-                view = StoreView(
-                    node_views(documents), release=_current_release(manager, product), now=now
-                )
-                stamp = _stamp(run_id=run_id, step=step, identity=identity, now=now)
-                patches, verdicts = _classified(step, view, allow)
-                _refuse_classes(step.id, verdicts)
-                prepared = _compose(
-                    documents=documents, patches=patches, verdicts=verdicts, stamp=stamp
-                )
-                _report_plan(report, prepared)
-                verdicts = prepared.verdicts
-                planned = list(prepared.documents)
-                digests = written_digests(prepared.patches)
-                journal = _Journal(
-                    run_id=run_id,
-                    step_id=step.id,
-                    distribution=distribution,
-                    version=version,
-                    options_digest=options_digest,
-                    outcome=prepared.outcome,
-                    before_snapshot=before.snapshot_id,
-                    ad_hoc=ad_hoc,
-                    note=note,
-                    changed_keys=tuple(
-                        (v.node_path, v.key, digests[(v.node_path, v.key)])
-                        for v in prepared.verdicts
-                    ),
-                    resumed_from=None,
-                    overrides=tuple(
-                        {"node_path": v.node_path, "key": v.key, "class": v.attribute_class}
-                        for v in prepared.verdicts
-                        if v.attribute_class in ALLOWABLE_CLASSES
-                    ),
-                    entries=tuple(
-                        _JournalEntry(item.path, item.before, item.after, item.image)
-                        for item in planned
-                    ),
-                )
-                report(f"before snapshot {before.snapshot_id}")
-                _write_journal(manager, product, journal, planned)
-            scope_meta.update(
-                journal.record(),
-                outcome=journal.outcome,
-                before_snapshot=journal.before_snapshot,
-                overrides=list(journal.overrides),
-                resumed_from=journal.resumed_from,
-            )
-            if not started:
-                manager.record_maintenance_started(
-                    product=product,
-                    run_id=run_id,
-                    op=MAINTENANCE_OP_ZARR_METADATA_REVISION,
-                    scope_meta=scope_meta,
-                )
-                started = True
-
-            target = open_metadata_target(session=session, manager=manager)
-            written = apply_metadata_plan(
-                target=target,
-                owner_id=run_id,
-                documents=planned,
-                baseline=_baseline(manager, product, journal),
-            )
-            report(f"wrote {len(written)} of {len(planned)} planned documents")
-            scope_meta.update(documents_written=len(written))
-            manager.record_maintenance_completed(
-                product=product,
+        verdicts: tuple[AttributeVerdict, ...] = ()
+        if resume is not None:
+            journal = resume[1]
+            if not interrupted:
+                # A failed run is terminal: a new run carries its plan on.
+                journal = replace(journal, run_id=run_id, resumed_from=journal.run_id)
+            planned = _journal_entries(journal, manager, product)
+            report(f"resuming the plan of run {resume[1].run_id}")
+        else:
+            _check_preconditions(step, history)
+            before = manager.take_snapshot(
+                product,
                 run_id=run_id,
-                op=MAINTENANCE_OP_ZARR_METADATA_REVISION,
-                scope_meta=scope_meta,
+                trigger="zarr-metadata-revision-before",
+                consistency="coherent",
             )
-        except Exception as exc:
-            record_failure(str(exc))
-            raise
-        report(f"step {step.id} {journal.outcome} in run {run_id}")
-        return ZarrMetadataRevisionResult(
-            outcome="adopted" if journal.outcome == OUTCOME_ADOPTED else "executed",
-            run_id=run_id,
-            step_id=step.id,
-            distribution=distribution,
-            version=version,
+            documents = _snapshot_documents(manager, product, before.snapshot_id)
+            now = datetime.now(UTC)
+            view = StoreView(
+                node_views(documents), release=_current_release(manager, product), now=now
+            )
+            stamp = _stamp(run_id=run_id, step=step, identity=identity, now=now)
+            patches, verdicts = _classified(step, view, allow)
+            _refuse_classes(step.id, verdicts)
+            prepared = _compose(
+                documents=documents, patches=patches, verdicts=verdicts, stamp=stamp
+            )
+            _report_plan(report, prepared)
+            verdicts = prepared.verdicts
+            planned = list(prepared.documents)
+            digests = written_digests(prepared.patches)
+            journal = _Journal(
+                run_id=run_id,
+                step_id=step.id,
+                distribution=distribution,
+                version=version,
+                options_digest=options_digest,
+                outcome=prepared.outcome,
+                before_snapshot=before.snapshot_id,
+                ad_hoc=ad_hoc,
+                note=note,
+                changed_keys=tuple(
+                    (v.node_path, v.key, digests[(v.node_path, v.key)]) for v in prepared.verdicts
+                ),
+                resumed_from=None,
+                overrides=tuple(
+                    {"node_path": v.node_path, "key": v.key, "class": v.attribute_class}
+                    for v in prepared.verdicts
+                    if v.attribute_class in ALLOWABLE_CLASSES
+                ),
+                entries=tuple(
+                    _JournalEntry(item.path, item.before, item.after, item.image)
+                    for item in planned
+                ),
+            )
+            report(f"before snapshot {before.snapshot_id}")
+        run.scope_meta.update(
+            journal.record(),
+            outcome=journal.outcome,
             before_snapshot=journal.before_snapshot,
-            documents=tuple(item.path for item in planned),
-            verdicts=verdicts,
-            resumed_from=resume[1].run_id if resume is not None else None,
+            overrides=list(journal.overrides),
+            resumed_from=journal.resumed_from,
         )
-    finally:
-        try:
-            handle.release()
-        except Exception as exc:
-            warn(
-                Message(
-                    "Warning: claim {claim_domain} not released: {error}",
-                    claim_domain=handle.info.domain,
-                    error=_error_text(exc),
-                )
+        # A resumed run that already recorded its start writes none; its journal exists.
+        run.start(recorded=interrupted and resume is not None and resume[0].is_recorded)
+        if resume is None or not interrupted:
+            _write_journal(
+                manager, product, journal, _journal_blobs(planned), refuse=MigrationRefusedError
             )
+        written = apply_metadata_plan(
+            target=open_metadata_target(session=session, manager=manager),
+            owner_id=run_id,
+            documents=planned,
+            baseline=_baseline(manager, product, journal),
+        )
+        report(f"wrote {len(written)} of {len(planned)} planned documents")
+        run.scope_meta.update(documents_written=len(written))
+        run.complete()
+    report(f"step {step.id} {journal.outcome} in run {run_id}")
+    return ZarrMetadataRevisionResult(
+        outcome="adopted" if journal.outcome == OUTCOME_ADOPTED else "executed",
+        run_id=run_id,
+        step_id=step.id,
+        distribution=distribution,
+        version=version,
+        before_snapshot=journal.before_snapshot,
+        documents=tuple(item.path for item in planned),
+        verdicts=verdicts,
+        resumed_from=resume[1].run_id if resume is not None else None,
+    )
