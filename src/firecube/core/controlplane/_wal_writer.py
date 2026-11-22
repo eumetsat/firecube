@@ -420,16 +420,18 @@ class ManifestWalWriter:
         run_id: str,
         reason: str,
         meta: dict[str, Any] | None = None,
+        refuse_damaged: bool = True,
     ) -> dict[str, Any]:
         """Record a started or damaged run as abandoned; a terminal run keeps its status.
 
         A run whose run.json records a terminal status is damaged, and abandoned, when its
         segments do not parse. A damaged run gets a fresh run.json recording `abandoned`.
+        With `refuse_damaged`, a damaged run keeps its bytes and returns status `damaged`.
         """
         info, run_entry = self._repo._read_run(product=product, run_id=run_id)
-        if info.is_terminal:
+        if info.is_terminal or (refuse_damaged and info.is_damaged):
             self._repo.log.debug(
-                "run %s for %s is already terminal (status=%s), skipping abandon",
+                "run %s for %s is terminal or refused as damaged (status=%s), skipping abandon",
                 run_id,
                 product,
                 info.status,

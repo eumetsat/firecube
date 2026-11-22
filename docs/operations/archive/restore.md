@@ -47,6 +47,22 @@ Add `--dry-run` to preview the restore. The command writes nothing:
 [dry-run] Would restore: /data/archives/MY_PRODUCT.tgm -> file:///data/restored/MY_PRODUCT.zarr
 ```
 
+The dry run makes the same refusals as the restore for every check that comes
+before the restore starts. These checks refuse a label that differs from the
+recorded label, a broken backup chain, an unsafe entry name and a missing root
+`zarr.json`. They refuse an existing target without `--overwrite`. They refuse
+a claim that another owner holds and an unfinished or damaged run in the target.
+A label mismatch exits 2. The other refusals exit 1. A claim or a run refusal
+names the claim or the run, with the command that clears it.
+
+A restore that fails one of these checks writes nothing into the target and
+records no run. The target is as it was before the command.
+
+The dry run does not read the data of the archive entries. A zip archive with a
+damaged chunk entry passes the dry run and exits 0. The real restore finds the
+damage after it starts. It exits 1 with `Corrupt entry`, records its run as
+`failed` and can leave a partly restored target.
+
 A `.tgm` archive carries the spans, the runs and the claims of the product. A
 restore replays the spans and the runs that own them. It writes a record of the
 restore itself and a `schema.json`. It does not restore the claims, the metadata
@@ -72,8 +88,9 @@ before Firecube deletes the target or restores any entry.
 
 Firecube also refuses a corrupt entry, an archive without a root `zarr.json`,
 and a `zarr.json` entry that is not valid Zarr v3 metadata. If a check fails,
-Firecube deletes and replaces no existing data. It can already have written the
-control-plane records of the restore.
+Firecube deletes and replaces no existing data. A corrupt entry is found after
+the restore has started. The restore then records its run as `failed` in the
+target.
 
 A zip archive keeps the control plane of the product, except the claims. The
 metadata snapshots and the release records come back with the data.
@@ -167,10 +184,11 @@ firecube chunks list --target "$RESTORED_URI"
 target after the archive was created are lost.
 
 If the archive fails its checks, Firecube refuses it. It deletes and replaces
-no existing data. It can already have written the control-plane records of
-the restore. These are its claim, its run under
+no existing data. A refusal before the restore starts writes nothing. If the
+refusal comes after the start, as for a corrupt entry, the target holds the
+control-plane records of the restore. These are its claim, its run under
 `.firecube/runs/archive-restore-*/`, and `.firecube/schema.json` if that file
-was absent.
+was absent. The run has the status `failed`.
 
 On a local target, the overwrite keeps these paths under `.firecube/`:
 
@@ -209,11 +227,18 @@ firecube archive restore \
 
 ## Recover From An Interrupted Overwrite
 
-On a local target, a restore that stops during the replacement leaves a
-restore run in the `started` state. If Firecube cannot record a failure, the
-run can be `started` or `failed`. In that case the restore prints a line that
-starts with `Warning:`. A remote `.tgm` root restore replaces the whole store
-as before, so it need not leave a run to find. Take these steps:
+If you press Ctrl-C while the restore works, the command records the run as
+`failed`, releases the claim and exits 130. The target can hold a partial
+restore. An interrupt during the final release can leave the run `complete`
+with exit 130. After an interrupted restore, read the status of the run with
+`chunks runs list` and the claims with `chunks claims list`. If the run is
+`failed`, run the restore again.
+
+If the process dies without a chance to record, a kill with SIGKILL for example,
+the run stays `started` and its claim stays. If Firecube cannot record a failure,
+the restore prints `Warning: the failure of run <run-id> is not recorded` and
+the run can stay `started`. A remote `.tgm` root restore replaces the whole store
+as before, so it need not leave a run to find. In each case, take these steps:
 
 1. List the runs and read the status of the restore run:
 
@@ -250,7 +275,10 @@ The target can hold a partial restore until step 3 ends.
 |---|---|---|
 | `Invalid Tensogram archive <path>` | The archive failed its structural check. Firecube deleted and replaced no existing data. | Do not restore this archive. Create a new archive from the source product. |
 | `holds a symlink at` | The target or a kept path under `.firecube/` is a symlink. Firecube deleted nothing. | Replace the symlink with a real directory, or restore to another target. |
-| `Warning: archive restore failure not recorded` | The restore failed and Firecube could not record the failure. | Follow the steps in "Recover From An Interrupted Overwrite". |
+| `Warning: the failure of run <run-id> is not recorded` | The restore failed and Firecube could not record the failure. | Follow the steps in "Recover From An Interrupted Overwrite". |
+| `Cannot run archive_restore for product …: active write claim(s) exist` or `non-terminal or unreadable run(s) exist` (exit 1) | A claim of another owner, an unfinished run or a damaged run blocks the restore. The restore wrote nothing and recorded no run. | Follow the command that the message prints. Run the restore again. |
+| A storage error, such as a full disk (exit 4) | The storage failed a read or a write. The restore recorded its run `failed` if it had started. | Fix the storage. Delete the partly restored target. Run the restore again. |
+| `Aborted!` (exit 130) | You interrupted the restore. During the work, the command records the run `failed`. An interrupt during the final release can leave the run `complete`. | Read the status of the run and the claims. If the run is `failed`, run the restore again. |
 | `Warning: claim <domain> at <path> not released` | The restore ended and Firecube could not release its claim. | Clear the claim: `firecube chunks claims clear --target "$RESTORED_URI" --domain "<domain>" --yes-i-really-mean-it`. |
 | `records no product label. Name the restored product with --product-name <label>` (exit 2) | The archive records no label. | Add `--product-name <label>`. |
 | `Product label '…' is refused` (exit 2) | `--product-name` differs from the label that the archive records. | Omit `--product-name`, or pass the recorded label. |

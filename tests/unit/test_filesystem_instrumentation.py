@@ -25,17 +25,87 @@ from __future__ import annotations
 
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.core.filesystem.instrumentation import (
+    InstrumentedFile,
     InstrumentedFilesystem,
     collect_filesystem_metrics,
 )
 from firecube.core.filesystem.obstore_backend import ObstoreFilesystem
 from firecube.core.filesystem.ops import create_filesystem
 from tests.helpers.storage import make_test_binding
+
+
+class _Raising:
+    """Stand-in whose every method, and iteration, raises the given exception."""
+
+    def __init__(self, exc: Exception) -> None:
+        self._exc = exc
+
+    def __getattr__(self, name: str) -> Any:
+        def _raise(*args: Any, **kwargs: Any) -> Any:
+            raise self._exc
+
+        return _raise
+
+    def __next__(self) -> Any:
+        raise self._exc
+
+
+_WRAPPED_CALLS = {
+    "open": lambda exc: InstrumentedFilesystem(_Raising(exc)).open("p"),
+    "read_bytes": lambda exc: InstrumentedFilesystem(_Raising(exc)).read_bytes("p"),
+    "hash_object": lambda exc: InstrumentedFilesystem(_Raising(exc)).hash_object("p"),
+    "read_snapshot": lambda exc: InstrumentedFilesystem(_Raising(exc)).read_snapshot("p"),
+    "create_if_absent": lambda exc: InstrumentedFilesystem(_Raising(exc)).create_if_absent(
+        "p", b"x"
+    ),
+    "compare_replace": lambda exc: InstrumentedFilesystem(_Raising(exc)).compare_replace(
+        "p", "v", b"x"
+    ),
+    "exists": lambda exc: InstrumentedFilesystem(_Raising(exc)).exists("p"),
+    "ls": lambda exc: InstrumentedFilesystem(_Raising(exc)).ls("p"),
+    "file_read": lambda exc: InstrumentedFile(_Raising(exc)).read(),
+    "file_readline": lambda exc: InstrumentedFile(_Raising(exc)).readline(),
+    "file_readlines": lambda exc: InstrumentedFile(_Raising(exc)).readlines(),
+    "file_write": lambda exc: InstrumentedFile(_Raising(exc)).write(b"x"),
+    "file_next": lambda exc: next(InstrumentedFile(_Raising(exc))),
+}
+
+
+@pytest.mark.unit
+class TestWrappedCallErrorCounting:
+    @pytest.mark.parametrize("operation", sorted(_WRAPPED_CALLS))
+    def test_symptom_n1a_not_found_is_a_request_not_a_client_error(self, operation: str) -> None:
+        with collect_filesystem_metrics() as metrics, pytest.raises(FileNotFoundError):
+            _WRAPPED_CALLS[operation](FileNotFoundError("missing"))
+
+        assert metrics.request_count == 1
+        assert metrics.error_count == 0
+        assert metrics.retryable_error_count == 0
+
+    @pytest.mark.parametrize("operation", sorted(_WRAPPED_CALLS))
+    @pytest.mark.parametrize(
+        ("exc", "retryable"),
+        [
+            (PermissionError("denied"), 0),
+            (OSError("slowdown, please retry"), 1),
+        ],
+        ids=["permission", "retryable-oserror"],
+    )
+    def test_symptom_n1b_real_errors_still_count(
+        self, operation: str, exc: Exception, retryable: int
+    ) -> None:
+        with collect_filesystem_metrics() as metrics, pytest.raises(type(exc)):
+            _WRAPPED_CALLS[operation](exc)
+
+        assert metrics.request_count == 1
+        assert metrics.error_count == 1
+        assert metrics.retryable_error_count == retryable
 
 
 @pytest.mark.unit

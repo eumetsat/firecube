@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -41,6 +43,7 @@ from tests.helpers.runs import (
     RUN_JSON_DAMAGE_CASES,
     damage_run,
     run_dir_of,
+    unmark_store,
     write_damaged_run,
     write_intact_run,
 )
@@ -265,3 +268,197 @@ def test_metadata_list_names_a_damaged_revision_run_and_never_exits_70(
     assert result.exit_code in (0, 1), (result.exit_code, result.output)
     assert revision_id in result.output, result.output
     assert result.exit_code == 1 or "damaged" in result.output, result.output
+
+
+# --- the reader refuses, the listing and the hint tell the truth ---------------------------------
+
+ABANDON_HINT = rf"chunks runs abandon .*--run-id {RUN_ID}\b"
+RUN_JSON_EDITS: dict[str, Callable[[str], str]] = {
+    "truncated": lambda text: text[: len(text) // 2],
+    "a_json_list": lambda text: "[1, 2, 3]",
+    "no_status": lambda text: json.dumps(
+        {key: value for key, value in json.loads(text).items() if key != "status"}
+    ),
+    "updated_at_a_string": lambda text: json.dumps({**json.loads(text), "updated_at": "yesterday"}),
+    "slot_range_of_one_slot": lambda text: json.dumps({**json.loads(text), "slot_range": [3]}),
+}
+SEGMENTED_RUN_JSON_CASES = [
+    case for case in RUN_JSON_DAMAGE_CASES if not case.endswith("no_segments")
+]
+BY_RUN_JSON_EDIT = pytest.mark.parametrize("edit", RUN_JSON_EDITS.values(), ids=RUN_JSON_EDITS)
+
+
+def _assert_refused_naming_the_abandon_command(result: Result) -> None:
+    _assert_refused_naming_the_run(result)
+    assert re.search(ABANDON_HINT, result.output), f"no abandon command in: {result.output}"
+
+
+def _cube_with_run_json_edited(root: Path, edit: Callable[[str], str]) -> Path:
+    """Ingest a cube, add a completed run, rewrite its ``run.json`` through ``edit``."""
+    assert _ingest(root).exit_code == 0
+    store = root / "t.zarr"
+    run_json = write_intact_run(store, label=LABEL, run_id=RUN_ID) / "run.json"
+    run_json.write_text(edit(run_json.read_text(encoding="utf-8")), encoding="utf-8")
+    unmark_store(store)
+    return store
+
+
+def _printed_abandon_command(output: str) -> list[str]:
+    """The arguments of the first ``firecube chunks runs abandon`` line in ``output``."""
+    lines = re.findall(r"^\s*firecube (chunks runs abandon .*)$", output, re.M)
+    assert lines, f"no abandon command in: {output}"
+    return ["recovered" if arg == "<reason>" else arg for arg in shlex.split(lines[0])]
+
+
+READERS: dict[str, Callable[[Path, Path], Result]] = {
+    "current_listing": lambda root, store: _invoke("chunks", "list", "--target", store.as_uri()),
+    "history_listing": lambda root, store: _invoke(
+        "chunks", "list", "--include-replaced", "--target", store.as_uri()
+    ),
+    "compact_rebuild": lambda root, store: _invoke(
+        "chunks", "compact", "rebuild", "--target", store.as_uri()
+    ),
+    "append_ingest": lambda root, store: _ingest(root, "--option", "resume_existing=true"),
+}
+
+
+@pytest.mark.parametrize("reader", READERS)
+@BY_RUN_JSON_EDIT
+def test_a_reader_refuses_a_completed_run_with_a_damaged_run_json_symptom_c1(
+    tmp_path: Path, edit: Callable[[str], str], reader: str
+) -> None:
+    store = _cube_with_run_json_edited(tmp_path, edit)
+
+    result = READERS[reader](tmp_path, store)
+
+    _assert_refused_naming_the_abandon_command(result)
+
+
+@pytest.mark.parametrize("damage", ["garbage_line", "torn_tail"])
+@pytest.mark.parametrize("command", ["chunks_list", "compact_rebuild", "append_ingest"])
+def test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command_symptom_c2(
+    tmp_path: Path, damage: str, command: str
+) -> None:
+    store = _cube_with_damaged_run(tmp_path, "segment_garbage_line")
+    if damage == "torn_tail":  # replace the garbage line with a last line cut short
+        segment = sorted(run_dir_of(store, RUN_ID).glob("events-*.jsonl"))[-1]
+        intact = segment.read_text(encoding="utf-8").replace("this line is not an event\n", "")
+        segment.write_bytes(intact.encode()[:-12])
+    target = ("--target", store.as_uri())
+    result = {
+        "chunks_list": lambda: _invoke("chunks", "list", *target),
+        "compact_rebuild": lambda: _invoke("chunks", "compact", "rebuild", *target),
+        "append_ingest": lambda: _ingest(tmp_path, "--option", "resume_existing=true"),
+    }[command]()
+
+    _assert_refused_naming_the_abandon_command(result)
+
+
+@pytest.mark.parametrize("recorded_run_id", ["other-run", None])
+def test_a_started_run_that_records_another_run_id_is_damaged_under_its_directory_symptom_c3(
+    tmp_path: Path, recorded_run_id: str | None
+) -> None:
+    assert _ingest(tmp_path).exit_code == 0
+    store = tmp_path / "t.zarr"
+    run_dir = write_intact_run(store, label=LABEL, run_id="victim-run", status="started")
+    record = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    (run_dir / "run.json").write_text(
+        json.dumps({**record, "run_id": recorded_run_id}), encoding="utf-8"
+    )
+    target = ("--target", store.as_uri())
+
+    listed = json.loads(_invoke("chunks", "runs", "list", *target, "-f", "json").stdout)
+
+    states = {run["run_id"]: run["status"] for run in listed}
+    assert states.get("victim-run") == "damaged", states
+    refused = _invoke(
+        "release", "create", "1.0", "--output", (tmp_path / "r.zip").as_uri(), *target,
+        "--yes-i-really-mean-it",
+    )  # fmt: skip
+    assert refused.exit_code == 1, refused.output
+    recovered = _invoke(*_printed_abandon_command(refused.output))
+    assert recovered.exit_code == 0, (recovered.exit_code, recovered.output)
+    assert _ingest(tmp_path, "--option", "resume_existing=true").exit_code == 0
+
+
+def _plant_a_stray_jsonl_file(store: Path) -> str:
+    (store / ".firecube" / "runs" / "legacy.jsonl").write_text("{}\n", encoding="utf-8")
+    return "legacy.jsonl"
+
+
+def _plant_a_run_json_directory(store: Path) -> str:
+    run_json = write_intact_run(store, label=LABEL, run_id=RUN_ID) / "run.json"
+    run_json.unlink()
+    run_json.mkdir()
+    return RUN_ID
+
+
+@pytest.mark.parametrize("plant", [_plant_a_stray_jsonl_file, _plant_a_run_json_directory])
+def test_abandon_by_id_clears_a_run_entry_that_is_not_a_run_directory_symptom_c5(
+    tmp_path: Path, plant: Callable[[Path], str]
+) -> None:
+    assert _ingest(tmp_path).exit_code == 0
+    store = tmp_path / "t.zarr"
+    entry = plant(store)
+    unmark_store(store)  # found by the full scan only
+    assert _ingest(tmp_path, "--option", "resume_existing=true").exit_code == 1
+
+    abandoned = _invoke(
+        "chunks", "runs", "abandon", "--target", store.as_uri(), "--run-id", entry,
+        "--reason", "damaged entry", "--yes-i-really-mean-it",
+    )  # fmt: skip
+
+    assert abandoned.exit_code == 0, (abandoned.exit_code, abandoned.output)
+    resumed = _ingest(tmp_path, "--option", "resume_existing=true")
+    assert resumed.exit_code == 0, (resumed.exit_code, resumed.output)
+
+
+@BY_RUN_JSON_CASE
+def test_a_damaged_run_is_never_listed_active_and_rebuild_names_the_abandon_command_symptom_c7(
+    tmp_path: Path, case: str
+) -> None:
+    store = _cube_with_damaged_run(tmp_path, case)
+
+    listed = _invoke("chunks", "runs", "list", "--target", store.as_uri())
+
+    assert listed.exit_code == 0, listed.output
+    (row,) = [line for line in listed.output.splitlines() if line.startswith(RUN_ID)]
+    assert "damaged" in row and "active" not in row.split(), row
+    _assert_refused_naming_the_abandon_command(
+        _invoke("chunks", "compact", "rebuild", "--target", store.as_uri())
+    )
+
+
+@BY_RUN_JSON_CASE
+def test_a_refusal_prints_an_abandon_command_that_carries_the_confirmation_symptom_d6(
+    tmp_path: Path, case: str
+) -> None:
+    """A run with no segments needs no confirmation: the two ``*_no_segments`` rows pass before the
+    hint carries the flag and keep a command that does not ask for more than it needs."""
+    store = _cube_with_damaged_run(tmp_path, case)
+
+    refused = _invoke(
+        "release", "create", "1.0", "--output", (tmp_path / "r.zip").as_uri(),
+        "--target", store.as_uri(), "--yes-i-really-mean-it",
+    )  # fmt: skip
+
+    assert refused.exit_code == 1, refused.output
+    command = _printed_abandon_command(refused.output)
+    assert ("--yes-i-really-mean-it" in command) == (not case.endswith("no_segments")), command
+
+
+@pytest.mark.parametrize("case", SEGMENTED_RUN_JSON_CASES)
+def test_abandon_dry_run_of_a_damaged_run_with_segments_says_its_spans_leave_symptom_d6(
+    tmp_path: Path, case: str
+) -> None:
+    store = _cube_with_damaged_run(tmp_path, case)
+    before = _run_dir_state(store)
+
+    result = _invoke(
+        "chunks", "runs", "abandon", "--target", store.as_uri(), "--run-id", RUN_ID,
+        "--reason", "preview", "--dry-run",
+    )  # fmt: skip
+
+    assert result.exit_code == 0, (result.exit_code, result.output)
+    assert re.search(r"projection.*\b(leave|leaves)\b|\b(leave|leaves)\b.*projection", result.output, re.I | re.S), result.output  # fmt: skip
+    assert _run_dir_state(store) == before, "the dry run wrote to the run directory"

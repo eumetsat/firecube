@@ -206,10 +206,11 @@ File upstream at `https://github.com/ecmwf/tensogram` if Phase 1 implementation 
 
 - UNDECIDED. The active-run markers exist since 2026-11-21. The rest is open.
 
-- **Built (2026-11-21):** The markers `.firecube/active/<run_id>` and the store mark `.firecube/active.json` exist. The writer takes the order of the structural design below. The run events carry the `schema_version` `v3`. One question, `ChunkManager.unfinished_runs`, answers from the markers. The spec is `docs/reference/control-plane-spec.md`.
-- **Measured result (2026-11-21, measured, `fsspec` driver, S3 through moto):** The markers did not cut the cost of an append ingest. With 1000 earlier runs it sent 8133 requests against 4123 before the markers. With 100 earlier runs it sent 931 against 522. The design predicted about 2,100 at 1000 runs. The `obstore` driver is not measured.
-- **Why (measured at 100 runs):** Two defects cause it. First, an empty `active/` prefix does not exist on S3. The listing fails, and the question falls back to the full scan of every run record. Second, that scan does not fill the run-entry cache, so the replay of the write spans reads every run record again.
-- **Left:** (1) A rule for the empty prefix. A sentinel object inside `active/` is one option. The rule must also tell a store whose markers were deleted from a store with none. (2) Fill the run-entry cache from the scan. (3) A new measurement at 10, 100 and 1000 runs on both drivers, with the baseline of 4123 requests. (4) The completed-slots bitmap and the span index. (5) A reader or sweep that removes a stale marker. None of the five is built.
+- **Built (2026-11-22):** The markers `.firecube/active/<run_id>` and the store mark `.firecube/active/_mark.json` exist. The writer takes the order of the structural design below. The run events carry the `schema_version` `v3`. One listing of `.firecube/active/` answers whether the store is marked and which runs are marked. `ChunkManager.unfinished_runs` is that question. The question never creates `.firecube/`. The spec is `docs/reference/control-plane-spec.md`.
+- **The mark path (2026-11-22):** The store mark lives in the marker prefix, in the file `active/_mark.json`. An absent prefix and an emptied prefix both read as unmarked, on every driver. The first layout kept the mark in `.firecube/active.json`. On S3, an empty `active/` prefix does not exist, so the listing failed and the question scanned every run record. The mark inside the prefix keeps the prefix non-empty. A marker name escapes a leading `_`, so no marker equals the mark.
+- **The cost (measured, moto S3):** An append ingest after 1,000 prior runs sends 4,125 requests on the `fsspec` driver. It sends 4,114 on the `obstore` driver. The same ingest sent 8,133 on `fsspec` before the work of 2026-11-22. At 10 and 100 prior runs, `fsspec` sends 164 and 524, and `obstore` sends 153 and 513. The slope is approximately 4 requests for each prior run. The listing of `active/` does not grow with the size of the completed history. More active or leftover markers can need more LIST requests. The 4 requests are 1 LIST and 3 GET. The measurement counted 3,058 GET and 1,015 LIST at 1,000 runs.
+- **Dropped:** Filling the run-entry cache from the full scan. The marker layout makes the question cheap. The cache fill would not lower the 4 requests of each prior run.
+- **Left:** (1) The completed-slots bitmap and the span index. (2) A remover for a marker that stays beside a terminal run. It is in `plans/TODO.md`. Neither is built.
 
 - **Goal:** Reduce `ResumeGuard.enforce()` from O(N) to O(range) by adding a derived read-model (per DESIGN §27) that captures active runs and completed slots without depending on full run-directory enumeration. Wave 1 (commit `7847254`) added memoization as a short-term fix; Wave 2 replaces the underlying scan with a purpose-built index.
 
@@ -359,7 +360,7 @@ File upstream at `https://github.com/ecmwf/tensogram` if Phase 1 implementation 
   - `zarr preallocate` on an existing store. It writes group attributes and is not an ingest.
   - The dry run. The design must say whether a dry run reports the disagreement.
   - A change that lands during an ingest. The design must say which value counts as the stored one.
-  - The cost. Section 7.6 of the release design canon sets a cost rule for anything added to ingest. The design must meet it. An example is no extra storage request for an ingest whose values equal the stored ones.
+  - The cost. The release rework set a cost rule for anything added to ingest. The design must meet it. An example is no extra storage request for an ingest whose values equal the stored ones.
 - **Blocked on:** Two decisions. The first is where the signal appears: the ingest log, a report command or the release record. The second is what counts as a disagreement.
 - **Cross-links:** `plans/DONE.md`, 2026-11-12, "The ingest attribute check is withdrawn and reversed".
 

@@ -48,7 +48,7 @@ WINDOWS = (
     "after_last_write",  # the last store write is done; the completion record is next
     "after_completion",  # the completion record is written; the claim is still held
 )
-CLAIM_CALLS = ("acquire_claim", "acquire_exclusive_maintenance")
+CLAIM_CALLS = ("acquire_claim",)  # `MaintenanceRun.claimed` takes each of its claims through it
 START_CALLS = ("record_maintenance_started", "record_run_started")
 END_CALLS = ("record_maintenance_completed", "record_run_terminal")
 CONTROL_PLANE = "firecube.core.controlplane:ChunkManager"

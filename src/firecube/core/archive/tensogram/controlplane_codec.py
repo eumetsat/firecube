@@ -146,7 +146,7 @@ def restore_controlplane(
     This is best-effort: individual run failures are logged as warnings
     and do not prevent other runs from being restored.
 
-    It first removes the store mark ``.firecube/active.json``, so the next writer scans
+    It first removes the store mark ``.firecube/active/_mark.json``, so the next writer scans
     every restored run. Each restored run that is not terminal gets its active-run marker
     from ``RunEventWriter``.
 
@@ -159,8 +159,9 @@ def restore_controlplane(
             ``None``, ambient defaults apply — required for remote
             ``target_path`` values such as ``s3://...``.
     """
+    from firecube.core.controlplane._run_state import classify_entry
     from firecube.core.controlplane.events import RunEventWriter
-    from firecube.core.controlplane.types import ACTIVE_MARK_FILENAME
+    from firecube.core.controlplane.types import ACTIVE_DIRNAME, ACTIVE_MARK_FILENAME
     from firecube.core.filesystem import StorageFilesystemFull, create_filesystem
     from firecube.core.product.identity import ProductIdentity
     from firecube.core.storage.binding import StorageBinding
@@ -187,7 +188,7 @@ def restore_controlplane(
     # The restore's own run may have marked a store that had no mark; the runs replayed
     # below were not there when it scanned.
     with contextlib.suppress(FileNotFoundError):
-        fs.rm(control_uri.join(ACTIVE_MARK_FILENAME), recursive=False)
+        fs.rm(control_uri.join(ACTIVE_DIRNAME).join(ACTIVE_MARK_FILENAME), recursive=False)
 
     product = state.get("product", "unknown")
     spans = state.get("spans", [])
@@ -220,8 +221,11 @@ def restore_controlplane(
                     record=span.get("record", {}),
                     meta=span.get("meta", {}),
                 )
-            original_status = run_info.get("status", "complete")
-            writer.finalize(status=original_status)
+            # The classifier reads the archived status; a run without a valid one stays damaged.
+            record = classify_entry(run_info)
+            writer.finalize(
+                status=record.state.value, error=record.reason if record.is_damaged else None
+            )
         except Exception as exc:
             _log.warning(
                 "Could not restore WAL events for run %s in %s: %s",

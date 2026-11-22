@@ -337,8 +337,11 @@ command again to finish the release.
 
 ### Recover A Killed Run
 
-If you press Ctrl-C, the command exits 130. Firecube records the run as failed
-and releases the claim. Run the command again. The rerun needs no abandon.
+If you press Ctrl-C while the command works, it exits 130. Firecube records the
+run as `failed` and releases the claim. An interrupt during the final release
+can leave the run `complete` with exit 130. Read the status of the run with
+`chunks runs list` and the claims with `chunks claims list`. If the run is
+`failed`, run the command again. The rerun needs no abandon.
 
 A process that is killed outright leaves the claim in place. The run recorded
 itself as started before its first write, so `chunks runs abandon` releases the
@@ -355,7 +358,9 @@ or abandon run release-… (status: started), which releases the claims it alone
 To recover:
 
 1. Make sure that no process of the run still runs.
-2. List the runs. The killed run has the status `started`:
+2. List the runs. The killed run has the status `started`. A run with the status
+   `damaged` is a different case. The filter `--status started` does not list it.
+   See [Abandon A Damaged Run](../chunk-manager/abandon-damaged-run.md).
 
    ```bash
    firecube chunks runs list --target "file:///data/products/MY_PRODUCT.zarr"
@@ -676,6 +681,8 @@ To read a copied release, open its artifact. See
 | `Release '…' is copied` (from `release export`) | The release has no pins. | Use its artifact. |
 | `… is gone, so the object it pins is lost` | A pinned version no longer exists. | Restore the version, or use another release. |
 | `release verify` exits 1 | The artifact or the pins differ from the inventory. | Read the listed keys. Restore the artifact from a copy. |
+| A storage error, such as a full disk or a read-only store (exit 4) | The storage failed a read or a write. The command records a started run as `failed`. | Fix the storage. Run the command again. |
+| `Aborted!` (exit 130) | You pressed Ctrl-C. During the work, the command records the run as `failed` and releases the claim. An interrupt during the final release can leave the run `complete`. | Read the status with `chunks runs list` and the claims with `chunks claims list`. If the run is `failed`, run the command again. See [Recover A Killed Run](#recover-a-killed-run). |
 
 A version string has storage limits. Do not use a control character. On a local
 file system, keep the record name within the name limit of the file system minus

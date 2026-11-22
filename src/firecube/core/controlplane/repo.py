@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -41,6 +42,7 @@ from firecube.core.controlplane._helpers import (
 from firecube.core.controlplane._paths import run_dir_for
 from firecube.core.controlplane._projection import ManifestProjection
 from firecube.core.controlplane._run_state import (
+    RUN_ENTRY_NOT_A_DIRECTORY,
     UNREADABLE_RUN_SEGMENT,
     RunState,
     classify_entry,
@@ -80,9 +82,13 @@ from firecube.core.controlplane.types import (
 from firecube.core.errors import (
     ControlPlaneCorruptionError,
     ManifestError,
+    Message,
+    Operation,
+    Placeholder,
 )
 from firecube.core.filesystem import StorageFilesystem, StorageFilesystemFull
 from firecube.core.storage.binding import StorageBinding
+from firecube.core.storage.session import _literal_delete
 from firecube.core.storage.uri import StorageUri
 from firecube.core.uris import is_remote_target
 
@@ -128,6 +134,48 @@ def _owner_candidates(owner_id: str) -> list[str]:
     """Return each non-empty prefix of `owner_id` ending just before a `:`, then the id itself."""
     prefixes = [owner_id[:index] for index, char in enumerate(owner_id) if char == ":"]
     return [candidate for candidate in (*prefixes, owner_id) if candidate]
+
+
+def _remove_tree_literally(
+    fs: StorageFilesystemFull, root: StorageUri, delete: Callable[[StorageUri], None]
+) -> None:
+    """Remove every object below `root` by its literal key, then, on local storage, `root`.
+
+    The listing takes `root` literally and only keys below it are deleted. A local
+    directory left empty is removed bottom up, `root` last.
+    """
+    prefix = f"{root.path.rstrip('/')}/"
+    for item in fs.find(root, hidden=True):
+        if item.path.startswith(prefix):
+            delete(item)
+    if root.protocol == "file":
+        for directory, _dirs, _files in os.walk(root.path, topdown=False):
+            Path(directory).rmdir()
+
+
+def abandon_needs_confirmation(run: RunInfo) -> bool:
+    """Tell whether abandoning `run` needs the confirmation flag: it is damaged and has segments."""
+    return run.is_damaged and run.parts > 0
+
+
+def abandon_hint(product_uri: str, run_id: str, *, confirm: bool) -> Message:
+    """Return the line that names the abandon of one run; `confirm` adds the confirmation flag.
+
+    The CLI never prints a confirmation option of an `Operation`, so the template carries it.
+    """
+    abandon = Operation(
+        "abandon_run", target=product_uri, run_id=run_id, reason=Placeholder('"<reason>"')
+    )
+    if not confirm:
+        return Message(
+            "\nTo give up run {run_id}, abandon it:\n  {abandon}", run_id=run_id, abandon=abandon
+        )
+    return Message(
+        "\nTo give up run {run_id}, abandon it. Its spans then leave the projection, so the "
+        "command carries the confirmation:\n  {abandon} --yes-i-really-mean-it",
+        run_id=run_id,
+        abandon=abandon,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -449,6 +497,27 @@ class ManifestRepository:
         entries, unreadable, _pending = self._wal_reader.scan_run_entries(product)
         return [self._run_info_from_entry(product, entry) for entry in entries], unreadable
 
+    def list_run_ids(self, *, product: str) -> set[str]:
+        """Return the names under `runs/` from one fresh listing, reading no run record.
+
+        An absent `runs/` lists as no ids. Any other listing error raises. A name may hold
+        no run yet, so a returned id does not prove a recorded run.
+        """
+        self._ensure_bound()
+        assert self._resolver is not None
+        control_path, _control_uri = self._resolver(product)
+        runs_dir = control_path.join(RUNS_DIRNAME)
+        try:
+            listed = cast(Any, self._fs).ls(runs_dir, detail=False, refresh=True)
+        except FileNotFoundError:
+            return set()
+        prefix = f"{runs_dir.path.rstrip('/')}/"
+        run_ids: set[str] = set()
+        for item in listed:
+            path = self._entry_to_uri(item, runs_dir).path.rstrip("/")
+            run_ids.add(path[len(prefix) :] if path.startswith(prefix) else path.lstrip("/"))
+        return run_ids
+
     def unfinished_runs(
         self, *, product: str, upgrade: bool = False
     ) -> tuple[list[RunInfo], list[tuple[str, str]]]:
@@ -480,7 +549,7 @@ class ManifestRepository:
             scan=lambda: reader.scan_run_entries(product),
             upgrade=upgrade,
         )
-        if not answer.scanned or (upgrade and not answer.unreadable):
+        if answer.marked:
             self._marked_products.add(product)
         runs = [self._run_info_from_entry(product, entry) for entry in answer.entries]
         return runs, answer.unreadable
@@ -518,11 +587,70 @@ class ManifestRepository:
             self._marked_products.add(product)
 
     def abandon_run(
-        self, *, product: str, run_id: str, reason: str, meta: dict[str, Any] | None = None
+        self,
+        *,
+        product: str,
+        run_id: str,
+        reason: str,
+        meta: dict[str, Any] | None = None,
+        refuse_damaged: bool = True,
     ) -> dict[str, Any]:
+        """Abandon a started run; refuse a damaged one unless `refuse_damaged` is False.
+
+        A refused damaged run keeps its bytes and returns status `damaged`, `abandoned` False.
+        """
         return self._wal_writer.abandon_run(
-            product=product, run_id=run_id, reason=reason, meta=meta
+            product=product, run_id=run_id, reason=reason, meta=meta, refuse_damaged=refuse_damaged
         )
+
+    def abandon_unwritable_run(
+        self, *, product: str, run_id: str, reason: str, meta: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """Abandon a damaged run whose entry cannot hold a `run.json`; return None for any other run.
+
+        Such an entry is a file under `runs/`, or a run directory whose `run.json` is a
+        directory. It removes that file or directory, then records the run abandoned.
+
+        Returns:
+            The outcome `abandon_run` returns, or None when the run's entry can hold a record.
+
+        Raises:
+            ManifestError: The run is not recorded for the product.
+            ControlPlaneCorruptionError: Storage cannot read the run.
+        """
+        entry = self._get_run_entry(product=product, run_id=run_id)
+        record = classify_entry(entry)
+        if not record.is_damaged:
+            return None
+        assert self._resolver is not None
+        fs = cast(StorageFilesystemFull, self._fs)
+        run_dir, _run_uri = run_dir_for(self._resolver, product, run_id)
+        meta_uri = run_dir.join("run.json")
+        # The protocol's `rm` expands glob characters, which a run id may hold.
+        delete = _literal_delete(fs, operation="abandon")
+        if record.reason == RUN_ENTRY_NOT_A_DIRECTORY:
+            delete(run_dir)
+        elif fs.isdir(meta_uri):
+            _remove_tree_literally(fs, meta_uri, delete)
+        else:
+            return None
+        self._wal_writer.record_run_terminal(
+            product=product,
+            run_id=run_id,
+            output_path=self.get_product_root_uri(product),
+            output_format="control",
+            size=0,
+            meta={"operation": "abandon_run", "reason": reason, **(meta or {})},
+            status=RunState.ABANDONED.value,
+            error=reason,
+            refuse_ended=False,
+        )
+        return {
+            "product": product,
+            "run_id": run_id,
+            "status": RunState.ABANDONED.value,
+            "abandoned": True,
+        }
 
     def list_chunks(
         self,
@@ -681,7 +809,7 @@ class ManifestRepository:
             except FileExistsError:
                 return {"product": product, "skipped": True, "locked": True}
 
-        judged = [(classify_entry(run), run) for run in self._list_run_entries(product)]
+        judged = [(classify_entry(run), run) for run in self._projected_run_entries(product)]
         completed_runs = [run for record, run in judged if record.is_complete]
         records = self._project_records_from_runs(completed_runs)
         completed_before = max(
@@ -920,10 +1048,57 @@ class ManifestRepository:
             return result
         return self._wal_reader.list_run_entries(product)
 
+    def _projected_run_entries(self, product: str) -> list[dict[str, Any]]:
+        """List the run entries a projection of the spans reads; a damaged one is left out.
+
+        Every reader of the spans lists runs here.
+
+        Raises:
+            ControlPlaneCorruptionError: A damaged run has event segments, so its spans may
+                count and cannot be judged. The message names the run and its abandon.
+        """
+        entries = self._list_run_entries(product)
+        projected: list[dict[str, Any]] = []
+        for entry in entries:
+            record = classify_entry(entry)
+            if not record.is_damaged:
+                projected.append(entry)
+            elif record.parts > 0:
+                raise self._damaged_run_refusal(
+                    product, str(entry.get("run_id", "")), damage=describe_damage(record.reason)
+                )
+        return projected
+
     def _read_run_events(self, product: str, run_entry: dict[str, Any]) -> list[dict[str, Any]]:
+        """Return the events of one run.
+
+        Raises:
+            ControlPlaneCorruptionError: A segment cannot be listed or read, or does not
+                parse; for the last, the message names the run and its abandon.
+        """
         self._ensure_bound()
         assert self._wal_reader is not None
-        return self._wal_reader.read_run_events(product, run_entry)
+        events, damage = self._wal_reader.replay_run(product, run_entry)
+        if damage is not None:
+            raise self._damaged_run_refusal(
+                product, str(run_entry.get("run_id", "")), damage=damage
+            )
+        return events
+
+    def _damaged_run_refusal(
+        self, product: str, run_id: str, *, damage: str
+    ) -> ControlPlaneCorruptionError:
+        """Build the refusal of a reader that meets a damaged run with event segments."""
+        return ControlPlaneCorruptionError(
+            Message(
+                "Run {run_id} of {product} is damaged ({damage}), and its spans cannot be "
+                "judged, so nothing is read.{abandon}",
+                run_id=run_id,
+                product=product,
+                damage=damage,
+                abandon=abandon_hint(self.get_product_root_uri(product), run_id, confirm=True),
+            )
+        )
 
     def _parse_iso_dt(self, value: Any) -> datetime | None:
         if not isinstance(value, str):
@@ -1060,10 +1235,19 @@ class ManifestRepository:
                 f"stale={run.stale})"
                 for run in blocking_runs
             )
-            raise ManifestError(
-                f"Cannot rebuild compact cache for {product}: non-terminal runs exist: {rendered}. "
-                "Abandon stale runs explicitly first; abandon a damaged run by its id."
+            refusal = Message(
+                "Cannot rebuild compact cache for {product}: non-terminal runs exist: {runs}. "
+                "Abandon stale runs explicitly first; abandon a damaged run by its id.",
+                product=product,
+                runs=rendered,
             )
+            product_uri = self.get_product_root_uri(product)
+            hints = [
+                abandon_hint(product_uri, run.run_id, confirm=abandon_needs_confirmation(run))
+                for run in blocking_runs
+                if run.is_damaged
+            ]
+            raise ManifestError(Message.join("", [refusal, *hints]))
 
     def close(self) -> None:
         """Flush all WAL writers and release bound filesystem resources."""

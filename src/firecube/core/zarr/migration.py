@@ -21,6 +21,7 @@ revision never moves or rewrites a chunk. Plugins import these names from `firec
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -54,7 +55,7 @@ _DONE = object()
 def _non_json_type(value: object) -> str | None:
     """Name the first part of `value` that JSON cannot carry, or return `None`.
 
-    Walk with an explicit stack, so nesting depth never reaches the recursion limit. A
+    NaN, Infinity and a NumPy subclass of `float` or `str` count as non-JSON. Walk with an explicit stack, so nesting depth never reaches the recursion limit. A
     container that holds itself is a cycle. A container shared twice without a cycle is fine.
     """
     # Each frame is the iterator over one open container; `path` holds those containers' ids.
@@ -76,6 +77,10 @@ def _non_json_type(value: object) -> str | None:
         return None
 
     def check(item: object) -> str | None:
+        if type(item) is float and not math.isfinite(item):
+            return f"non-finite float ({item})"
+        if isinstance(item, (str, float)) and type(item) not in (str, float):
+            return type(item).__name__
         if item is None or isinstance(item, (str, int, float, bool)):
             return None
         if isinstance(item, (list, tuple, dict)):

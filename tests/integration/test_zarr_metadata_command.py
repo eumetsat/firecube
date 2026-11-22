@@ -45,6 +45,7 @@ import firecube.maintenance.zarr.metadata.adopt as adopt_module
 import firecube.maintenance.zarr.metadata.run as run_module
 from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane._wal_reader import WalReader
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.types import (
@@ -62,15 +63,18 @@ from firecube.core.product.open import open_product
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.zarr.guard import metadata_authority
 from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
+from firecube.maintenance.zarr.metadata.revision_history import value_digest
 from firecube.operations import upgrade_product
 from tests.helpers.cli_hints import run_hint
 from tests.helpers.kill import KILLED, run_command
+from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_session
 from tests.integration._staged_helpers import s3_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
 
 RETITLE = "cli-test:retitle"
+CONFIRM = ["--yes-i-really-mean-it"]
 # A store write, as the kill harness names it.
 PUBLISH = "firecube.core.zarr.guard.metadata_authority:publish_raw"
 SET_ATTR = "cli-test:set-attr"
@@ -367,7 +371,8 @@ def test_interrupted_migration_resumes_from_its_journal_or_refuses_a_hand_edit(
     statuses = {k: v["status"] for k, v in _runs(store).items()}
     assert statuses.pop(run_id) == "failed" and list(statuses.values()) == ["complete"]
     (resumed_id,) = statuses  # the rerun of a failed run records a run of its own
-    assert _attrs(store)["firecube_last_modifier"]["run_id"] in {run_id, resumed_id}
+    # The rerun replays the journaled documents, so the stamp keeps naming the interrupted run.
+    assert _attrs(store)["firecube_last_modifier"]["run_id"] == run_id != resumed_id
     assert _attrs(store, "temp")["long_name"] == "Air temperature"
     assert len(_snapshot_ids(store)) == 1  # the before snapshot; the resume takes none
     assert _chunks(store) == chunks
@@ -1051,6 +1056,64 @@ def test_adopt_product_library_dry_run_reports_the_label_and_writes_nothing(tmp_
     assert _tree(store) == before
 
 
+@FORMATS
+@pytest.mark.parametrize("command", ["apply", "set"])
+def test_ctrl_c_right_after_the_snapshot_leaves_a_run_the_snapshot_names_symptom_l3(
+    tmp_path, monkeypatch, fmt, command
+):
+    store = _store(tmp_path, fmt)
+    documents = _tree(store, firecube=False)
+    real_take, at_snapshot = ChunkManager.take_snapshot, []
+
+    def interrupted_after(self, *args, **kwargs):
+        taken = real_take(self, *args, **kwargs)
+        # Read before the interrupt: a kill here runs no handler, so the run must exist already.
+        at_snapshot.append((taken.run_id, _runs(store)))
+        raise KeyboardInterrupt  # the snapshot is published; the run has done nothing else
+
+    monkeypatch.setattr(ChunkManager, "take_snapshot", interrupted_after)
+    words = [RETITLE] if command == "apply" else ["title=T"]
+    _cli(store, "zarr", "metadata", command, *words, exit_code=130)
+    monkeypatch.undo()
+
+    ((named, existing),) = at_snapshot
+    assert named in existing, f"at the snapshot, its run {named} was not recorded: {existing}"
+
+    (snapshot,) = json.loads(_cli(store, "snapshot", "list", "-f", "json").output)
+    runs = _runs(store)
+    assert snapshot["run_id"] in runs, f"the snapshot names a run that does not exist: {runs}"
+    assert runs[snapshot["run_id"]]["status"] in {"started", "failed"}
+    assert _tree(store, firecube=False) == documents
+    assert not _claim_files(store)
+
+
+@pytest.mark.parametrize("end", ["failed", "abandoned"])
+def test_adopt_after_a_failed_or_abandoned_adopt_run_adopts_the_store_symptom_l5(
+    tmp_path, monkeypatch, end
+):
+    store = _store(tmp_path, 3, adopt=False)
+    args = ["adopt", "--target", store.as_uri(), "--product-name", "p.zarr", *CONFIRM]
+    if end == "failed":
+        with monkeypatch.context() as crash:
+            crash.setattr(ChunkManager, "record_maintenance_completed", _interrupt)
+            CliRunner().invoke(cli, args)
+    else:  # a second manager abandons the run after its start record; the adopt then fails
+        run_command(
+            args, window="after_start", action="abandon", observed=tmp_path / "seen.json",
+            control_uri=store.as_uri(), label="p.zarr",
+        )  # fmt: skip
+    assert [m["status"] for m in _runs(store, "adopt-").values()] == [end]
+
+    again = _cli(store, "adopt")
+
+    assert "adopted the store" in again.output, again.output
+    assert sorted(m["status"] for m in _runs(store, "adopt-").values()) == sorted([end, "complete"])
+
+
+def _interrupt(*_args, **_kwargs):
+    raise KeyboardInterrupt
+
+
 def test_metadata_revisions_prints_the_installed_needs_retitle_step(tmp_path):
     result = CliRunner().invoke(cli, ["zarr", "metadata", "revisions", "-f", "json"])
     assert result.exit_code == 0, result.output
@@ -1607,14 +1670,10 @@ def test_consolidate_refuses_while_another_maintenance_claim_is_held_and_writes_
     tmp_path, fmt
 ):
     store = _stale_store(tmp_path, fmt)
-    with _open(store) as product:
-        holder = product.manager.acquire_exclusive_maintenance(product="p.zarr", run_id="holder")
-        try:
-            before = _tree(store)
-            _cli(store, *CONSOLIDATE, exit_code=1)
-            assert _tree(store) == before and not _runs(store, CONSOLIDATE_RUNS)
-        finally:
-            holder.release()
+    with _open(store) as product, hold_exclusive_maintenance(product.manager, "p.zarr", "holder"):
+        before = _tree(store)
+        _cli(store, *CONSOLIDATE, exit_code=1)
+        assert _tree(store) == before and not _runs(store, CONSOLIDATE_RUNS)
 
 
 @FORMATS
@@ -2051,7 +2110,13 @@ def test_partial_restore_lists_the_revision_undone_and_a_reapply_succeeds(tmp_pa
     assert _attrs(store)["title"] == "Retitled"
 
 
-def test_undone_state_compares_canonical_json_values(tmp_path, monkeypatch, subtests):
+def test_value_digest_treats_nan_as_equal_to_nan_and_unlike_other_values():
+    nan = value_digest(float("nan"))
+    assert nan == value_digest(float("nan"))
+    assert {value_digest(None), value_digest(0), value_digest("nan")}.isdisjoint({nan})
+
+
+def test_undone_state_compares_canonical_json_values(tmp_path, subtests):
     """A restore decides by the canonical JSON of the value, not by Python equality."""
 
     def restored_row(name: str, make_revision, written: Any) -> dict:
@@ -2071,15 +2136,6 @@ def test_undone_state_compares_canonical_json_values(tmp_path, monkeypatch, subt
     with subtests.test(msg="true over 1 is undone"):
         row = restored_row("bool", lambda s: _set(s, *UNKNOWN, "probe=1"), True)
         assert _undone_keys(row) == {("", "probe")}
-
-    with subtests.test(msg="a NaN written back stays applied"):
-        monkeypatch.setattr(
-            cli_test_plugin.SetAttrStep,
-            "plan",
-            lambda self, view: (cli_test_plugin.AttributePatch("", set={"probe": float("nan")}),),
-        )
-        row = restored_row("nan", lambda s: _apply(s, SET_ATTR, *UNKNOWN), float("nan"))
-        assert row["status"] == "complete" and row.get("state") != "undone"
 
     with subtests.test(msg="an object in another key order stays applied"):
         row = restored_row(
@@ -2350,16 +2406,13 @@ def test_restore_refuses_a_held_claim_on_a_snapshotted_store_without_a_control_p
         snapshot = product.manager.take_snapshot(
             product.label, run_id=None, trigger="manual", consistency="observation"
         )
-        holder = product.manager.acquire_exclusive_maintenance(product="p.zarr", run_id="holder")
-        try:
+        with hold_exclusive_maintenance(product.manager, "p.zarr", "holder"):
             held = _tree(store)
 
             result = _snapshot_restore(store, snapshot.snapshot_id, exit_code=1)
 
             assert "nothing is written" not in result.output
             assert _tree(store) == held
-        finally:
-            holder.release()
 
 
 def _store_with_an_unparseable_restore_run(tmp_path: Path) -> tuple[Path, str]:
@@ -2478,6 +2531,32 @@ def test_patch_with_a_numpy_value_is_refused_naming_the_key_and_writes_nothing(
     assert sorted((store / ".firecube" / "runs").glob("*/plan.json")) == journals
     assert not _claim_files(store)
     assert "probe_numpy" not in _attrs(store)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), float("inf"), np.float64(1.5), np.str_("text")],
+    ids=["nan", "infinity", "numpy-float64", "numpy-str"],
+)
+def test_patch_symptom_b2_value_json_cannot_carry_is_refused_at_plan_time(
+    tmp_path, monkeypatch, value
+):
+    """NaN, Infinity and the NumPy subclasses of float and str are refused like any other non-JSON value."""
+    store = _store(tmp_path, 3)
+    monkeypatch.setattr(
+        cli_test_plugin.SetAttrStep,
+        "plan",
+        lambda self, view: (cli_test_plugin.AttributePatch("", set={"probe_b2": value}),),
+    )
+    before = _tree(store, firecube=False)
+    journals = sorted((store / ".firecube" / "runs").glob("*/plan.json"))
+
+    result = _apply(store, SET_ATTR, *UNKNOWN, exit_code=1)
+
+    assert "probe_b2" in result.output
+    assert _tree(store, firecube=False) == before
+    assert sorted((store / ".firecube" / "runs").glob("*/plan.json")) == journals
+    assert "probe_b2" not in _attrs(store)
 
 
 @FORMATS

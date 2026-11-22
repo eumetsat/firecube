@@ -22,8 +22,8 @@ differently than it did.
 A new module holds them because ``tests/architecture/test_wal_schema_backward_compat.py``
 is frozen and its golden fixture holds neither a ``run.json`` nor a cube.
 
-Each cube is written by the CLI of ``git archive v0.1.8`` or ``git archive main`` with that
-tree's own fixture plugin (``tests/helpers/older_release.py``). The tree under test then
+Each cube is written by the CLI of the tree at tag ``v0.1.8`` or at the pinned ``main``
+commit 67129a9d, with that tree's own fixture plugin (``tests/helpers/older_release.py``). The tree under test then
 runs one command on a copy of the cube. What the command prints and leaves in ``.firecube``
 is normalised and compared with the golden files under
 ``tests/integration/golden/run_record_backward_compat/``.
@@ -45,18 +45,17 @@ summary. A mismatch prints the normalised document.
 
 One difference from the recorded 36b4e660 cells is expected and stated here, not recorded:
 the first writer of this version on a store that holds no store mark creates it. After an
-append ingest or a release create the cube therefore holds the file ``.firecube/active.json``
-with the document ``{"schema_version": "v1"}``, and a release inventory lists that file as one
+append ingest or a release create the cube therefore holds the file ``.firecube/active/_mark.json``
+with the document ``{"schema_version": "v2"}``, and a release inventory lists that file as one
 more row (``objects=31`` instead of ``objects=30``). For those two commands the test first
 requires that the cube held no mark before the command, then removes exactly the mark (file,
 document, inventory row) from the observed state and compares what is left with the unchanged
 recorded cell. A second difference, or a mark that is missing, still fails. The other commands
 write no mark and are compared as recorded.
 
-The ``main`` cube is written by whatever ``main`` resolves to when the tests run; the golden
-file records that commit as its writer. If ``main`` moves to a tree that already writes the
-mark, the cube holds the mark before the command and the precondition above fails, which means
-the ``main`` cells must be recaptured and this exception dropped for them.
+The ``main`` cube is written by the commit its golden file records as its writer, so a moving
+branch never changes the cube. To move to a tree that already writes the mark, recapture the
+``main`` cells from that commit, change the pin and drop this exception for them.
 
 To recapture, run ``FIRECUBE_RECAPTURE_GOLDEN=<commit> uv run pytest <this module> -m
 "slow or not slow"`` in a tree whose ``src`` is that commit. The run refuses any other tree,
@@ -91,7 +90,7 @@ GOLDEN_DIR = Path(__file__).parent / "golden" / "run_record_backward_compat"
 RECAPTURE = os.environ.get("FIRECUBE_RECAPTURE_GOLDEN", "")
 PLUGIN = "direct_zarr_capable_test_plugin"
 STORAGE_FLAGS = ["--storage-type", "local", "--storage-driver", "fsspec"]
-CUBE_REFS = {"v0.1.8": "v0.1.8", "main": "main"}
+CUBE_REFS = {"v0.1.8": "v0.1.8", "main": "67129a9d856a78b51d06e9e4e308d23d1ebc8388"}
 COMMANDS = (
     "runs_list_json",
     "runs_list_table",
@@ -104,8 +103,8 @@ STALE_COMMANDS = {"stale_runs_list_json", "stale_sweep"}
 CONTENT_ADDRESSED_PREFIXES = ("metadata/", "releases/inventories/")
 # The commands whose first run of this version on an unmarked store creates the store mark.
 MARKING_COMMANDS = {"append_ingest", "release_create"}
-STORE_MARK_FILE = "active.json"
-STORE_MARK_DOCUMENT = {"schema_version": "v1"}
+STORE_MARK_FILE = "active/_mark.json"
+STORE_MARK_DOCUMENT = {"schema_version": "v2"}
 
 # One preallocate run and one ingest run, by shape, as the cubes are written.
 EXPECTED_RUNS = [
@@ -478,7 +477,7 @@ def test_golden_capture_refuses_foreign_tree_and_failed_command(
     golden = json.loads(golden_path.read_text()) if golden_path.exists() else {}
     provenance = {
         "captured_at": captured_at,
-        "writer": {"ref": CUBE_REFS[kind], "commit": resolve_commit(CUBE_REFS[kind])},
+        "writer": {"ref": kind, "commit": resolve_commit(CUBE_REFS[kind])},
     }
     assert golden.get("provenance", provenance) == provenance, "golden holds another provenance"
     golden["provenance"] = provenance

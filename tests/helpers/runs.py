@@ -186,9 +186,8 @@ def age_run(run_dir: Path, seconds: float) -> None:
 
 
 def unmark_store(store: Path) -> None:
-    """Remove the store mark and the run markers, so a writer on it runs the full scan."""
+    """Remove the markers and the mark inside them, so a writer on it runs the full scan."""
     shutil.rmtree(store / ".firecube" / "active", ignore_errors=True)
-    (store / ".firecube" / "active.json").unlink(missing_ok=True)
 
 
 def write_damaged_run(store: Path, *, label: str, run_id: str, case: str, age_s: float = 0) -> Path:

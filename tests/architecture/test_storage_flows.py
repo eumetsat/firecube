@@ -513,6 +513,7 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
 
     import zarr
 
+    from firecube.core.archive._common import is_active_run_key
     from firecube.maintenance.archive import create_archive, restore_archive
     from firecube.maintenance.release import create_release_for_product
     from firecube.maintenance.zarr.metadata import adopt_product
@@ -585,7 +586,11 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
     stamp = ".firecube/product.json"  # restore stamps the label under its claim: new stamped_at
     labels = {json.loads((root / stamp).read_text())["product"] for root in (target, source)}
     assert labels == {"p.zarr"}
-    assert {**digests(target), stamp: expected[stamp]} == expected
+    restored = digests(target)
+    # The restore copies neither the store mark nor a run marker: the store stays unmarked.
+    assert not [key for key in restored if is_active_run_key(key)]
+    expected_restored = {k: v for k, v in expected.items() if not is_active_run_key(k)}
+    assert {**restored, stamp: expected[stamp]} == expected_restored
 
 
 @pytest.mark.parametrize("entry", ["zip_to_zarr", "tgm_to_zarr"])

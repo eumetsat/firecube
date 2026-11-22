@@ -118,9 +118,9 @@ def apply_zarr_metadata_revision(
 ) -> ZarrMetadataRevisionResult:
     """Apply one Zarr metadata revision to the product as a recorded maintenance run.
 
-    The run holds the product's exclusive maintenance claim. It takes a coherent
-    snapshot, plans against it and journals every planned document before the first
-    write. It then writes the documents, the root consolidated image last, and verifies
+    The run holds the product's exclusive maintenance claim. It records its start, takes
+    a coherent snapshot, plans against it and journals every planned document before the
+    first write; a refused plan records the run failed. It then writes the documents, the root consolidated image last, and verifies
     the store. It takes no second snapshot: the journal holds the after bytes. It never
     creates a release. A real run refuses a store without a control
     plane and writes nothing; `adopt_product` gives it one first. A metadata revision
@@ -423,7 +423,8 @@ def _run(
 
     An unfinished or unrecorded run resumes under its own id; a failed one under a new id.
     A resumed run records the `ad_hoc`, `note` and changed keys of the journal it carries on.
-    The start record comes before the journal, so no journaled run lacks its record.
+    The start record comes before the journal, so no journaled run lacks its record. A new
+    plan records the start before its before snapshot, so a refusal of the plan fails the run.
     """
     distribution, version = identity
     run_id = run.run_id
@@ -462,6 +463,8 @@ def _run(
             report(f"resuming the plan of run {resume[1].run_id}")
         else:
             _check_preconditions(step, history)
+            # The start record precedes the before snapshot, so the snapshot names a run.
+            run.start()
             before = manager.take_snapshot(
                 product,
                 run_id=run_id,
@@ -515,8 +518,9 @@ def _run(
             overrides=list(journal.overrides),
             resumed_from=journal.resumed_from,
         )
-        # A resumed run that already recorded its start writes none; its journal exists.
-        run.start(recorded=interrupted and resume is not None and resume[0].is_recorded)
+        if resume is not None:
+            # A resumed run that already recorded its start writes none; its journal exists.
+            run.start(recorded=interrupted and resume[0].is_recorded)
         if resume is None or not interrupted:
             _write_journal(
                 manager, product, journal, _journal_blobs(planned), refuse=MigrationRefusedError

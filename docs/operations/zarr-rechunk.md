@@ -338,6 +338,12 @@ same pin, the same layout, the same `--workers` and the same
 `--memory-budget`. The pin is the one that the journal recorded, if the source
 still has it. A newer snapshot with an inventory does not change it.
 
+If you press Ctrl-C while the command works, it exits 130. It records the run as
+`failed` and releases its claims. An interrupt during the final release can
+leave the run `complete` with exit 130. Read the status of the run with
+`chunks runs list` and the claims with `chunks claims list`. If the run is
+`failed`, run the same command again. Steps 2 and 3 are not needed.
+
 1. If the command stopped with an error, read the message and fix the cause.
 2. If a kill stopped the process, list the runs of the output:
 
@@ -494,6 +500,7 @@ were.
 | `The scratch location … holds the source …` | 2 | The scratch location contains the source. | Use the same recovery as the row above. |
 | `The location … cannot be resolved` | 2 | Firecube cannot resolve the local path, for example because of a symlink loop. | Fix the path. |
 | `Permission denied` or a transport error | 4 | The check for an enclosing product cannot read a label record. Only a missing record counts as no product. The command stops before it writes. The `obstore` driver exits 70 in this case. | Fix the credentials or the connection. Run the command again. |
+| A storage error, such as a full disk or a read-only store | 4 | The storage failed a read or a write during the copy. The command records a started run as `failed`. | Fix the storage. Run the same command again. |
 | `Array '…': the chunks declare no size for dimensions …` | 2 | `--chunks` names too few dimensions. | Name every dimension. |
 | `each shard must be a multiple of its chunk` | 2 | A shard size is not a multiple of its chunk size. | Change `--shards` or `--chunks`. |
 | `Array '…' keeps its stored codecs, but its codecs … after sharding_indexed need shards; declare the codecs or keep shards.` | 2 | `--shards none` meets a source with codecs after `sharding_indexed`, for example `crc32c`. The same holds with `--zarr-format 2`. The command writes nothing. | Remove `--shards none`. Or add `--codec` to declare the chain, for example `--codec crc32c`. |
@@ -502,7 +509,9 @@ were.
 | `cannot cross v3_to_v2` | 2 | A v2 export meets a shard, a codec without parameters or another node that has no v2 form. | Change the layout options. See [Export A Zarr v2 Store](#export-a-zarr-v2-store). |
 | `was written by a rechunk that holds no completeness record matching its documents` | 1 | The source is a copy that is not finished or changed after the copy. | Run the rechunk that wrote it again. |
 | `found the output unequal to its source or the source unequal to its pin` | 1 | The comparison or the source check found a difference. The command wrote no record. | Read the listed differences. Restore the changed objects. Choose a new output. |
-| `Write-domain claim conflict for …:maintenance:exclusive` | 1 | A run holds the claim, or a kill left it. | Follow [Resume After An Interrupt](#resume-after-an-interrupt). |
+| `Cannot run zarr_rechunk for product …: active write claim(s) exist: …:maintenance:exclusive (owner=…)` | 1 | A run holds the claim, or a kill left it. The dry run refuses the same way. The message ends with the `chunks claims clear` command or the `chunks runs abandon` command that removes the block. | Follow [Resume After An Interrupt](#resume-after-an-interrupt). |
+| `Cannot run zarr_rechunk for product …: non-terminal or unreadable run(s) exist` | 1 | A started run or a damaged run of the product blocks the rechunk. `--status started` does not list a damaged run. | Run the `chunks runs abandon` command that the message prints. Run the rechunk again. |
+| `Aborted!` | 130 | You pressed Ctrl-C. During the work, the command records the run as `failed` and releases its claim. An interrupt during the final release can leave the run `complete`. | Read the status with `chunks runs list` and the claims with `chunks claims list`. If the run is `failed`, run the same command again. See [Resume After An Interrupt](#resume-after-an-interrupt). |
 | `Zstd decompression error` | 70 | A chunk of the source cannot be read. | Restore the chunk. The run is `failed`. Run the rechunk again. |
 
 A message that starts with `found the output unequal` ends with one sentence for each

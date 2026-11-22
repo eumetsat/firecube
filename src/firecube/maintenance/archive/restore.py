@@ -22,15 +22,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from firecube.core.controlplane.types import MAINTENANCE_OP_ARCHIVE_RESTORE
-from firecube.core.errors import (
-    ExclusiveMaintenanceRefusedError,
-    Message,
-    ProductUnderMaintenanceError,
-)
+from firecube.core.errors import Message
 from firecube.maintenance._run import MaintenanceRun, RunRecordFields
 from firecube.maintenance.archive.claims import _claim_refusals_as_archive_errors
 from firecube.maintenance.archive.errors import (
-    ArchiveClaimError,
     ArchiveConversionError,
     _error_text,
     _ignore_line,
@@ -168,8 +163,8 @@ def restore_archive(
             that name several labels; the call refuses it before the claim.
         ArchiveClaimError: The product holds a claim of another owner, an unfinished or
             damaged run, or another owner holds its exclusive maintenance claim, before or
-            at the claim; the call tries to record the run as started and failed, once
-            each. The dry run records no run.
+            at the claim; the call records no run and writes nothing into the target, as
+            the dry run.
         ClaimLostError: Another process released or took over the run's claim before the
             completion record; the call records the run as failed.
         RunAlreadyTerminalError: Another process abandoned the run; the run stays abandoned.
@@ -197,12 +192,6 @@ def restore_archive(
         "source_archive": archive,
         "target_product": target_uri_str,
     }
-    record_fields = {
-        "output_path": target_uri_str,
-        "output_format": "zarr",
-        "size": 0,
-        "meta": {**slice_meta, "run_id": restore_run_id},
-    }
 
     def new_run(manager: ChunkManager, label: str) -> MaintenanceRun:
         return MaintenanceRun(
@@ -213,7 +202,9 @@ def restore_archive(
             scope_meta=slice_meta,
             exclusive=False,
             run_record=RunRecordFields(
-                target_uri=target_uri_str, output_format="zarr", meta=record_fields["meta"]
+                target_uri=target_uri_str,
+                output_format="zarr",
+                meta={**slice_meta, "run_id": restore_run_id},
             ),
             warn=warn,
         )
@@ -228,21 +219,19 @@ def restore_archive(
         new_run=new_run,
     )
     try:
+        if claim_refusal is not None:
+            # A refused real run writes nothing into the target, as its dry run.
+            raise claim_refusal
         if dry_run:
-            if claim_refusal is not None:
-                raise claim_refusal
             return plan
         return _restore_under_run(
             product,
             run,
             plan,
-            claim_refusal,
             archive=archive,
             archive_format=archive_format,
             overwrite=overwrite,
             report=report,
-            warn=warn,
-            record_fields=record_fields,
         )
     finally:
         try:
@@ -257,59 +246,15 @@ def restore_archive(
             )
 
 
-def _record_refused_restore(
-    run: MaintenanceRun,
-    error: str,
-    *,
-    record_fields: dict[str, Any],
-    warn: Callable[[str], None],
-) -> None:
-    """Record a restore that admission or its claim refused as started, then failed.
-
-    A refusal by another owner's exclusive claim is recorded failed by the control plane
-    when it refuses the start, so the call adds nothing then. A failed record warns and
-    never raises, so the refusal stands.
-    """
-    manager = run.manager
-    try:
-        try:
-            manager.record_run_started(product=run.product, run_id=run.run_id, **record_fields)
-        except ProductUnderMaintenanceError:
-            return
-        manager.record_maintenance_started(
-            product=run.product, run_id=run.run_id, op=run.op, scope_meta=run.scope_meta
-        )
-        manager.record_run_failed(
-            product=run.product, run_id=run.run_id, **record_fields, error=error
-        )
-        manager.record_maintenance_failed(
-            product=run.product,
-            run_id=run.run_id,
-            op=run.op,
-            scope_meta=run.scope_meta,
-            error=error,
-        )
-    except Exception as exc:
-        warn(
-            Message(
-                "Warning: archive restore failure not recorded: {error}",
-                error=_error_text(exc),
-            )
-        )
-
-
 def _restore_under_run(
     product: Product,
     run: MaintenanceRun,
     plan: ArchiveRestorePlan,
-    claim_refusal: ArchiveClaimError | None,
     *,
     archive: str,
     archive_format: str,
     overwrite: bool,
     report: Callable[[str], None],
-    warn: Callable[[str], None],
-    record_fields: dict[str, Any],
 ) -> ArchiveRestoreResult:
     """Restore the admitted archive under the run's claim and record the run."""
     is_zip = archive_format == "zip"
@@ -325,66 +270,58 @@ def _restore_under_run(
     target_uri_str = plan.target
     backup_chain = source.backup_chain
     restore_source = source.archive_path
-    if claim_refusal is not None:
-        # The admission's refusal is recorded here, as an acquisition refusal is.
-        _record_refused_restore(run, str(claim_refusal), record_fields=record_fields, warn=warn)
-        raise claim_refusal
-    with _claim_refusals_as_archive_errors(
-        product=product_name, operation=MAINTENANCE_OP_ARCHIVE_RESTORE
+    with (
+        _claim_refusals_as_archive_errors(
+            product=product_name, operation=MAINTENANCE_OP_ARCHIVE_RESTORE
+        ),
+        run.claimed(),
     ):
+        # A stamp or a store written since the preflight refuses here, under the claim and
+        # before the run. The converters check the target again before they write.
+        refuse_other_product_label(session, product_name)
         try:
-            with run.claimed():
-                # A stamp or a store written since the preflight refuses here, under the
-                # claim and before the run. The converters check the target again before
-                # they write.
-                refuse_other_product_label(session, product_name)
-                try:
-                    _refuse_existing_target(
-                        target_uri_str, archive_format=archive_format, overwrite=overwrite
-                    )
-                except FileExistsError as exc:
-                    raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
-                # The run is recorded before the restore touches the target.
-                run.start()
-                try:
-                    if backup_chain is not None:
-                        result = restore_backup_chain(
-                            backup_chain,
-                            target_uri_str,
-                            session=session,
-                            overwrite=overwrite,
-                            keep_run_id=run.run_id,
-                        )
-                    elif is_zip:
-                        result = zip_to_zarr(
-                            restore_source,
-                            target_uri_str,
-                            session=session,
-                            overwrite=overwrite,
-                            keep_run_id=run.run_id,
-                        )
-                    else:
-                        result = tgm_to_zarr(
-                            restore_source,
-                            target_uri_str,
-                            overwrite=overwrite,
-                            session=session,
-                            on_group_restored=lambda restored_group: report(
-                                f"restored group: {restored_group or '/'}"
-                            ),
-                            keep_run_id=run.run_id,
-                        )
-                    if not result.get("variables") and not result.get("groups"):
-                        raise ValueError(
-                            f"Archive restore produced no output: {restore_source!r} "
-                            f"may be empty or not a valid {'zip' if is_zip else 'tensogram'} "
-                            "archive."
-                        )
-                except (FileExistsError, ImportError, ValueError) as exc:
-                    raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
-                run.complete()
-        except ExclusiveMaintenanceRefusedError as exc:
-            # A claim taken since the admission refused the run before its start.
-            _record_refused_restore(run, str(exc), record_fields=record_fields, warn=warn)
-            raise
+            _refuse_existing_target(
+                target_uri_str, archive_format=archive_format, overwrite=overwrite
+            )
+        except FileExistsError as exc:
+            raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
+        # The run is recorded before the restore touches the target.
+        run.start()
+        try:
+            if backup_chain is not None:
+                result = restore_backup_chain(
+                    backup_chain,
+                    target_uri_str,
+                    session=session,
+                    overwrite=overwrite,
+                    keep_run_id=run.run_id,
+                )
+            elif is_zip:
+                result = zip_to_zarr(
+                    restore_source,
+                    target_uri_str,
+                    session=session,
+                    overwrite=overwrite,
+                    keep_run_id=run.run_id,
+                )
+            else:
+                result = tgm_to_zarr(
+                    restore_source,
+                    target_uri_str,
+                    overwrite=overwrite,
+                    session=session,
+                    on_group_restored=lambda restored_group: report(
+                        f"restored group: {restored_group or '/'}"
+                    ),
+                    keep_run_id=run.run_id,
+                )
+            if not result.get("variables") and not result.get("groups"):
+                raise ValueError(
+                    f"Archive restore produced no output: {restore_source!r} "
+                    f"may be empty or not a valid {'zip' if is_zip else 'tensogram'} "
+                    "archive."
+                )
+        except (FileExistsError, ImportError, ValueError) as exc:
+            raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
+        run.complete()
     return ArchiveRestoreResult(run_id=run.run_id, summary=result)

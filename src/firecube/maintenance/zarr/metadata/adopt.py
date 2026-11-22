@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
+from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.product_label import check_product_label, stamp_product_label
 from firecube.core.controlplane.types import MAINTENANCE_OP_ADOPT
 from firecube.core.errors import Message
@@ -30,8 +31,15 @@ from firecube.maintenance.zarr.metadata.errors import _UPGRADE_COMMAND
 from firecube.maintenance.zarr.metadata.types import AdoptionResult, _ignore_line
 
 if TYPE_CHECKING:
+    from firecube.core.controlplane.manager import ChunkManager
+    from firecube.core.controlplane.types import RunInfo
     from firecube.core.product.open import Product
     from firecube.core.storage.uri import StorageUri
+
+_RUN_PREFIX = "adopt-"
+
+# The states of an adopt run that leave the store not adopted, so a later adopt runs again.
+_ENDED_ADOPTION = frozenset({RunState.FAILED, RunState.ABANDONED})
 
 
 def adopt_product(
@@ -45,7 +53,8 @@ def adopt_product(
 
     The store gets the handle's label. A store that records another label is refused
     before anything is written. A store with `.firecube/schema.json` or recorded runs
-    is already a product and stays as it is; it gets the label if it records none.
+    is already a product and stays as it is; it gets the label if it records none. A
+    store whose only runs are failed or abandoned adopt runs is not, and is adopted.
     The run records the store as imported, with chunks unverified, and invents no
     span history. It writes no Zarr document. Adopting a Zarr format 2 store succeeds
     and warns that Firecube cannot append to it.
@@ -76,12 +85,12 @@ def adopt_product(
         manager,
         product=label,
         op=MAINTENANCE_OP_ADOPT,
-        run_id=f"adopt-{uuid.uuid4()}",
+        run_id=f"{_RUN_PREFIX}{uuid.uuid4()}",
         scope_meta={"run_kind": MAINTENANCE_OP_ADOPT, "imported": True, "chunks": "unverified"},
         warn=warn,
     )
     run.admit()
-    if manager.has_control_plane(label):
+    if _is_product(manager, label):
         return _already_product(run, fs, control_root, label, label_recorded, report, dry_run)
     documents = manager.enumerate_metadata_documents(label)
     zarr_format = _zarr_format({document.path: document for document in documents})
@@ -96,7 +105,7 @@ def adopt_product(
             outcome="dry-run", run_id=None, zarr_format=zarr_format, label_recorded=label_recorded
         )
     with run.claimed():
-        if manager.has_control_plane(label):
+        if _is_product(manager, label):
             return _already_product(run, fs, control_root, label, label_recorded, report, dry_run)
         run.scope_meta["zarr_format"] = zarr_format
         # The run's event writer stamps the label before its first record.
@@ -116,6 +125,23 @@ def adopt_product(
     return AdoptionResult(
         outcome="adopted", run_id=run.run_id, zarr_format=zarr_format, label_recorded=True
     )
+
+
+def _is_product(manager: ChunkManager, label: str) -> bool:
+    """Tell whether the store is a product; failed or abandoned adopt runs alone make none.
+
+    A run record that cannot be read makes the store a product. A store without runs is
+    one when it holds `.firecube/schema.json`.
+    """
+    runs, unreadable = manager.scan_runs(product=label)
+    if unreadable or any(not _is_ended_adoption(run) for run in runs):
+        return True
+    return not runs and manager.has_control_plane(label)
+
+
+def _is_ended_adoption(run: RunInfo) -> bool:
+    """Tell whether `run` is an adopt run that failed or was abandoned."""
+    return run.run_id.startswith(_RUN_PREFIX) and run.status in _ENDED_ADOPTION
 
 
 def _already_product(

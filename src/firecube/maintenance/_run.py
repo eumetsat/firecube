@@ -35,8 +35,6 @@ from firecube.core.errors import (
     ClaimLostError,
     ExclusiveMaintenanceRefusedError,
     Message,
-    Operation,
-    Placeholder,
     ProductUnderMaintenanceError,
 )
 
@@ -44,6 +42,11 @@ if TYPE_CHECKING:
     from firecube.core.controlplane.claims import ClaimHandle
     from firecube.core.controlplane.manager import ChunkManager
     from firecube.core.controlplane.types import ClaimInfo, RunInfo
+
+
+# The attempts at the release of a run's claims: two interrupts during the release are
+# absorbed, a third ends the command with the claims left to go stale.
+_RELEASE_ATTEMPTS = 3
 
 
 def _ignore_line(line: str) -> None:
@@ -206,15 +209,12 @@ class MaintenanceRun:
         if self._started:
             raise RuntimeError(f"run {self.run_id} has started, so it has something to do")
 
-    def _refuse_blocked(
-        self, manager: ChunkManager, product: str, *, held: str | None, upgrade: bool = False
-    ) -> None:
+    def _refuse_blocked(self, manager: ChunkManager, product: str, *, held: str | None) -> None:
         """Raise the admission refusal for one product, or return when nothing blocks it.
 
         `held` names the claim domain the run holds on the product, which never blocks.
-        `upgrade` lets the unfinished-run question mark an unmarked store; only a check made
-        under the run's own claim on its recording product passes it, so the read-only
-        admission and a source product are never marked.
+        The check writes nothing, so a refused run leaves the store as it was. The first
+        run record marks an unmarked store.
         """
         from firecube.core.controlplane.manager import (
             holder_absent_message,
@@ -230,7 +230,7 @@ class MaintenanceRun:
             and not is_exclusive_maintenance_holder(claim, product=product, holder_run_id=holder)
         ]
         exempt = {self.run_id, holder}
-        runs, unreadable = manager.unfinished_runs(product=product, upgrade=upgrade)
+        runs, unreadable = manager.unfinished_runs(product=product, upgrade=False)
         unfinished = [run for run in runs if run.run_id not in exempt]
         unread = [(run_id, error) for run_id, error in unreadable if run_id not in exempt]
         if blocking or unfinished or unread:
@@ -259,6 +259,7 @@ class MaintenanceRun:
     ) -> Message:
         """Name each blocking claim and run, with the clear or abandon that removes it."""
         from firecube.core.controlplane.manager import maintenance_refusal_message
+        from firecube.core.controlplane.repo import abandon_hint, abandon_needs_confirmation
 
         details: list[str] = []
         if claims:
@@ -277,8 +278,10 @@ class MaintenanceRun:
             detail="; ".join(details),
             claims=claims,
         )
-        # A claim line names the abandon of the run that owns the claim already.
+        # A claim line names the abandon of the run that owns the claim already. A damaged
+        # run with event segments needs the confirmation flag.
         owners = {claim.owner_id for claim in claims}
+        confirm = {run.run_id: abandon_needs_confirmation(run) for run in runs}
         uncovered = [
             run_id
             for run_id in [run.run_id for run in runs] + [run_id for run_id, _ in unread]
@@ -289,16 +292,7 @@ class MaintenanceRun:
         except Exception:
             return message
         lines = [
-            Message(
-                "\nTo give up run {run_id}, abandon it:\n  {abandon}",
-                run_id=run_id,
-                abandon=Operation(
-                    "abandon_run",
-                    target=product_uri,
-                    run_id=run_id,
-                    reason=Placeholder('"<reason>"'),
-                ),
-            )
+            abandon_hint(product_uri, run_id, confirm=confirm.get(run_id, False))
             for run_id in uncovered
         ]
         return Message.join("", [message, *lines]) if lines else message
@@ -312,7 +306,9 @@ class MaintenanceRun:
         The block acquires each claim, then admits each product again under its claim.
         An exception in the block, `KeyboardInterrupt` included, records the run failed once
         it has started. A block that starts the run and ends without `complete` fails too.
-        The block releases each claim, the last acquired first, and re-raises. A failed
+        The block releases each claim, the last acquired first, and re-raises. An interrupt
+        during the release repeats it, then is raised when no exception is pending; a claim
+        the release leaves has its heartbeat stopped, so it goes stale. A failed
         record, release or warning never replaces the pending exception. Before `start`, no
         record of the run exists, so an exception records none.
 
@@ -345,12 +341,7 @@ class MaintenanceRun:
                     self._acquire(manager, product, domain, registry)
                     if product == self.product and self.holder_run_id is not None:
                         self._refuse_lost_holder(manager)
-                    self._refuse_blocked(
-                        manager,
-                        product,
-                        held=domain.identifier,
-                        upgrade=manager is self.manager and product == self.product,
-                    )
+                    self._refuse_blocked(manager, product, held=domain.identifier)
             self._holding = True
             yield self
             if self._started and not self._ended:
@@ -364,8 +355,12 @@ class MaintenanceRun:
             self._record_failure(exc)
             raise
         finally:
-            self._holding = False
-            self._release(pending)
+            try:
+                self._holding = False
+                self._release_all(pending)
+            finally:
+                # Cleanup that an interrupt cut short leaves no heartbeat renewing a claim.
+                self._stop_heartbeats()
 
     @property
     def handles(self) -> tuple[ClaimHandle, ...]:
@@ -563,31 +558,80 @@ class MaintenanceRun:
             if errors is not None:
                 errors.append(exc)
 
-    def _release(self, pending: BaseException | None) -> None:
-        """Release every claim, the last acquired first, whatever a release or a warning raises.
+    def _release_all(self, pending: BaseException | None) -> None:
+        """Release every claim; an interrupt during the release repeats it.
 
-        A failed release warns. With no `pending` exception, the first interrupt or warning
-        failure is raised after the last release; with one, `pending` stands.
+        The release runs at most `_RELEASE_ATTEMPTS` times, so a repeated interrupt still
+        ends the command; each claim left then warns and goes stale. With no `pending`
+        exception, the first exception of the release is raised after the last attempt;
+        with one, `pending` stands.
+        """
+        raised: BaseException | None = None
+        for _attempt in range(_RELEASE_ATTEMPTS):
+            try:
+                self._release(pending if pending is not None else raised)
+                break
+            except BaseException as exc:
+                raised = exc if raised is None else raised
+                if not self._handles:
+                    break
+        else:
+            assert raised is not None  # only an exception leaves a claim in `_handles`
+            for handle in self._handles:
+                self._warn_unreleased(handle, raised)
+        if raised is not None and pending is None:
+            raise raised
+
+    def _stop_heartbeats(self) -> None:
+        """Stop the heartbeat of every claim still held, so each goes stale; write nothing.
+
+        An interrupt repeats the stop, at most `_RELEASE_ATTEMPTS` times, and is raised after it.
+        """
+        interrupt: BaseException | None = None
+        for _attempt in range(_RELEASE_ATTEMPTS):
+            try:
+                for handle in self._handles:
+                    _stop_heartbeat(handle)
+                break
+            except BaseException as exc:
+                interrupt = exc if interrupt is None else interrupt
+        if interrupt is not None:
+            raise interrupt
+
+    def _release(self, pending: BaseException | None) -> None:
+        """Release every claim, the last acquired first; a failed release or warning goes on.
+
+        A failed release warns and drops its claim. An interrupt leaves the claim it
+        interrupts in `_handles` and propagates. With no `pending` exception, the first
+        warning failure is raised after the last release; with one, `pending` stands.
         """
         errors: list[BaseException] = []
         while self._handles:
-            handle = self._handles.pop()
+            handle = self._handles[-1]
             try:
                 handle.release()
-            except BaseException as exc:
-                if not isinstance(exc, Exception):
-                    errors.append(exc)
-                self._deliver(
-                    Message(
-                        "Warning: claim {claim_domain} at {claim_path} not released: {error}",
-                        claim_domain=handle.info.domain,
-                        claim_path=handle.claim_path.to_str(),
-                        error=_error_text(exc),
-                    ),
-                    errors,
-                )
+            except Exception as exc:
+                _stop_heartbeat(handle)  # the claim goes stale instead of being renewed
+                self._warn_unreleased(handle, exc, errors)
+            # A release is idempotent: a claim whose release returned and was not dropped yet
+            # is released again, as a no-op, by the next attempt.
+            self._handles.pop()
         if errors and pending is None:
             raise errors[0]
+
+    def _warn_unreleased(
+        self, handle: ClaimHandle, exc: BaseException, errors: list[BaseException] | None = None
+    ) -> None:
+        """Warn that `handle` is not released, naming its claim, its path and `exc`."""
+        self._deliver(
+            Message(
+                "Warning: claim {claim_domain} at {claim_path} not released: {error}",
+                claim_domain=handle.info.domain,
+                claim_path=handle.claim_path.to_str(),
+                error=_error_text(exc),
+            ),
+            errors,
+        )
 
 
 class _HandleRegistry(ClaimLossLatch):
@@ -614,6 +658,12 @@ class _HandleRegistry(ClaimLossLatch):
 def _owned(handle: ClaimHandle, owner_id: str, domain: str) -> bool:
     """Tell whether `handle` holds the claim on `domain` for `owner_id`."""
     return handle.info.owner_id == owner_id and handle.info.domain == domain
+
+
+def _stop_heartbeat(handle: ClaimHandle) -> None:
+    """Stop the heartbeat of `handle` without touching its record, as `release` does first."""
+    # `ClaimHandle` offers no public stop; `release` sets this event before anything else.
+    handle._stop.set()
 
 
 def _register(handles: list[ClaimHandle], handle: ClaimHandle) -> None:

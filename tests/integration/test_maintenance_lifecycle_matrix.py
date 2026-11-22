@@ -21,6 +21,7 @@ The kills run in a child process through `tests.helpers.kill`.
 
 from __future__ import annotations
 
+import errno
 import json
 import zipfile
 from collections.abc import Callable
@@ -35,8 +36,10 @@ import zarr
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import WriteDomain
 from firecube.core.product.open import open_product
+from firecube.maintenance._run import MaintenanceRun
 from tests.helpers.kill import KILLED, WINDOWS, run_command
 from tests.helpers.runs import unmark_store
 from tests.helpers.storage import stamp_test_label
@@ -469,10 +472,10 @@ def test_dry_run_exits_with_the_code_of_the_real_run_on_an_admission_refusal(tmp
 def test_rechunk_never_marks_its_source_store_though_it_shares_the_target_label(tmp_path):
     world = ROWS["rechunk"].build(tmp_path)
     source = world.claimed[0]
-    (source / ".firecube/active.json").unlink(missing_ok=True)
+    unmark_store(source)
     result = CliRunner().invoke(cli, world.real)
     assert result.exit_code == 0, result.output
-    assert not (source / ".firecube/active.json").exists()
+    assert not (source / ".firecube/active/_mark.json").exists()
     assert not list((source / ".firecube/active").glob("*"))
     assert _runs(world.control), "the target records its own run"
 
@@ -516,4 +519,46 @@ def test_ctrl_c_records_the_run_failed_releases_the_claim_and_exits_130(tmp_path
 
     assert child.returncode == 130, child.stderr[-1500:]
     assert _new_statuses(world, before) == ["failed"]
+    assert _claims_left(world) == {}
+
+
+@pytest.mark.parametrize("name", list(ROWS))
+def test_ctrl_c_at_the_entry_of_the_claim_release_still_leaves_no_claim_held_symptom_l2(
+    tmp_path, monkeypatch, name
+):
+    world = ROWS[name].build(tmp_path)
+    real_release, interrupted, held = MaintenanceRun._release, [], []
+
+    def interrupt_once(self, pending):
+        if not interrupted:
+            interrupted.append(True)
+            held.extend(self._handles)
+            raise KeyboardInterrupt
+        return real_release(self, pending)
+
+    monkeypatch.setattr(MaintenanceRun, "_release", interrupt_once)
+    try:
+        result = CliRunner().invoke(cli, world.real)
+        assert interrupted, f"the command never released a claim: {result.output}"
+        assert result.exit_code == 130, f"the interrupt was swallowed: {result.output}"
+        assert _claims_left(world) == {}, "the interrupted release left a claim held"
+    finally:
+        for handle in held:  # a claim the interrupt left behind keeps its heartbeat alive
+            handle.release()
+
+
+@pytest.mark.parametrize("record", ["record_maintenance_started", "record_maintenance_completed"])
+@pytest.mark.parametrize("name", list(ROWS))
+def test_a_full_disk_in_a_run_record_exits_4_and_frees_the_claims_symptom_l4(
+    tmp_path, monkeypatch, name, record
+):
+    world = ROWS[name].build(tmp_path)
+
+    def disk_full(self, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ChunkManager, record, disk_full)
+    result = CliRunner().invoke(cli, world.real)
+
+    assert result.exit_code == 4, f"exit {result.exit_code}: {result.output}"
     assert _claims_left(world) == {}

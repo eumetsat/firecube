@@ -229,6 +229,7 @@ def test_case_insensitive_flags_accepted(tmp_path: Path) -> None:
 @pytest.mark.contract
 def test_multires_refused_under_exclusive_maintenance(tmp_path: Path) -> None:
     from firecube.core.controlplane import ChunkManager
+    from tests.helpers.maintenance import hold_exclusive_maintenance
     from tests.helpers.storage import make_test_binding
 
     store = tmp_path / "x.zarr"
@@ -239,13 +240,12 @@ def test_multires_refused_under_exclusive_maintenance(tmp_path: Path) -> None:
     ds.to_zarr(store, zarr_format=3, consolidated=False)
     (tmp_path / "ws").mkdir()
     manager = ChunkManager(binding=make_test_binding(tmp_path, product="x.zarr"), workspace=tmp_path / "ws")  # fmt: skip
-    claim = manager.acquire_exclusive_maintenance(product="x.zarr", run_id="other-maintenance-run")
-    before = {k: v for k, v in _store_bytes(store).items() if not k.startswith(".firecube")}
     try:
-        flags = ["--storage-type", "local", "--storage-driver", "fsspec", "--resolutions", "2"]
-        result = _invoke_multires(["--target", store.as_uri(), *flags])
+        with hold_exclusive_maintenance(manager, "x.zarr", "other-maintenance-run"):
+            before = {k: v for k, v in _store_bytes(store).items() if not k.startswith(".firecube")}
+            flags = ["--storage-type", "local", "--storage-driver", "fsspec", "--resolutions", "2"]
+            result = _invoke_multires(["--target", store.as_uri(), *flags])
     finally:
-        claim.release()
         manager.close()
 
     after = {k: v for k, v in _store_bytes(store).items() if not k.startswith(".firecube")}
@@ -264,6 +264,7 @@ def test_library_multires_checks_written_store_when_name_differs(
     from firecube.core.product.open import open_product
     from firecube.core.storage.uri import StorageUri
     from firecube.core.zarr.multires import MultiresConfig, ZarrMultiresBuilder
+    from tests.helpers.maintenance import hold_exclusive_maintenance
     from tests.helpers.storage import make_test_binding
 
     store = tmp_path / (claimed if other else "physical.zarr")
@@ -271,15 +272,14 @@ def test_library_multires_checks_written_store_when_name_differs(
     held = make_test_binding(tmp_path, product=store.name)
     held = replace(held, identity=replace(held.identity, product_name=claimed))
     holder = ChunkManager(binding=held, workspace=tmp_path)
-    claim = holder.acquire_exclusive_maintenance(product=claimed, run_id="other-run")
     with (
+        hold_exclusive_maintenance(holder, claimed, "other-run"),
         open_product(
             StorageUri.from_local_path(tmp_path / (other or store.name)),
             format="zarr",
             product_name=other or claimed,
             require_label=False,
         ) as product,
-        claim,
         pytest.raises(ProductUnderMaintenanceError),
     ):
         builder = ZarrMultiresBuilder(

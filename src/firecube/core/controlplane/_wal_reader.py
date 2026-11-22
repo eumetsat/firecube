@@ -68,6 +68,9 @@ _TERMINAL_EVENT_TYPES: Final = frozenset(
     {EVENT_RUN_COMPLETED, EVENT_RUN_FAILED, EVENT_RUN_ABANDONED}
 )
 
+# The text of errno ENOTDIR in an obstore local-store error.
+_OS_ERROR_NOT_A_DIRECTORY: Final = "Not a directory (os error 20)"
+
 
 class RunReadError(Exception):
     """Storage could not read one run's `run.json` or list its directory."""
@@ -113,15 +116,36 @@ class WalReader:
 
         A missing directory lists as no segments; any other listing error propagates.
         """
+        return self._segment_paths(self._list_run_dir(run_dir))
+
+    def _list_run_dir(self, run_dir: StorageUri) -> list[StorageUri]:
+        """List everything in a run directory; a missing directory lists as empty."""
         try:
             entries = self._fs.ls(run_dir, detail=False)
         except FileNotFoundError:
             return []
-        paths = [self._entry_to_uri(item, run_dir) for item in entries]
+        return [self._entry_to_uri(item, run_dir) for item in entries]
+
+    @staticmethod
+    def _segment_paths(names: list[StorageUri]) -> list[StorageUri]:
+        """Return the `.jsonl` event segments among `names`, sorted."""
         return sorted(
-            (path for path in paths if path.path.endswith(".jsonl")),
+            (path for path in names if path.path.endswith(".jsonl")),
             key=lambda p: p.to_str(),
         )
+
+    def _reread_listed_run_json(
+        self, raw: bytes | None, names: list[StorageUri], meta_uri: StorageUri
+    ) -> bytes | None:
+        """Settle an absent `run.json` the run directory's listing names.
+
+        A driver may answer the first fetch from a listing cache. A name that still has no
+        object is a prefix that holds objects: a damaged record, returned as blank bytes.
+        """
+        if raw is not None or not any(p.path.rstrip("/").endswith("/run.json") for p in names):
+            return raw
+        reread = self._read_run_json(meta_uri)
+        return b"" if reread is None else reread
 
     @staticmethod
     def _run_id_from_dir(run_dir: StorageUri, runs_dir: StorageUri) -> str:
@@ -133,12 +157,10 @@ class WalReader:
             return run_path[len(prefix) :]
         return run_path.lstrip("/")
 
-    @staticmethod
-    def _run_id_from_parent(run_dir: StorageUri) -> str:
-        """Return a run-id relative to the directory's immediate parent."""
-        parent_path = run_dir.parent().path.rstrip("/")
-        run_path = run_dir.path.rstrip("/")
-        return run_path.removeprefix(f"{parent_path}/").lstrip("/")
+    def _run_id_of(self, product: str, run_dir: StorageUri) -> str:
+        """Return the run id of `run_dir`: its full path beneath the product's `runs/`."""
+        control_path, _control_uri = self._resolver(product)
+        return self._run_id_from_dir(run_dir, control_path.join(RUNS_DIRNAME))
 
     def path_timestamp(self, path: StorageUri) -> float:
         """Extract filesystem modification timestamp for a path."""
@@ -190,12 +212,23 @@ class WalReader:
         return None
 
     def _read_run_json(self, meta_uri: StorageUri) -> bytes | None:
-        """Return the bytes of `meta_uri`, or None when it is gone; other storage errors raise."""
+        """Return the bytes of `meta_uri` from one GET, or None when it is gone.
+
+        A `run.json` that is a directory reads as blank bytes, as a listed prefix does (see
+        `_reread_listed_run_json`). `NotADirectoryError`, which says the run's entry is a
+        file, and other errors raise.
+        """
         try:
-            with self._fs.open(meta_uri, "rb") as handle:
-                return bytes(handle.read())
+            return self._fs.read_bytes(meta_uri)
         except FileNotFoundError:
             return None
+        except IsADirectoryError:
+            return b""
+        except Exception as exc:
+            # A local obstore reports the run entry being a file only in its message.
+            if _OS_ERROR_NOT_A_DIRECTORY in str(exc):
+                raise NotADirectoryError(str(exc)) from exc
+            raise
 
     def _damaged_entry(
         self,
@@ -247,17 +280,20 @@ class WalReader:
         run_uri: str,
         raw: bytes | None,
         segment_paths: list[StorageUri],
-        keep_recorded_run_id: bool,
+        entry_is_file: bool = False,
     ) -> dict[str, Any] | None:
         """Turn what a run directory holds into its run entry, or None when it holds no run yet.
 
         The classifier decides; this adds the directory facts. A damaged run gets an entry
-        whose `status` is `damaged`. With `keep_recorded_run_id`, an intact record keeps the
-        `run_id` it records.
+        whose `status` is `damaged`. An intact record names the run `run_id`, which it records.
         """
         meta_uri = run_dir.join("run.json")
         record = classify_run_json(
-            raw, has_segments=bool(segment_paths), run_json_mtime=lambda: self._mtime(meta_uri)
+            raw,
+            run_id=run_id,
+            has_segments=bool(segment_paths),
+            run_json_mtime=lambda: self._mtime(meta_uri),
+            entry_is_file=entry_is_file,
         )
         if record is None:
             return None
@@ -274,11 +310,9 @@ class WalReader:
         entry["run_dir"] = run_dir.to_str()
         entry["run_uri"] = str(entry.get("run_uri") or run_uri)
         entry["product"] = product
-        if not keep_recorded_run_id:
-            entry["run_id"] = run_id
         return entry
 
-    def _needs_segment_listing(self, raw: bytes | None, meta_uri: StorageUri) -> bool:
+    def _needs_segment_listing(self, raw: bytes | None, meta_uri: StorageUri, run_id: str) -> bool:
         """Tell whether a run with these `run.json` bytes needs its directory listed.
 
         The listing decides the state of an absent or blank `run.json`, and a damaged run's
@@ -287,7 +321,7 @@ class WalReader:
         if run_json_needs_segment_listing(raw):
             return True
         record = classify_run_json(
-            raw, has_segments=False, run_json_mtime=lambda: self._mtime(meta_uri)
+            raw, run_id=run_id, has_segments=False, run_json_mtime=lambda: self._mtime(meta_uri)
         )
         return record is not None and (record.is_damaged or record.payload is None)
 
@@ -303,16 +337,21 @@ class WalReader:
 
         Returns None when the directory holds no run yet (see `classify_run_json`). A damaged
         run returns an entry whose `status` is `damaged` and whose `error` says why. Only a
-        storage error raises.
+        storage error raises. Without `run_id`, the run id is the path beneath `runs/`.
         """
-        run_id = run_id or self._run_id_from_parent(run_dir)
+        run_id = run_id or self._run_id_of(product, run_dir)
         meta_uri = run_dir.join("run.json")
-        raw = self._read_run_json(meta_uri) if self._fs.exists(meta_uri) else None
-        segment_paths = (
-            self.list_run_segment_paths(run_dir)
-            if self._needs_segment_listing(raw, meta_uri)
-            else []
-        )
+        try:
+            raw = self._read_run_json(meta_uri)
+        except NotADirectoryError:
+            return self._file_entry(
+                product=product, run_id=run_id, run_dir=run_dir, run_uri=run_uri
+            )
+        segment_paths: list[StorageUri] = []
+        if self._needs_segment_listing(raw, meta_uri, run_id):
+            names = self._list_run_dir(run_dir)
+            segment_paths = self._segment_paths(names)
+            raw = self._reread_listed_run_json(raw, names, meta_uri)
         return self._entry_for(
             product=product,
             run_id=run_id,
@@ -320,7 +359,20 @@ class WalReader:
             run_uri=run_uri,
             raw=raw,
             segment_paths=segment_paths,
-            keep_recorded_run_id=True,
+        )
+
+    def _file_entry(
+        self, *, product: str, run_id: str, run_dir: StorageUri, run_uri: str
+    ) -> dict[str, Any] | None:
+        """Return the damaged entry of a run whose entry under `runs/` is a file."""
+        return self._entry_for(
+            product=product,
+            run_id=run_id,
+            run_dir=run_dir,
+            run_uri=run_uri,
+            raw=None,
+            segment_paths=[],
+            entry_is_file=True,
         )
 
     def list_run_entries(self, product: str) -> list[dict[str, Any]]:
@@ -421,10 +473,14 @@ class WalReader:
         meta_uri = run_dir.join("run.json")
         try:
             raw = self._read_run_json(meta_uri)
+        except NotADirectoryError:
+            return self._file_entry(
+                product=product, run_id=run_id, run_dir=run_dir, run_uri=run_uri
+            )
         except Exception as exc:
             raise RunReadError(f"run.json not read: {exc}") from exc
         segment_paths: list[StorageUri] = []
-        if self._needs_segment_listing(raw, meta_uri):
+        if self._needs_segment_listing(raw, meta_uri, run_id):
             try:
                 names = [
                     self._entry_to_uri(child, run_dir)
@@ -434,15 +490,11 @@ class WalReader:
                 names = []
             except Exception as exc:
                 raise RunReadError(f"run directory not listed: {exc}") from exc
-            segment_paths = sorted(
-                (path for path in names if path.path.endswith(".jsonl")), key=lambda p: p.to_str()
-            )
-            if raw is None and any(path.path.rstrip("/").endswith("/run.json") for path in names):
-                # A driver may answer the first fetch from a listing cache the fresh one renewed.
-                try:
-                    raw = self._read_run_json(meta_uri)
-                except Exception as exc:
-                    raise RunReadError(f"run.json not read: {exc}") from exc
+            segment_paths = self._segment_paths(names)
+            try:
+                raw = self._reread_listed_run_json(raw, names, meta_uri)
+            except Exception as exc:
+                raise RunReadError(f"run.json not read: {exc}") from exc
         return self._entry_for(
             product=product,
             run_id=run_id,
@@ -450,7 +502,6 @@ class WalReader:
             run_uri=run_uri,
             raw=raw,
             segment_paths=segment_paths,
-            keep_recorded_run_id=False,
         )
 
     def read_run_segment(
@@ -516,7 +567,7 @@ class WalReader:
         Segments are read in sorted order; `RunSegmentJudge` holds the torn-tail rules.
         Damage and storage errors raise ControlPlaneCorruptionError.
         """
-        events, damage = self._replay_run(product, run_entry)
+        events, damage = self.replay_run(product, run_entry)
         if damage is not None:
             raise ControlPlaneCorruptionError(damage)
         return events
@@ -527,12 +578,16 @@ class WalReader:
         Raises:
             ControlPlaneCorruptionError: A segment cannot be listed or read.
         """
-        return self._replay_run(product, run_entry)[1]
+        return self.replay_run(product, run_entry)[1]
 
-    def _replay_run(
+    def replay_run(
         self, product: str, run_entry: dict[str, Any]
     ) -> tuple[list[dict[str, Any]], str | None]:
-        """Return a run's events and the damage message of its segments, or None."""
+        """Return a run's events and the damage message of its segments, or None.
+
+        Raises:
+            ControlPlaneCorruptionError: A segment cannot be listed or read.
+        """
         run_dir = StorageUri.parse(str(run_entry["run_dir"]))
         run_id = str(run_entry.get("run_id", "unknown"))
         try:

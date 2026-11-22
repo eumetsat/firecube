@@ -30,6 +30,8 @@ import zarr
 from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec
 from zarr.registry import get_codec_class
 
+from firecube.ingestor.runtime.zarr.root_group import refuse_reserved_attrs_of_group
+
 if TYPE_CHECKING:
     from firecube.core.filesystem.store_factory import ZarrStoreHandle
 
@@ -546,6 +548,9 @@ def write_dataset_to_zarr(
         if consolidate:
             _consolidate_metadata_best_effort(effective_store, logger=logger)
         return
+
+    # Nothing is written yet. The root document holds the index mirror, as in DirectZarr.
+    refuse_reserved_attrs_of_group(group, ds.attrs)
 
     effective_shard_shape: dict[str, int] | None = shard_shape
     effective_chunk_shape: dict[str, int] | None = chunk_shape

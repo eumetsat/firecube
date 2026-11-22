@@ -73,7 +73,8 @@ lost since the base. To restore a chain, see
 [Restore An Incremental Backup Chain](restore.md#restore-an-incremental-backup-chain).
 
 Add `--dry-run` to preview the archive. The preview writes nothing. It makes the
-refusals in the table below, except the refusal for a deleted key. The output
+refusals in the table below, except the refusal for a deleted key. It also
+makes the refusals of [Access And Claims](#access-and-claims). The output
 names the predecessor:
 
 ```text
@@ -258,8 +259,9 @@ with status `complete` or `failed`:
 firecube chunks runs list --target "$TARGET"
 ```
 
-If Firecube cannot write the record, the run can stay `started`. See
-[Access And Claims](#access-and-claims).
+The command records the run after it writes the archive. If a kill ends the
+command, no run exists. If Firecube cannot write the record, the run can stay
+`started`. See [Access And Claims](#access-and-claims).
 
 Products without a `.firecube/schema.json` file are archived without a record
 and are not modified.
@@ -272,19 +274,34 @@ source.
 
 - The command takes the maintenance claim of the product for the whole create.
   If another claim is active on the product, the command stops and names it.
+- The command refuses a product that holds an unfinished run or a damaged run.
+  The refusal names the run and the `chunks runs abandon` command. The dry run
+  makes the same refusals, exits 1 and writes nothing.
 - The command refuses anonymous storage access (`--storage-anonymous`) and
   exits with code 2. Use credentials that can write to the source.
-- If the command cannot write the record, it exits with code 1. The archive
-  file stays in place. The message names the archive path and the record error.
-  The run of the failed create can stay `started`. Recover with these steps:
+- If you press Ctrl-C while the command works, it records the run `failed`,
+  releases the claim and exits 130. An interrupt during the final release can
+  leave the run `complete` with exit 130. After an interrupt, read the status
+  of the run with `chunks runs list` and the claims with `chunks claims list`.
+- If the storage fails the record with a storage error, such as a full disk, the
+  command exits 4. Any other record failure exits 1.
+- If the command cannot write the record, the archive file stays in place. The
+  message starts with `Archive written to <path>, but recording it in the control
+  plane of <product> failed` and names the record error. The run of the failed
+  create can stay `started`. Recover with these steps:
   1. Fix the cause of the record error.
-  2. List the runs that have the status `started`:
+  2. List the runs that have the status `started` and the runs that have the
+     status `damaged`. The filter `--status started` does not list a damaged
+     run:
 
      ```bash
      firecube chunks runs list --target "$TARGET" --status started
+     firecube chunks runs list --target "$TARGET" --status damaged
      ```
 
-  3. Abandon the earlier `archive-create-…` run:
+  3. Abandon the earlier `archive-create-…` run. The flag
+     `--yes-i-really-mean-it` is required off a terminal, and for a damaged run
+     that has event segments:
 
      ```bash
      firecube chunks runs abandon \
@@ -294,9 +311,74 @@ source.
        --yes-i-really-mean-it
      ```
 
-  4. Run the create again with `--overwrite --yes-i-really-mean-it`.
+  4. Run the create again with `--overwrite --yes-i-really-mean-it`. For an
+     incremental archive, give a new `--archive` path instead. An incremental
+     create refuses an existing path.
 
 A source without a `.firecube/schema.json` file gets no claim and no record.
+
+### Recover From A Kill
+
+The command records its run after it writes the archive, not before. The archive
+holds a copy of the control plane of the product. A run recorded before the work
+would be in that copy as an unfinished run. A restore brings back the runs that
+the archive holds, so that run would block the restored product. The archive
+therefore never depends on a record of its own create.
+
+A kill, such as SIGKILL or a pod eviction, ends the command in one of three
+phases. Each phase leaves the claim `<product>:maintenance:archive_create` in
+place. The next create and its dry run refuse and name the claim. Find the phase
+before you act:
+
+1. Make sure that no process of the create still runs.
+2. Look for a file at the archive path.
+3. List the runs that have the status `started`:
+
+   ```bash
+   firecube chunks runs list --target "$TARGET" --status started
+   ```
+
+| Phase of the kill | Archive path | Run record |
+|---|---|---|
+| Before the archive is published | No file. A file `<archive>.<id>.partial` can exist. | None. |
+| After the archive is published, before the run is recorded | The whole archive | None. |
+| While the run is recorded | The whole archive | An `archive-create-…` run with the status `started`. |
+
+A kill before the publication leaves a snapshot, a digest inventory and no run.
+Recover with these steps:
+
+1. Clear the claim:
+
+   ```bash
+   firecube chunks claims clear \
+     --target "$TARGET" \
+     --domain "<product>:maintenance:archive_create" \
+     --force \
+     --yes-i-really-mean-it
+   ```
+
+2. Delete the `.partial` file, if one exists.
+3. Run the same create again. The new run takes a new snapshot and a new
+   inventory. The snapshot of the killed create stays unused.
+
+A kill after the publication leaves a whole archive that no run records. Do not
+run the same create again over it. A full create without `--overwrite` exits 1
+with `Target file already exists`. An incremental create always refuses an
+existing path, and `--overwrite` does not change this. Recover with these steps:
+
+1. Verify the archive:
+
+   ```bash
+   firecube archive validate --archive "$ARCHIVE_URI"
+   ```
+
+2. If the archive is valid, keep it as a plain copy. No run holds its journal,
+   so a later `--since` cannot use it as a predecessor.
+3. If a run with the status `started` exists, abandon it with
+   `chunks runs abandon`, as in [Access And Claims](#access-and-claims). The
+   abandon releases the claim. If no run exists, clear the claim as above.
+4. To write a chain archive, run the create again with a new `--archive` path.
+5. If the archive is not valid, delete it. Then run the create again.
 
 ## Next Steps
 

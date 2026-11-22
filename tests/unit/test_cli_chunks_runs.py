@@ -17,12 +17,27 @@ from __future__ import annotations
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
+from firecube.core.controlplane.types import RunInfo
 from tests.helpers.chunks import bound
 
 
 class _FakeRunsManager:
     def __init__(self) -> None:
         self.abandoned: list[tuple[str, str, str]] = []
+
+    def read_run(self, *, product: str, run_id: str) -> RunInfo:
+        return RunInfo(
+            product=product,
+            run_id=run_id,
+            status="started",
+            run_dir=f"/tmp/{run_id}",
+            run_uri=f"file:///tmp/{run_id}",
+            started_at=0.0,
+            updated_at=0.0,
+            completed_at=None,
+            events=0,
+            parts=0,
+        )
 
     def abandon_run(self, *, product: str, run_id: str, reason: str):
         self.abandoned.append((product, run_id, reason))

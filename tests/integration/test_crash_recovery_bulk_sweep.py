@@ -329,6 +329,58 @@ def test_crash_recovery_full_flow(tmp_path: Path) -> None:
     assert "Rebuilt compact cache" in result.output
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("run_stale_threshold_s", "0"),
+        ("run_stale_threshold_s", -1),
+        ("updated_at", float("nan")),
+        ("run_stale_threshold_s", True),
+        ("run_stale_threshold_s", float("inf")),
+        ("run_stale_threshold_s", float("nan")),
+        ("updated_at", True),
+        ("updated_at", 0),
+        ("updated_at", -1),
+    ],
+    ids=[
+        "threshold_zero_string",
+        "threshold_negative",
+        "updated_at_nan",
+        "threshold_boolean",
+        "threshold_infinite",
+        "threshold_nan",
+        "updated_at_boolean",
+        "updated_at_zero",
+        "updated_at_negative",
+    ],
+)
+def test_the_sweep_never_abandons_a_started_run_with_an_unusable_age_symptom_c4(
+    tmp_path: Path, field: str, value: Any
+) -> None:
+    """A stale threshold that is not a positive number, or an updated_at that is not finite,
+    leaves the run's age unknown: the record is damaged and only its id abandons it."""
+    run_dir = _write_run(
+        tmp_path, product=PRODUCT, run_id="odd-age", status="started", updated_at=time.time() - 7200
+    )
+    payload = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    (run_dir / "run.json").write_text(json.dumps({**payload, field: value}), encoding="utf-8")
+    before = (run_dir / "run.json").read_bytes()
+    target = ("--target", _product_uri(tmp_path, PRODUCT), "--workspace", str(tmp_path / "ws"))
+
+    swept = CliRunner().invoke(
+        cli,
+        ["chunks", "runs", "abandon", *target, "--all-stale", "--reason", "sweep", "--yes-i-really-mean-it"],
+    )  # fmt: skip
+
+    assert swept.exit_code == 0, swept.output
+    assert (run_dir / "run.json").read_bytes() == before, "the sweep rewrote the run"
+    assert "odd-age" in swept.output and "damaged" in swept.output.lower(), swept.output
+    listed = CliRunner().invoke(cli, ["chunks", "runs", "list", *target, "-f", "json"])
+    assert {run["run_id"]: run["status"] for run in json.loads(listed.stdout)} == {
+        "odd-age": "damaged"
+    }, listed.output
+
+
 # --- Test 2: T5 op-count assertion (end-to-end enforce()) ---------------------
 
 

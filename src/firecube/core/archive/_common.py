@@ -43,10 +43,10 @@ if TYPE_CHECKING:
 
 PRODUCT_LABEL_KEY = f"{CONTROL_DIRNAME}/{PRODUCT_LABEL_FILENAME}"
 """The product key of the label stamp, relative to the product root."""
-ACTIVE_MARK_KEY = f"{CONTROL_DIRNAME}/{ACTIVE_MARK_FILENAME}"
-"""The product key of the store mark, relative to the product root."""
 ACTIVE_PREFIX = f"{CONTROL_DIRNAME}/{ACTIVE_DIRNAME}/"
-"""The key prefix of the active-run markers, relative to the product root."""
+"""The key prefix of the active-run markers and the store mark, relative to the product root."""
+ACTIVE_MARK_KEY = f"{ACTIVE_PREFIX}{ACTIVE_MARK_FILENAME}"
+"""The product key of the store mark, relative to the product root."""
 
 
 def refuse_other_product_label(session: StorageSession, label: str) -> None:
@@ -88,8 +88,8 @@ def clear_target(target_path: Path, *, keep_run_id: str | None) -> None:
 
     The kept entries are ``.firecube/claims/``, ``.firecube/schema.json``,
     ``.firecube/product.json`` and, when ``keep_run_id`` is given,
-    ``.firecube/runs/<keep_run_id>/`` and its marker ``.firecube/active/<keep_run_id>``.
-    The store mark ``.firecube/active.json`` goes, so the next writer scans every run.
+    ``.firecube/runs/<keep_run_id>/`` and its marker in ``.firecube/active/``. The store
+    mark ``.firecube/active/_mark.json`` goes, so the next writer scans every run.
 
     Raises:
         ConfigurationError: If the target, a kept entry or a directory holding one
@@ -105,11 +105,11 @@ def clear_target(target_path: Path, *, keep_run_id: str | None) -> None:
 
 
 def is_active_run_key(key: str) -> bool:
-    """Tell whether a product key is the store mark or an active-run marker.
+    """Tell whether a product key lies in `.firecube/active/`: the store mark or a marker.
 
     A restore copies neither: the runs it copies carry no markers, so the store stays unmarked.
     """
-    return key == ACTIVE_MARK_KEY or key.startswith(ACTIVE_PREFIX)
+    return key.startswith(ACTIVE_PREFIX)
 
 
 def remove_store_mark(target_path: Path) -> None:

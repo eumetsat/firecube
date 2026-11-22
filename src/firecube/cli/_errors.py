@@ -21,6 +21,7 @@ passes unchanged; any other exception prints one `Error:` line and exits with th
 
 from __future__ import annotations
 
+import errno
 import os
 import traceback
 from collections.abc import Callable, Iterator
@@ -46,6 +47,20 @@ _OS_PATH_ERRORS: tuple[type[OSError], ...] = (
     IsADirectoryError,
     NotADirectoryError,
     PermissionError,
+)
+
+# OS error numbers that mean the storage failed a read or a write: it is full, over quota,
+# read-only, failing or unreachable. An OSError without an error number is not one.
+_STORAGE_ERRNOS = frozenset(
+    {
+        errno.ENOSPC,
+        errno.EDQUOT,
+        errno.EFBIG,
+        errno.EROFS,
+        errno.EIO,
+        errno.ESTALE,
+        errno.ETIMEDOUT,
+    }
 )
 
 # The frames whose local `ctx` is the context of the command that runs in them.
@@ -93,6 +108,11 @@ def _is_remote_client_error(exc: BaseException) -> bool:
     )
 
 
+def _is_storage_os_error(exc: BaseException) -> bool:
+    """Return whether `exc` is an OSError whose error number says the storage failed."""
+    return isinstance(exc, OSError) and exc.errno in _STORAGE_ERRNOS
+
+
 def _is_zarr_not_found(exc: BaseException) -> bool:
     """Return whether `exc` is zarr's refusal for a missing array or group."""
     from zarr.errors import NodeNotFoundError
@@ -107,11 +127,12 @@ def classify(exc: BaseException) -> ExitCode:
 
     - 130: an interrupt or `click.Abort`.
     - 2: a `ConfigurationError`.
-    - 4: an `OptionalExtraMissingError` or a botocore error anywhere in the chain.
+    - 4: an `OptionalExtraMissingError`, a botocore error or a storage `OSError`, such as
+      a full disk, anywhere in the chain.
     - 4: a `StorageError` or a `StoragePreflightError`.
     - 1: any other `FirecubeError`, or zarr's missing-node error.
     - 4: a missing or inaccessible path.
-    - 70: anything else.
+    - 70: anything else, such as another `OSError` without a storage error number.
     """
     from firecube.ingestor.runtime.preflight import StoragePreflightError
 
@@ -120,7 +141,12 @@ def classify(exc: BaseException) -> ExitCode:
     if isinstance(exc, ConfigurationError):
         return ExitCode.USAGE
     chain = list(_chain(exc))
-    if any(isinstance(e, OptionalExtraMissingError) or _is_remote_client_error(e) for e in chain):
+    if any(
+        isinstance(e, OptionalExtraMissingError)
+        or _is_remote_client_error(e)
+        or _is_storage_os_error(e)
+        for e in chain
+    ):
         return ExitCode.RUNTIME_ERROR
     if isinstance(exc, StorageError | StoragePreflightError):
         return ExitCode.RUNTIME_ERROR

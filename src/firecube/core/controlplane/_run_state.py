@@ -26,6 +26,7 @@ functions raise for no content of a record.
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
@@ -50,11 +51,17 @@ TERMINAL_STATES: Final = frozenset({RunState.COMPLETE, RunState.FAILED, RunState
 
 _STATES: Final = frozenset(RunState)
 
-PENDING_RUN_META_S: Final = 120
-"""Seconds a zero-byte `run.json` without segments counts as a write in progress.
 
-Equal to the claim stale threshold. Only writers older than v0.1.5 leave such a file.
-"""
+def pending_run_meta_s() -> int:
+    """Return the seconds a zero-byte `run.json` without segments counts as a write in progress.
+
+    The value is the claim stale threshold. Only writers older than v0.1.5 leave such a file.
+    """
+    # Imported here: `claims` imports `types`, which imports this module.
+    from firecube.core.controlplane.claims import DEFAULT_STALE_THRESHOLD_S
+
+    return DEFAULT_STALE_THRESHOLD_S
+
 
 # Why a run is damaged. A run entry records the reason in its `error` field.
 MISSING_RUN_META: Final = "missing_run_meta"
@@ -63,8 +70,10 @@ EMPTY_RUN_META: Final = "empty_run_meta"
 RUN_META_NOT_AN_OBJECT: Final = "run_meta_not_an_object"
 RUN_META_STATUS_MISSING: Final = "run_meta_status_missing"
 RUN_META_STATUS_UNKNOWN: Final = "run_meta_status_unknown"
+RUN_META_RUN_ID_MISMATCH: Final = "run_meta_run_id_mismatch"
 INVALID_RUN_META_FIELD: Final = "invalid_run_meta_field"
 UNREADABLE_RUN_SEGMENT: Final = "unreadable_run_segment"
+RUN_ENTRY_NOT_A_DIRECTORY: Final = "run_entry_not_a_directory"
 
 _DAMAGE_TEXT: Final[Mapping[str, str]] = {
     MISSING_RUN_META: "run.json is missing beside the run's event segments",
@@ -73,8 +82,10 @@ _DAMAGE_TEXT: Final[Mapping[str, str]] = {
     RUN_META_NOT_AN_OBJECT: "run.json is not a JSON object",
     RUN_META_STATUS_MISSING: "run.json records no status",
     RUN_META_STATUS_UNKNOWN: "run.json records an unknown status",
+    RUN_META_RUN_ID_MISMATCH: "run.json records another run id, or none",
     INVALID_RUN_META_FIELD: "a field of run.json has the wrong type",
     UNREADABLE_RUN_SEGMENT: "an event segment of the run does not parse",
+    RUN_ENTRY_NOT_A_DIRECTORY: "the run's entry under runs/ is a file, not a directory",
 }
 
 # Exceptions a field conversion raises for a value of the wrong type or range.
@@ -151,24 +162,30 @@ def describe_damage(reason: object) -> str:
 def classify_run_json(
     raw: bytes | None,
     *,
+    run_id: str,
     has_segments: bool,
     run_json_mtime: Callable[[], float | None],
+    entry_is_file: bool = False,
 ) -> RunRecord | None:
     """Judge the bytes of a run's `run.json` beside the facts of its directory listing.
 
     Returns None when the directory holds no run yet: neither `run.json` nor segments, or a
-    zero-byte `run.json` without segments younger than `PENDING_RUN_META_S`. The age is
+    zero-byte `run.json` without segments younger than `pending_run_meta_s()`. The age is
     `time.time()` minus `run_json_mtime()`, called only for that file; an unknown mtime is
-    old.
+    old. A record whose `run_id` is not the directory's name is damaged.
 
     Args:
         raw: The bytes of `run.json`, or None when it is absent.
+        run_id: The name of the run's directory under `runs/`.
         has_segments: Whether the run directory lists an event segment.
         run_json_mtime: Returns the mtime of `run.json` in epoch seconds, or None.
+        entry_is_file: Whether the run's entry under `runs/` is a file, not a directory.
 
     Returns:
         The judged record, or None when there is no run yet.
     """
+    if entry_is_file:
+        return _damaged(RUN_ENTRY_NOT_A_DIRECTORY)
     if raw is None:
         return _damaged(MISSING_RUN_META) if has_segments else None
     try:
@@ -179,7 +196,7 @@ def classify_run_json(
         if has_segments:
             return _damaged(UNREADABLE_RUN_META)
         mtime = run_json_mtime()
-        if mtime is not None and time.time() - mtime < PENDING_RUN_META_S:
+        if mtime is not None and time.time() - mtime < pending_run_meta_s():
             return None
         known = mtime if mtime is not None else 0.0
         return RunRecord(
@@ -191,7 +208,10 @@ def classify_run_json(
         return _damaged(UNREADABLE_RUN_META)
     if not isinstance(payload, dict):
         return _damaged(RUN_META_NOT_AN_OBJECT)
-    return classify_entry(payload)
+    record = classify_entry(payload)
+    if not record.is_damaged and payload.get("run_id") != run_id:
+        return _damaged_with_times(payload, RUN_META_RUN_ID_MISMATCH)
+    return record
 
 
 def classify_entry(entry: Mapping[str, Any]) -> RunRecord:
@@ -369,11 +389,14 @@ def _damaged_with_times(entry: Mapping[str, Any], reason: str) -> RunRecord:
 
 
 def _or_zero[N: (int, float)](convert: Callable[[Any], N], value: Any) -> N:
-    """Convert `value`, or return zero when it is empty or of the wrong type."""
+    """Convert `value`, or return zero when it is empty, a bool, of the wrong type or not finite."""
+    if isinstance(value, bool):
+        return convert(0)
     try:
-        return convert(value or 0)
+        converted = convert(value or 0)
     except _FIELD_ERRORS:
         return convert(0)
+    return converted if math.isfinite(converted) else convert(0)
 
 
 def _number(entry: Mapping[str, Any], key: str) -> Any:
@@ -400,20 +423,42 @@ def _slots(entry: Mapping[str, Any]) -> tuple[tuple[int, int] | None, str | None
     return deserialize_slot_range(slot_range), deserialize_slot_group(slot_group)
 
 
+def _positive(entry: Mapping[str, Any], key: str, convert: Callable[[Any], float]) -> float | None:
+    """Return field `key` converted, or None when it is absent or null.
+
+    Raises:
+        TypeError: The field holds a bool, a container or an empty string.
+        ValueError: The converted value is not a positive finite number.
+    """
+    value = _number(entry, key)
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise TypeError(f"run.json field {key!r} holds bool {value!r}")
+    converted = convert(value)
+    if not (math.isfinite(converted) and converted > 0):
+        raise ValueError(f"run.json field {key!r} holds {value!r}, not a positive finite number")
+    return converted
+
+
 def _converted(entry: Mapping[str, Any], state: RunState) -> RunRecord:
-    """Convert the fields of a record with a valid status; a wrong type raises."""
+    """Convert the fields of a record with a valid status; a wrong type or range raises.
+
+    `updated_at` and `run_stale_threshold_s` decide a run's age, so each must be absent or a
+    positive finite number.
+    """
     completed_at = _number(entry, "completed_at")
-    threshold = _number(entry, "run_stale_threshold_s")
+    threshold = _positive(entry, "run_stale_threshold_s", int)
     slot_range, slot_group = _slots(entry)
     return RunRecord(
         state=state,
         payload=entry,
         started_at=float(_number(entry, "started_at") or 0.0),
-        updated_at=float(_number(entry, "updated_at") or 0.0),
+        updated_at=_positive(entry, "updated_at", float) or 0.0,
         completed_at=float(completed_at or 0.0) if completed_at is not None else None,
         events=int(_number(entry, "events") or 0),
         parts=int(_number(entry, "parts") or 0),
-        stale_threshold_s=int(threshold) if threshold else None,
+        stale_threshold_s=None if threshold is None else int(threshold),
         timestamps_skipped=int(_number(entry, "timestamps_skipped") or 0),
         size=int(_number(entry, "size") or 0),
         slot_range=slot_range,

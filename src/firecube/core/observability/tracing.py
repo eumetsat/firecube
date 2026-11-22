@@ -14,6 +14,7 @@
 
 import logging
 import os
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -33,6 +34,9 @@ from opentelemetry.sdk.trace.export import (
 # The provider firecube created. It stays None when a host installed its own provider.
 _TRACER_PROVIDER: TracerProvider | None = None
 _RETIRED_PROVIDER: TracerProvider | None = None
+# Every live provider firecube created, kept so one is recognised as firecube's own
+# after the module reference to it was reset.
+_OWN_PROVIDERS: "weakref.WeakSet[TracerProvider]" = weakref.WeakSet()
 
 
 def configure_tracing(service_name: str = "firecube-service"):
@@ -46,6 +50,11 @@ def configure_tracing(service_name: str = "firecube-service"):
     headers = os.getenv("OTEL_EXPORTER_OTLP_HEADERS", "")
     existing_provider = getattr(trace, "_TRACER_PROVIDER", None)
 
+    if isinstance(existing_provider, TracerProvider) and existing_provider in _OWN_PROVIDERS:
+        # A provider firecube created stays firecube's: adopt it again, add no processor.
+        _TRACER_PROVIDER = existing_provider
+        return existing_provider
+
     if isinstance(existing_provider, TracerProvider) and existing_provider is not _RETIRED_PROVIDER:
         # A host-installed provider stays the host's: firecube adds no processor to it,
         # never records it as its own, and never shuts it down.
@@ -54,6 +63,7 @@ def configure_tracing(service_name: str = "firecube-service"):
 
     resource = Resource.create({"service.name": service_name})
     provider = TracerProvider(resource=resource)
+    _OWN_PROVIDERS.add(provider)
     if existing_provider is not None and existing_provider is _RETIRED_PROVIDER:
         # The set-once guard is already spent; swap the pointer in one assignment.
         trace._TRACER_PROVIDER = provider  # type: ignore[attr-defined]
@@ -92,6 +102,7 @@ def shutdown_tracing(timeout_millis: int = 5000) -> bool:
     # Remember the provider before shutdown: OpenTelemetry sets its global once, so
     # the next configure replaces this one by identity instead of reusing it.
     _RETIRED_PROVIDER = provider
+    _OWN_PROVIDERS.discard(provider)  # type: ignore[arg-type]
     try:
         provider.shutdown()
         _TRACER_PROVIDER = None

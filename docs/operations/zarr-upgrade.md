@@ -116,10 +116,12 @@ array has 4 chunks and a consolidated `.zmetadata`.
    would write 2 v3 documents, compare the v2 and v3 views, then delete 5 v2 documents; nothing is written
    ```
 
-   The preview checks the metadata and the presence of the chunks. It does not
-   check the admission of the exclusive maintenance claim. It does not run the
-   comparison. A real run can therefore refuse a store that the preview accepts.
-   See [Failure Recovery](#failure-recovery).
+   The preview checks the metadata and the presence of the chunks. It also checks
+   the admission of the exclusive maintenance claim, as the real run does. If
+   another claim, an unfinished run or a damaged run blocks the upgrade, the
+   preview refuses and exits 1. The refusal names the claim or the run. It does
+   not run the comparison. A real run can therefore still refuse a store that
+   the preview accepts. See [Failure Recovery](#failure-recovery).
 
 3. Run the upgrade:
 
@@ -318,6 +320,9 @@ Every refusal before the first write leaves the store as it was.
 | `holds its own consolidated image` | 1 | An array holds its own `.zmetadata`. No v3 document carries it. | Delete the `.zmetadata` of that array. Run the upgrade again. |
 | `found the v3 view unequal to the v2 view` | 1 | The comparison found a difference. The command deleted the v3 documents it wrote. | Read the listed differences. Fix the v2 store. Run the upgrade again. |
 | `hold bytes that are neither its before nor its after state` | 1 | A document of an unfinished run changed after the plan. | Restore the named documents. Rerun the command. |
+| `non-terminal or unreadable run(s) exist` or `active write claim(s) exist` | 1 | A claim, an unfinished run or a damaged run blocks the upgrade. The preview refuses the same way. | Run the command that the message prints. Run the upgrade again. |
+| A storage error, such as a full disk or a read-only store | 4 | The store failed a read or a write. The command records a started run as `failed`. | Fix the storage. Run the upgrade again. |
+| `Aborted!` | 130 | You interrupted the command. During the work, it records the run as `failed` and releases its claims. An interrupt during the final release can leave the run `complete`. | Read the status with `chunks runs list` and the claims with `chunks claims list`. If the run is `failed`, run the upgrade again. |
 | `nothing to upgrade` | 0 | The store holds Zarr v3 documents only. | No action. |
 
 A refusal for a node with no v3 form arises for these causes, among others:

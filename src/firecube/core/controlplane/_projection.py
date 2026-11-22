@@ -282,7 +282,7 @@ class ManifestProjection:
         current = load_current_state(
             product,
             product_control_exists_fn=self._repo._product_control_exists,
-            list_run_entries_fn=self._repo._list_run_entries,
+            list_run_entries_fn=self._repo._projected_run_entries,
             read_run_events_fn=self._repo._read_run_events,
             fs=self._repo._fs,
             resolver=self._repo._resolver,
@@ -299,11 +299,12 @@ class ManifestProjection:
         order (run entries by ``started_at`` then event order), mirroring the
         upsert-by-key invariant of `apply_events`. WAL order, not the record
         timestamp, decides: a replacement record carries the caller-supplied
-        replacement time, which need not be later than the active record's.
+        replacement time, which need not be later than the active record's. A damaged run
+        is refused or left out as `_projected_run_entries` says.
         """
         if not self._repo._product_control_exists(product):
             return []
-        run_entries = self._repo._list_run_entries(product)
+        run_entries = self._repo._projected_run_entries(product)
         if latest_per_key:
             run_entries = sorted(run_entries, key=_run_entry_wal_order)
         events: list[dict[str, Any]] = []

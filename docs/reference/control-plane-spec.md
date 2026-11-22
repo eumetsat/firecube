@@ -14,7 +14,7 @@ and the active-run marker carry no version field.
 |---|---|
 | Control-plane envelope: `schema.json`, run records, compact cache, `LATEST.json` | `v2` |
 | WAL events | `v3` written, `v2` and `v3` read |
-| Store mark: `active.json` | `v1` |
+| Store mark: `active/_mark.json` | `v2` |
 | Index records: `index/current.json`, `slot_index/current.json` | `v1` |
 | Metadata snapshots: manifests, records and `metadata/refs/latest.json` | `v1` |
 | Release records and the release ref `releases/refs/current.json` | `v2` |
@@ -36,7 +36,7 @@ The control plane lives inside the product root, in a directory named
     runs/<run_id>/events-NNNNN.jsonl   WAL segments for that run, NNNNN from 00000
     runs/<run_id>/plan.json      Journal of a Zarr metadata revision run, an archive create run or a snapshot restore run
     runs/rechunked-<uuid>/plan.json    Completeness record of a rechunk run
-    active.json                  Store mark, created once
+    active/_mark.json            Store mark, created once
     active/<name>                Active-run marker, one file per run that is not terminal
     claims/<digest>.json         Write claims, one file per claimed write domain
     compact/compact-<generation>.jsonl       Projected chunk records
@@ -54,8 +54,9 @@ The control plane lives inside the product root, in a directory named
     releases/inventories/<hash>.json   Inventory of the objects of the product at one cut
 ```
 
-Only the directories a product has used exist. A store that no run of this
-version has written has no `active/` directory and no `active.json`. A serial ingest without a
+Only the directories a product has used exist. The presence of the `active/`
+directory does not tell whether the store is marked. The file
+`active/_mark.json` does. A serial ingest without a
 declared index has no `index/` directory. A product with no compact cache
 rebuild has no `compact/` directory. A product with no snapshot has no
 `metadata/` directory. A release run creates the `releases/` directory when it
@@ -78,7 +79,7 @@ JSON. Writers publish through
 a temporary object followed by an atomic rename (local filesystems) or a
 conditional put (object stores).
 
-Some writes create a file and never replace it. `schema.json`, `active.json`,
+Some writes create a file and never replace it. `schema.json`, `active/_mark.json`,
 claim files, `index/current.json`, `slot_index/current.json` and release records
 fail when the file already exists. The journal `plan.json` fails too, unless the existing
 file holds the same bytes.
@@ -155,10 +156,13 @@ A run is `damaged` in these cases:
 - `run.json` is not UTF-8 text or not JSON, or it is empty and the directory holds event segments.
 - `run.json` holds a JSON value that is not an object.
 - The key `status` is missing, or its value is not one of the five states.
+- The key `run_id` of `run.json` is absent, is null, or differs from the name of the run directory.
 - One of the checked fields of `run.json` has the wrong type. The checked fields are the numeric fields, `slot_range` and `slot_group`.
+- The key `run_stale_threshold_s` or `updated_at` has a value that is not usable. An absent key or a null value reads as before. The reader converts any other value, with `int` for the threshold and `float` for `updated_at`. The key is damaged if the value is a boolean, an empty string or a container. It is damaged if the conversion fails, or if the converted number is not finite or is zero or less. An integer string such as `"120"` converts for either key. A decimal string converts only for `updated_at`. A threshold of `0.5` converts to `0`, so it is damaged.
 - `run.json` is empty, the directory holds no segments, and the file is at least 120 seconds old.
+- The entry of the run under `runs/` is a file.
 
-A `run.json` is empty when it is zero bytes or holds only whitespace. An empty
+A `run.json` that is a directory reads as an empty `run.json`. A `run.json` is empty when it is zero bytes or holds only whitespace. An empty
 `run.json` with no segments and an age under 120 seconds is not yet a run. A
 reader lists no run for it.
 
@@ -172,7 +176,9 @@ A `damaged` run has these effects:
 - It blocks writers, as a `started` run does.
 - `firecube chunks runs list` lists it with the state `damaged` and a reason.
 - The sweep `firecube chunks runs abandon --all-stale` never abandons it on age alone. The sweep lists it as skipped.
-- `firecube chunks runs abandon --run-id` abandons it.
+- `firecube chunks runs abandon --run-id` abandons it. If the run entry is a file or `run.json` is a directory, the command removes that file or directory first.
+- A reader of the spans refuses a `damaged` run that has event segments. The refusal names the run and prints the `chunks runs abandon` command. The command exits 1.
+- A reader of the spans leaves out a `damaged` run that has no event segments.
 
 If a `damaged` run has event segments, it can have completed. The abandon needs
 `--yes-i-really-mean-it`. The data stays in the store.
@@ -202,6 +208,9 @@ not parse. A torn tail is not damage in two positions:
 
 A torn tail in any other position is damage. A second torn tail in one run is
 damage.
+
+A reader that meets segment damage in a run refuses. The refusal names the run
+and prints the `chunks runs abandon` command. The command exits 1.
 
 ### Producer record: `meta.producer`
 
@@ -328,35 +337,62 @@ every run record. The question is "is any run started or damaged?".
 
 ### Marker: `active/<name>`
 
-A marker names a run that can be unfinished. `<name>` is the run id with `%`
-written `%25`, then `/` written `%2F`. A reader MUST take the run id from the
-name by reversing both changes. The marker is the JSON object
-`{"run_id": "<run id>"}`. It has no `schema_version`. A writer replaces it
-atomically.
+A marker names a run that can be unfinished. `<name>` is the run id after three
+changes, in this order:
 
-Only the writer of a run removes its marker. A reader MUST NOT remove one,
-because a run id can start again.
+1. `%` is written `%25`.
+2. `/` is written `%2F`.
+3. A leading `_` is written `%5F`.
 
-### Store mark: `active.json`
+No marker name therefore starts with `_`, and no marker name equals the store
+mark. A reader MUST take the run id from the name by reversing the changes. The
+marker is the JSON object `{"run_id": "<run id>"}`. It has no `schema_version`.
+A writer replaces it atomically.
 
-The file holds `{"schema_version": "v1"}`. It states that every run directory
+The writer that records the terminal state of a run removes the marker after
+that record. The owner of the run does so when the run ends. The stale sweep and
+`firecube chunks runs abandon --run-id` record the terminal state, so they
+remove the marker the same way. A reader that only asks MUST NOT remove a
+marker, because a run id can start again.
+
+### Store mark: `active/_mark.json`
+
+The file holds `{"schema_version": "v2"}`. It states that every run directory
 that is not terminal has a marker. A directory that holds no run yet counts.
-The file lives apart from `product.json`. A writer creates it only if it is
-absent. It never replaces it.
+The file lives in the marker prefix `active/`, apart from `product.json`. A
+writer creates it only if it is absent. It never replaces it.
+
+An older layout stored the mark in `.firecube/active.json`. Firecube neither
+reads nor writes that file. A store that the older layout wrote has no
+`active/_mark.json`, so it reads as unmarked once. The first writer of this
+version upgrades it.
+
+### Listing of `active/`
+
+One listing of `.firecube/active/` answers two questions. The questions are
+whether the store is marked and which runs are marked. A listing that holds the
+mark is a marked store. A listing without the mark is an unmarked store. An
+absent or emptied prefix reads as unmarked on every driver. The drivers differ
+in how they report it:
+
+- Local `fsspec` raises `FileNotFoundError` for a prefix that was never written. It lists an emptied prefix as empty.
+- S3 through `fsspec` raises an error for both.
+- `obstore` lists both as empty.
 
 ### Write order
 
 A writer that starts a run takes these steps in this order:
 
 1. Stamp the product label in `product.json`. A store that records another label refuses the writer.
-2. If `active.json` is absent, scan `runs/` once. Write a marker for each run that is started or damaged. Write one for each directory that holds no run yet. Then create `active.json`.
+2. If the listing of `active/` holds no mark, scan `runs/` once. Write a marker for each run that is started or damaged. Write one for each directory that holds no run yet. Then create `active/_mark.json`, last.
 3. Write the marker of the run.
 4. Create `schema.json` if it is absent.
 5. Write `run.json` with the status `started`.
 6. Write the events in segments.
 
-If a run cannot be read in step 2, the writer creates no `active.json`. A later
-writer scans again. A writer that resumes a run that is not terminal skips steps
+If a run cannot be read in step 2, the writer creates no mark. A crash before
+the mark leaves markers without the mark. That is an unmarked store, and the
+next writer scans and upgrades it again. A writer that resumes a run that is not terminal skips steps
 2 and 5.
 
 A writer that ends a run takes these steps:
@@ -384,53 +420,59 @@ that is older than this version leaves no marker. See
 
 ### The question
 
-On a store with `active.json`, the question lists `active/` and reads the
-`run.json` of each marked run. It reads the directory of a run only when
-`run.json` is absent, empty or damaged. It answers from the marked runs that
-are not terminal. If every run record is intact, this costs one listing and one
-read for each marked run. A missing, empty or damaged `run.json` can add listings
-and requests for the modification time.
+On a marked store, the question lists `active/` once and reads the `run.json`
+of each listed marker. It answers from the marked runs that are not terminal.
+It reads the directory of a run only when `run.json` is absent, empty or
+damaged.
 
 The question runs the full scan of `runs/` instead in these cases:
 
-- The store has no `active.json`.
-- The mark-presence check fails.
-- The listing of `active/` raises an error.
+- The listing of `active/` does not hold the mark, so the store is unmarked.
+- The listing of `active/` fails with an error other than an absent prefix.
 - A marker name is no run id, or a marked run cannot be read.
 
-An absent `active/` directory triggers the full scan only when the listing
-raises an error. On S3 through `fsspec`, an empty prefix raises
-`FileNotFoundError`. A marked store with no marker then always takes the full
-scan. The full scan reads one `run.json` for each run.
+The control directory `.firecube/` can be absent. The question then answers
+that no run is unfinished. It writes nothing and never creates `.firecube/`.
+The first write of a run marks the store.
 
-On the `obstore` driver, the listing of an empty prefix returns an empty list.
-The question reads that list as no unfinished run and does not scan. A marked
-store that lost its markers can therefore hide an unfinished run on `obstore`.
+These are design facts of the code, not measured numbers. On a marked store,
+one request of the question costs one LIST of `.firecube/active/` and one GET of
+`run.json` for each listed marker. When no marker is listed, the question reads
+nothing under `runs/`. A reader reads an intact run record with one GET and no
+HEAD. A record that is not intact can add requests. A listing of the run
+directory follows a missing, empty or damaged `run.json`. A request for the
+modification time of `run.json`, a HEAD on `obstore`, follows an empty one. A
+damaged record can add requests for the modification times of its segments and
+of the run directory. A `run.json` that the listing names but the first GET did
+not find costs a second GET.
 
 A writer that asks also repairs the store. After a full scan of an unmarked
-store, it writes the missing markers and creates `active.json`. After a fallback
-on a marked store, it writes the markers it found missing. A dry run and a
-read-only command write nothing.
+store, it writes the missing markers and creates `active/_mark.json`. After a
+fallback on a marked store, it writes the markers it found missing. A dry run
+and a read-only command write nothing.
+
+### Limits
+
+The design has two limits:
+
+- A marker stays when its writer dies after the terminal record and before the delete. Nothing removes it. Every later question then pays one read of the `run.json` of that run.
+- A marker that someone deletes by hand from a marked store is not detected. The run is missing from the answer until a full scan runs.
 
 ### Stop the older writers
 
 A writer from before this version writes no marker and no `v3` event. Two
 writers that upgrade one store at the same time lose no run. Each upgrader
-writes its markers before it tries to create `active.json`. Every older writer
-MUST stop before the first writer of this version starts.
+writes its markers before it tries to create `active/_mark.json`. Stop every
+older writer before the first writer of this version starts.
 
 ### Restore
 
-A restore of a single ZIP archive copies neither `active.json` nor a marker. The
-runs that it copies carry no markers. The restore removes `active.json` from its
-target, and keeps the marker of its own run. The next writer of the restored
-store scans every run and marks the store.
+A restore of a ZIP archive or of an incremental ZIP chain copies neither the
+store mark nor a marker. The runs that it copies carry no markers. The restore
+removes `active/_mark.json` from its target, and keeps the marker of its own
+run. The next writer of the restored store scans every run and marks the store.
 
-A restore of an incremental ZIP chain is an exception. It copies the archived
-`active.json` back and restores no markers. The next writer trusts that mark, so
-an unfinished run in the chain stays unseen until a full scan runs.
-
-A Tensogram restore removes `active.json`. It replays each run with archived
+A Tensogram restore removes `active/_mark.json`. It replays each run with archived
 spans through the event writer, and a replayed run that is not terminal gets a marker. The next writer
 scans every run and marks the store.
 

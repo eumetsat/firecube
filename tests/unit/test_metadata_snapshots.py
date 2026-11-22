@@ -49,6 +49,7 @@ from firecube.maintenance.zarr.metadata.errors import (
     SnapshotRestoreRefusedError,
 )
 from firecube.operations import restore_snapshot_for_product
+from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.contract
@@ -140,15 +141,12 @@ def test_coherent_snapshot_needs_the_claim_and_its_holder(store):
     with pytest.raises(ManifestError):
         _snap(manager, MAINT)
     assert not (root / ".firecube/metadata").exists()
-    claim = manager.acquire_exclusive_maintenance(product=PRODUCT, run_id=MAINT)
-    try:
+    with hold_exclusive_maintenance(manager, PRODUCT, MAINT):
         with pytest.raises(ManifestError):
             _snap(manager, "someone-else")
         assert manager.list_snapshots(PRODUCT) == []
         assert not (root / ".firecube/metadata").exists()
         record = _snap(manager, MAINT)
-    finally:
-        claim.release()
     assert (record.consistency, record.run_id) == ("coherent", MAINT)
 
 
@@ -171,14 +169,11 @@ def test_snapshot_holds_exactly_the_node_documents_and_blobs_equal_disk_bytes(
     )
     assert _snap(manager).manifest == without  # an absent control kind adds nothing
     monkeypatch.undo()
-    claim = manager.acquire_exclusive_maintenance(product=PRODUCT, run_id=MAINT)
-    try:
+    with hold_exclusive_maintenance(manager, PRODUCT, MAINT):
         for rel in (*CONTROL, ".firecube/runs/r1/events.jsonl", ".firecube/wal/0.jsonl", ".firecube/compact/LATEST.json"):  # fmt: skip
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text("{}")
         documents = manager.read_snapshot(PRODUCT, _snap(manager, MAINT).snapshot_id).documents
-    finally:
-        claim.release()
     assert {e.path for e in documents} == EXPECTED_PATHS[fmt] | CONTROL
     for entry in documents:
         with subtests.test(msg=entry.path):
@@ -630,16 +625,12 @@ def test_restore_refuses_while_another_owner_holds_the_exclusive_claim(tmp_path)
     root = _cube(tmp_path, 3)
     snapshot_id = _take(root)
     _revise(root)
-    with _open(root) as product:
-        holder = product.manager.acquire_exclusive_maintenance(product="p.zarr", run_id="holder")
-        try:
-            before = _live(root)
-            with pytest.raises(ExclusiveMaintenanceRefusedError):
-                _restore(root, snapshot_id)
-            assert _live(root) == before
-            assert not _restore_runs(root)
-        finally:
-            holder.release()
+    with _open(root) as product, hold_exclusive_maintenance(product.manager, "p.zarr", "holder"):
+        before = _live(root)
+        with pytest.raises(ExclusiveMaintenanceRefusedError):
+            _restore(root, snapshot_id)
+        assert _live(root) == before
+        assert not _restore_runs(root)
     assert _restore(root, snapshot_id).outcome == "restored"  # the claim was the only obstacle
 
 

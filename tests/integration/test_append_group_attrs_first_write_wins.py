@@ -28,6 +28,7 @@ import zarr
 from xarray.backends.zarr import ZarrStore
 from zarr.storage import LocalStore
 
+from firecube.core.errors import ConfigurationError
 from firecube.core.filesystem.store_factory import ZarrStoreHandle
 from firecube.ingestor.runtime.zarr.write import write_dataset_to_zarr
 from tests.helpers.storage import local_zarr_handle
@@ -262,10 +263,15 @@ def test_failed_root_first_write_raises_the_write_error_not_a_restore_error(
         raise OSError("storage write failed after the metadata was written")
 
     monkeypatch.setattr(xr.Dataset, "to_zarr", to_zarr_then_remove_root_and_fail)
-    with pytest.raises(OSError, match="storage write failed") as raised:
+    with pytest.raises(OSError) as raised:
         _root_first_write(store, _dataset("2024-01-01", title="incoming"))
 
     assert type(raised.value) is OSError
+    assert str(raised.value) == "storage write failed after the metadata was written"
+    # The write error is neither masked nor followed by a restore: the root document the
+    # failure removed stays removed, and the arrays the failed write created stay as written.
+    stored = {p.relative_to(store).as_posix() for p in store.rglob("zarr.json")}
+    assert stored == {f"{name}/zarr.json" for name in ("dynamic", "static", "timestamp", "x")}
 
 
 class _CountingStore(LocalStore):
@@ -386,3 +392,35 @@ def test_failed_append_leaves_the_attributes_the_unrestored_write_leaves(
         _append(store, _dataset("2024-01-01T02:00", title="second"), group)
 
     assert _group_attrs(store, group) == {}
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["direct", "staged"])
+def test_first_write_symptom_b1_refuses_root_attrs_that_hold_the_index_mirror(
+    tmp_path: Path, staged: bool
+) -> None:
+    """A root first write refuses the reserved stamps as DirectZarr does, and writes nothing."""
+    reserved = ("firecube_last_modifier", "firecube_release", "firecube_resolved_index")
+    store = tmp_path / "workspace.zarr" if staged else tmp_path / "direct.zarr"
+    stamps: dict[str, Any] = {} if staged else {name: f"stored {name}" for name in reserved}
+    if stamps:
+        zarr.open_group(str(store), mode="w", zarr_format=3, attributes=stamps)
+    before = {p.relative_to(store): p.read_bytes() for p in store.rglob("*") if p.is_file()}
+    incoming = _dataset("2024-01-01", title="incoming")
+    incoming.attrs.update(dict.fromkeys(reserved, "forged"))
+
+    with pytest.raises(ConfigurationError) as raised:
+        write_dataset_to_zarr(
+            incoming,
+            zarr_store=local_zarr_handle(store, mode="w" if staged else "a"),
+            group="",
+            mode="w",
+            time_dim="timestamp",
+            compression=False,
+            logger=logging.getLogger("test.attrs.reserved_root"),
+        )
+
+    assert all(name in str(raised.value) for name in reserved)
+    assert {p.relative_to(store): p.read_bytes() for p in store.rglob("*") if p.is_file()} == before
+    if stamps:
+        root = zarr.open_group(str(store), mode="r", zarr_format=3)
+        assert dict(root.attrs) == stamps

@@ -66,7 +66,17 @@ MY_PRODUCT               stale    run-20260710-abc123:F002 MY_PRODUCT:zarr_regio
 MY_PRODUCT               stale    run-20260710-def456:F003 MY_PRODUCT:zarr_region:F003
 ```
 
-A run with the status `damaged` does not show under `--status started`. The sweep in the next steps skips it. Abandon it by its id. See [Abandon A Damaged Run](abandon-damaged-run.md).
+The filter `--status started` does not list a damaged run. List the damaged runs too:
+
+```bash
+firecube chunks runs list \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --status damaged
+```
+
+A damaged run has the status `damaged` and a line that names the reason. A stray file under `runs/`, or a `run.json` that is a directory, is also a damaged run. The sweep in the next steps skips every damaged run. Abandon each one by its id with `chunks runs abandon --run-id`. See [Abandon A Damaged Run](abandon-damaged-run.md).
+
+A damaged run that has event segments blocks more than a started run. These commands refuse, exit 1, name the run and print the `chunks runs abandon` command: `chunks list`, also with `--include-replaced`, `chunks compact rebuild` and an ingest that appends. The abandon of such a run needs `--yes-i-really-mean-it`, because the spans of the run leave the projection. Run `chunks runs abandon --dry-run` first. It says what leaves the projection.
 
 If both lists are empty, the product is already clean. Skip to
 [Resume Ingestion](#resume-ingestion).
@@ -184,7 +194,7 @@ No stale claims found
 If Firecube cannot list the claims, the run sweep abandons no run. It prints
 the listing error and exits 1. Fix the cause and run the sweep again.
 
-Verify the product is clean:
+Verify the product is clean. The listing for `--status started` does not show a damaged run, so list both statuses:
 
 ```bash
 firecube chunks runs list \

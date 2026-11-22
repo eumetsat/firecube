@@ -30,6 +30,7 @@ CLASSIFIER = Path("src/firecube/core/controlplane/_run_state.py")
 STATUS_LITERALS = frozenset(
     {"complete", "failed", "abandoned", "started", "orphaned", "unknown", "journaled"}
 )
+FINISHED_STATUSES = frozenset({"complete", "failed", "abandoned"})
 CATCHES_PARSE_ERRORS = frozenset(
     {"JSONDecodeError", "ValueError", "UnicodeDecodeError", "Exception", "BaseException"}
 )
@@ -202,7 +203,34 @@ def _status_comparisons(tree: ast.Module, constants: dict[str, set[str]]) -> lis
                 and (hits := _status_literals(node.func.value, env))
             ):
                 found.add((node.lineno, f"looks a status up in a dict keyed on {sorted(hits)}"))
+            elif isinstance(node, (ast.Call, ast.BoolOp)) and (
+                hits := _defaulted_status(node, aliases, env)
+            ):
+                found.add((node.lineno, f"reads an absent status as {sorted(hits)}"))
     return sorted(found)
+
+
+def _defaulted_status(node: ast.AST, aliases: set[str], env: dict[str, set[str]]) -> set[str]:
+    """The finished state a status read falls back to: ``get("status", "complete")`` or ``... or "complete"``.
+
+    A record without a status is damaged. A read that gives it a finished state makes it a run
+    that completed, so the default is a second classification of the record.
+    """
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and len(node.args) == 2
+        and _is_status_read(node, aliases)
+    ):
+        return _status_literals(node.args[1], env) & FINISHED_STATUSES
+    if (
+        isinstance(node, ast.BoolOp)
+        and isinstance(node.op, ast.Or)
+        and _is_status_read(node.values[0], aliases)
+    ):
+        return set().union(*(_status_literals(v, env) for v in node.values[1:])) & FINISHED_STATUSES
+    return set()
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -483,7 +511,32 @@ def test_gate_accepts_code_that_classifies_no_run(case: str) -> None:
     assert classify_findings(GATE_MUST_PASS[case]) == []
 
 
-def test_only_the_run_state_module_classifies_a_run_record() -> None:
+@pytest.mark.parametrize(
+    "source",
+    [
+        'def f(entry):\n    return entry.get("status", "complete")\n',
+        'def f(entry):\n    return str(entry.get("status", "failed"))\n',
+        'def f(entry):\n    status = entry.get("status") or "complete"\n    return status\n',
+    ],
+    ids=["get_default", "get_default_in_str", "or_default"],
+)
+def test_gate_rejects_a_status_read_that_defaults_to_a_finished_state(source: str) -> None:
+    assert classify_findings(source), "the gate misses a status read that defaults"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'def f(entry):\n    return entry.get("kind", "complete")\n',
+        'def f(entry):\n    return entry.get("status", "started")\n',
+    ],
+    ids=["other_key", "unfinished_default"],
+)
+def test_gate_accepts_a_get_with_a_default_that_names_no_finished_status(source: str) -> None:
+    assert classify_findings(source) == []
+
+
+def test_only_the_run_state_module_classifies_a_run_record_symptom_c6() -> None:
     trees = {
         path: ast.parse(path.read_text(encoding="utf-8"))
         for path in sorted(Path("src/firecube").rglob("*.py"))

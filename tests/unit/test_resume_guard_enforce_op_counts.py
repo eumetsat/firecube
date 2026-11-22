@@ -15,12 +15,17 @@
 from __future__ import annotations
 
 import logging
+import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import boto3
 import pytest
 from click.testing import CliRunner
+from direct_zarr_capable_test_plugin import DirectZarrCapableTestIngestor
+from s3fs import S3FileSystem
 
 from firecube.cli.main import cli
 from firecube.core.controlplane.manager import ChunkManager
@@ -32,6 +37,7 @@ from firecube.ingestor.runtime.resume_guard import ResumeGuard
 from tests.helpers.storage import make_test_binding
 from tests.unit._helpers.counting_fs import (
     CountingFilesystem,
+    CountingMotoServer,
     RequestLog,
     admission_requests,
     count_driver_requests,
@@ -305,3 +311,138 @@ def test_runs_list_requests_stay_within_recorded_baseline(
     assert listed.exit_code == 0, listed.output
     assert sum(driver_requests.values()) <= sum(RUNS_LIST_REQUESTS[prior_runs].values())
     assert driver_requests.touching(r"/\.firecube/runs/[^/]+$", "ls") == 0
+
+
+SLOPE_PER_PRIOR_RUN = {"fsspec": 4.0, "obstore": 6.0}
+SLOPE_TOLERANCE = 0.5
+LISTINGS_PER_PRIOR_RUN = {"fsspec": 1}
+QUESTION_REQUESTS = r"/\.firecube/(runs/[^/]+/run\.json|active(/.*)?)$"
+RUNS_KEYS = r"\.firecube/runs(/|$)"
+
+
+def _append_costs(
+    monkeypatch: pytest.MonkeyPatch, driver: str, sizes: tuple[int, int]
+) -> dict[int, dict[str, int]]:
+    """Requests of one append ingest and of the unfinished-run question at each history size.
+
+    The history is real ingests into one S3 store on a counting moto server. After the first
+    measurement the same store grows to the second size, so a size is the number of prior runs.
+    """
+    endpoint_env = {
+        "AWS_ACCESS_KEY_ID": "testing",
+        "AWS_SECRET_ACCESS_KEY": "testing",
+        "AWS_DEFAULT_REGION": "us-east-1",
+        "AWS_EC2_METADATA_DISABLED": "true",
+        "AWS_S3_ADDRESSING_STYLE": "path",
+        "FIRECUBE_ACCESS_KEY": "testing",
+        "FIRECUBE_SECRET_KEY": "testing",
+        "FIRECUBE_REGION": "us-east-1",
+        "FIRECUBE_PATH_STYLE": "true",
+    }
+    real_schema = DirectZarrCapableTestIngestor.zarr_schema
+
+    def one_slot_chunks(self: Any, ctx: Any) -> Any:
+        return [
+            replace(
+                group,
+                arrays=[
+                    replace(a, chunks=(1, 10)) if a.name == "data" else a for a in group.arrays
+                ],
+            )
+            for group in real_schema(self, ctx)
+        ]
+
+    monkeypatch.setattr(DirectZarrCapableTestIngestor, "zarr_schema", one_slot_chunks)
+    costs: dict[int, dict[str, int]] = {}
+    bucket = f"append-cost-{uuid.uuid4().hex[:12]}"
+    with CountingMotoServer() as server:
+        for name, value in {**endpoint_env, "FIRECUBE_ENDPOINT_URL": server.endpoint}.items():
+            monkeypatch.setenv(name, value)
+        boto3.client("s3", endpoint_url=server.endpoint, region_name="us-east-1").create_bucket(
+            Bucket=bucket
+        )
+        flags = [
+            *["--target", f"s3://{bucket}/cube.zarr", "--product-name", "p"],
+            *["--storage-type", "s3", "--storage-driver", driver, "--write-mode", "direct"],
+        ]
+
+        def ingest(slot: int) -> None:
+            S3FileSystem.clear_instance_cache()
+            argv = ["ingest", DIRECT_PLUGIN, "--input-data", "file:///tmp", *flags]
+            argv += [
+                "--option",
+                "no_progress=true",
+                "--slot-start",
+                str(slot),
+                "--slot-end",
+                str(slot + 1),
+            ]
+            result = CliRunner().invoke(cli, argv)
+            assert result.exit_code == 0, result.output
+
+        prepared = CliRunner().invoke(cli, ["zarr", "preallocate", DIRECT_PLUGIN, *flags])
+        assert prepared.exit_code == 0, prepared.output
+        slot = 0
+        for size in sizes:
+            while slot < size:
+                ingest(slot)
+                slot += 1
+            server.clear()
+            ingest(slot)
+            slot += 1
+            costs[size] = {
+                "total": len(server.requests),
+                "runs_heads": server.count(RUNS_KEYS, "HeadObject"),
+                "runs_listings": server.count(RUNS_KEYS, "ListObjectsV2", "ListObjects"),
+            }
+            S3FileSystem.clear_instance_cache()
+            manager = ChunkManager(
+                binding=server.binding(bucket, "cube.zarr", driver=driver),
+                workspace=Path("."),
+            )
+            server.clear()
+            manager.unfinished_runs(product="p")
+            manager.close()
+            costs[size]["question"] = server.count(QUESTION_REQUESTS)
+    return costs
+
+
+def _assert_append_cost_is_flat_per_prior_run(
+    monkeypatch: pytest.MonkeyPatch, driver: str, low: int, high: int
+) -> None:
+    costs = _append_costs(monkeypatch, driver, (low, high))
+    gap = high - low
+    slope = (costs[high]["total"] - costs[low]["total"]) / gap
+    heads = costs[high]["runs_heads"] - costs[low]["runs_heads"]
+    listings = costs[high]["runs_listings"] - costs[low]["runs_listings"]
+
+    assert slope <= SLOPE_PER_PRIOR_RUN[driver] + SLOPE_TOLERANCE, (slope, costs)
+    assert heads <= 0, (heads, costs)
+    assert listings <= LISTINGS_PER_PRIOR_RUN.get(driver, listings) * gap, (listings, costs)
+    assert costs[low]["question"] == costs[high]["question"], costs
+
+
+@pytest.mark.unit
+@pytest.mark.slow
+def test_symptom_p1_fsspec_append_cost_per_prior_run_stays_at_the_recorded_slope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On S3 with fsspec one append costs at most 4.0 requests more per prior run, no run HEAD."""
+    _assert_append_cost_is_flat_per_prior_run(monkeypatch, "fsspec", 5, 15)
+
+
+@pytest.mark.unit
+@pytest.mark.slow
+def test_symptom_p2_obstore_append_cost_per_prior_run_stays_at_the_recorded_slope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On S3 with obstore one append costs at most 6.0 requests more per prior run, no run HEAD."""
+    _assert_append_cost_is_flat_per_prior_run(monkeypatch, "obstore", 5, 15)
+
+
+@pytest.mark.unit
+def test_symptom_p3_fsspec_append_cost_per_prior_run_is_checked_in_the_default_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The per-run cost of p1 on fsspec with 2 and 4 prior runs, so the default CI lane sees it."""
+    _assert_append_cost_is_flat_per_prior_run(monkeypatch, "fsspec", 2, 4)

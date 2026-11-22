@@ -22,8 +22,10 @@ was restored, and whether the restore succeeded or failed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -35,10 +37,15 @@ from click.testing import CliRunner
 from firecube.cli.main import cli
 from firecube.core.archive.tensogram.converter import zarr_to_tgm
 from firecube.core.controlplane import ChunkManager
-from firecube.core.controlplane.types import WriteDomain
-from firecube.core.errors import ConfigurationError, ProductLabelMismatchError
+from firecube.core.controlplane.types import MAINTENANCE_OP_SCRUB, WriteDomain
+from firecube.core.errors import (
+    ConfigurationError,
+    ExclusiveMaintenanceRefusedError,
+    ProductLabelMismatchError,
+)
 from firecube.core.product.open import open_product
 from firecube.core.storage.uri import StorageUri
+from firecube.maintenance._run import MaintenanceRun
 from firecube.maintenance.archive import (
     ArchiveClaimError,
     ArchiveConversionError,
@@ -414,33 +421,40 @@ def test_clean_dry_run_takes_no_claim_and_records_no_run(labelled_zip, op, monke
     assert not (labelled_zip / "new.zip").exists() and not (target / "zarr.json").exists()
 
 
-@pytest.mark.parametrize(("dry_run", "failed_runs"), [(False, 1), (True, 0)], ids=["real", "dry"])
-@pytest.mark.parametrize("claim_kind", ["writer", "exclusive"])
-def test_restore_refused_by_a_held_claim_records_a_failed_run(
-    labelled_zip, dry_run, failed_runs, claim_kind
-):
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("blocker", ["writer", "maintenance", "started_run"])
+def test_refused_restore_writes_nothing_into_the_target_symptom_l1(labelled_zip, dry_run, blocker):
     target = labelled_zip / "r.zarr"
-    with _open(target) as product:
-        if claim_kind == "writer":
+
+    def held() -> dict[str, bytes | None]:  # every path of the target, None for a directory
+        return {
+            p.relative_to(target).as_posix(): p.read_bytes() if p.is_file() else None
+            for p in sorted(target.rglob("*"))
+        }
+
+    with _open(target) as product, ExitStack() as stack:
+        if blocker == "writer":
             _hold_write_claim(product)
+        elif blocker == "maintenance":
+            other = MaintenanceRun(
+                product.manager, product="LBL", op=MAINTENANCE_OP_SCRUB, run_id="other-maint"
+            )
+            other.admit()
+            stack.enter_context(other.claimed())
         else:
-            product.manager.acquire_exclusive_maintenance(product="LBL", run_id="other-maint")
-        with pytest.raises(ArchiveClaimError):
+            product.manager.record_run_started(
+                product="LBL", run_id="dead-run", output_path="", output_format="zarr", size=0,
+                meta={},
+            )  # fmt: skip
+        before = held()
+        with pytest.raises((ArchiveClaimError, ExclusiveMaintenanceRefusedError)):
             restore_archive(product, **_zip_args(labelled_zip / "made.zip"), dry_run=dry_run)
-        runs = [
-            r for r in product.manager.list_runs(product="LBL") if "archive-restore-" in r.run_id
-        ]
-    assert [r.status for r in runs] == ["failed"] * failed_runs
-    lifecycle = [
-        [
-            e["event_type"]
-            for e in _read_run_events(target, r.run_id)
-            if e["event_type"].startswith("run_")
-        ]
-        for r in runs
-    ]
-    assert lifecycle == [["run_started", "run_failed"]] * failed_runs
-    assert not (target / "zarr.json").exists()
+        after = held()
+        assert after.keys() == before.keys(), "a refused restore added or removed a path"
+        # Only an original claim record may change its content: the heartbeat rewrites it.
+        rewritten = {p for p in before if after[p] != before[p] and "claims" not in p.split("/")}
+        assert not rewritten, f"a refused restore rewrote {sorted(rewritten)}"
+    assert not list((target / ".firecube" / "runs").glob("archive-restore-*"))
 
 
 def test_create_dry_run_refuses_after_label_drift(labelled_zip):
@@ -516,3 +530,65 @@ def test_restore_refuses_a_label_stamped_between_the_preflight_and_the_claim(
     assert warnings == []
     assert not (target / "zarr.json").exists()
     assert not list((target / ".firecube" / "runs").glob("archive-restore-*"))
+
+
+def _restore_chain_holding_active_keys(tmp_path: Path, *, delta_deletes: str | None) -> Path:
+    """Restore a two-archive chain whose archives hold active-run keys; return the target.
+
+    The CLI makes a full and a delta archive of a plain store. The test then adds the keys the
+    way an archive of a live product holds them: markers for runs `run-a` and `run-b` and the
+    store mark in the full archive; a marker for `run-c` and a changed store mark in the delta,
+    which also lists `delta_deletes` as deleted.
+    """
+    store, full, inc, restored = (tmp_path / n for n in ("p.zarr", "f.zip", "i.zip", "r.zarr"))
+    xr.Dataset({"t": (("x",), np.arange(4.0))}).to_zarr(store, zarr_format=3)
+    target, runner = ["--target", store.as_uri()], CliRunner()
+    adopt = ["adopt", *target, "--product-name", "p.zarr", "--yes-i-really-mean-it"]
+    assert runner.invoke(cli, adopt).exit_code == 0
+    created = runner.invoke(cli, ["archive", "create", *target, "--archive", full.as_uri()])
+    since = created.output.split("Snapshot: ")[1].split()[0]
+    (store / "t/c/0").write_bytes(b"re-ingested chunk")
+    create = ["archive", "create", *target, "--archive", inc.as_uri(), "--since", since]
+    assert runner.invoke(cli, create).exit_code == 0
+
+    def rewrite(path: Path, add: dict[str, bytes], marker_edit: dict | None = None) -> None:
+        with zipfile.ZipFile(path) as zf:
+            members = {name: zf.read(name) for name in zf.namelist()}
+        members.update(add)
+        if marker_edit is not None:
+            marker = {**json.loads(members["firecube-archive.json"]), **marker_edit}
+            members["firecube-archive.json"] = json.dumps(marker).encode()
+        with zipfile.ZipFile(path, "w") as out:
+            for name, data in members.items():
+                out.writestr(name, data)
+
+    held = {
+        ".firecube/active/run-a": b"{}",
+        ".firecube/active/run-b": b"{}",
+        ".firecube/active/_mark.json": b'{"schema_version":"v2"}',
+    }
+    rewrite(full, held)
+    digest = "sha256:" + hashlib.sha256(full.read_bytes()).hexdigest()
+    deleted = [f".firecube/active/{delta_deletes}"] if delta_deletes else []
+    newer = {
+        ".firecube/active/run-c": b"{}",
+        ".firecube/active/_mark.json": b'{"schema_version":"v2"}\n',
+    }
+    rewrite(inc, newer, {"deleted_keys": deleted, "previous_backup_digest": digest})
+    restore = ["archive", "restore", "--archive", inc.as_uri(), "--target", restored.as_uri()]
+    back = runner.invoke(cli, restore)
+    assert back.exit_code == 0, back.output
+    return restored
+
+
+def test_chain_restore_copies_no_active_marker_and_no_store_mark_symptom_k1(tmp_path: Path):
+    restored = _restore_chain_holding_active_keys(tmp_path, delta_deletes=None)
+
+    assert sorted(p.name for p in (restored / ".firecube" / "active").glob("*")) == []
+    assert not (restored / ".firecube" / "active" / "_mark.json").exists()
+
+
+def test_chain_restore_keeps_no_marker_after_a_delta_deletes_one_symptom_k2(tmp_path: Path):
+    restored = _restore_chain_holding_active_keys(tmp_path, delta_deletes="run-a")
+
+    assert sorted(p.name for p in (restored / ".firecube" / "active").glob("*")) == []

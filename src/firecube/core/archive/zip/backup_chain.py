@@ -38,7 +38,11 @@ from typing import IO, TYPE_CHECKING, Any, BinaryIO, Final
 
 import zarr
 
-from firecube.core.archive._common import PRODUCT_LABEL_KEY, refuse_other_product_label
+from firecube.core.archive._common import (
+    PRODUCT_LABEL_KEY,
+    is_active_run_key,
+    refuse_other_product_label,
+)
 from firecube.core.archive.zip.archive import (
     _dimension_names,
     _prepare_target,
@@ -218,7 +222,9 @@ def _read_backup(path: Path, digest: str, archive: str) -> ChainBackup:
                 if info.filename in product_keys:
                     entries[info.filename] = entry_digest
             entries = {key: entries[key] for key in keys}
-            _refuse_invalid_metadata(zf, keys, str(path))
+            _refuse_invalid_metadata(
+                zf, [key for key in keys if not is_active_run_key(key)], str(path)
+            )
             product_label = archived_product_label(zf, str(path))
     except (ValueError, zipfile.BadZipFile, OSError, ProductLabelConflictError) as exc:
         raise _broken(archive, path, Message("{error}", error=str(exc))) from exc
@@ -561,6 +567,8 @@ def refuse_symlinked_target(backups: Sequence[ChainBackup], session: StorageSess
     components: dict[str, tuple[ChainBackup, str]] = {}
     for backup in backups:
         for key in (*backup.entries, *backup.deleted_keys):
+            if is_active_run_key(key):
+                continue
             parts = key.split("/")
             for end in range(1, len(parts) + 1):
                 components.setdefault("/".join(parts[:end]), (backup, key))
@@ -618,10 +626,10 @@ def _put_entries(
     """Put each product key of `backup` from `zf`; refuse an entry whose bytes differ.
 
     The keys are the ones `resolve_backup_chain` recorded, so an entry it did not see is
-    never put. A key in `kept` stays as the target holds it.
+    never put. A key in `kept` stays as the target holds it. An active-run key is never put.
     """
     product_uri = session.product.product_uri
-    for key in sorted(backup.entries.keys() - kept):
+    for key in sorted(k for k in backup.entries.keys() - kept if not is_active_run_key(k)):
         try:
             data = zf.read(key)
         except (KeyError, zipfile.BadZipFile, OSError) as exc:
@@ -685,7 +693,9 @@ def restore_backup_chain(
     root = _local_root(session)
     full_backup = backups[0]
     expected: dict[str, tuple[ChainBackup, str]] = {
-        key: (full_backup, digest) for key, digest in full_backup.entries.items()
+        key: (full_backup, digest)
+        for key, digest in full_backup.entries.items()
+        if not is_active_run_key(key)
     }
     removed: dict[str, ChainBackup] = {}
     for backup in backups[1:]:
@@ -709,7 +719,7 @@ def restore_backup_chain(
         # Deletes come first: a replacement key may sit where a deleted key, or its
         # directory, was. `resolve_backup_chain` refused a backup that holds and deletes a key.
         for key in backup.deleted_keys:
-            if key in kept:
+            if key in kept or is_active_run_key(key):
                 continue
             uri = product_uri.join(key)
             if not session.exists(uri):
@@ -726,6 +736,8 @@ def restore_backup_chain(
         with _open_unchanged(backup, archive) as handle, zipfile.ZipFile(handle) as zf:
             _put_entries(session, zf, backup, root, archive, kept)
         for key in backup.entries:
+            if is_active_run_key(key):
+                continue
             expected[key] = (backup, backup.entries[key])
             removed.pop(key, None)
 

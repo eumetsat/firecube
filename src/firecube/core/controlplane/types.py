@@ -42,7 +42,8 @@ READABLE_RUN_EVENT_SCHEMA_VERSIONS: Final = frozenset({SCHEMA_VERSION, RUN_EVENT
 """The event-level `schema_version` values a reader accepts."""
 CONTROL_DIRNAME = ".firecube"
 ACTIVE_DIRNAME = "active"
-ACTIVE_MARK_FILENAME = "active.json"
+ACTIVE_MARK_FILENAME = "_mark.json"
+"""The store mark's file name inside `ACTIVE_DIRNAME`; no marker name equals it."""
 LATEST_POINTER = "LATEST.json"
 COMPACT_DIRNAME = "compact"
 RUNS_DIRNAME = "runs"
@@ -92,14 +93,23 @@ INDEX_ENSURED_OUTCOMES = frozenset(
 STATE_DELETED_BY_FIRECUBE: Final[int] = 2
 
 
+_MARKER_ESCAPES: Final = MappingProxyType({"%25": "%", "%2F": "/", "%5F": "_"})
+_MARKER_ESCAPE = re.compile("|".join(_MARKER_ESCAPES))
+
+
 def active_marker_name(run_id: str) -> str:
-    """Return the file name of the active-run marker of `run_id`: one path segment."""
-    return run_id.replace("%", "%25").replace("/", "%2F")
+    """Return the file name of the active-run marker of `run_id`: one path segment.
+
+    `%` becomes `%25`, `/` becomes `%2F`, then a leading `_` becomes `%5F`, so no marker
+    name starts with `_` and none equals `ACTIVE_MARK_FILENAME`.
+    """
+    name = run_id.replace("%", "%25").replace("/", "%2F")
+    return "%5F" + name[1:] if name.startswith("_") else name
 
 
 def run_id_of_active_marker(name: str) -> str:
-    """Return the run id that an active-run marker file name names."""
-    return name.replace("%2F", "/").replace("%25", "%")
+    """Return the run id that an active-run marker file name names, reversing `active_marker_name`."""
+    return _MARKER_ESCAPE.sub(lambda match: _MARKER_ESCAPES[match.group()], name)
 
 
 # NOTE: legacy slot-index attrs live in core/slot_index.py alongside SlotIndexModel; resolved-index attrs live here alongside ResolvedIndexRecord. Both follow the pattern "co-locate reserved attr constants with the type that uses them".

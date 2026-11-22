@@ -22,6 +22,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, cast
 
@@ -35,6 +36,7 @@ from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import WriteDomain
 from firecube.ingestor.registry import loader
 from firecube.sdk import GenericParquetIngestor
+from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_binding
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -243,16 +245,15 @@ def test_dry_run_exits_1_and_names_the_blocking_check(tmp_path, monkeypatch, blo
     assert _ingest(tmp_path, real, dry=False)[0].exit_code == 0
     binding = make_test_binding(tmp_path, product="t.zarr", label=PRODUCT)
     manager = ChunkManager(binding=binding, workspace=tmp_path / "ws")
-    if blocker == "maintenance":
-        manager.acquire_exclusive_maintenance(product=PRODUCT, run_id="held")
     if blocker == "resume_guard":  # a peer run that started and never finished
         target = str(tmp_path / "t.zarr")
         manager.record_run_started(product=PRODUCT, run_id="peer", output_path=target, output_format="zarr", size=0, meta={})  # fmt: skip
-    before = _tree(tmp_path / "t.zarr")
-    result, manifest = _ingest(tmp_path, plugin, *RESUME)
-    assert result.exit_code == 1, result.output
-    assert manifest["plan"]["blocked"] == [blocker] and manifest["plan"][blocker]["reason"]
-    assert _tree(tmp_path / "t.zarr") == before
+    with hold_exclusive_maintenance(manager, PRODUCT, "held") if blocker == "maintenance" else nullcontext():  # fmt: skip
+        before = _tree(tmp_path / "t.zarr")
+        result, manifest = _ingest(tmp_path, plugin, *RESUME)
+        assert result.exit_code == 1, result.output
+        assert manifest["plan"]["blocked"] == [blocker] and manifest["plan"][blocker]["reason"]
+        assert _tree(tmp_path / "t.zarr") == before
 
 
 @pytest.mark.parametrize("driver", ["fsspec", "obstore"])

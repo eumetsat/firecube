@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from firecube.core.config import StorageConfig
 from firecube.core.controlplane._compact import _stored_path_to_uri
 from firecube.core.controlplane._paths import run_dir_for
-from firecube.core.controlplane._run_state import classify_entry, describe_damage
+from firecube.core.controlplane._run_state import classify_entry, is_damaged_status
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.deletion import DeletionEngine
 from firecube.core.controlplane.events import ConsolidatedTimeCoord
@@ -71,7 +71,6 @@ from firecube.core.errors import (
     ClaimConflictError,
     ConfigurationError,
     ControlPlaneCorruptionError,
-    ExclusiveMaintenanceRefusedError,
     LegacyIndexRecordError,
     ManifestError,
     Message,
@@ -442,66 +441,6 @@ class ChunkManager:
             ProductLabelMismatchError: The store records another product label.
         """
         require_exclusive_maintenance(repo=self.repo, product=product, owner_id=owner_id)
-
-    def acquire_exclusive_maintenance(self, *, product: str, run_id: str) -> ClaimHandle:
-        """Acquire the product's exclusive maintenance claim for `run_id`, then verify it is alone.
-
-        Under the claim it lists the product's claims and asks `unfinished_runs` for the runs.
-        Any other claim, or any other run that is started, damaged or unreadable by
-        storage, refuses. A listing or read error propagates after the claim is released.
-        The caller releases the returned handle; abandoning `run_id`, when it is a recorded
-        run, releases it too.
-
-        Raises:
-            ClaimConflictError: Another owner holds the exclusive claim.
-            ExclusiveMaintenanceRefusedError: Other claims or runs exist; the claim is released.
-        """
-        domain = exclusive_maintenance_domain(product)
-        handle = self.acquire_claim(product=product, domain=domain, owner_id=run_id)
-        try:
-            claims = [
-                claim
-                for claim in self.repo.list_product_claims(product=product)
-                if claim.domain != domain.identifier
-            ]
-            runs, unreadable = self.unfinished_runs(product=product, upgrade=True)
-            blocking_runs = [run for run in runs if run.run_id != run_id]
-            unread = [(other, error) for other, error in unreadable if other != run_id]
-            if claims or blocking_runs or unread:
-                details: list[str] = []
-                if claims:
-                    details.append(
-                        "active write claim(s) exist: "
-                        + ", ".join(f"{claim.domain} (owner={claim.owner_id})" for claim in claims)
-                    )
-                if blocking_runs or unread:
-                    details.append(
-                        "non-terminal or unreadable run(s) exist: "
-                        + ", ".join(
-                            [_describe_run_state(run) for run in blocking_runs]
-                            + [f"{other} (unreadable: {error})" for other, error in unread]
-                        )
-                    )
-                raise ExclusiveMaintenanceRefusedError(
-                    maintenance_refusal_message(
-                        repo=self.repo,
-                        product=product,
-                        operation="exclusive maintenance",
-                        detail="; ".join(details),
-                        claims=claims,
-                    ),
-                    product=product,
-                    claims=[claim.domain for claim in claims],
-                    runs=[run.run_id for run in blocking_runs] + [other for other, _ in unread],
-                )
-        except BaseException:
-            try:
-                handle.release()
-            except Exception:
-                # Log, never raise: the refusal or listing error is what the caller must see.
-                self.log.exception("Failed to release claim %s", domain.identifier)
-            raise
-        return handle
 
     def record_run_terminal(
         self,
@@ -1115,8 +1054,9 @@ class ChunkManager:
 
         It records a started or damaged run as abandoned first; a terminal run keeps its
         status. A terminal run whose segments do not parse is damaged (see `read_run`).
-        A damaged run gets a fresh run.json. Either way, it then deletes every claim of the
-        product whose owner resolves to this run alone.
+        A damaged run gets a fresh run.json. A run entry that is a file, or a `run.json`
+        that is a directory, is removed first. Either way, it then deletes every claim of
+        the product whose owner resolves to this run alone.
 
         A claim owner id resolves through its candidates: the id itself and each prefix
         ending just before a `:`. The single candidate recorded as a run owns the claim.
@@ -1137,12 +1077,17 @@ class ChunkManager:
             ManifestError: The run is not recorded for the product, or the claims cannot be
                 listed after the abandon is recorded; the message then says to run it again.
         """
-        outcome = self.repo.abandon_run(
-            product=product,
-            run_id=run_id,
-            reason=reason,
-            meta=meta,
+        outcome = self.repo.abandon_unwritable_run(
+            product=product, run_id=run_id, reason=reason, meta=meta
         )
+        if outcome is None:
+            outcome = self.repo.abandon_run(
+                product=product,
+                run_id=run_id,
+                reason=reason,
+                meta=meta,
+                refuse_damaged=False,
+            )
         released, skipped = self._release_run_claims(
             product=product, run_id=run_id, status=str(outcome.get("status"))
         )
@@ -1798,14 +1743,18 @@ class ChunkManager:
         nothing.
 
         A damaged run is never abandoned on the ground of age: it lands in `skipped_damaged`,
-        listed damaged or damaged when re-read. A dry run reports it the same way.
+        listed damaged, damaged when re-read, or damaged when the abandon reads it. A dry run
+        reports it the same way.
 
         A run that holds the product's exclusive maintenance claim, fresh in that listing, is
         live: the sweep records it in `skipped_fresh`. A listed claim that looks stale is read
         again by path before the abandon. A fresh re-read or a moved heartbeat skips the run too.
 
         After the abandons it resolves a claim's owner only when the owner id, or a `:`
-        prefix, names a run listed terminal or one it abandoned. Other claims stay unreported.
+        prefix, names a run it abandoned or a run whose first path component is a `runs/` entry and
+        that is not unfinished. One listing
+        of `runs/` names finds those, and only when a claim could need it. Other claims stay
+        unreported.
         It releases a claim when its owner resolves to one terminal run alone and the claim is
         stale when re-read before the delete. A fresh claim, a moved heartbeat or an ambiguous
         owner leaves the claim in `skipped_claims`. Releasing a stale claim finishes a release
@@ -1874,6 +1823,10 @@ class ChunkManager:
             except ManifestError:
                 result.skipped_already_terminal.append(run.run_id)
                 continue
+            if is_damaged_status(outcome.get("status")):
+                # The record turned damaged after the check above; the abandon refused it.
+                result.skipped_damaged.append(run.run_id)
+                continue
             if not outcome.get("abandoned"):
                 result.skipped_already_terminal.append(run.run_id)
                 continue
@@ -1926,15 +1879,26 @@ class ChunkManager:
 
         `unfinished` holds the runs the sweep found started or damaged, and `ended` the ones it
         abandoned or, in a dry run, would abandon. Resolves only owners with a candidate in
-        `ended` or with no candidate in `unfinished`, so live runs' claims cost no reads.
+        `ended`, or with a candidate outside `unfinished` whose first path component is a listed
+        run directory. One listing of `runs/`, taken only when a claim has a candidate in
+        neither set, tells them apart, so an owner of live runs or of no run costs no read.
         A committed sweep trusts the resolved run status; a dry run also counts `ended` runs
         as terminal. Fills the claim fields of `result` and returns it.
         """
+        owner_candidates = [(claim, _owner_candidates(claim.owner_id)) for claim in claims]
+        run_ids: set[str] = set()
+        if any(
+            c not in unfinished and c not in ended
+            for _claim, cands in owner_candidates
+            for c in cands
+        ):
+            run_ids = self.repo.list_run_ids(product=product)
         candidates = [
             claim
-            for claim in claims
-            if any(c in ended for c in _owner_candidates(claim.owner_id))
-            or not any(c in unfinished for c in _owner_candidates(claim.owner_id))
+            for claim, cands in owner_candidates
+            if any(
+                c in ended or (c.split("/", 1)[0] in run_ids and c not in unfinished) for c in cands
+            )
         ]
 
         def has_ended(run: RunInfo) -> bool:
@@ -2897,13 +2861,6 @@ def _abandon_operation(product_uri: str, run_id: str) -> Operation:
     return Operation(
         "abandon_run", target=product_uri, run_id=run_id, reason=Placeholder('"<reason>"')
     )
-
-
-def _describe_run_state(run: RunInfo) -> str:
-    """Name a run and its state; a damaged run also says why."""
-    if run.is_damaged:
-        return f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
-    return f"{run.run_id} (status={run.status})"
 
 
 def _clear_operation(product_uri: str, domain_id: str, *, force: bool) -> Operation:

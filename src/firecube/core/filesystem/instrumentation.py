@@ -92,7 +92,11 @@ def record_fs_call(
     bytes_written: int = 0,
     error: Exception | None = None,
 ) -> None:
-    """Record one filesystem operation into the active collector."""
+    """Record one filesystem operation into the active collector.
+
+    Every call counts as a request. A failed call counts as an error unless its ``error`` is a
+    ``FileNotFoundError``, which is a normal "not found" answer.
+    """
     metrics = _ACTIVE_METRICS.get()
     if metrics is None:
         return
@@ -101,7 +105,7 @@ def record_fs_call(
     metrics.latency_s_total += max(float(duration_s), 0.0)
     metrics.bytes_read += max(int(bytes_read), 0)
     metrics.bytes_written += max(int(bytes_written), 0)
-    if not success:
+    if not success and not isinstance(error, FileNotFoundError):
         metrics.error_count += 1
         if error is not None and _is_retryable_error(error):
             metrics.retryable_error_count += 1

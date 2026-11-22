@@ -45,6 +45,18 @@ def _echo_claims(
         click.echo(f"{indent}{leave} claim {domain}")
 
 
+def _projection_leave_text(run: RunInfo) -> str | None:
+    """Say how abandoning a damaged run with event segments changes the projection; else None."""
+    if not run.is_damaged or run.parts == 0:
+        return None
+    return (
+        f"Run '{run.run_id}' is damaged ({run.error}). It has "
+        f"{run.parts} event segment(s). Abandoning it makes its spans leave the projection on "
+        "a full replay of the log; a compact cache that holds them keeps them until it is "
+        "rebuilt."
+    )
+
+
 def _require_confirmation_naming_projection(run: RunInfo) -> None:
     """Refuse an unconfirmed abandon of a damaged run that has event segments.
 
@@ -52,14 +64,9 @@ def _require_confirmation_naming_projection(run: RunInfo) -> None:
         click.UsageError: The run is damaged and has segments, so its spans leave the
             projection when it is abandoned. The message names the reason.
     """
-    if not run.is_damaged or run.parts == 0:
-        return
-    raise click.UsageError(
-        f"Run '{run.run_id}' is damaged ({run.error}). It has "
-        f"{run.parts} event segment(s). Abandoning it makes its spans leave the projection on "
-        "a full replay of the log; a compact cache that holds them keeps them until it is "
-        "rebuilt. Re-run with --yes-i-really-mean-it to abandon it."
-    )
+    text = _projection_leave_text(run)
+    if text is not None:
+        raise click.UsageError(f"{text} Re-run with --yes-i-really-mean-it to abandon it.")
 
 
 def _echo_abandon_run_result(*, product_name: str, run_id: str, result: dict[str, Any]) -> None:
@@ -212,7 +219,8 @@ def list_cmd(
     click.echo("-" * (87 if show_skipped else 80))
 
     for run in runs:
-        state = "stale" if run.stale else "active"
+        # A damaged run's age cannot be trusted, so it is neither stale nor active.
+        state = "-" if run.is_damaged else "stale" if run.stale else "active"
         row = f"{run.run_id:<36} {run.status:<10} {state:<8} {run.parts:<5} {run.events:<6}"
         if show_skipped:
             row = f"{row} {run.timestamps_skipped:<7}"
@@ -341,10 +349,15 @@ def abandon_cmd(
         product = target_product(ctx, workspace, target)
     product_name = product.label
     if dry_run:
+        # The dry run reads the run as the abandon would, and writes nothing.
+        run = product.manager.read_run(product=product_name, run_id=run_id)
         click.echo(
             f"[dry-run] Would abandon run '{run_id}' for product "
             f"'{product_name}' (reason: {reason})"
         )
+        leave = _projection_leave_text(run)
+        if leave is not None:
+            click.echo(f"[dry-run] {leave} The abandon needs --yes-i-really-mean-it.")
         return
 
     result = product.manager.abandon_run(product=product_name, run_id=run_id, reason=reason)

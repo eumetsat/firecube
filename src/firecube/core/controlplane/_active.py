@@ -14,24 +14,36 @@
 
 """Active-run markers, the store mark, and the one question "is any run unfinished or damaged?".
 
-A marker `.firecube/active/<run_id>` names a run that may not be terminal. `RunEventWriter`
+A marker `.firecube/active/<name>`, its name from `active_marker_name`, names a run that may
+not be terminal. `RunEventWriter`
 writes it before the run's first record and removes it after the run's terminal record. A
 crash therefore leaves a marker without a run record, or a marker beside a terminal run, and
 never a non-terminal run without a marker. Only the run's own writer removes its marker: a
 run id may be started again, so a reader that removed a terminal run's marker could race a
 restart of that run.
 
-The store mark `.firecube/active.json` records that every run directory of the store that is
-not terminal has a marker, one that holds no run yet included. It is create-only and lives
-apart from `product.json`, which an archive restore copies and `clear_target` keeps. A
-restore removes the mark, since the runs it copies carry no markers.
+The store mark `.firecube/active/_mark.json` records that every run directory of the store
+that is not terminal has a marker, one that holds no run yet included. It is create-only and
+lives inside the marker prefix, apart from `product.json`, which an archive restore copies and
+`clear_target` keeps. No marker name equals it, since `active_marker_name` escapes a leading
+`_`. A restore removes the mark, since the runs it copies carry no markers.
 
-With the mark, the question costs one listing of `.firecube/active/` and one fresh read of
-each marked run's `run.json`. Without the mark, or when the listing fails, the directory is
-absent, or a marked run cannot be read, the answer is the full scan of `runs/`.
+One listing of `.firecube/active/` answers both "is the store marked?" and "which runs are
+marked?". A listing that holds the mark answers from the markers: one fresh read of each
+marked run's `run.json`, and nothing under `runs/` when no marker is listed. A listing
+without the mark is an unmarked store, and so is an absent or emptied prefix, whether the
+driver raises `FileNotFoundError` or lists nothing. A listing that fails otherwise, or a
+marked run that cannot be read, gets the full scan of `runs/`.
+
+Two limits. A marker deleted by hand from a marked store is not detected: its run is missing
+from the answer until a full scan runs. A marker that stays beside a terminal run, because
+its writer died between the terminal record and the removal, has no remover: every later
+question pays one read of that run's `run.json`.
 
 The upgrade. The first writer of this version on an unmarked store scans `runs/` once,
-writes a marker for every non-terminal or damaged run it finds, then creates the mark.
+writes a marker for every non-terminal or damaged run it finds, then creates the mark. A
+crash before the mark leaves markers without the mark, an unmarked store that the next
+writer scans and upgrades again.
 
 It also marks each directory that holds no run yet. A zero-byte `run.json` is no run for
 `PENDING_RUN_META_S`, then damaged. The question reads that marker through the classifier,
@@ -52,7 +64,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from firecube.core.controlplane._run_state import classify_entry
@@ -68,7 +80,7 @@ from firecube.core.storage.uri import StorageUri
 
 _log = logging.getLogger(__name__)
 
-_MARK_SCHEMA_VERSION = "v1"
+_MARK_SCHEMA_VERSION = "v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,12 +92,15 @@ class UnfinishedRuns:
         unreadable: `(run_id, error)` for each run that storage could not read.
         scanned: True when the answer came from the full scan of `runs/`.
         pending: Run ids whose directory holds no run yet; only the full scan fills it.
+        marked: True when a writer may skip the next upgrade: the mark was listed or written.
+            A failed listing, with `upgrade` and no unreadable run, also sets it.
     """
 
     entries: list[dict[str, Any]] = field(default_factory=list)
     unreadable: list[tuple[str, str]] = field(default_factory=list)
     scanned: bool = False
     pending: list[str] = field(default_factory=list)
+    marked: bool = False
 
 
 RunScan = Callable[[], tuple[list[dict[str, Any]], list[tuple[str, str]], list[str]]]
@@ -98,8 +113,8 @@ def active_dir(control_path: StorageUri) -> StorageUri:
 
 
 def mark_uri(control_path: StorageUri) -> StorageUri:
-    """Return the store mark `.firecube/active.json` below the control root `control_path`."""
-    return control_path.join(ACTIVE_MARK_FILENAME)
+    """Return the store mark `.firecube/active/_mark.json` below the control root `control_path`."""
+    return active_dir(control_path).join(ACTIVE_MARK_FILENAME)
 
 
 def write_marker(fs: StorageFilesystemFull, control_path: StorageUri, run_id: str) -> None:
@@ -131,8 +146,8 @@ def remove_marker(fs: StorageFilesystemFull, control_path: StorageUri, run_id: s
 
 
 def is_marked(fs: StorageFilesystemFull, control_path: StorageUri) -> bool:
-    """Tell whether the store holds the mark; storage errors raise."""
-    return bool(fs.exists(mark_uri(control_path)))
+    """Tell whether `.firecube/active/` lists the mark; an absent prefix is unmarked, other errors raise."""
+    return ACTIVE_MARK_FILENAME in _listed_names(fs, control_path)
 
 
 def upgrade_store(
@@ -169,10 +184,12 @@ def unfinished_runs(
 ) -> UnfinishedRuns:
     """Answer "is any run unfinished or damaged?" for one store.
 
-    On a marked store it lists `.firecube/active/` and reads each marked run. Without the
-    mark, or when the listing, a marker name or a marked run cannot be read, it runs the
-    full scan. With `upgrade`, a full scan marks the store as `upgrade_store` does, and a
-    fallback on a marked store writes the markers it finds missing.
+    It lists `.firecube/active/` once. A listing that holds the mark reads each marked run.
+    A listing without the mark, an absent prefix included, runs the full scan. So does a
+    failed listing, a marker name that is no run id and a marked run that cannot be read.
+    An absent `.firecube/` answers empty and writes nothing; the first writer marks the store.
+    With `upgrade`, the full scan of an unmarked store marks it as `upgrade_store` does, and
+    any other full scan writes the markers it finds missing.
 
     Args:
         fs: The store's driver.
@@ -182,20 +199,34 @@ def unfinished_runs(
         scan: The full scan, as `WalReader.scan_run_entries` returns it.
         upgrade: Whether the asker writes; a dry run or a read-only command passes False.
     """
+    directory = active_dir(control_path)
     try:
-        marked = is_marked(fs, control_path)
+        names = _listed_names(fs, control_path)
     except Exception:
-        _log.warning("Store mark %s not read", mark_uri(control_path).to_str(), exc_info=True)
-        return _full_scan(scan)
-    if not marked:
+        # A failed listing tells neither whether the store is marked nor which runs are.
+        _log.warning(
+            "Markers in %s not listed; scanning every run", directory.to_str(), exc_info=True
+        )
+        names = None
+    if names is not None and ACTIVE_MARK_FILENAME not in names:
+        # A non-empty listing proves the directory exists; only an empty one asks, so a
+        # stale negative answer cannot hide a run a peer just started.
+        if not names and not fs.exists(control_path):
+            # A fresh target holds no run; the first writer marks it (`upgrade_store`).
+            return UnfinishedRuns()
         answer = _full_scan(scan)
         if upgrade:
-            _mark(fs, control_path, answer)
+            answer = replace(answer, marked=_mark(fs, control_path, answer))
         return answer
-    answer = _from_markers(fs, control_path, read_run)
-    if answer is not None:
-        return answer
+    if names is not None:
+        markers = [name for name in names if name != ACTIVE_MARK_FILENAME]
+        answer = _from_markers(markers, read_run)
+        if answer is not None:
+            return replace(answer, marked=True)
     answer = _full_scan(scan)
+    # A failed listing leaves the mark unknown; a writer that scanned and marked the runs
+    # goes on, as it did before, and does not list again.
+    answer = replace(answer, marked=names is not None or (upgrade and not answer.unreadable))
     if upgrade:
         _write_markers(fs, control_path, answer)
     return answer
@@ -209,23 +240,27 @@ def _full_scan(scan: RunScan) -> UnfinishedRuns:
     )
 
 
+def _listed_names(fs: StorageFilesystemFull, control_path: StorageUri) -> list[str]:
+    """List the names in `.firecube/active/`; an absent prefix lists empty, other errors raise.
+
+    Local fsspec raises `FileNotFoundError` for a prefix never written and lists an emptied
+    one empty; S3 through fsspec raises for both; obstore lists both empty.
+    """
+    try:
+        # `ls` is not part of the driver Protocol; both drivers provide it.
+        listed = cast(Any, fs).ls(active_dir(control_path), detail=False, refresh=True)
+    except FileNotFoundError:
+        return []
+    return [_listed_name(item) for item in listed]
+
+
 def _from_markers(
-    fs: StorageFilesystemFull,
-    control_path: StorageUri,
+    names: list[str],
     read_run: Callable[[str], dict[str, Any] | None],
 ) -> UnfinishedRuns | None:
     """Judge each marked run; return None when the full scan must answer instead."""
-    directory = active_dir(control_path)
-    try:
-        # `ls` is not part of the driver Protocol; both drivers provide it.
-        listed = cast(Any, fs).ls(directory, detail=False, refresh=True)
-    except Exception:
-        # An absent directory on a marked store is damage, never "no unfinished run".
-        _log.warning("Markers in %s not listed; scanning every run", directory.to_str())
-        return None
     entries: list[dict[str, Any]] = []
-    for item in listed:
-        name = _listed_name(item)
+    for name in names:
         try:
             entry = read_run(run_id_of_active_marker(name))
         except RunReadError:
@@ -251,8 +286,13 @@ def _write_markers(
         write_marker(fs, control_path, run_id)
 
 
-def _mark(fs: StorageFilesystemFull, control_path: StorageUri, answer: UnfinishedRuns) -> None:
-    """Write the markers of `answer`, then create the mark unless a run was unreadable."""
+def _mark(fs: StorageFilesystemFull, control_path: StorageUri, answer: UnfinishedRuns) -> bool:
+    """Write the markers of `answer`, then create the mark unless a run was unreadable.
+
+    The mark comes last and create-only: a crash before it leaves an unmarked store, and of
+    two upgraders the one that creates it has written its markers first. Return whether the
+    store holds the mark afterwards.
+    """
     _write_markers(fs, control_path, answer)
     if answer.unreadable:
         _log.warning(
@@ -260,15 +300,16 @@ def _mark(fs: StorageFilesystemFull, control_path: StorageUri, answer: Unfinishe
             control_path.to_str(),
             len(answer.unreadable),
         )
-        return
+        return False
     data = json.dumps({"schema_version": _MARK_SCHEMA_VERSION}, separators=(",", ":")).encode()
     try:
         try:
             fs.atomic_writer.write_atomic(mark_uri(control_path), data)
         except FileNotFoundError:
             # A local store needs the directory; an object store has none to make.
-            fs.makedirs(control_path, exist_ok=True)
+            fs.makedirs(active_dir(control_path), exist_ok=True)
             fs.atomic_writer.write_atomic(mark_uri(control_path), data)
     except FileExistsError:
-        return  # another writer created it; both wrote their markers first
+        return True  # another writer created it; both wrote their markers first
     _log.info("Store %s marked: %d unfinished run(s)", control_path.to_str(), len(answer.entries))
+    return True
