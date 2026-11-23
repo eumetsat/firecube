@@ -20,7 +20,7 @@ from pathlib import Path
 import click
 
 from firecube.cli._shared_options import all_products_flag, format_option, target_uri_option
-from firecube.core.controlplane.types import ChunkInfo
+from firecube.operations import SpanInfo
 
 from ._common import parse_datetime, parse_meta_filters, parse_time_range
 from ._manager import BoundProduct, scoped_products
@@ -117,16 +117,15 @@ def list_cmd(
     meta = parse_meta_filters(meta_filters) if meta_filters else None
 
     products = scoped_products(ctx, workspace, target, all_products)
-    rows: list[tuple[BoundProduct, ChunkInfo]] = []
+    rows: list[tuple[BoundProduct, SpanInfo]] = []
     # Two patterns can match one key. A key is unique within its store only.
     seen: set[tuple[BoundProduct, str]] = set()
     for p in pattern or (None,):
         matched = [
             (product, chunk)
             for product in products
-            for chunk in product.manager.list_chunks(
+            for chunk in product.records.list_spans(
                 pattern=p,
-                product=product.label,
                 before=before_dt,
                 after=after_dt,
                 chunk_type=chunk_type,

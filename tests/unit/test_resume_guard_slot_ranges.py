@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from firecube.core.controlplane.types import RunInfo
+from firecube.core.controlplane.types import RunInfo, UnfinishedRuns
 from firecube.ingestor.errors import RangeOverlapError, ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
 
@@ -63,8 +63,8 @@ def _make_guard(chunk_manager: MagicMock) -> ResumeGuard:
 
 def _make_chunk_manager(runs: list[RunInfo]) -> MagicMock:
     chunk_manager = MagicMock()
-    chunk_manager.unfinished_runs.return_value = (runs, [])
-    chunk_manager.list_chunks.return_value = []
+    chunk_manager.unfinished_runs.return_value = UnfinishedRuns(runs=tuple(runs), unreadable=())
+    chunk_manager.list_spans.return_value = []
     return chunk_manager
 
 
@@ -86,7 +86,7 @@ def test_range_invocation_allowed(runs: list[RunInfo], slot_range: tuple[int, in
 
     guard.enforce(ctx=_make_ctx(), product="P", slot_range=slot_range, slot_group=None)
 
-    chunk_manager.list_chunks.assert_called_once()
+    chunk_manager.list_spans.assert_called_once()
 
 
 @pytest.mark.unit
@@ -114,7 +114,7 @@ def test_range_invocation_blocked(
     with pytest.raises(error, match=match):
         guard.enforce(ctx=_make_ctx(), product="P", slot_range=requested, slot_group=None)
 
-    chunk_manager.list_chunks.assert_not_called()
+    chunk_manager.list_spans.assert_not_called()
 
 
 @pytest.mark.unit
@@ -127,7 +127,7 @@ def test_same_range_with_resume_allows():
     )
 
     guard.log.warning.assert_called_once()  # pyright: ignore[reportAttributeAccessIssue]
-    chunk_manager.list_chunks.assert_called_once()
+    chunk_manager.list_spans.assert_called_once()
 
 
 @pytest.mark.unit
@@ -141,7 +141,7 @@ def test_same_range_with_force_reingest_allows_without_run_scan():
 
     guard.log.warning.assert_not_called()  # pyright: ignore[reportAttributeAccessIssue]
     chunk_manager.unfinished_runs.assert_not_called()
-    chunk_manager.list_chunks.assert_not_called()
+    chunk_manager.list_spans.assert_not_called()
 
 
 @pytest.mark.unit
@@ -152,4 +152,4 @@ def test_single_pod_mode_blocks_as_before():
     with pytest.raises(ResumeConflictError, match="Non-terminal run"):
         guard.enforce(ctx=_make_ctx(), product="P", slot_range=None)
 
-    chunk_manager.list_chunks.assert_not_called()
+    chunk_manager.list_spans.assert_not_called()

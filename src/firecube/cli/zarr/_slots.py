@@ -48,7 +48,7 @@ from firecube.ingestor.registry import loader as ingestor_loader
 from firecube.ingestor.registry.loader import discover_ingestors
 from firecube.ingestor.runtime import slot_plan
 from firecube.ingestor.templates.direct_zarr import DirectZarrIngestor
-from firecube.operations import StorageDriverConfig, open_product, plan_slots
+from firecube.operations import StorageDriverConfig, create_ingestor, open_product, plan_slots
 from firecube.sdk import ExecutionParams
 
 if TYPE_CHECKING:
@@ -271,9 +271,8 @@ def slots(
         )
     )
     identity = product.identity
-    chunk_manager = product.manager
 
-    ingestor = ingestor_cls(chunk_manager=chunk_manager) if sources else ingestor_cls()
+    ingestor = create_ingestor(product, ingestor_cls, with_control_plane=bool(sources))
 
     if not isinstance(ingestor, DirectZarrIngestor):
         raise click.ClickException(

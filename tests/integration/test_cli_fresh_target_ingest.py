@@ -214,7 +214,7 @@ def test_dry_run_on_existing_cube_records_no_byte_run_or_claim(tmp_path, driver)
     assert result.exit_code == 0 and manifest["plan"]["index"]["status"] == "unchanged"
     assert _tree(tmp_path / "t.zarr") == before
     assert manager.list_runs(product=PRODUCT) == runs
-    assert list(manager.list_claims(product=PRODUCT)) == []
+    assert manager.held_claims(product=PRODUCT) == ()
 
 
 def test_dry_run_plan_equals_real_run_of_same_fixture(tmp_path):
@@ -227,7 +227,7 @@ def test_dry_run_plan_equals_real_run_of_same_fixture(tmp_path):
     binding = make_test_binding(tmp_path, product="t.zarr", label=PRODUCT)
     manager = ChunkManager(binding=binding, workspace=tmp_path / "ws")
     assert [r.slot_range for r in manager.list_runs(product=PRODUCT)] == [tuple(plan["slot_range"])]
-    assert manager.get_resolved_index(product=PRODUCT) is not None, "plan said would_create"
+    assert manager.find_index_record(product=PRODUCT) is not None, "plan said would_create"
 
 
 @pytest.mark.parametrize(("size", "total", "truncated"), [(2, 100, False), (1, 200, True)])

@@ -176,7 +176,7 @@ def _active_spans(tmp_path: Path, target: Path) -> list[tuple[str, list[list[int
     manager = ChunkManager(
         binding=make_test_binding(tmp_path, product=target.name), workspace=tmp_path / "work"
     )
-    chunks = manager.list_chunks(product=target.name, chunk_type="span", status="active")
+    chunks = manager.list_spans(product=target.name, chunk_type="span", status="active")
     return [(chunk.key, (chunk.record or {})["span"]["time_index_ranges"]) for chunk in chunks]
 
 

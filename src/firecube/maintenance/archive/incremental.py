@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import os
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -362,6 +362,38 @@ def _text(record: Mapping[str, Any], name: str, owner: str) -> str:
     return value
 
 
+def _unreadable_archive_runs(product: str, runs: Iterable[tuple[str, str]]) -> ArchiveRefusedError:
+    """Return the refusal that names each `(run_id, why)` archive run whose record cannot be read."""
+    return ArchiveRefusedError(
+        Message(
+            "The records of archive runs of product {product} cannot be read: {runs}.",
+            product=product,
+            runs=", ".join(f"{run_id} ({why})" for run_id, why in sorted(runs)),
+        )
+    )
+
+
+def _archive_journal(run_id: str, data: bytes | None) -> dict[str, Any] | None:
+    """Parse the journal of archive run `run_id`; `None` bytes give `None`.
+
+    Raises:
+        ControlPlaneCorruptionError: The journal does not parse or is not an archive record.
+    """
+    if data is None:
+        return None
+    try:
+        payload = json.loads(data)
+    except ValueError as exc:
+        raise ControlPlaneCorruptionError(
+            f"the journal of archive run {run_id} does not parse: {exc}"
+        ) from exc
+    if not isinstance(payload, dict) or payload.get("kind") != _JOURNAL_KIND:
+        raise ControlPlaneCorruptionError(
+            f"the journal of archive run {run_id} is not an archive record"
+        )
+    return payload
+
+
 def _journaled_archives(manager: ChunkManager, product: str) -> list[tuple[str, dict[str, Any]]]:
     """Return the journal of each completed archive create run that journaled its scope.
 
@@ -369,8 +401,8 @@ def _journaled_archives(manager: ChunkManager, product: str) -> list[tuple[str, 
         ArchiveRefusedError: The run record of a journaled run cannot be read or is damaged.
         ControlPlaneCorruptionError: A journal does not parse or is not an archive record.
     """
-    runs, unreadable = manager.scan_runs(product=product)
-    journaled = manager.list_run_journals(product, prefix=ARCHIVE_RUN_PREFIX)
+    runs, unreadable = manager._scan_runs(product=product)
+    journaled = manager._list_run_journals(product, prefix=ARCHIVE_RUN_PREFIX)
     ids = set(journaled)
     broken = [item for item in unreadable if item[0] in ids]
     broken += [
@@ -379,31 +411,55 @@ def _journaled_archives(manager: ChunkManager, product: str) -> list[tuple[str, 
         if run.is_damaged and run.run_id in ids
     ]
     if broken:
-        raise ArchiveRefusedError(
-            Message(
-                "The records of archive runs of product {product} cannot be read: {runs}.",
-                product=product,
-                runs=", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken)),
-            )
-        )
+        raise _unreadable_archive_runs(product, broken)
     complete = {run.run_id for run in runs if run.status == RunState.COMPLETE}
     journals: list[tuple[str, dict[str, Any]]] = []
     for run_id in journaled:
-        data = manager.read_run_journal(product, run_id) if run_id in complete else None
-        if data is None:
-            continue
-        try:
-            payload = json.loads(data)
-        except ValueError as exc:
-            raise ControlPlaneCorruptionError(
-                f"the journal of archive run {run_id} does not parse: {exc}"
-            ) from exc
-        if not isinstance(payload, dict) or payload.get("kind") != _JOURNAL_KIND:
-            raise ControlPlaneCorruptionError(
-                f"the journal of archive run {run_id} is not an archive record"
-            )
-        journals.append((run_id, payload))
+        data = (
+            manager.find_run_journal(product=product, run_id=run_id) if run_id in complete else None
+        )
+        payload = _archive_journal(run_id, data)
+        if payload is not None:
+            journals.append((run_id, payload))
     return journals
+
+
+def _journaled_archive(
+    manager: ChunkManager, product: str, inventory_id: str
+) -> tuple[str, _RecordedArchive] | None:
+    """Return the owner and the archive a completed archive create run journaled for `inventory_id`.
+
+    Returns `None` when no such run journaled one.
+
+    Raises:
+        ArchiveRefusedError: The run record of a journaled run cannot be read or is damaged.
+        ControlPlaneCorruptionError: A journal does not parse, is not an archive record or
+            lacks a field, or two archive runs name the inventory.
+    """
+    from firecube.core.controlplane.manager import (
+        JournaledRunsUnreadableError,
+        RunJournalUnreadableError,
+    )
+
+    try:
+        run_id = manager.owner_of_inventory(product=product, inventory_id=inventory_id)
+    except JournaledRunsUnreadableError as exc:
+        raise _unreadable_archive_runs(product, exc.runs) from None
+    except RunJournalUnreadableError as exc:
+        raise ControlPlaneCorruptionError(exc.args[0]) from exc.__cause__
+    if run_id is None:
+        return None
+    owner = f"archive run {run_id}"
+    journal = _archive_journal(run_id, manager.find_run_journal(product=product, run_id=run_id))
+    if journal is None:
+        raise ControlPlaneCorruptionError(f"the journal of {owner} is missing")
+    recorded = _RecordedArchive(
+        uri=_text(journal, "archive", owner),
+        digest=_text(journal, "digest", owner),
+        version=_text(journal, "version", owner),
+        chain_length=_chain_length(journal, owner),
+    )
+    return owner, recorded
 
 
 def _is_zip_release(release: StoredRelease) -> bool:
@@ -502,18 +558,8 @@ def _recorded_archive(
     """
     if release is not None and _is_zip_release(release):
         return _release_archive(manager, product, release)
-    found: list[tuple[str, _RecordedArchive]] = []
-    for run_id, journal in _journaled_archives(manager, product):
-        if journal.get("inventory") != inventory_id:
-            continue
-        owner = f"archive run {run_id}"
-        recorded = _RecordedArchive(
-            uri=_text(journal, "archive", owner),
-            digest=_text(journal, "digest", owner),
-            version=_text(journal, "version", owner),
-            chain_length=_chain_length(journal, owner),
-        )
-        found.append((owner, recorded))
+    journaled = _journaled_archive(manager, product, inventory_id)
+    found: list[tuple[str, _RecordedArchive]] = [] if journaled is None else [journaled]
     found.extend(
         (f"release {stored.version!r}", _release_archive(manager, product, stored))
         for stored in manager.list_releases(product)

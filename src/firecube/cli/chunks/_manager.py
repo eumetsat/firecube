@@ -18,6 +18,7 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import click
 
@@ -26,7 +27,7 @@ from firecube.cli._uri_policy import parse_and_validate_uri
 from firecube.core.config import StorageConfig
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.runtime import identity_from_storage_config
-from firecube.operations import ChunkManager, Product, StorageDriverConfig, StorageUri, open_product
+from firecube.operations import ProductRecords, StorageDriverConfig, StorageUri, open_product
 
 log = logging.getLogger("firecube.cli")
 
@@ -36,17 +37,23 @@ _SCAN_LABEL = "__firecube_controlplane__"
 
 @dataclass(frozen=True, eq=False)
 class BoundProduct:
-    """A ChunkManager bound to one product store.
+    """The control plane of one product store.
 
     Attributes:
-        manager: The manager bound to the store.
+        manager: The `product.manager` of the open product.
         label: The product label the store records.
         uri: The URI of the store.
+        records: The read view of the store's control-plane records.
     """
 
-    manager: ChunkManager
+    manager: Any
     label: str
     uri: StorageUri
+
+    @property
+    def records(self) -> ProductRecords:
+        """The read view over this binding's manager and label."""
+        return ProductRecords(self)
 
 
 def require_one_scope(target: str | None, all_products: bool) -> None:
@@ -65,8 +72,8 @@ def scoped_products(
 ) -> list[BoundProduct]:
     """Bind the product at `target`, or with `all_products` every product under the base URI.
 
-    With `product_filesystem`, each manager deletes objects through a filesystem bound to
-    its own product.
+    The `workspace` and `product_filesystem` arguments are accepted and ignored: a product's
+    control plane has no workspace and always deletes through the product filesystem.
 
     Raises:
         click.UsageError: Both or neither of `--target` and `--all-products` are given.
@@ -80,9 +87,10 @@ def scoped_products(
 def target_product(
     ctx: click.Context, workspace: Path | None, target: str, *, product_filesystem: bool = False
 ) -> BoundProduct:
-    """Bind a ChunkManager to the product at `target`, under the label the store records.
+    """Bind the control plane of the product at `target`, under the label the store records.
 
-    The [storage] configuration supplies driver settings only, never a base URI.
+    The [storage] configuration supplies driver settings only, never a base URI. The product
+    stays open until the command ends. `workspace` and `product_filesystem` are ignored.
 
     Raises:
         click.BadParameter: `target` is not an admitted product URI.
@@ -91,15 +99,14 @@ def target_product(
     uri = parse_and_validate_uri(target, param_hint="--target")
     driver = StorageDriverConfig.from_storage_config_or_default(_optional_storage_config(ctx))
     product = ctx.with_resource(open_product(uri, format="zarr", driver=driver))
-    manager = _product_manager(ctx, workspace, product, product_filesystem)
     log.debug("Chunks using product URI target (product_uri=%s)", uri.to_str())
-    return BoundProduct(manager=manager, label=product.label, uri=uri)
+    return BoundProduct(manager=product.manager, label=product.label, uri=uri)
 
 
 def scan_products(
     ctx: click.Context, workspace: Path | None, *, product_filesystem: bool = False
 ) -> list[BoundProduct]:
-    """Bind a ChunkManager to each product store under the [storage] base URI.
+    """Bind the control plane of each product store under the [storage] base URI.
 
     Prints the base URI to stderr before any storage call. Binds each store by its own
     URI and label; skips a store that records no label, with a stderr line.
@@ -121,14 +128,13 @@ def scan_products(
     scan_root = ctx.with_resource(
         open_product(base_uri.join(_SCAN_LABEL), format="zarr", driver=driver, require_label=False)
     )
-    scanner = _product_manager(ctx, workspace, scan_root, product_filesystem=False)
     products: list[BoundProduct] = []
-    for uri, label in scanner.discover_products():
+    for uri, label in scan_root.manager.discover_products():
         if label is None:
             click.echo(f"[chunks] skipping {uri.to_str()}: it records no product label", err=True)
             continue
         store = ProductIdentity.from_uri(uri, format="zarr", product_name=label)
-        manager = _bound_manager(ctx, workspace, store, driver, product_filesystem)
+        manager = _bound_manager(ctx, store, driver)
         products.append(BoundProduct(manager=manager, label=label, uri=uri))
     return products
 
@@ -141,16 +147,9 @@ def _optional_storage_config(ctx: click.Context) -> StorageConfig | None:
 
 
 def _bound_manager(
-    ctx: click.Context,
-    workspace: Path | None,
-    identity: ProductIdentity,
-    driver: StorageDriverConfig,
-    product_filesystem: bool = False,
-) -> ChunkManager:
-    """Return a ChunkManager for `identity` that closes with the command.
-
-    With `product_filesystem`, the manager deletes objects through a filesystem bound to
-    `identity`.
+    ctx: click.Context, identity: ProductIdentity, driver: StorageDriverConfig
+) -> Any:
+    """Return the control plane of the product at `identity`, open until the command ends.
 
     Raises:
         ProductLabelMismatchError: The store records a label other than `identity`'s.
@@ -164,24 +163,7 @@ def _bound_manager(
             require_label=False,
         )
     )
-    return _product_manager(ctx, workspace, product, product_filesystem)
-
-
-def _product_manager(
-    ctx: click.Context, workspace: Path | None, product: Product, product_filesystem: bool
-) -> ChunkManager:
-    """Return a ChunkManager bound like `product`'s session that closes with the command.
-
-    With `product_filesystem`, the manager deletes objects through the session's filesystem.
-    """
-    ctx.ensure_object(dict)
-    base_workspace = workspace if workspace is not None else ctx.obj.get("workspace")
-    filesystem = product.session.fs() if product_filesystem else None
-    manager = ChunkManager(
-        binding=product.session.binding, workspace=base_workspace, filesystem=filesystem
-    )
-    ctx.call_on_close(manager.close)
-    return manager
+    return product.manager
 
 
 def _storage_uri_from_base(raw: str) -> StorageUri:

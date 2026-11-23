@@ -84,7 +84,7 @@ def _read_completeness(manager: ChunkManager, label: str, record_id: str) -> dic
     A v2 export's record holds ``zarr_format`` 2; a v3 copy's holds none, or 3.
     The after snapshot must exist and name the run and the after-snapshot trigger.
     """
-    data = manager.read_run_journal(label, record_id)
+    data = manager.find_run_journal(product=label, run_id=record_id)
     try:
         content = json.loads(data) if data is not None else None
     except ValueError:
@@ -104,7 +104,7 @@ def _read_completeness(manager: ChunkManager, label: str, record_id: str) -> dic
         or not after
     ):
         return None
-    journal_data = manager.read_run_journal(label, run_id)
+    journal_data = manager.find_run_journal(product=label, run_id=run_id)
     if journal_data is None:
         return None
     try:
@@ -357,7 +357,7 @@ def _target_state(
     history = _history(manager, target.label)
     if not history:
         # A run stopped before its journal leaves its run record and the label stamp only.
-        runs, unreadable = manager.scan_runs(product=target.label)
+        runs, unreadable = manager._scan_runs(product=target.label)
         foreign = [run for run in runs if not run.run_id.startswith(RECHUNK_RUN_PREFIX)]
         if foreign or unreadable or any(not _is_control(key) for key in keys):
             raise _refuse_existing(target_uri.to_str(), "it holds objects and no rechunk journal")
@@ -447,7 +447,7 @@ def _find_record(
     A failed run may have written it before its completion was recorded, so the
     record of any run in the target counts, the latest first.
     """
-    for record_id in reversed(manager.list_run_journals(label, prefix=COMPLETENESS_PREFIX)):
+    for record_id in reversed(manager._list_run_journals(label, prefix=COMPLETENESS_PREFIX)):
         record = _read_completeness(manager, label, record_id)
         if record is not None and record.get("layout_digest") == layout_digest:
             return record_id, record

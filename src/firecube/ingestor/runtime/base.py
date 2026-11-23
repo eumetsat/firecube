@@ -1270,14 +1270,14 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             except SchemaDriftError as exc:
                 return {"status": "conflict", "reason": str(exc)}
             return {"status": "unbounded", "reason": None}
-        stored = manager.get_resolved_index(product=product)
+        stored = manager.find_index_record(product=product)
         attrs_hash = manager.read_resolved_index_attrs_hash(product=product)
         declared = record.identity_hash
         if stored is None and attrs_hash is None:
             # A held claim refuses the run's acquire, even a stale one, and the run then
             # waits for a record that its holder never wrote.
             domain = WriteDomain(product=product, category="resolved_index", name="current")
-            holder = manager.repo.read_claim_by_domain(product=product, domain=domain.identifier)
+            holder = manager.find_claim(product=product, domain_id=domain.identifier)
             if holder is None:
                 return {"status": "would_create", "reason": None}
             state = "stale" if holder.stale else "live"

@@ -29,6 +29,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from firecube.core.controlplane.types import UnfinishedRuns
 from firecube.core.zarr.scrub import run_scrub
 from firecube.core.zarr.validation import validate_group_with_fs
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
@@ -65,8 +66,8 @@ def test_resume_guard_no_bypass(tmp_path: Path) -> None:
     session = make_test_session(tmp_path, product="product.zarr")
 
     chunk_manager = MagicMock()
-    chunk_manager.unfinished_runs.return_value = ([], [])
-    chunk_manager.list_chunks.return_value = [MagicMock(meta={"plugin": "test"})]
+    chunk_manager.unfinished_runs.return_value = UnfinishedRuns(runs=(), unreadable=())
+    chunk_manager.list_spans.return_value = [MagicMock(meta={"plugin": "test"})]
 
     storage_ctx = MagicMock()
     storage_ctx.output = session

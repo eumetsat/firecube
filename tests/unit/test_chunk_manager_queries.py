@@ -17,7 +17,7 @@
 During a force-reingest run there is a brief window where prior spans and
 the new run's spans are both ``status="active"`` (the prior spans are not
 marked ``replaced`` until ``replacement_committed`` fires).  These tests
-exercise the post-query dedupe in :meth:`ChunkManager.list_chunks` and
+exercise the post-query dedupe in :meth:`ChunkManager.list_spans` and
 :meth:`ChunkManager.time_coverage_summary` so callers do not see
 double coverage during that window.
 """
@@ -85,7 +85,7 @@ def _record_active_span(
 
 @pytest.mark.unit
 class TestListChunksDedupe:
-    def test_list_chunks_dedupes_duplicate_active_spans(self, temp_workspace):
+    def test_list_spans_dedupes_duplicate_active_spans(self, temp_workspace):
         manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
         _record_active_span(
             manager,
@@ -102,14 +102,14 @@ class TestListChunksDedupe:
             batch_id="batch-002",
         )
 
-        chunks = manager.list_chunks(product="test_product", chunk_type="span")
+        chunks = manager.list_spans(product="test_product", chunk_type="span")
 
         assert len(chunks) == 1
         assert chunks[0].meta is not None
         assert chunks[0].meta["run_id"] == "run-zzz"
         assert chunks[0].status == "active"
 
-    def test_list_chunks_no_dedup_different_groups(self, temp_workspace):
+    def test_list_spans_no_dedup_different_groups(self, temp_workspace):
         manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
         _record_active_span(
             manager,
@@ -126,13 +126,13 @@ class TestListChunksDedupe:
             batch_id="batch-002",
         )
 
-        chunks = manager.list_chunks(product="test_product", chunk_type="span")
+        chunks = manager.list_spans(product="test_product", chunk_type="span")
 
         assert len(chunks) == 2
         groups = {chunk.meta["group"] for chunk in chunks if chunk.meta is not None}
         assert groups == {"F024", "F048"}
 
-    def test_list_chunks_no_dedup_different_time_ranges(self, temp_workspace):
+    def test_list_spans_no_dedup_different_time_ranges(self, temp_workspace):
         manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
         _record_active_span(
             manager,
@@ -153,11 +153,11 @@ class TestListChunksDedupe:
             time_max="2024-02-02T00:00:00",
         )
 
-        chunks = manager.list_chunks(product="test_product", chunk_type="span")
+        chunks = manager.list_spans(product="test_product", chunk_type="span")
 
         assert len(chunks) == 2
 
-    def test_list_chunks_dedupe_keeps_highest_run_id(self, temp_workspace):
+    def test_list_spans_dedupe_keeps_highest_run_id(self, temp_workspace):
         manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
         for run_id, batch_id in [
             ("run-bbb", "batch-001"),
@@ -172,7 +172,7 @@ class TestListChunksDedupe:
                 batch_id=batch_id,
             )
 
-        chunks = manager.list_chunks(product="test_product", chunk_type="span")
+        chunks = manager.list_spans(product="test_product", chunk_type="span")
 
         assert len(chunks) == 1
         assert chunks[0].meta is not None
@@ -264,7 +264,7 @@ def record_feb_30_spans(
 def stored_span_groups(root: Path) -> set[str]:
     manager = _open_cal_manager(root)
     try:
-        spans = manager.list_chunks(product="cal", chunk_type="span")
+        spans = manager.list_spans(product="cal", chunk_type="span")
         return {(c.meta or {})["group"] for c in spans}
     finally:
         manager.close()
@@ -297,8 +297,8 @@ def test_time_filter_refuses_span_with_unparseable_bound(tmp_path: Path, bounds,
 
     manager = record_feb_30_spans(tmp_path, bounds)
     with pytest.raises(UnparseableSpanBoundsError) as exc:
-        manager.list_chunks(product="cal", chunk_type="span", refuse_unparseable=True, **query)
-    default = manager.list_chunks(product="cal", chunk_type="span", **query)
+        manager.list_spans(product="cal", chunk_type="span", refuse_unparseable=True, **query)
+    default = manager.list_spans(product="cal", chunk_type="span", **query)
     manager.close()
     assert [(tmin, tmax) for _key, tmin, tmax in exc.value.spans] == [bounds]
     message = str(exc.value)

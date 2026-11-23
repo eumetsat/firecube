@@ -23,46 +23,61 @@ import hashlib
 import json
 import logging
 import random
+import shutil
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from firecube.core.config import StorageConfig
 from firecube.core.controlplane._compact import _stored_path_to_uri
 from firecube.core.controlplane._paths import run_dir_for
-from firecube.core.controlplane._run_state import classify_entry, is_damaged_status
+from firecube.core.controlplane._run_state import (
+    RunState,
+    classify_entry,
+    describe_damage,
+    is_damaged_status,
+)
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.deletion import DeletionEngine
 from firecube.core.controlplane.events import ConsolidatedTimeCoord
 from firecube.core.controlplane.product_label import recorded_product_label, stamp_product_label
+from firecube.core.controlplane.ranges import merge_index_ranges
 from firecube.core.controlplane.repo import ClaimOwner, ManifestRepository, _owner_candidates
 from firecube.core.controlplane.types import (
-    EVENT_SLOT_INDEX_MODEL_RECORDED,
-    EVENT_SLOT_INDEX_MODEL_VERIFIED,
+    ARCHIVE_CREATE_JOURNAL_KIND,
+    ARCHIVE_CREATE_RUN_PREFIX,
     INDEX_CURRENT_FILENAME,
     INDEX_DIRNAME,
+    METADATA_REVISION_RUN_PREFIX,
     RESOLVED_INDEX_ATTR,
     RESOLVED_INDEX_IDENTITY_HASH_ATTR,
     RUN_JOURNAL_FILENAME,
+    RUN_JOURNAL_SCHEMA_VERSION,
     RUNS_DIRNAME,
     SCHEMA_FILENAME,
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
+    SNAPSHOT_RESTORE_RUN_PREFIX,
     TIME_COORD_CONSOLIDATION_RUN_ID,
     AbandonSweepResult,
-    ChunkInfo,
     ClaimInfo,
     ClearSweepResult,
     DeletionPlan,
     IndexEnsuredEvent,
     Inventory,
+    KeyWrite,
     ResolvedIndexRecord,
     RunInfo,
+    RunJournal,
+    RunProducer,
     SlotIndexModelRecord,
     SpanCoverage,
+    SpanInfo,
+    UnfinishedRuns,
     WriteDomain,
     canonical_index_bytes,
     exclusive_maintenance_domain,
@@ -82,16 +97,13 @@ from firecube.core.errors import (
     ResolvedIndexAttrsConflictError,
     ResolvedIndexClaimTimeoutError,
     ResolvedIndexConflictError,
-    SlotIndexModelClaimTimeoutError,
-    SlotIndexModelConflictError,
-    SlotIndexUnmanagedStoreError,
+    _restore_with_fields,
 )
 from firecube.core.filesystem import StorageFilesystem
 from firecube.core.filesystem.protocol import StorageFilesystemFull
 from firecube.core.slot_index import (
     SLOT_INDEX_MODEL_ATTR,
     SLOT_INDEX_MODEL_IDENTITY_HASH_ATTR,
-    SlotIndexModel,
 )
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.uri import StorageUri
@@ -144,7 +156,7 @@ def _slice_dedupe_key(product: str, span_meta: dict[str, Any]) -> tuple[str, Any
     return (product, group, t_min, t_max)
 
 
-def _has_active_span_slice_collision(chunks: list[ChunkInfo]) -> bool:
+def _has_active_span_slice_collision(chunks: list[SpanInfo]) -> bool:
     """Return ``True`` when two or more active spans share a slice key.
 
     Pre-scan used to decide whether the caller needs to build the
@@ -167,9 +179,9 @@ def _has_active_span_slice_collision(chunks: list[ChunkInfo]) -> bool:
 
 
 def _dedupe_active_spans(
-    chunks: list[ChunkInfo],
+    chunks: list[SpanInfo],
     run_started_at_by_id: dict[tuple[str, str], float] | None = None,
-) -> list[ChunkInfo]:
+) -> list[SpanInfo]:
     """Drop duplicate active spans that cover the same slice during force-reingest in-flight.
 
     During the brief window when a force-reingest run has emitted its new
@@ -208,7 +220,7 @@ def _dedupe_active_spans(
         if current is None or current < candidate:
             winners[key] = candidate
 
-    deduped: list[ChunkInfo] = []
+    deduped: list[SpanInfo] = []
     for chunk in chunks:
         if chunk.chunk_type != "span" or chunk.status != "active":
             deduped.append(chunk)
@@ -223,6 +235,143 @@ def _dedupe_active_spans(
         if winners.get(key) == (started_at, run_id):
             deduped.append(chunk)
     return deduped
+
+
+class JournaledRunsUnreadableError(ControlPlaneCorruptionError):
+    """Runs a journal question must judge cannot be read, so it gives no answer.
+
+    Attributes:
+        runs: `(run_id, why)` for each such run, sorted.
+    """
+
+    def __init__(self, message: object, *, runs: Iterable[tuple[str, str]]) -> None:
+        self.runs = tuple(sorted(runs))
+        super().__init__(message)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        fields = {"runs": self.runs}
+        return (_restore_with_fields, (type(self), self.args[0], fields), self.__dict__)
+
+
+class RunJournalUnreadableError(ControlPlaneCorruptionError):
+    """A run journal a question must read does not parse or holds malformed entries.
+
+    Attributes:
+        run_id: The run whose journal cannot be read.
+    """
+
+    def __init__(self, message: object, *, run_id: str) -> None:
+        self.run_id = run_id
+        super().__init__(message)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        fields = {"run_id": self.run_id}
+        return (_restore_with_fields, (type(self), self.args[0], fields), self.__dict__)
+
+
+def _unreleased(missing: str) -> ValueError:
+    """Return the parse error for a journal without `missing`, which an unreleased version wrote."""
+    return ValueError(f"it holds no {missing}, so an unreleased version of Firecube wrote it")
+
+
+def _journal_object(data: bytes) -> dict[str, Any]:
+    """Parse the bytes of a run journal and check the schema version of its envelope.
+
+    Raises:
+        ValueError: The bytes are no JSON, or the schema version is absent or not this one.
+        TypeError: The JSON is not an object.
+    """
+    content = json.loads(data)
+    if not isinstance(content, dict):
+        raise TypeError("the journal is not a JSON object")
+    version = content.get("schema_version")
+    if version is None:
+        raise _unreleased("schema_version")
+    if version != RUN_JOURNAL_SCHEMA_VERSION:
+        raise ValueError(f"its schema version {version!r} is not {RUN_JOURNAL_SCHEMA_VERSION!r}")
+    return content
+
+
+def _key_digests(items: Any) -> list[tuple[str, str, str]]:
+    """Parse journaled `{"node_path", "key", "digest"}` entries into triples, in order.
+
+    Raises:
+        ValueError: An entry holds no digest, so an unreleased version wrote it.
+        KeyError: An entry lacks a node path or key.
+        TypeError: An entry is no object, or a part is not a string.
+    """
+    keys: list[tuple[str, str, str]] = []
+    for item in items:
+        if isinstance(item, dict) and "digest" not in item:
+            raise _unreleased("digest")
+        keys.append((item["node_path"], item["key"], item["digest"]))
+    if not all(isinstance(part, str) for key in keys for part in key):
+        raise TypeError("changed_keys holds a node path, key or digest that is not a string")
+    return keys
+
+
+def _revision_writes(run_id: str, data: bytes) -> list[tuple[str, str, str]]:
+    """Return the `(node_path, key, digest)` triples a revision journal records, in order.
+
+    Raises:
+        RunJournalUnreadableError: The journal or its `changed_keys` cannot be read.
+    """
+    try:
+        return _key_digests(_journal_object(data)["changed_keys"])
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RunJournalUnreadableError(
+            f"the journal of run {run_id} cannot be read: {exc}", run_id=run_id
+        ) from exc
+
+
+def _restore_writes(run_id: str, data: bytes) -> dict[tuple[str, str], str]:
+    """Return `(node_path, key)` to the digest a restore journal records; a later entry wins.
+
+    Raises:
+        RunJournalUnreadableError: The journal or its `rewritten_keys` cannot be read.
+    """
+    try:
+        items = _journal_object(data)["rewritten_keys"]
+        if not isinstance(items, list):
+            raise TypeError("rewritten_keys is not a list")
+        return {(node_path, key): digest for node_path, key, digest in _key_digests(items)}
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RunJournalUnreadableError(
+            f"the journal of restore run {run_id} cannot be read: {exc}", run_id=run_id
+        ) from exc
+
+
+def _plan_envelope(run_id: str, data: bytes) -> tuple[str | None, str | None]:
+    """Return the `resumed_from` and the revision step id, or `None`, that a plan journal names.
+
+    Raises:
+        RunJournalUnreadableError: The journal does not parse, or `resumed_from` is absent
+            or neither a run id nor null.
+    """
+    try:
+        content = _journal_object(data)
+        resumed_from = content["resumed_from"]
+        if resumed_from is not None and not isinstance(resumed_from, str):
+            raise TypeError("resumed_from is not a run id or null")
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RunJournalUnreadableError(
+            f"the journal of run {run_id} cannot be read: {exc}", run_id=run_id
+        ) from exc
+    step = content.get("step")
+    step_id = step.get("id") if isinstance(step, dict) else None
+    return resumed_from, None if step_id is None else str(step_id)
+
+
+def _chain_depth(run_id: str, resumed: Mapping[str, str | None]) -> int:
+    """Count the journaled runs that `run_id` carries on, following `resumed_from` links."""
+    depth, current, seen = 0, run_id, set()
+    while (origin := resumed[current]) is not None and origin in resumed:
+        if current in seen:
+            break
+        seen.add(current)
+        current = origin
+        depth += 1
+    return depth
 
 
 def _json_repr(value: Any) -> str:
@@ -286,9 +435,17 @@ def _format_resolved_index_diff(stored: dict[str, Any], incoming: dict[str, Any]
 
 
 class ChunkManager:
-    """Public facade for managing Firecube chunk state."""
+    """Facade over the control plane of one product's chunk state."""
 
-    __slots__ = ("_filesystem", "deletion_engine", "log", "product_name", "repo", "workspace")
+    __slots__ = (
+        "_filesystem",
+        "_owned_workspace",
+        "_workspace",
+        "deletion_engine",
+        "log",
+        "product_name",
+        "repo",
+    )
 
     def __init__(
         self,
@@ -298,12 +455,8 @@ class ChunkManager:
         filesystem: StorageFilesystem | None = None,
         time_dim_name: str = "timestamp",
     ) -> None:
-        import tempfile
-
-        if workspace is None:
-            workspace = Path(tempfile.mkdtemp(prefix="firecube_chunks_"))
-
-        self.workspace = workspace
+        self._workspace = workspace
+        self._owned_workspace: Path | None = None
         self._filesystem = filesystem
         self.repo = ManifestRepository(
             binding=binding,
@@ -312,8 +465,22 @@ class ChunkManager:
         )
         self.log = logging.getLogger(f"{__name__}.ChunkManager")
         self.deletion_engine = DeletionEngine(
-            self.repo, filesystem=filesystem, time_dim_name=time_dim_name
+            self, filesystem=filesystem, time_dim_name=time_dim_name
         )
+
+    @property
+    def workspace(self) -> Path:
+        """The workspace directory.
+
+        Without a `workspace` argument, the first read creates a temporary directory that
+        `close` removes. The manager never creates one before that read.
+        """
+        if self._workspace is None:
+            import tempfile
+
+            self._owned_workspace = Path(tempfile.mkdtemp(prefix="firecube_chunks_"))
+            self._workspace = self._owned_workspace
+        return self._workspace
 
     @property
     def base_uri(self) -> str:
@@ -338,9 +505,13 @@ class ChunkManager:
         return self.repo.get_latest_pointer_uri(product)
 
     def close(self) -> None:
-        """Close the underlying repository, flushing writers and releasing resources."""
+        """Close the repository, flushing writers, and remove a temporary workspace it created."""
         if hasattr(self, "repo"):
             self.repo.close()
+        owned, self._owned_workspace = getattr(self, "_owned_workspace", None), None
+        if owned is not None:
+            shutil.rmtree(owned, ignore_errors=True)
+            self._workspace = None
 
     def record_run_started(
         self,
@@ -718,73 +889,11 @@ class ChunkManager:
             products.append((root, recorded_product_label(fs, root)))
         return products
 
-    def parse_manifest(self, manifest_uri: str) -> Generator[ChunkInfo, None, None]:
-        """Yield ChunkInfo records from a manifest URI."""
+    def parse_manifest(self, manifest_uri: str) -> Generator[SpanInfo, None, None]:
+        """Yield SpanInfo records from a manifest URI."""
         return self.repo.parse_manifest(manifest_uri)
 
-    def list_chunks(
-        self,
-        pattern: str | None = None,
-        product: str | None = None,
-        before: datetime | None = None,
-        after: datetime | None = None,
-        chunk_type: str | None = None,
-        status: str | None = None,
-        include_replaced: bool = False,
-        *,
-        meta: dict[str, Any] | None = None,
-        time_min_after: str | None = None,
-        time_max_before: str | None = None,
-        time_overlaps: tuple[str, str] | None = None,
-        filter_fn: Callable[[ChunkInfo], bool] | None = None,
-        refuse_unparseable: bool = False,
-    ) -> list[ChunkInfo]:
-        """Return projected chunk records with optional filtering.
-
-        With ``refuse_unparseable`` a time filter raises
-        ``UnparseableSpanBoundsError`` when a span's compared bounds do not
-        parse; by default such spans are left out of the result.
-
-        During a force-reingest run there is a brief window where both prior
-        spans and new spans have ``status="active"`` (before
-        ``replacement_committed`` lands).  To prevent double coverage in
-        callers, this method deduplicates active spans by
-        ``(product, group, time_min, time_max)``: when multiple active spans
-        share the same slice key, only the span whose owning run has the
-        highest ``started_at`` is returned (most-recently-started run wins).
-        Non-span records and ``replaced``/``failed`` spans pass through
-        unchanged, so this is a no-op outside the force-reingest in-flight
-        window.
-
-        A private in-tree caller (the replacement recorder in
-        ``firecube.ingestor.runtime.recording``) reaches through
-        ``self.repo.list_chunks(...)`` to see EVERY active span rather
-        than the dedupe winner; that bypass is intentional and marked at
-        its call site.
-        """
-        chunks = self.repo.list_chunks(
-            pattern=pattern,
-            product=product,
-            before=before,
-            after=after,
-            chunk_type=chunk_type,
-            status=status,
-            include_replaced=include_replaced,
-            meta=meta,
-            time_min_after=time_min_after,
-            time_max_before=time_max_before,
-            time_overlaps=time_overlaps,
-            filter_fn=filter_fn,
-            refuse_unparseable=refuse_unparseable,
-        )
-        run_started_at_by_id = (
-            self._build_run_started_at_lookup(chunks)
-            if _has_active_span_slice_collision(chunks)
-            else None
-        )
-        return _dedupe_active_spans(chunks, run_started_at_by_id=run_started_at_by_id)
-
-    def _build_run_started_at_lookup(self, chunks: list[ChunkInfo]) -> dict[tuple[str, str], float]:
+    def _build_run_started_at_lookup(self, chunks: list[SpanInfo]) -> dict[tuple[str, str], float]:
         """Return ``(product, run_id) -> started_at`` for products with active spans.
 
         Only products that appear in an active span are queried, so the
@@ -793,7 +902,7 @@ class ChunkManager:
         outside the dedupe path should not use this helper.
 
         Emits a ``DEBUG`` log line on every invocation so operators (and
-        tests) can observe the run-started lookup miss on the ``list_chunks``
+        tests) can observe the run-started lookup miss on the ``list_spans``
         hot path without patching the method itself. Line count == number of
         WAL reads triggered by the dedupe path.
         """
@@ -812,6 +921,119 @@ class ChunkManager:
                 lookup[(prod, run.run_id)] = run.started_at
         return lookup
 
+    def list_spans(
+        self,
+        *,
+        product: str,
+        group: str | None = None,
+        plugin: str | None = None,
+        run_id: str | None = None,
+        time_overlaps: tuple[str, str] | None = None,
+        time_min_after: str | None = None,
+        time_max_before: str | None = None,
+        include_replaced: bool = False,
+        pattern: str | None = None,
+        before: datetime | None = None,
+        after: datetime | None = None,
+        chunk_type: str | None = None,
+        status: str | None = None,
+        meta: dict[str, Any] | None = None,
+        filter_fn: Callable[[SpanInfo], bool] | None = None,
+        refuse_unparseable: bool = False,
+    ) -> tuple[SpanInfo, ...]:
+        """Return the product's records that every filter admits, newest first.
+
+        `group`, `plugin` and `run_id` each require that value in the record's meta, as
+        `meta` does. By default a time filter leaves out spans whose bounds do not parse.
+
+        A force-reingest run and the run it replaces both hold an active span until
+        `replacement_committed` lands. Of the active spans that share
+        `(product, group, time_min, time_max)`, only the span of the latest-started run is
+        returned. Other records pass through unchanged.
+
+        The replacement recorder in `firecube.ingestor.runtime.recording` reads
+        `self.repo.list_chunks(...)` to see every active span; its call site marks that bypass.
+
+        Raises:
+            UnparseableSpanBoundsError: `refuse_unparseable` is set and a time filter meets
+                span bounds that do not parse.
+        """
+        wanted = dict(meta or {})
+        for name, value in (("group", group), ("plugin", plugin), ("run_id", run_id)):
+            if value is None:
+                continue
+            if wanted.get(name, value) != value:
+                return ()
+            wanted[name] = value
+        chunks = self.repo.list_chunks(
+            pattern=pattern,
+            product=product,
+            before=before,
+            after=after,
+            chunk_type=chunk_type,
+            status=status,
+            include_replaced=include_replaced,
+            meta=wanted or None,
+            time_min_after=time_min_after,
+            time_max_before=time_max_before,
+            time_overlaps=time_overlaps,
+            filter_fn=filter_fn,
+            refuse_unparseable=refuse_unparseable,
+        )
+        run_started_at_by_id = (
+            self._build_run_started_at_lookup(chunks)
+            if _has_active_span_slice_collision(chunks)
+            else None
+        )
+        return tuple(_dedupe_active_spans(chunks, run_started_at_by_id=run_started_at_by_id))
+
+    def has_active_spans(self, *, product: str, plugin: str | None = None) -> bool:
+        """Tell whether the product holds an active span, of `plugin` when it is given."""
+        return bool(self.list_spans(product=product, chunk_type="span", plugin=plugin))
+
+    def spans_overlapping(
+        self, *, product: str, group: str, start: int, end: int
+    ) -> tuple[SpanInfo, ...]:
+        """Return the active spans of `group` that store a slot in `[start, end)`, newest first.
+
+        An empty or inverted range overlaps no span.
+        """
+        if end <= start:
+            return ()
+        return tuple(
+            span
+            for span in self.list_spans(product=product, chunk_type="span", group=group)
+            if any(first < end and stop > start for first, stop in span.slot_ranges)
+        )
+
+    def spans_of_run(self, *, product: str, run_id: str) -> tuple[SpanInfo, ...]:
+        """Return every active span that run `run_id` recorded, newest first.
+
+        No span is dropped because another run's span covers the same slice.
+        """
+        return tuple(
+            self.repo.list_chunks(product=product, chunk_type="span", meta={"run_id": run_id})
+        )
+
+    def slot_coverage(
+        self, *, product: str, group: str | None = None
+    ) -> dict[str, tuple[tuple[int, int], ...]]:
+        """Return, per group, the merged half-open slot ranges that active spans store.
+
+        With `group`, only that group is reported. A group without a span is absent.
+        """
+        ranges: dict[str, list[list[int]]] = {}
+        for span in self.list_spans(product=product, chunk_type="span", group=group):
+            name = (span.meta or {}).get("group")
+            if isinstance(name, str):
+                found = ranges.setdefault(name, [])
+                # merge_index_ranges merges inclusive pairs, so each range goes in as [first, last].
+                found.extend([first, stop - 1] for first, stop in span.slot_ranges)
+        return {
+            name: tuple((first, last + 1) for first, last in merge_index_ranges(found))
+            for name, found in ranges.items()
+        }
+
     def mark_chunks_replaced(
         self,
         chunk_keys: list[str],
@@ -828,19 +1050,25 @@ class ChunkManager:
             meta_updates_by_key=meta_updates_by_key,
         )
 
-    def list_runs(
-        self,
-        *,
-        product: str,
-        status: str | None = None,
-        non_terminal: bool = False,
-    ) -> list[RunInfo]:
-        """List runs for a product with optional status/terminal filtering.
+    def list_runs(self, *, product: str, status: str | None = None) -> list[RunInfo]:
+        """List runs for a product, of one `status` when it is given.
 
         ``RunInfo.timestamps_skipped`` is read from the projected run entry
         (``run.json``) and does not require scanning the run WAL.
         """
-        return self.repo.list_runs(product=product, status=status, non_terminal=non_terminal)
+        return self.repo.list_runs(product=product, status=status)
+
+    def has_runs(self, *, product: str) -> bool:
+        """Tell whether the product records any run, whatever its state."""
+        return bool(self.repo.list_runs(product=product))
+
+    def stale_runs(self, *, product: str) -> tuple[RunInfo, ...]:
+        """Return the started runs whose record has not been updated within the stale threshold.
+
+        Raises:
+            ControlPlaneCorruptionError: A run of the product cannot be read.
+        """
+        return tuple(self.repo.list_stale_runs(product=product))
 
     def claim_coord_materialization_window(
         self,
@@ -1005,12 +1233,12 @@ class ChunkManager:
         Used by ``ResumeGuard`` for overlap detection and by operators for
         coverage diagnostics.
 
-        Inherits the active-span dedupe from `list_chunks`: during a
+        Inherits the active-span dedupe from `list_spans`: during a
         force-reingest in-flight window, only the highest-``run_id`` active
         span per slice contributes to the per-group totals, so coverage is
         not double-counted.
         """
-        spans = self.list_chunks(
+        spans = self.list_spans(
             product=product, chunk_type="span", include_replaced=False, meta=meta
         )
         groups: dict[str, dict[str, Any]] = {}
@@ -1223,10 +1451,15 @@ class ChunkManager:
         include_metadata: bool = False,
         *,
         meta: dict[str, Any] | None = None,
-        filter_fn: Callable[[ChunkInfo], bool] | None = None,
+        filter_fn: Callable[[SpanInfo], bool] | None = None,
         time_overlaps: tuple[str, str] | None = None,
+        refuse_unparseable: bool = False,
     ) -> DeletionPlan:
-        """Build a deletion plan for chunks matching the given criteria."""
+        """Build a deletion plan for chunks matching the given criteria.
+
+        With ``refuse_unparseable`` a time filter raises ``UnparseableSpanBoundsError`` on a
+        span whose bounds do not parse, instead of leaving it out.
+        """
         return self.deletion_engine.create_deletion_plan(
             pattern,
             product,
@@ -1238,6 +1471,7 @@ class ChunkManager:
             meta=meta,
             filter_fn=filter_fn,
             time_overlaps=time_overlaps,
+            refuse_unparseable=refuse_unparseable,
         )
 
     def execute_deletion(
@@ -1266,7 +1500,7 @@ class ChunkManager:
 
     def delete_spans(
         self,
-        spans: Iterable[ChunkInfo],
+        spans: Iterable[SpanInfo],
         *,
         dry_run: bool = False,
         force: bool = False,
@@ -1442,17 +1676,25 @@ class ChunkManager:
             claim_owner=claim.owner_id,
         )
 
-    def list_claims(self, *, product: str | None = None):
-        """List active write claims, optionally filtered by product."""
-        return self.repo.list_claims(product=product)
+    def held_claims(self, *, product: str) -> tuple[ClaimInfo, ...]:
+        """Return every held write claim of the product, stale ones included, from a fresh listing.
 
-    def list_stale_claims(self, *, product: str) -> list[ClaimInfo]:
-        """List stale write claims for one product."""
-        return self.repo.list_stale_claims(product=product)
+        Raises:
+            ControlPlaneCorruptionError: A claim file cannot be read or parsed.
+        """
+        return tuple(self.repo.list_product_claims(product=product))
 
-    def list_stale_runs(self, *, product: str) -> list[RunInfo]:
-        """List stale non-terminal runs for one product."""
-        return self.repo.list_stale_runs(product=product)
+    def stale_claims(self, *, product: str) -> tuple[ClaimInfo, ...]:
+        """Return the product's write claims whose heartbeat is older than their threshold."""
+        return tuple(self.repo.list_stale_claims(product=product))
+
+    def find_claim(self, *, product: str, domain_id: str) -> ClaimInfo | None:
+        """Read the claim on `domain_id` by its key, or return `None` when nobody holds it.
+
+        Raises:
+            ControlPlaneCorruptionError: The claim record cannot be read or parsed.
+        """
+        return self.repo.read_claim_by_domain(product=product, domain=domain_id)
 
     def clear_claim(self, *, product: str, domain_id: str, force: bool = False) -> bool:
         """Release a write claim by domain ID."""
@@ -1461,7 +1703,7 @@ class ChunkManager:
     def clear_stale_claims(self, *, product: str, dry_run: bool = True) -> ClearSweepResult:
         """Bulk-clear stale write claims for a product with mutation-time re-check.
 
-        Between preview (``list_stale_claims``) and mutation (``release_claim_if_unchanged``),
+        Between preview (``stale_claims``) and mutation (``release_claim_if_unchanged``),
         a live pod could refresh a previously stale claim or another operator
         could delete it. Each mutation re-reads the current domain directly and
         only clears domains that remain stale AND present; live claims are never
@@ -1473,7 +1715,7 @@ class ChunkManager:
         ProductLabelMismatchError.
         """
         result = ClearSweepResult()
-        stale = self.list_stale_claims(product=product)
+        stale = self.stale_claims(product=product)
         result.previewed = [claim.domain for claim in stale]
         if dry_run:
             return result
@@ -1508,9 +1750,8 @@ class ChunkManager:
     # Resolved index: control-plane authoritative current.json.
     # ------------------------------------------------------------------
 
-    def get_resolved_index(self, *, product: str) -> ResolvedIndexRecord | None:
-        """Read the stored resolved-index record, or ``None`` if absent."""
-
+    def find_index_record(self, *, product: str) -> ResolvedIndexRecord | None:
+        """Read the stored resolved-index record by its key, or return `None` when absent."""
         control_root_uri = self.repo.get_control_root_uri(product)
         _fs, control_root = self.repo._get_fs(control_root_uri)
         current_json = control_root.join(INDEX_DIRNAME).join(INDEX_CURRENT_FILENAME)
@@ -1573,10 +1814,7 @@ class ChunkManager:
                 self.check_exclusive_maintenance(
                     product=product, owner_id=record.recorded_by_run_id
                 )
-                # Unified 5-row convergence policy (see also
-                # ``ensure_slot_index_model``). The two loser-branch policies
-                # must stay identical so operators do not see one primitive
-                # self-heal via re-mirror while the other refuses loudly.
+                # 5-row convergence policy of the loser branch.
                 #
                 # +-----+------------+---------------------+-----------------------+
                 # | Row | CP record  | Attrs hash          | Action                |
@@ -1592,7 +1830,7 @@ class ChunkManager:
                 # returns ``None`` for absent stores / missing attrs and re-raises
                 # ``PermissionError``/``OSError``/``TimeoutError``/parse errors
                 # (transient read failures are categorized separately from absent attrs).
-                cp_record = self.get_resolved_index(product=product)
+                cp_record = self.find_index_record(product=product)
                 if cp_record is not None and cp_record.identity_hash != record.identity_hash:
                     # Row 5: CP mismatch — refuse and audit.
                     self._record_conflict_refused_index_ensured_event(
@@ -1637,7 +1875,7 @@ class ChunkManager:
     ) -> tuple[ResolvedIndexRecord, Literal["created", "matched_existing"]]:
         """Apply the resolved-index precedence matrix under the current claim."""
 
-        cp_record = self.get_resolved_index(product=product)
+        cp_record = self.find_index_record(product=product)
         attrs_hash = self.read_resolved_index_attrs_hash(product=product)
 
         if cp_record is None and attrs_hash is None:
@@ -1936,242 +2174,6 @@ class ChunkManager:
             return None
         return SlotIndexModelRecord.from_json_bytes(data)
 
-    def ensure_slot_index_model(
-        self,
-        *,
-        product: str,
-        model: SlotIndexModel,
-        run_id: str,
-        max_retries: int = 5,
-        initial_backoff_s: float = 0.1,
-    ) -> SlotIndexModelRecord:
-        """Negotiate the slot-index model for ``product``, returning the persisted record.
-
-        Acquires the ``slot_index_model:current`` write claim and dispatches into
-        `_apply_slot_model_precedence`. Loser threads (``ClaimConflictError``)
-        apply the unified 5-row convergence policy documented inline in the
-        loser branch below (mirrored on ``ensure_resolved_index``): CP+attrs
-        match accepts, CP-only match with absent attrs re-mirrors from the
-        authoritative CP record before accepting (pre-mirror-cube backward
-        compatibility), CP-only match with drifted attrs raises drift,
-        transient attrs read errors propagate, CP mismatch refuses, and a
-        missing CP record keeps retrying with jittered exponential backoff
-        until the budget is spent.
-        """
-        if not run_id:
-            raise ValueError("run_id must be non-empty")
-        domain = WriteDomain(product=product, category="slot_index_model", name="current")
-        backoff = float(initial_backoff_s)
-        for attempt in range(int(max_retries) + 1):
-            try:
-                with (
-                    self.acquire_claim(
-                        product=product,
-                        domain=domain,
-                        owner_id=run_id,
-                        describe_conflict=False,
-                    ),
-                    self._holding(domain, run_id),
-                ):
-                    return self._apply_slot_model_precedence(product, model, run_id)
-            except ClaimConflictError:
-                # Unified 5-row convergence policy (mirrors
-                # ``ensure_resolved_index``). The two loser-branch policies
-                # must stay identical so operators do not see one primitive
-                # self-heal via re-mirror while the other refuses loudly.
-                #
-                # +-----+------------+---------------------+-----------------------+
-                # | Row | CP record  | Attrs hash          | Action                |
-                # +=====+============+=====================+=======================+
-                # | 1   | matches    | absent (None)       | re-mirror + accept    |
-                # | 2   | matches    | transient read error| propagate (raise)     |
-                # | 3   | matches    | matches             | accept                |
-                # | 4   | matches    | mismatches          | reject (drift error)  |
-                # | 5   | mismatches | *                   | reject (CP conflict)  |
-                # +-----+------------+---------------------+-----------------------+
-                #
-                # Row 2 is enforced implicitly: ``read_slot_index_attrs_hash``
-                # returns ``None`` for absent stores / missing attrs and re-raises
-                # ``PermissionError``/``OSError``/``TimeoutError``/parse errors
-                # (transient read failures are categorized separately from absent attrs).
-                cp_record = self.get_slot_index_model(product=product)
-                if cp_record is not None and cp_record.identity_hash != model.identity_hash:
-                    # Row 5: CP mismatch — refuse.
-                    raise SlotIndexModelConflictError(
-                        "concurrent write detected with incompatible model: "
-                        f"stored={cp_record.identity_hash[:16]} "
-                        f"declared={model.identity_hash[:16]}"
-                    ) from None
-                if cp_record is not None:
-                    attrs_hash = self.read_slot_index_attrs_hash(product=product)
-                    if attrs_hash == model.identity_hash:
-                        # Row 3: full convergence.
-                        self.repo.record_slot_index_model_event(
-                            product=product,
-                            run_id=run_id,
-                            event_type=EVENT_SLOT_INDEX_MODEL_VERIFIED,
-                            identity_hash=model.identity_hash,
-                            model_name=model.name,
-                        )
-                        return cp_record
-                    if attrs_hash is None:
-                        # Row 1: pre-mirror compat — re-mirror from authoritative
-                        # CP record so older cubes without an attrs mirror can
-                        # start up cleanly instead of failing loudly.
-                        self._mirror_attrs(product, cp_record)
-                        self.repo.record_slot_index_model_event(
-                            product=product,
-                            run_id=run_id,
-                            event_type=EVENT_SLOT_INDEX_MODEL_VERIFIED,
-                            identity_hash=model.identity_hash,
-                            model_name=model.name,
-                        )
-                        return cp_record
-                    # Row 4: attrs drifted from the authoritative CP record.
-                    raise SlotIndexModelConflictError(
-                        "zarr root attrs have drifted from authoritative CP record: "
-                        f"cp_hash={cp_record.identity_hash[:16]} "
-                        f"attrs_hash={str(attrs_hash)[:16]!r}"
-                    ) from None
-                if attempt == int(max_retries):
-                    raise SlotIndexModelClaimTimeoutError(
-                        f"slot_index_model claim held for >{max_retries} retries; "
-                        "full convergence (CP+attrs) not observed within retry budget"
-                    ) from None
-                time.sleep(backoff + random.random() * backoff)
-                backoff *= 2
-        raise SlotIndexModelClaimTimeoutError(
-            "exhausted retries without converging on slot_index_model"
-        )
-
-    def _apply_slot_model_precedence(
-        self, product: str, model: SlotIndexModel, run_id: str
-    ) -> SlotIndexModelRecord:
-        """Apply the 6-row fresh-store precedence matrix.
-
-        Must be called INSIDE the ``slot_index_model:current`` claim. The matrix
-        is the only legitimate writer of ``current.json`` and the reserved zarr
-        root attrs. Rows are enumerated explicitly to keep the decision table
-        auditable from the source:
-
-        +-----+----+-------+--------+-------------------------------------------+
-        | Row | CP | Attrs | Plugin | Action                                    |
-        +=====+====+=======+========+===========================================+
-        | 1   |  - |   -   |   X    | Write CP + mirror attrs + emit RECORDED   |
-        | 2   |  X |   X   |   X    | Happy path; emit VERIFIED                 |
-        | 3   |  X |   -   |   X    | Crash-recovery: re-mirror attrs + VERIFIED|
-        | 4   |  X |   Y   |   X    | Drift detected; refuse                    |
-        | 5   |  X |   *   |   Y    | Plugin incompatibility; refuse            |
-        | 6   |  - | present|  X    | Unmanaged store; refuse                   |
-        +-----+----+-------+--------+-------------------------------------------+
-        """
-        cp_record = self.get_slot_index_model(product=product)
-        attrs_hash = self.read_slot_index_attrs_hash(product=product)
-
-        if cp_record is None and attrs_hash is None:
-            # Row 1: fresh store, declare + mirror + RECORDED.
-            recorded_at = datetime.now(tz=UTC).isoformat()
-            new_record = SlotIndexModelRecord(
-                model=model,
-                identity_hash=model.identity_hash,
-                schema_version="v1",
-                recorded_at=recorded_at,
-                recorded_by_run_id=run_id,
-            )
-            control_root_uri = self.repo.get_control_root_uri(product)
-            _fs, control_root = self.repo._get_fs(control_root_uri)
-            slot_index_dir = control_root.join(SLOT_INDEX_DIRNAME)
-            current_json = slot_index_dir.join(SLOT_INDEX_CURRENT_FILENAME)
-            try:
-                _fs.makedirs(slot_index_dir, exist_ok=True)
-            except Exception:
-                self.log.debug(
-                    "slot_index_model.makedirs_noop",
-                    extra={"product": product, "path": str(slot_index_dir)},
-                )
-            _fs.atomic_writer.write_atomic(current_json, new_record.to_json_bytes())
-            self._mirror_attrs(product, new_record)
-            self.repo.record_slot_index_model_event(
-                product=product,
-                run_id=run_id,
-                event_type=EVENT_SLOT_INDEX_MODEL_RECORDED,
-                identity_hash=model.identity_hash,
-                model_name=model.name,
-            )
-            self.log.info(
-                "slot_index_model.recorded",
-                extra={
-                    "product": product,
-                    "identity_hash": model.identity_hash[:16],
-                    "model_name": model.name,
-                },
-            )
-            return new_record
-
-        elif (
-            cp_record is not None
-            and cp_record.identity_hash == model.identity_hash
-            and attrs_hash == model.identity_hash
-        ):
-            # Row 2: happy path; CP and attrs both already match.
-            self.repo.record_slot_index_model_event(
-                product=product,
-                run_id=run_id,
-                event_type=EVENT_SLOT_INDEX_MODEL_VERIFIED,
-                identity_hash=model.identity_hash,
-                model_name=model.name,
-            )
-            return cp_record
-
-        elif (
-            cp_record is not None
-            and cp_record.identity_hash == model.identity_hash
-            and attrs_hash is None
-        ):
-            # Row 3: crash-recovery; CP is authoritative, re-mirror missing attrs.
-            self._mirror_attrs(product, cp_record)
-            self.repo.record_slot_index_model_event(
-                product=product,
-                run_id=run_id,
-                event_type=EVENT_SLOT_INDEX_MODEL_VERIFIED,
-                identity_hash=model.identity_hash,
-                model_name=model.name,
-            )
-            return cp_record
-
-        elif (
-            cp_record is not None
-            and cp_record.identity_hash == model.identity_hash
-            and attrs_hash != model.identity_hash
-        ):
-            # Row 4: drift detected — attrs disagree with authoritative CP record.
-            raise SlotIndexModelConflictError(
-                "zarr root attrs have drifted from authoritative CP record: "
-                f"cp_hash={cp_record.identity_hash[:16]} "
-                f"attrs_hash={str(attrs_hash)[:16]!r}"
-            )
-
-        elif cp_record is not None and cp_record.identity_hash != model.identity_hash:
-            # Row 5: plugin declares an incompatible model (different algorithm/epoch).
-            raise SlotIndexModelConflictError(
-                "plugin declares incompatible slot-index model: "
-                f"stored={cp_record.identity_hash[:16]} "
-                f"declared={model.identity_hash[:16]}"
-            )
-
-        elif cp_record is None and attrs_hash is not None:
-            # Row 6: unmanaged store — root attrs exist without a control-plane record.
-            raise SlotIndexUnmanagedStoreError(
-                "zarr root has slot-model attrs but no control-plane record; "
-                "this is an unmanaged store — firecube will not adopt it"
-            )
-
-        else:  # pragma: no cover - exhaustive guard
-            raise AssertionError(
-                f"unhandled slot-model precedence state: "
-                f"cp_record={cp_record!r} attrs_hash={attrs_hash!r}"
-            )
-
     def _open_store_for_mirror(self, product: str) -> Any:
         """Build the store behind the zarr root for attribute mirroring.
 
@@ -2241,14 +2243,11 @@ class ChunkManager:
     def _mirror_attrs(self, product: str, record: SlotIndexModelRecord) -> None:
         """Write the slot-index model attrs to the zarr root group.
 
-        Authoritative writer of the reserved slot-index root attrs; bypasses
-        the reserved-root-attrs guard by design (the guard blocks external
-        user/plugin code paths only). Called by the winner INSIDE the
-        ``slot_index_model:current`` claim (Row 1/Row 3 of the precedence
-        matrix) and by Row-1 losers OUTSIDE the claim (backward-compatible
-        re-mirror for pre-attrs-mirror cubes). Both call sites write the
-        same value deterministically from the CP record, so concurrent
-        invocations converge on identical attrs.
+        Writer of the reserved slot-index root attrs; bypasses the
+        reserved-root-attrs guard by design (the guard blocks external
+        user/plugin code paths only). No production code calls it. It writes
+        the same value deterministically from the CP record, so repeated
+        calls converge on identical attrs.
         """
         self._write_root_mirror(
             product,
@@ -2404,7 +2403,7 @@ class ChunkManager:
 
         def verify_holder() -> None:
             refusal = exclusive_maintenance_holder_refusal(
-                repo=self.repo,
+                manager=self,
                 product=product,
                 operation="coherent metadata snapshot",
                 holder_run_id=str(run_id),
@@ -2536,7 +2535,7 @@ class ChunkManager:
                     f"run journal {uri.to_str()} already exists with other content"
                 ) from None
 
-    def read_run_journal(self, product: str, run_id: str) -> bytes | None:
+    def find_run_journal(self, *, product: str, run_id: str) -> bytes | None:
         """Return the bytes of `.firecube/runs/<run_id>/plan.json`, or `None` when the run has none.
 
         Raises:
@@ -2549,7 +2548,7 @@ class ChunkManager:
         except FileNotFoundError:
             return None
 
-    def list_run_journals(self, product: str, *, prefix: str) -> list[str]:
+    def _list_run_journals(self, product: str, *, prefix: str) -> list[str]:
         """Return the ids starting with `prefix` of runs that hold a journal, from a fresh listing.
 
         A journal written before its run's start was recorded is listed too. A failed
@@ -2576,17 +2575,225 @@ class ChunkManager:
             if run_id.startswith(prefix) and fs.exists(runs_dir.join(run_id, RUN_JOURNAL_FILENAME))
         )
 
-    def scan_runs(self, *, product: str) -> tuple[list[RunInfo], list[tuple[str, str]]]:
+    def _scan_runs(self, *, product: str) -> tuple[list[RunInfo], list[tuple[str, str]]]:
         """Read every run of the product from fresh listings, for an admission that fails closed.
 
         A failed `runs/` listing raises. Returns the readable runs and `(run_id, error)`
-        for each run that cannot be read.
+        for each run that cannot be read. A full-history primitive, for deferred callers only.
         """
         return self.repo.scan_runs(product=product)
 
-    def unfinished_runs(
-        self, *, product: str, upgrade: bool = False
-    ) -> tuple[list[RunInfo], list[tuple[str, str]]]:
+    def _journaled(
+        self,
+        product: str,
+        prefix: str,
+        *,
+        refuse_prefix: bool,
+        scan: tuple[list[RunInfo], list[tuple[str, str]]] | None = None,
+    ) -> tuple[list[str], dict[str, RunInfo]]:
+        """Return the ids under `prefix` that hold a journal, by id, and their recorded runs.
+
+        Without `refuse_prefix` and without journals, no run is read. `scan` reuses a
+        `_scan_runs` answer.
+
+        Raises:
+            JournaledRunsUnreadableError: A journaled run cannot be read or is damaged; with
+                `refuse_prefix`, also any run under `prefix` that cannot be read.
+        """
+        journaled = self._list_run_journals(product, prefix=prefix)
+        if not journaled and not refuse_prefix:
+            return [], {}
+        runs, unreadable = self.repo.scan_runs(product=product) if scan is None else scan
+        ids = set(journaled)
+        broken = [
+            (run_id, error)
+            for run_id, error in unreadable
+            if (run_id.startswith(prefix) if refuse_prefix else run_id in ids)
+        ]
+        broken += [
+            (run.run_id, describe_damage(run.error))
+            for run in runs
+            if run.is_damaged and run.run_id in ids
+        ]
+        if broken:
+            listed = ", ".join(f"{run_id} ({why})" for run_id, why in sorted(broken))
+            raise JournaledRunsUnreadableError(
+                f"journaled runs of product {product} cannot be read: {listed}", runs=broken
+            )
+        return journaled, {run.run_id: run for run in runs if run.run_id in ids}
+
+    def _completed_journals(
+        self,
+        product: str,
+        prefix: str,
+        *,
+        refuse_prefix: bool,
+        scan: tuple[list[RunInfo], list[tuple[str, str]]] | None = None,
+    ) -> list[tuple[RunInfo, bytes]]:
+        """Return each completed run under `prefix` with its journal's bytes, by run id.
+
+        Raises:
+            JournaledRunsUnreadableError: As `_journaled` raises.
+        """
+        journaled, recorded = self._journaled(
+            product, prefix, refuse_prefix=refuse_prefix, scan=scan
+        )
+        found: list[tuple[RunInfo, bytes]] = []
+        for run_id in journaled:
+            run = recorded.get(run_id)
+            if run is None or run.status != RunState.COMPLETE:
+                continue
+            data = self.find_run_journal(product=product, run_id=run_id)
+            if data is not None:
+                found.append((run, data))
+        return found
+
+    def latest_journaled_run(
+        self, *, product: str, kind: str, step: str | None = None
+    ) -> RunJournal | None:
+        """Return the last journal of the run chain whose ids start with `kind`, with its run.
+
+        A journal sorts after every journal it carries on through `resumed_from`, whatever
+        the start times; journals at the same depth sort by run id. A journal whose run start
+        was never recorded counts, with no run. With `step`, only a journal naming that
+        revision step under `step.id` is returned.
+
+        Raises:
+            JournaledRunsUnreadableError: A run under `kind` cannot be read, or a journaled
+                one is damaged.
+            RunJournalUnreadableError: A journal under `kind` does not parse, or its
+                `resumed_from` is absent or no run id.
+        """
+        journaled, recorded = self._journaled(product, kind, refuse_prefix=True)
+        journals: dict[str, bytes] = {}
+        resumed: dict[str, str | None] = {}
+        steps: dict[str, str | None] = {}
+        for run_id in journaled:
+            data = self.find_run_journal(product=product, run_id=run_id)
+            if data is None:
+                continue
+            journals[run_id] = data
+            resumed[run_id], steps[run_id] = _plan_envelope(run_id, data)
+        candidates = [run_id for run_id in journals if step is None or steps[run_id] == step]
+        if not candidates:
+            return None
+        last = max(candidates, key=lambda run_id: (_chain_depth(run_id, resumed), run_id))
+        return RunJournal(run_id=last, run=recorded.get(last), journal=journals[last])
+
+    def latest_key_writes(
+        self, *, product: str, keys: Iterable[str | tuple[str, str]]
+    ) -> dict[tuple[str, str], KeyWrite | None]:
+        """Return, per `(node_path, key)`, the last write that a completed run's journal records.
+
+        Completed metadata revision and snapshot restore runs count; others never do. The
+        latest `(started_at, run_id)` wins. A plain string names a key of the root node.
+
+        Raises:
+            JournaledRunsUnreadableError: A revision run, or a journaled restore run, cannot
+                be read, or a journaled one is damaged.
+            RunJournalUnreadableError: A completed run's journal or its keys cannot be read.
+        """
+        wanted = [("", key) if isinstance(key, str) else (key[0], key[1]) for key in keys]
+        latest: dict[tuple[str, str], KeyWrite] = {}
+
+        def write(run: RunInfo, key: tuple[str, str], digest: str, *, restore: bool) -> None:
+            current = latest.get(key)
+            if current is None or (current.started_at, current.run_id) < (
+                run.started_at,
+                run.run_id,
+            ):
+                latest[key] = KeyWrite(
+                    run_id=run.run_id, started_at=run.started_at, digest=digest, restore=restore
+                )
+
+        scan = self.repo.scan_runs(product=product)
+        for run, data in self._completed_journals(
+            product, METADATA_REVISION_RUN_PREFIX, refuse_prefix=True, scan=scan
+        ):
+            for node_path, key, digest in _revision_writes(run.run_id, data):
+                write(run, (node_path, key), digest, restore=False)
+        for run, data in self._completed_journals(
+            product, SNAPSHOT_RESTORE_RUN_PREFIX, refuse_prefix=False, scan=scan
+        ):
+            for key, digest in _restore_writes(run.run_id, data).items():
+                write(run, key, digest, restore=True)
+        return {key: latest.get(key) for key in wanted}
+
+    def interrupted_restore_writes(self, *, product: str) -> dict[tuple[str, str], str]:
+        """Return `(node_path, key)` to the digest an interrupted restore journaled, none since.
+
+        A failed or abandoned snapshot restore may have written its keys. A key counts when
+        no completed restore that started later journaled it. Revision runs are not read.
+
+        Raises:
+            JournaledRunsUnreadableError: A journaled restore run cannot be read or is damaged.
+            RunJournalUnreadableError: A read restore journal or its keys cannot be read.
+        """
+        journaled, recorded = self._journaled(
+            product, SNAPSHOT_RESTORE_RUN_PREFIX, refuse_prefix=False
+        )
+        interrupted = {RunState.FAILED, RunState.ABANDONED}
+        latest: dict[tuple[str, str], tuple[tuple[float, str], str, bool]] = {}
+        for run_id in journaled:
+            run = recorded.get(run_id)
+            if run is None or (run.status != RunState.COMPLETE and run.status not in interrupted):
+                continue
+            data = self.find_run_journal(product=product, run_id=run_id)
+            if data is None:
+                continue
+            order = (run.started_at, run_id)
+            for key, digest in _restore_writes(run_id, data).items():
+                if key not in latest or latest[key][0] < order:
+                    latest[key] = (order, digest, run.status in interrupted)
+        return {key: digest for key, (_order, digest, open_) in latest.items() if open_}
+
+    def owner_of_inventory(self, *, product: str, inventory_id: str) -> str | None:
+        """Return the completed archive create run whose journal names `inventory_id`.
+
+        Every completed archive create run's journal is read and checked first. Returns
+        `None` when none names the inventory.
+
+        Raises:
+            JournaledRunsUnreadableError: A journaled archive run cannot be read or is damaged.
+            RunJournalUnreadableError: A completed archive run's journal does not parse or
+                is not an archive record.
+            ControlPlaneCorruptionError: Two completed archive runs name the inventory.
+        """
+        owners: list[str] = []
+        for run, data in self._completed_journals(
+            product, ARCHIVE_CREATE_RUN_PREFIX, refuse_prefix=False
+        ):
+            try:
+                journal = json.loads(data)
+            except ValueError as exc:
+                raise RunJournalUnreadableError(
+                    f"the journal of archive run {run.run_id} does not parse: {exc}",
+                    run_id=run.run_id,
+                ) from exc
+            if not isinstance(journal, dict) or journal.get("kind") != ARCHIVE_CREATE_JOURNAL_KIND:
+                raise RunJournalUnreadableError(
+                    f"the journal of archive run {run.run_id} is not an archive record",
+                    run_id=run.run_id,
+                )
+            if journal.get("inventory") == inventory_id:
+                owners.append(run.run_id)
+        if len(owners) > 1:
+            described = ", ".join(f"archive run {run_id}" for run_id in owners)
+            raise ControlPlaneCorruptionError(
+                f"{described} each record an archive of the inventory {inventory_id}"
+            )
+        return owners[0] if owners else None
+
+    @contextlib.contextmanager
+    def history_read_scope(self) -> Generator[None, None, None]:
+        """Read each product's run entries once inside the block, then drop the cache.
+
+        A nested block keeps its own cache and restores the outer one on exit.
+        """
+        with self.repo.run_entries_cache_scope():
+            yield
+
+    def unfinished_runs(self, *, product: str, upgrade: bool = False) -> UnfinishedRuns:
         """Return the started and damaged runs, and the runs storage could not read.
 
         The one question "is any run unfinished or damaged?". A marked store answers from
@@ -2594,7 +2801,8 @@ class ChunkManager:
         passes `upgrade=True`, which marks an unmarked store; a dry run passes False. A full
         scan that cannot list `runs/` raises the driver's error.
         """
-        return self.repo.unfinished_runs(product=product, upgrade=upgrade)
+        runs, unreadable = self.repo.unfinished_runs(product=product, upgrade=upgrade)
+        return UnfinishedRuns(runs=tuple(runs), unreadable=tuple(unreadable))
 
     def has_control_plane(self, product: str) -> bool:
         """Return whether the product has `.firecube/schema.json` or any run, from fresh reads."""
@@ -2630,7 +2838,7 @@ class ChunkManager:
 
     def _require_maintenance_holder(self, product: str, run_id: str, operation: str) -> None:
         refusal = exclusive_maintenance_holder_refusal(
-            repo=self.repo, product=product, operation=operation, holder_run_id=run_id
+            manager=self, product=product, operation=operation, holder_run_id=run_id
         )
         if refusal is not None:
             raise ManifestError(refusal)
@@ -2645,8 +2853,8 @@ class ChunkManager:
             raise ManifestError(f"runs of product {product} cannot be read: {listed}")
         return [(self.repo._run_info_from_entry(product, entry), entry) for entry in entries]
 
-    def latest_run_producer(self, product: str) -> tuple[str, dict[str, Any]] | None:
-        """Return `(run_id, producer)` from the `run_started` event of the latest run that records one.
+    def latest_producer(self, *, product: str) -> RunProducer | None:
+        """Return the producer of the latest-started run, of any state, that records one.
 
         Returns `None` when no run records a producer.
 
@@ -2659,8 +2867,16 @@ class ChunkManager:
             {**entry, "run_id": info.run_id, "started_at": info.started_at}
             for info, entry in self._run_entries(product)
         ]
-        return releases.latest_producer(
+        found = releases.latest_producer(
             entries, lambda entry: self.repo._read_run_events(product, dict(entry))
+        )
+        if found is None:
+            return None
+        _run_id, producer = found
+        plugin = producer.get("plugin")
+        name = plugin.get("name") if isinstance(plugin, Mapping) else None
+        return RunProducer(
+            plugin=name if isinstance(name, str) else "", details=MappingProxyType(producer)
         )
 
     def check_release_version(self, product: str, version: str) -> None:
@@ -2741,6 +2957,17 @@ class ChunkManager:
         fs, root = self._releases_store(product)
         return releases.list_records(fs, root)
 
+    def latest_pin(self, *, product: str) -> StoredRelease | None:
+        """Return the newest pinned release, or `None` when the product has none.
+
+        Raises:
+            ControlPlaneCorruptionError: A record does not parse or sits under another version's key.
+        """
+        from firecube.core.controlplane import releases
+
+        pinned = [r for r in self.list_releases(product) if r.kind == releases.RELEASE_KIND_PINNED]
+        return pinned[-1] if pinned else None
+
     def find_release(self, product: str, version: str) -> StoredRelease | None:
         """Return the record of release `version`, or `None` when the product has none."""
         from firecube.core.controlplane import releases
@@ -2767,22 +2994,19 @@ class ChunkManager:
             )
         return release
 
-    def read_release(self, product: str, version: str | None = None) -> StoredRelease:
-        """Return the record of release `version`; `None` names the current release.
+    def read_release(self, product: str, version: str) -> StoredRelease:
+        """Return the record of release `version`.
 
         Raises:
-            ReleaseNotFoundError: No such release, or no current release.
+            ReleaseNotFoundError: The product has no release `version`.
         """
         from firecube.core.controlplane import releases
 
-        release = (
-            self.current_release(product)
-            if version is None
-            else self.find_release(product, version)
-        )
+        release = self.find_release(product, version)
         if release is None:
-            what = "no current release" if version is None else f"no release {version!r}"
-            raise releases.ReleaseNotFoundError(f"product {product} has {what}", version=version)
+            raise releases.ReleaseNotFoundError(
+                f"product {product} has no release {version!r}", version=version
+            )
         return release
 
     def verify_release(self, product: str, version: str | None = None) -> ReleaseVerification:
@@ -2797,7 +3021,11 @@ class ChunkManager:
         """
         from firecube.core.controlplane import releases
 
-        release = self.read_release(product, version)
+        release = (
+            releases.require_current(self.current_release(product), product)
+            if version is None
+            else self.read_release(product, version)
+        )
         snapshot = self.read_snapshot(product, release.snapshot)
         return releases.compare_documents(
             release.version,
@@ -2857,9 +3085,13 @@ class ChunkManager:
 
 
 def _abandon_operation(product_uri: str, run_id: str) -> Operation:
-    """Name the abandon of one run, its reason left as a placeholder."""
+    """Name the abandon of one run, its reason left as a placeholder; the CLI prints the confirmation."""
     return Operation(
-        "abandon_run", target=product_uri, run_id=run_id, reason=Placeholder('"<reason>"')
+        "abandon_run",
+        target=product_uri,
+        run_id=run_id,
+        reason=Placeholder('"<reason>"'),
+        yes_i_really_mean_it=True,
     )
 
 
@@ -2870,7 +3102,7 @@ def _clear_operation(product_uri: str, domain_id: str, *, force: bool) -> Operat
 
 def maintenance_refusal_message(
     *,
-    repo: ManifestRepository,
+    manager: ChunkManager,
     product: str,
     operation: str,
     detail: str,
@@ -2887,7 +3119,7 @@ def maintenance_refusal_message(
     if not claims:
         return Message(refusal, **facts)
     try:
-        product_uri = repo.get_product_root_uri(product)
+        product_uri = manager.get_product_root(product)
     except Exception as exc:
         return Message(
             refusal + " The product root could not be resolved: {error}.", **facts, error=str(exc)
@@ -2897,7 +3129,7 @@ def maintenance_refusal_message(
     for claim in claims:
         if claim.owner_id not in owner_runs:
             try:
-                owner_runs[claim.owner_id] = repo.resolve_claim_owner(
+                owner_runs[claim.owner_id] = manager._resolve_claim_owner(
                     product=product, owner_id=claim.owner_id
                 ).run
             except Exception:
@@ -3040,7 +3272,7 @@ def holder_absent_message(*, product: str, operation: str, holder_run_id: str) -
 
 
 def exclusive_maintenance_holder_refusal(
-    *, repo: ManifestRepository, product: str, operation: str, holder_run_id: str
+    *, manager: ChunkManager, product: str, operation: str, holder_run_id: str
 ) -> Message | None:
     """Return why `holder_run_id` does not hold the product's exclusive maintenance claim.
 
@@ -3053,7 +3285,7 @@ def exclusive_maintenance_holder_refusal(
     """
     domain = exclusive_maintenance_domain(product)
     try:
-        claim = repo.read_claim_by_domain(product=product, domain=domain.identifier)
+        claim = manager.find_claim(product=product, domain_id=domain.identifier)
     except (ProductLabelMismatchError, ProductLabelConflictError):
         raise
     except Exception as exc:
@@ -3071,7 +3303,9 @@ def exclusive_maintenance_holder_refusal(
         return holder_absent_message(
             product=product, operation=operation, holder_run_id=holder_run_id
         )
-    return under_maintenance_message(repo=repo, product=product, writer=holder_run_id, claim=claim)
+    return under_maintenance_message(
+        repo=manager.repo, product=product, writer=holder_run_id, claim=claim
+    )
 
 
 def under_maintenance_message(
@@ -3150,7 +3384,7 @@ def check_legacy_index_record(
     cubes (both files absent) and already-migrated cubes (new file present)
     pass through without raising.
     """
-    if chunk_manager.get_resolved_index(product=product) is not None:
+    if chunk_manager.find_index_record(product=product) is not None:
         return
     control_root_uri = chunk_manager.repo.get_control_root_uri(product)
     fs, control_root_path = chunk_manager.repo._get_fs(control_root_uri)

@@ -35,7 +35,7 @@ from firecube.core.controlplane.ranges import (
     subtract_index_ranges as _subtract_index_ranges,
 )
 from firecube.core.controlplane.repo_utils import parse_pod_run_id_slot
-from firecube.core.controlplane.types import CONTROL_DIRNAME, ChunkInfo, RunInfo
+from firecube.core.controlplane.types import CONTROL_DIRNAME, RunInfo, SpanInfo
 from firecube.core.errors import ManifestError
 from firecube.core.storage.uri import StorageUri
 
@@ -126,25 +126,17 @@ class ManifestProjection:
                 manifests.append(control_path.to_str())
         return sorted(set(manifests))
 
-    def parse_manifest(self, manifest_uri: str) -> Generator[ChunkInfo, None, None]:
+    def parse_manifest(self, manifest_uri: str) -> Generator[SpanInfo, None, None]:
         product = self._repo._product_from_manifest_uri(manifest_uri)
         yield from self.list_chunks(product=product, include_replaced=True)
 
-    def list_runs(
-        self,
-        *,
-        product: str,
-        status: str | None = None,
-        non_terminal: bool = False,
-    ) -> list[RunInfo]:
+    def list_runs(self, *, product: str, status: str | None = None) -> list[RunInfo]:
         runs = [
             self._run_info_from_entry(product, entry)
             for entry in self._repo._list_run_entries(product)
         ]
         if status is not None:
             runs = [run for run in runs if run.status == status]
-        if non_terminal:
-            runs = [run for run in runs if not run.is_terminal]
         return runs
 
     def list_chunks(
@@ -160,10 +152,10 @@ class ManifestProjection:
         time_min_after: str | None = None,
         time_max_before: str | None = None,
         time_overlaps: tuple[str, str] | None = None,
-        filter_fn: Callable[[ChunkInfo], bool] | None = None,
+        filter_fn: Callable[[SpanInfo], bool] | None = None,
         refuse_unparseable: bool = False,
-    ) -> list[ChunkInfo]:
-        chunks: list[ChunkInfo] = []
+    ) -> list[SpanInfo]:
+        chunks: list[SpanInfo] = []
         unparseable: list[tuple[str, str, str]] = []
         time_fields = bool(time_min_after or time_max_before or time_overlaps)
         time_args = {
@@ -235,7 +227,7 @@ class ManifestProjection:
 
     def _passes_time_filters(
         self,
-        chunk: ChunkInfo,
+        chunk: SpanInfo,
         *,
         time_min_after: str | None,
         time_max_before: str | None,

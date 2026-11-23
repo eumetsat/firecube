@@ -16,12 +16,10 @@
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 import functools
 import inspect
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import click
@@ -45,7 +43,7 @@ from firecube.core.errors import (
 )
 from firecube.core.time.calendar import is_gregorian_like
 from firecube.ingestor.registry import loader as ingestor_loader
-from firecube.operations import ChunkManager, open_product
+from firecube.operations import open_product
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -61,21 +59,9 @@ def index() -> None:
     """Inspect resolved-index control-plane records."""
 
 
-def _manager(target: str, product_name: str) -> ChunkManager:
-    product_uri = parse_and_validate_uri(target, param_hint="--target")
-    with open_product(
-        product_uri, format="zarr", product_name=product_name, require_label=False
-    ) as product:
-        binding = product.session.binding
-    workspace = Path.cwd()
-    if product_uri.protocol == "file":
-        workspace = Path(product_uri.path).parent
-    return ChunkManager(binding=binding, workspace=workspace)
-
-
-def _load_record(manager: ChunkManager, product_name: str) -> Any | None:
+def _load_record(manager: Any, product_name: str) -> Any | None:
     try:
-        return manager.get_resolved_index(product=product_name)
+        return manager.find_index_record(product=product_name)
     except ManifestError as exc:
         click.echo(render(exc), err=True)
         raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc
@@ -86,7 +72,7 @@ def _exit_no_record() -> NoReturn:
     raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
 
 
-def _load_plugin(plugin: str, manager: ChunkManager) -> Any:
+def _load_plugin(plugin: str, manager: Any) -> Any:
     plugins = (
         ingestor_loader.AVAILABLE_INGESTORS
         if plugin in ingestor_loader.AVAILABLE_INGESTORS
@@ -264,50 +250,45 @@ def show_cmd(target: str, output_format: str, derived: bool) -> None:
 
     uri = parse_and_validate_uri(target, param_hint="--target")
     with open_product(uri, format="zarr") as product:
-        product_name = product.label
-    manager = _manager(target, product_name)
-    try:
-        record = _load_record(manager, product_name)
-        if record is None:
-            _exit_no_record()
-        if output_format == "json":
-            click.echo(record.to_json_bytes().decode("utf-8"))
+        record = _load_record(product.manager, product.label)
+    if record is None:
+        _exit_no_record()
+    if output_format == "json":
+        click.echo(record.to_json_bytes().decode("utf-8"))
+        return
+    click.echo(f"schema_version: {record.schema_version}")
+    click.echo(f"recorded_at: {record.recorded_at}")
+    click.echo(f"recorded_by_run_id: {record.recorded_by_run_id}")
+    click.echo(f"identity_hash: {record.identity_hash}")
+    click.echo("groups:")
+    click.echo("  group kind size")
+    for group_name, kind, size in _group_rows(record.index):
+        click.echo(f"  {group_name} {kind} {size}")
+    if derived:
+        groups = record.index.get("groups", {})
+        if not isinstance(groups, dict):
             return
-        click.echo(f"schema_version: {record.schema_version}")
-        click.echo(f"recorded_at: {record.recorded_at}")
-        click.echo(f"recorded_by_run_id: {record.recorded_by_run_id}")
-        click.echo(f"identity_hash: {record.identity_hash}")
-        click.echo("groups:")
-        click.echo("  group kind size")
-        for group_name, kind, size in _group_rows(record.index):
-            click.echo(f"  {group_name} {kind} {size}")
-        if derived:
-            groups = record.index.get("groups", {})
-            if not isinstance(groups, dict):
-                return
-            any_regular = False
-            for group_name, group_payload in sorted(groups.items()):
-                if not isinstance(group_payload, dict):
-                    continue
-                coords = _derived_coordinates_for_group(group_name, group_payload)
-                if coords is None:
-                    click.echo(
-                        f"  note: group {group_name!r} is not a regular_time axis; "
-                        "--derived is a no-op for this group",
-                        err=True,
-                    )
-                    continue
-                any_regular = True
-                click.echo(_derived_coordinates_label_for_group(group_name, group_payload))
-                for coord in coords:
-                    click.echo(f"  {coord}")
-            if not any_regular:
+        any_regular = False
+        for group_name, group_payload in sorted(groups.items()):
+            if not isinstance(group_payload, dict):
+                continue
+            coords = _derived_coordinates_for_group(group_name, group_payload)
+            if coords is None:
                 click.echo(
-                    "note: no regular_time groups found; --derived produced no output",
+                    f"  note: group {group_name!r} is not a regular_time axis; "
+                    "--derived is a no-op for this group",
                     err=True,
                 )
-    finally:
-        manager.close()
+                continue
+            any_regular = True
+            click.echo(_derived_coordinates_label_for_group(group_name, group_payload))
+            for coord in coords:
+                click.echo(f"  {coord}")
+        if not any_regular:
+            click.echo(
+                "note: no regular_time groups found; --derived produced no output",
+                err=True,
+            )
 
 
 @index.command(
@@ -343,33 +324,28 @@ def verify_cmd(target: str, plugin: str | None, option: tuple[tuple[str, object]
         raise click.UsageError("--option requires --plugin")
     uri = parse_and_validate_uri(target, param_hint="--target")
     with open_product(uri, format="zarr") as product:
-        manager, product_name = _manager(target, product.label), product.label
+        load_plugin = (
+            functools.partial(_load_plugin, plugin, product.manager) if plugin is not None else None
+        )
         try:
-            load_plugin = (
-                functools.partial(_load_plugin, plugin, manager) if plugin is not None else None
+            verification = verify_index_record(
+                product,
+                plugin_name=plugin,
+                load_plugin=load_plugin,
+                configure=_configurer(target, option),
             )
-            try:
-                verification = verify_index_record(
-                    product,
-                    chunk_manager=manager,
-                    plugin_name=plugin,
-                    load_plugin=load_plugin,
-                    configure=_configurer(target, option),
-                )
-            except IndexRecordError as exc:
-                # A plugin's own ClickException reaches the operator unchanged.
-                cause = exc.__cause__
-                if isinstance(cause, click.ClickException):
-                    raise cause  # noqa: B904 - re-raise the plugin's exception as it was raised
-                raise
-            _render_verification(
-                verification,
-                rebuild=Operation(
-                    "rebuild_index", target=target, plugin=plugin, product_name=product_name
-                ),
-            )
-        finally:
-            manager.close()
+        except IndexRecordError as exc:
+            # A plugin's own ClickException reaches the operator unchanged.
+            cause = exc.__cause__
+            if isinstance(cause, click.ClickException):
+                raise cause  # noqa: B904 - re-raise the plugin's exception as it was raised
+            raise
+        _render_verification(
+            verification,
+            rebuild=Operation(
+                "rebuild_index", target=target, plugin=plugin, product_name=product.label
+            ),
+        )
 
 
 def _render_verification(verification: IndexVerification, *, rebuild: Operation) -> None:
@@ -469,24 +445,18 @@ def rebuild_cmd(
     with open_product(
         uri, format="zarr", product_name=product_name, require_label=False
     ) as product:
-        manager = _manager(target, product_name)
+        ingestor = _load_plugin(plugin, product.manager)
         try:
-            ingestor = _load_plugin(plugin, manager)
-            try:
-                rebuild_index_record(
-                    product,
-                    ingestor,
-                    plugin_name=plugin,
-                    chunk_manager=manager,
-                    logger=logger,
-                    report=echo_rendered,
-                    warn=functools.partial(echo_rendered, err=True),
-                    configure=_configurer(target, option),
-                    dry_run=dry_run,
-                )
-            except ResolvedIndexConflictError as exc:
-                # The library has already echoed the conflict through ``warn``.
-                raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc
-        finally:
-            with contextlib.suppress(Exception):
-                manager.close()
+            rebuild_index_record(
+                product,
+                ingestor,
+                plugin_name=plugin,
+                logger=logger,
+                report=echo_rendered,
+                warn=functools.partial(echo_rendered, err=True),
+                configure=_configurer(target, option),
+                dry_run=dry_run,
+            )
+        except ResolvedIndexConflictError as exc:
+            # The library has already echoed the conflict through ``warn``.
+            raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc

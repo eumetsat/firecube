@@ -262,7 +262,7 @@ def plan_slots(
             f"Plugin '{plugin_name}' returned no index_spec. "
             "See the plugin's documentation for parallel-write support."
         ) from exc
-    current_record = chunk_manager.get_resolved_index(product=identity.product_name)
+    current_record = chunk_manager.find_index_record(product=identity.product_name)
     if current_record is not None and current_record.identity_hash != resolved_index.identity_hash:
         warn(
             "Plugin resolved index differs from persisted record. "
@@ -473,46 +473,20 @@ def _query_slots_coverage(
     storage_config: Callable[[], StorageConfig],
     groups: list[str],
 ) -> dict[str, list[tuple[int, int]]]:
-    """Return the half-open slot intervals the control plane records as covered, per group.
+    """Return the merged half-open slot intervals the control plane records as covered, per group.
 
-    Stored span ranges are inclusive; each becomes `[start, end + 1)`. Malformed
-    entries and groups outside `groups` are skipped.
+    Malformed stored ranges and groups outside `groups` are skipped.
 
     Args:
         identity: The identity of the target product.
         storage_config: Builds the storage settings the control plane is read with.
         groups: The groups to report; each gets a list, empty when nothing is covered.
     """
-    coverage: dict[str, list[tuple[int, int]]] = {g: [] for g in groups}
     driver = StorageDriverConfig.from_storage_config(storage_config())
     binding = StorageBinding(identity=identity, driver=driver)
     manager = ChunkManager(binding=binding)
     try:
-        chunks = manager.list_chunks(
-            product=identity.product_name,
-            chunk_type="span",
-            include_replaced=False,
-        )
+        covered = manager.slot_coverage(product=identity.product_name)
     finally:
         manager.close()
-
-    for chunk in chunks:
-        meta = chunk.meta or {}
-        group = meta.get("group")
-        if group not in coverage:
-            continue
-        span_payload = chunk.record.get("span") if isinstance(chunk.record, dict) else None
-        if not isinstance(span_payload, dict):
-            continue
-        time_index_ranges = span_payload.get("time_index_ranges") or []
-        for entry in time_index_ranges:
-            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
-                continue
-            try:
-                start = int(entry[0])
-                end_inclusive = int(entry[1])
-            except (TypeError, ValueError):
-                continue
-            coverage[group].append((start, end_inclusive + 1))
-
-    return coverage
+    return {group: list(covered.get(group, ())) for group in groups}

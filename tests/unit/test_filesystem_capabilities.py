@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import fcntl
 import os
 import subprocess
@@ -20,11 +21,15 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import IO, Any, Protocol, cast
 
 import pytest
+from botocore.exceptions import ClientError
 
+from firecube.core.controlplane import _content_addressed as content_addressed
+from firecube.core.credentials import Credentials
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.core.filesystem.obstore_backend import ObstoreFilesystem
@@ -43,6 +48,9 @@ from firecube.core.filesystem.protocol import (
     StorageFilesystemFull,
     unquoted_etag,
 )
+from firecube.core.product.identity import ProductIdentity
+from firecube.core.storage.binding import StorageBinding
+from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
 from tests.helpers.rows import table_row
 from tests.helpers.storage import make_test_binding
@@ -289,3 +297,145 @@ def test_guard_file_is_never_listed_and_never_removed(cond):
     fs.create_if_absent(base.join("other.json"), b"c")
     assert [Path(str(u)).name for u in fs.ls(base)] == ["other.json"]
     assert [Path(u.path).name for u in fs.find(base)] == ["other.json"]
+
+
+def _s3fs_error_for_http_409() -> OSError:
+    """The error s3fs raises for a Ceph 409 ConcurrentModification: an OSError over the botocore error."""
+    response = {
+        "Error": {"Code": "ConcurrentModification", "Message": "conflicting operation"},
+        "ResponseMetadata": {"HTTPStatusCode": 409},
+    }
+    cause = ClientError(cast("Any", response), "PutObject")
+    error = OSError(errno.EIO, "conflicting operation")
+    error.__cause__ = cause
+    return error
+
+
+@pytest.mark.unit
+def test_fsspec_compare_replace_treats_ceph_409_as_refused_precondition_symptom_p23_409a(
+    tmp_path, monkeypatch
+):
+    fs = FsspecFilesystem(make_test_binding(tmp_path, protocol="s3", authority="bucket"))
+    uri = StorageUri(protocol="s3", authority="bucket", path="/product.zarr/claims/a.json")
+
+    def put_meets_409(method: str, **params: Any) -> dict[str, Any]:
+        raise _s3fs_error_for_http_409()
+
+    monkeypatch.setattr(fs._fs, "call_s3", put_meets_409)
+
+    with pytest.raises(PreconditionFailed):
+        fs.compare_replace(uri, '"0123abcd"', b"{}")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "operation",
+    [
+        pytest.param("create_if_absent", id="symptom_p23_409b_create_if_absent"),
+        pytest.param("write_atomic", id="symptom_p23_409b_write_atomic"),
+    ],
+)
+def test_fsspec_exclusive_create_treats_ceph_409_as_already_exists(
+    tmp_path, monkeypatch, operation
+):
+    fs = FsspecFilesystem(make_test_binding(tmp_path, protocol="s3", authority="bucket"))
+    uri = StorageUri(protocol="s3", authority="bucket", path="/product.zarr/claims/a.json")
+
+    def meets_409(*args: Any, **params: Any) -> Any:
+        raise _s3fs_error_for_http_409()
+
+    monkeypatch.setattr(fs._fs, "call_s3", meets_409)
+    monkeypatch.setattr(fs._fs, "open", meets_409)
+    create = (
+        fs.create_if_absent if operation == "create_if_absent" else fs.atomic_writer.write_atomic
+    )
+
+    with pytest.raises(FileExistsError):
+        create(uri, b"{}")
+
+
+@pytest.mark.unit
+def test_fsspec_write_atomic_keeps_a_refused_multipart_part_upload_an_error_guard_p23_409_multipart_p23fix_b1(
+    tmp_path, monkeypatch
+):
+    """A 409 on an unconditional UploadPart is no sign that the object exists, so it is no FileExistsError."""
+    fs = FsspecFilesystem(make_test_binding(tmp_path, protocol="s3", authority="bucket"))
+    uri = StorageUri(protocol="s3", authority="bucket", path="/product.zarr/objects/a.json")
+    calls: list[str] = []
+
+    def part_meets_409(method: str, *args: Any, **params: Any) -> dict[str, Any]:
+        calls.append(method)
+        if method == "create_multipart_upload":
+            return {"UploadId": "upload-1"}
+        if method == "upload_part":
+            raise _s3fs_error_for_http_409()
+        return {}
+
+    monkeypatch.setattr(fs._fs, "call_s3", part_meets_409)
+    body = b"\0" * (51 * 1024 * 1024)
+
+    with pytest.raises(OSError) as refused:
+        fs.atomic_writer.write_atomic(uri, body)
+    assert not isinstance(refused.value, FileExistsError)
+    assert "upload_part" in calls
+
+    calls.clear()
+    with pytest.raises(OSError) as created:
+        content_addressed.create(fs, uri, body)
+    assert not isinstance(created.value, FileExistsError)
+    assert "complete_multipart_upload" not in calls
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("operation", ["create_if_absent", "compare_replace"])
+@pytest.mark.parametrize(
+    "status", [pytest.param(409, id="symptom_p23_409c"), pytest.param(412, id="control_412")]
+)
+def test_obstore_maps_a_refused_conditional_put_to_the_refusal_types(operation, status):
+    """A store that answers a conditional PUT with 409 refuses it as 412 does (Ceph answers 409)."""
+    code = {409: "ConcurrentModification", 412: "PreconditionFailed"}[status]
+    conditions: list[tuple[str | None, str | None]] = []
+
+    class RefusingStore(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_PUT(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            conditions.append((self.headers.get("If-Match"), self.headers.get("If-None-Match")))
+            body = f"<Error><Code>{code}</Code><Message>refused</Message></Error>".encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), RefusingStore)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        product = StorageUri(protocol="s3", authority="bucket", path="/product.zarr")
+        binding = StorageBinding(
+            identity=ProductIdentity.from_uri(product, "zarr", product_name="product.zarr"),
+            driver=StorageDriverConfig(
+                driver="obstore",
+                endpoint_url=f"http://127.0.0.1:{server.server_port}",
+                credentials=Credentials(access_key="testing", secret_key="testing"),
+                region="us-east-1",
+                path_style=True,
+            ),
+        )
+        fs = ObstoreFilesystem(binding)
+        uri = product.join("claims/a.json")
+
+        if operation == "create_if_absent":
+            with pytest.raises(FileExistsError):
+                fs.create_if_absent(uri, b"{}")
+        else:
+            with pytest.raises(PreconditionFailed):
+                fs.compare_replace(uri, '"0123abcd"', b"{}")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert any(condition != (None, None) for condition in conditions), "the PUT was not conditional"

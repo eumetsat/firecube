@@ -231,7 +231,7 @@ def test_ensure_retry_conflict_emits_wal_before_raise(
         events.append(event)
 
     monkeypatch.setattr(ChunkManager, "acquire_claim", _claim_conflict)
-    monkeypatch.setattr(ChunkManager, "get_resolved_index", _stored_record)
+    monkeypatch.setattr(ChunkManager, "find_index_record", _stored_record)
     monkeypatch.setattr(ChunkManager, "record_index_ensured_event", _record_event)
 
     with pytest.raises(ResolvedIndexConflictError):

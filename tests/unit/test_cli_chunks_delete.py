@@ -21,7 +21,7 @@ import pytest
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
-from firecube.core.controlplane.types import ChunkInfo, DeletionPlan
+from firecube.core.controlplane.types import DeletionPlan, SpanInfo
 from tests.helpers.chunks import bound
 from tests.unit.test_chunk_manager_queries import feb_30_cli_args, stored_span_groups
 
@@ -37,7 +37,7 @@ class _FakeDeleteManager:
             )
         return DeletionPlan(
             chunks=[
-                ChunkInfo(
+                SpanInfo(
                     key="chunk-1",
                     product="PRODUCT_A",
                     chunk_type="chunk",
@@ -71,9 +71,9 @@ class _FakeSpanManager:
         self._result = result
         self.delete_spans_calls: list[dict] = []
 
-    def list_chunks(self, **kwargs):
+    def list_spans(self, **kwargs):
         return [
-            ChunkInfo(
+            SpanInfo(
                 key="span-1",
                 product="PRODUCT_A",
                 chunk_type="span",
@@ -286,7 +286,7 @@ def _stored_chunk_keys(root: Path) -> set[str]:
         binding=make_test_binding(root, product=_CHUNK_PRODUCT), workspace=root / "ws"
     )
     try:
-        return {c.key for c in manager.list_chunks(product=_CHUNK_PRODUCT, chunk_type="chunk")}
+        return {c.key for c in manager.list_spans(product=_CHUNK_PRODUCT, chunk_type="chunk")}
     finally:
         manager.close()
 

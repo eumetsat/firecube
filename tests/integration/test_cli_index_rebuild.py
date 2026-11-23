@@ -24,7 +24,6 @@ import pytest
 import zarr
 from click.testing import CliRunner
 
-from firecube.cli.index import _manager
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
@@ -41,6 +40,7 @@ from firecube.core.index_resolve import resolve_index_spec
 from firecube.core.index_spec import IndexSpec, IntegerAxis, RegularTimeAxis
 from firecube.core.product.open import open_product
 from firecube.core.slot_index import SLOT_INDEX_MODEL_IDENTITY_HASH_ATTR
+from firecube.core.storage.session import StorageSession
 from firecube.ingestor.registry import loader as ingestor_loader
 from firecube.ingestor.runtime.index_record import IndexRecordError, rebuild_index_record
 
@@ -110,12 +110,11 @@ def _current_record(cube_dir: Path) -> ResolvedIndexRecord:
     return ResolvedIndexRecord.from_json_bytes(current_json.read_bytes())
 
 
-def _non_terminal_runs(cube_dir: Path, product: str = "index_rebuild_product") -> list[Any]:
-    manager = _manager(f"file://{cube_dir}", product)
-    try:
-        return manager.list_runs(product=product, non_terminal=True)
-    finally:
-        manager.close()
+def _non_terminal_runs(cube_dir: Path, product: str = "index_rebuild_product") -> tuple[Any, ...]:
+    with open_product(
+        f"file://{cube_dir}", format="zarr", product_name=product, require_label=False
+    ) as opened:
+        return opened.manager.unfinished_runs(product=product).runs
 
 
 def _expected_record(run_id: str = "rebuild", size: int = 3) -> ResolvedIndexRecord:
@@ -185,7 +184,7 @@ def test_rebuild_dry_run_writes_no_record_run_or_claim(
     assert result.exit_code == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
     assert not (cube / ".firecube").exists()
     assert {p: p.read_bytes() for p in cube.rglob("*") if p.is_file()} == before
-    assert _non_terminal_runs(cube) == []
+    assert _non_terminal_runs(cube) == ()
 
 
 def test_rebuild_fresh_cube_lifecycle(
@@ -213,7 +212,7 @@ def test_rebuild_fresh_cube_lifecycle(
         assert record.identity_hash[:16] in result.stdout
 
     with subtests.test(msg="test_rebuild_success_does_not_strand_run"):
-        assert _non_terminal_runs(cube) == []
+        assert _non_terminal_runs(cube) == ()
 
     with subtests.test(msg="test_rebuild_matching_record_is_noop"):
         original_bytes = current_json.read_bytes()
@@ -239,7 +238,7 @@ def test_rebuild_fresh_cube_lifecycle(
         assert current_json.read_bytes() == original_bytes
 
     with subtests.test(msg="test_rebuild_conflict_does_not_strand_run"):
-        assert _non_terminal_runs(cube) == []
+        assert _non_terminal_runs(cube) == ()
 
     with subtests.test(msg="test_rebuild_run_id_is_uuid_per_invocation"):
         cube_b = tmp_path / "cube_b"
@@ -313,7 +312,7 @@ def test_rebuild_pre_ensure_failure_does_not_create_or_strand_run(
 
     assert result.exit_code == 1, f"stdout={result.stdout!r} stderr={result.stderr!r}"
     assert "failed before ensure" in result.output
-    assert _non_terminal_runs(cube) == []
+    assert _non_terminal_runs(cube) == ()
 
 
 def test_rebuild_legacy_only_cube_is_migration_entry_point(
@@ -458,7 +457,7 @@ def test_rebuild_emits_rebuilt_outcome(tmp_path: Path, monkeypatch: pytest.Monke
             pass
 
     manager = _FakeChunkManager()
-    monkeypatch.setattr("firecube.cli.index._manager", lambda target, product_name: manager)
+    monkeypatch.setattr(StorageSession, "control_plane", lambda self: manager)
 
     result = CliRunner().invoke(cli, _args(cube))
 

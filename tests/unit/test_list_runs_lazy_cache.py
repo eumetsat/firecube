@@ -12,17 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""``list_runs`` is called lazily during ``list_chunks`` dedupe.
+"""``list_runs`` is called lazily during ``list_spans`` dedupe.
 
 In the common case (no in-flight force-reingest, so no two active spans
 share ``(product, group, time_min, time_max)``), ``_dedupe_active_spans``
 is a no-op and the ``(product, run_id) -> started_at`` lookup is unused.
-Reading the WAL to build that lookup on every ``list_chunks`` call is
+Reading the WAL to build that lookup on every ``list_spans`` call is
 pure overhead. This regression lock proves the WAL is not read when
 there is no slice-key collision, and IS read exactly once when there is
 one.
 
-Observation is done through the public ``list_chunks`` output and the
+Observation is done through the public ``list_spans`` output and the
 ``run-started cache miss`` ``DEBUG`` log emitted by ``ChunkManager``
 when the dedupe path opens the WAL. The log emission is the lookup's
 public observability contract — count == WAL reads triggered by the
@@ -116,7 +116,7 @@ def _count_cache_misses(caplog: pytest.LogCaptureFixture) -> int:
     )
 
 
-def test_list_chunks_skips_list_runs_when_no_slice_collision(
+def test_list_spans_skips_list_runs_when_no_slice_collision(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     product = "test_product"
@@ -139,7 +139,7 @@ def test_list_chunks_skips_list_runs_when_no_slice_collision(
     manager.rebuild_compact(product)
 
     with caplog.at_level(logging.DEBUG, logger=_MANAGER_LOGGER):
-        chunks = manager.list_chunks(product=product, chunk_type="span")
+        chunks = manager.list_spans(product=product, chunk_type="span")
 
     assert len(chunks) == n_spans, "all unique spans should pass through dedupe"
     miss_count = _count_cache_misses(caplog)
@@ -149,7 +149,7 @@ def test_list_chunks_skips_list_runs_when_no_slice_collision(
     )
 
 
-def test_list_chunks_calls_list_runs_once_when_slice_collision_present(
+def test_list_spans_calls_list_runs_once_when_slice_collision_present(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     product = "test_product"
@@ -179,7 +179,7 @@ def test_list_chunks_calls_list_runs_once_when_slice_collision_present(
     manager.rebuild_compact(product)
 
     with caplog.at_level(logging.DEBUG, logger=_MANAGER_LOGGER):
-        chunks = manager.list_chunks(product=product, chunk_type="span")
+        chunks = manager.list_spans(product=product, chunk_type="span")
 
     miss_count = _count_cache_misses(caplog)
     assert miss_count == 1, (

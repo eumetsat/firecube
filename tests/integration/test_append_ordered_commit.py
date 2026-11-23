@@ -133,7 +133,7 @@ def test_parallel_workers_commit_appends_in_batch_order(tmp_path: Path) -> None:
         np.arange("2024-01-01", "2024-01-31", dtype="datetime64[D]"),
     )
 
-    spans = chunk_manager.list_chunks(product=product, chunk_type="span")
+    spans = chunk_manager.list_spans(product=product, chunk_type="span")
     by_batch = sorted(
         ((span.meta or {})["batch_id"], (span.record or {})["span"]["time_index_ranges"])
         for span in spans

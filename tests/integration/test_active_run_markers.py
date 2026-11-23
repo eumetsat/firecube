@@ -314,8 +314,8 @@ def test_pending_run_at_upgrade_is_unfinished_after_its_window(tmp_path: Path) -
     manager.record_run_terminal(**record, status="complete")
 
     with patch("firecube.core.controlplane._run_state.time.time", return_value=time.time() + 121):
-        fast, _ = manager.unfinished_runs(product="p")
-        full, _ = manager.scan_runs(product="p")
+        fast = manager.unfinished_runs(product="p").runs
+        full, _ = manager._scan_runs(product="p")
     manager.close()
 
     unfinished = [(r.run_id, r.status) for r in full if r.status != "complete"]
@@ -424,10 +424,10 @@ def test_symptom_s1_marked_s3_store_with_terminal_runs_reads_no_run_for_the_ques
             manager.record_run_terminal(**_record(run_id), status="complete")
         server.clear()
 
-        unfinished, unreadable = manager.unfinished_runs(product="p")
+        answer = manager.unfinished_runs(product="p")
         manager.close()
 
-    assert (unfinished, unreadable) == ([], [])
+    assert (answer.runs, answer.unreadable) == ((), ())
     assert server.count(r"\.firecube/runs/") == 0, server.requests
 
 
@@ -446,7 +446,7 @@ def test_symptom_s2_obstore_store_with_its_active_prefix_deleted_still_reports_t
             Bucket="marker-bucket", Delete={"Objects": [{"Key": k["Key"]} for k in keys]}
         )
 
-        unfinished, _ = manager.unfinished_runs(product="p")
+        unfinished = manager.unfinished_runs(product="p").runs
         manager.close()
 
     assert [run.run_id for run in unfinished] == ["stuck"]
@@ -477,7 +477,7 @@ def test_symptom_s4_run_ids_that_look_like_the_mark_get_distinct_decodable_marke
         binding=make_test_binding(tmp_path, product=store.name, label="p"), workspace=tmp_path
     )
 
-    unfinished, _ = manager.unfinished_runs(product="p")
+    unfinished = manager.unfinished_runs(product="p").runs
     manager.close()
 
     assert json.loads((store / MARK).read_text()) == {"schema_version": "v2"}
@@ -518,7 +518,7 @@ def test_symptom_s7_another_writers_question_reports_a_resume_that_continues_a_f
         out = publish(self, uri, data, *a, **k)
         if first:
             other = ChunkManager(binding=binding, workspace=tmp_path / "ws-other")
-            asked.append([run.run_id for run in other.unfinished_runs(product="p")[0]])
+            asked.append([run.run_id for run in other.unfinished_runs(product="p").runs])
             other.close()
         return out
 

@@ -19,8 +19,8 @@ store. They all observe ``group_schema_satisfied() == False`` and race for the
 exclusive ``zarr_schema_global:<group>:setup`` claim. Without retry exactly one
 pod wins and every other pod aborts its entire run with ``ClaimConflictError``.
 
-The fix mirrors :meth:`ChunkManager.ensure_slot_index_model`: bounded retry +
-convergence recheck so losers re-observe the schema after the winner finishes
+The fix is a bounded retry + convergence recheck, as
+:meth:`ChunkManager.ensure_resolved_index` does, so losers re-observe the schema after the winner finishes
 and continue, while a budget-exhausted loser still propagates a hard failure.
 """
 
@@ -106,7 +106,7 @@ def test_schema_setup_single_pod_no_retry_needed(tmp_path: Path) -> None:
         zarr.open_group(store=str(store_path), mode="r", zarr_format=3)[f"{_GROUP}/data"],
     )
     assert arr.shape == (4, 3, 2)
-    assert manager.list_claims(product=_PRODUCT) == [], (
+    assert manager.held_claims(product=_PRODUCT) == (), (
         "schema-setup claim must be released after happy-path completion"
     )
 
@@ -169,9 +169,9 @@ def test_concurrent_schema_setup_one_winner_others_converge(tmp_path: Path) -> N
 
     verifier = _make_manager(tmp_path, workspace_name="workspace-verify")
     try:
-        assert verifier.list_claims(product=_PRODUCT) == [], (
+        assert verifier.held_claims(product=_PRODUCT) == (), (
             "No leftover schema-setup claims after all pods converged; found: "
-            f"{verifier.list_claims(product=_PRODUCT)!r}"
+            f"{verifier.held_claims(product=_PRODUCT)!r}"
         )
     finally:
         verifier.close()

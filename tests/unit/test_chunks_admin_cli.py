@@ -32,7 +32,7 @@ class _FakeClaimsManager:
     def __init__(self) -> None:
         self.cleared: list[tuple[str, str, bool]] = []
 
-    def list_claims(self, *, product=None):
+    def held_claims(self, *, product=None):
         _ = product
         return [
             ClaimInfo(
@@ -61,9 +61,8 @@ class _FakeRunsManager:
     def __init__(self) -> None:
         self.abandoned: list[tuple[str, str, str]] = []
 
-    def list_runs(self, *, product, status=None, non_terminal=False):
+    def list_runs(self, *, product, status=None):
         _ = status
-        _ = non_terminal
         return [
             RunInfo(
                 product=product,

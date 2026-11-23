@@ -881,7 +881,7 @@ def test_maintenance_dry_run_leaves_store_claims_runs_and_archive_untouched(
         manager = make_test_session(tmp_path, product="p.zarr").control_plane()
         try:
             return _tree(store), [
-                manager.list_claims(product="p.zarr"),
+                manager.held_claims(product="p.zarr"),
                 manager.list_runs(product="p.zarr"),
             ]
         finally:

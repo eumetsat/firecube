@@ -1,0 +1,1 @@
+{"schema_version":"v2","product":"store.zarr","run_id":"run-complete-0","status":"complete","parts":2,"events":3,"started_at":1795436628.9166138,"updated_at":1795436628.9191196,"run_uri":"file:///tmp/firecube-fixtures/v018/out/store.zarr/.firecube/runs/run-complete-0","run_stale_threshold_s":3600,"completed_at":1795436628.9191196,"timestamps_skipped":0}

@@ -96,9 +96,16 @@ def _create_publication_temp(directory: str) -> tuple[int, str]:
     return fd, tmp
 
 
-def _is_precondition_failed(exc: BaseException) -> bool:
-    """True if ``exc`` (or a cause in its chain) is an S3 412 PreconditionFailed.
+_CONFLICT_CODES = ("ConcurrentModification",)
+_CONFLICT_STATUSES = (409,)
 
+
+def _is_precondition_failed(exc: BaseException, *, conflict_refuses: bool = True) -> bool:
+    """True if ``exc`` (or a cause in its chain) is an S3 refused conditional write.
+
+    A refusal is HTTP 412 ``PreconditionFailed``. With ``conflict_refuses`` it is also HTTP 409
+    ``ConcurrentModification``, which Ceph answers. Pass ``False`` when the failed request may
+    have been unconditional, because a 409 there says nothing about an existing object.
     s3fs implements exclusive-create ("xb") as a conditional ``PutObject``
     (``If-None-Match: *``). When a concurrent writer already created the object
     the store returns HTTP 412 ``PreconditionFailed``, which s3fs surfaces as an
@@ -116,6 +123,8 @@ def _is_precondition_failed(exc: BaseException) -> bool:
             code = response.get("Error", {}).get("Code")
             status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
             if code in ("PreconditionFailed", "412") or status == 412:
+                return True
+            if conflict_refuses and (code in _CONFLICT_CODES or status in _CONFLICT_STATUSES):
                 return True
         current = current.__cause__ or current.__context__
     return False
@@ -193,7 +202,7 @@ class FsspecAtomicWriter:
     The publish must be atomic in BOTH existence and *content*: a concurrent
     reader must observe either no file or the fully-written file, never a
     zero-length file mid-write. This matters because losers in
-    ``ChunkManager.ensure_slot_index_model`` read ``current.json`` *outside*
+    ``ChunkManager.ensure_resolved_index`` read ``current.json`` *outside*
     the write claim the instant they observe ``ClaimConflictError``, i.e. while
     the winner is still inside its write.
 
@@ -218,7 +227,7 @@ class FsspecAtomicWriter:
     `_is_precondition_failed`). Without this translation the control-plane
     claim layer never observes ``FileExistsError`` on S3, so ``ClaimConflictError``
     is never raised and concurrent pods crash at startup instead of converging
-    (see ``ChunkManager.ensure_slot_index_model``).
+    (see ``ChunkManager.ensure_resolved_index``).
     """
 
     def __init__(self, fs: Any) -> None:
@@ -229,13 +238,31 @@ class FsspecAtomicWriter:
         if self._is_local():
             self._write_atomic_local(path, str(uri), data)
             return
+        # s3fs sends the condition only in `commit`: the one-shot PutObject or
+        # CompleteMultipartUpload. Multipart initiation and part uploads are unconditional,
+        # so a 409 counts as a refusal only once `commit` has started.
+        committing = False
+        opened = False
         try:
             with self._fs.open(path, "xb") as fh:
+                opened = True
+                commit = getattr(fh, "commit", None)
+                if commit is not None:
+
+                    def conditional_commit() -> Any:
+                        nonlocal committing
+                        committing = True
+                        return commit()
+
+                    fh.commit = conditional_commit
                 fh.write(data)
         except FileExistsError:
             raise
         except Exception as exc:
-            if getattr(exc, "errno", None) == errno.EEXIST or _is_precondition_failed(exc):
+            conflict_refuses = committing or not opened
+            if getattr(exc, "errno", None) == errno.EEXIST or _is_precondition_failed(
+                exc, conflict_refuses=conflict_refuses
+            ):
                 raise FileExistsError(str(uri)) from exc
             raise
 

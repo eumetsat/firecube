@@ -86,7 +86,7 @@ def _finish_failed(manager: ChunkManager, tmp_path: Path) -> None:
 
 def _spans_by_group(manager: ChunkManager) -> dict[str, dict]:
     """Return the projected span records of the run, keyed by group."""
-    chunks = manager.list_chunks(product=_PRODUCT, chunk_type="span", include_replaced=True)
+    chunks = manager.list_spans(product=_PRODUCT, chunk_type="span", include_replaced=True)
     spans: dict[str, dict] = {}
     for chunk in chunks:
         record = dict(chunk.record or {})
@@ -183,7 +183,7 @@ def test_failed_append_batch_records_committed_failed_and_not_attempted_spans(
     )
     assert "repair" not in not_attempted["meta"]
 
-    active = manager.list_chunks(product=_PRODUCT, chunk_type="span", status="active")
+    active = manager.list_spans(product=_PRODUCT, chunk_type="span", status="active")
     assert [chunk.meta["group"] for chunk in active if chunk.meta] == ["A"]
 
 
@@ -227,7 +227,7 @@ def test_failed_group_without_touched_slots_records_failed_span_without_ranges(
     assert spans["A"]["span"]["time_index_ranges"] == []
     assert spans["A"]["span"]["reason"] == "cannot decode input"
     assert spans["A"]["meta"]["repair"]["truncated_to"] is None
-    assert manager.list_chunks(product=_PRODUCT, chunk_type="span", status="active") == []
+    assert manager.list_spans(product=_PRODUCT, chunk_type="span", status="active") == ()
 
 
 def test_plain_failure_without_append_outcome_keeps_one_failed_span_per_group(

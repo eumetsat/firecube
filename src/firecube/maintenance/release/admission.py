@@ -58,13 +58,6 @@ class VersionAttribute:
     reason: str | None = None
 
 
-def _producer_plugin_name(producer: Mapping[str, Any]) -> str | None:
-    """Return the plugin name a run's producer record holds, or `None`."""
-    plugin = producer.get("plugin")
-    name = plugin.get("name") if isinstance(plugin, Mapping) else None
-    return name if isinstance(name, str) and name else None
-
-
 def resolve_version_attribute(manager: ChunkManager, product: str) -> VersionAttribute:
     """Return `VERSION_ATTRIBUTE` of the plugin that produced the product.
 
@@ -82,8 +75,8 @@ def resolve_version_attribute(manager: ChunkManager, product: str) -> VersionAtt
 
     if not manager.has_control_plane(product):
         return VersionAttribute(None, NO_PLUGIN_RESOLVED)
-    found = manager.latest_run_producer(product)
-    name = None if found is None else _producer_plugin_name(found[1])
+    found = manager.latest_producer(product=product)
+    name = None if found is None else found.plugin or None
     plugin = None if name is None else discover_ingestors().get(name)
     if plugin is None:
         return VersionAttribute(None, NO_PLUGIN_RESOLVED)

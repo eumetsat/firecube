@@ -157,6 +157,7 @@ class SpanRecorder:
                             target=product_uri,
                             run_id=run_id,
                             reason=Placeholder('"<reason>"'),
+                            yes_i_really_mean_it=True,
                         ),
                         product_uri=product_uri,
                         run_id=run_id,
@@ -538,17 +539,10 @@ def _record_overwrite_metadata_for_existing_spans(
     overwrites_by_coverage: dict[int, list[list[int]]],
 ) -> bool:
     """Append enriched span records for spans already recorded per batch."""
-    # private-caller: reach into repo.list_chunks to see every active span
-    # for this run (the manager.list_chunks dedupe would hide siblings we
-    # must mark replaced).
+    # Every active span of this run, none dropped for sharing a slice with another run.
     current_run_spans = [
         span
-        for span in chunk_manager.repo.list_chunks(
-            product=product,
-            chunk_type="span",
-            include_replaced=False,
-            meta={"run_id": run_id},
-        )
+        for span in chunk_manager.spans_of_run(product=product, run_id=run_id)
         if span.status == "active"
     ]
     used_keys: set[str] = set()

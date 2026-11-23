@@ -1336,7 +1336,9 @@ def test_s3_rechunk_refuses_a_target_prefix_inside_another_product(bucket) -> No
 
 
 @pytest.mark.s3
-@pytest.mark.parametrize(("driver", "code"), [("fsspec", 4), ("obstore", 70)])
+@pytest.mark.parametrize(
+    ("driver", "code"), [("fsspec", 4), pytest.param("obstore", 4, id="obstore-4-p23fix_b3")]
+)
 def test_s3_rechunk_refuses_when_the_enclosing_product_label_read_is_denied(
     bucket, driver, code
 ) -> None:

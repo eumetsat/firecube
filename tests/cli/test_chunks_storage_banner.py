@@ -48,9 +48,9 @@ def _write_config(tmp_path: Path, *, target_path: Path) -> Path:
     return config_file
 
 
-def _stub_list_chunks(monkeypatch) -> None:
+def _stub_list_spans(monkeypatch) -> None:
     monkeypatch.setattr(
-        "firecube.core.controlplane.manager.ChunkManager.list_chunks",
+        "firecube.core.controlplane.manager.ChunkManager.list_spans",
         lambda self, **kwargs: [],
     )
 
@@ -99,7 +99,7 @@ def test_chunks_scan_banner(subtests: Any, monkeypatch, tmp_path: Path) -> None:
             if source == "env":
                 mp.setenv("FIRECUBE_STORAGE_TYPE", "local")
                 mp.setenv("FIRECUBE_TARGET_PATH", str(workdir))
-            _stub_list_chunks(mp)
+            _stub_list_spans(mp)
             if "--target" in list_args:  # a labelled store, so the targeted listing succeeds
                 seeded = ChunkManager(
                     binding=make_test_binding(workdir, product="p.zarr"), workspace=workdir / "ws"

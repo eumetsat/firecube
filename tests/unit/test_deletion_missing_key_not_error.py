@@ -29,12 +29,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from firecube.core.controlplane.deletion import DeletionEngine
-from firecube.core.controlplane.types import ChunkInfo
+from firecube.core.controlplane.types import SpanInfo
 from tests.helpers.storage import make_test_binding
 
 
-def _make_span(product: str = "my_product") -> ChunkInfo:
-    return ChunkInfo(
+def _make_span(product: str = "my_product") -> SpanInfo:
+    return SpanInfo(
         key=f"span_{product}_b1_F120",
         product=product,
         chunk_type="span",
@@ -53,10 +53,11 @@ def _make_span(product: str = "my_product") -> ChunkInfo:
 
 
 def _make_engine_with_mocked_repo(tmp_path):
-    from firecube.core.controlplane.repo import ManifestRepository
+    from firecube.core.controlplane import ChunkManager
 
     binding = make_test_binding(tmp_path)
-    repo = ManifestRepository(binding=binding, workspace=tmp_path)
+    manager = ChunkManager(binding=binding, workspace=tmp_path)
+    repo = manager.repo
 
     repo.list_claims = MagicMock(return_value=[])
     repo.acquire_claim = MagicMock()
@@ -66,7 +67,7 @@ def _make_engine_with_mocked_repo(tmp_path):
     repo.record_maintenance_failed = MagicMock()
     repo.mark_chunks_replaced = MagicMock()
 
-    return DeletionEngine(repo)
+    return DeletionEngine(manager)
 
 
 @pytest.mark.unit

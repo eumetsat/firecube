@@ -406,7 +406,8 @@ class ObstoreFilesystem:
             result = self._store.put(
                 self._resolve_path(uri), data, mode=_obstore_compat.update_put_mode(validator)
             )
-        except _obstore_compat.PreconditionError as exc:
+        except (_obstore_compat.PreconditionError, _obstore_compat.AlreadyExistsError) as exc:
+            # Ceph answers a refused conditional write with 409, which obstore reports as AlreadyExistsError.
             raise PreconditionFailed(uri.to_str(), "the object changed or is missing") from exc
         except FileNotFoundError as exc:
             raise PreconditionFailed(uri.to_str(), "the object does not exist") from exc

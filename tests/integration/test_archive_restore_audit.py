@@ -416,7 +416,7 @@ def test_clean_dry_run_takes_no_claim_and_records_no_run(labelled_zip, op, monke
             restore_archive(product, **_zip_args(labelled_zip / "made.zip"), dry_run=True)
 
         assert acquired == []
-        assert product.manager.list_claims(product="LBL") == []
+        assert product.manager.held_claims(product="LBL") == ()
         assert [r.run_id for r in product.manager.list_runs(product="LBL")] == before
     assert not (labelled_zip / "new.zip").exists() and not (target / "zarr.json").exists()
 
@@ -464,7 +464,7 @@ def test_create_dry_run_refuses_after_label_drift(labelled_zip):
         (store / ".firecube" / "product.json").write_text('{"product": "OTHER"}')
         with pytest.raises(ProductLabelMismatchError):
             create_archive(product, **_zip_args(labelled_zip / "new.zip"), dry_run=True)
-        assert product.manager.list_claims(product="LBL") == []
+        assert product.manager.held_claims(product="LBL") == ()
         assert [r.run_id for r in product.manager.list_runs(product="LBL")] == before
     assert not (labelled_zip / "new.zip").exists()
 

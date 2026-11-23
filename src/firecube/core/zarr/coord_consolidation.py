@@ -623,7 +623,7 @@ def _rewrite_time_coord_local(
 def _read_consolidate_reference_index(manager: ChunkManager, product_name: str) -> Any | None:
     """Best-effort read of the control-plane resolved-index record."""
     try:
-        return manager.get_resolved_index(product=product_name)
+        return manager.find_index_record(product=product_name)
     except FileNotFoundError:
         return None
 

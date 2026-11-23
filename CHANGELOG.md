@@ -542,8 +542,9 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     before they take the snapshot of the metadata documents. If the plan is
     refused after the snapshot, the command records the run as failed.
 - If the completion record of `firecube release create` cannot be written, the
-  command now exits 70, or 4 for a storage error, and records the run as failed. The release is already
-  current. Run the command again. It reports that the release is current.
+  command now exits 70, or 4 for a storage error. It attempts to record the run
+  as failed. If another process abandoned the run, the command exits 1 instead.
+  The release is already current. Run the command again. It reports that the release is current.
   Before, the command exited 0 and warned that the run stayed started.
 - `adopt_product` in `firecube.operations` now raises
   `ExclusiveMaintenanceRefusedError` when a claim, an unfinished run or a

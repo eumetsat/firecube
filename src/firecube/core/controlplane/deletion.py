@@ -25,18 +25,17 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from firecube.core.config import StorageConfig
-from firecube.core.controlplane.repo import ManifestRepository
 from firecube.core.controlplane.time_dim import resolve_span_time_dims, resolve_time_dim_index
 from firecube.core.controlplane.types import (
     EVENT_SCHEMA_VERIFICATION,
     MAINTENANCE_OP_DELETE,
     STATE_DELETED_BY_FIRECUBE,
-    ChunkInfo,
     ClaimInfo,
     DeletionPlan,
+    SpanInfo,
     WriteDomain,
 )
 from firecube.core.errors import (
@@ -51,6 +50,10 @@ from firecube.core.runtime import identity_from_storage_config
 from firecube.core.storage.session import _literal_delete
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.validation import _STATE_ARRAY_NAME
+
+if TYPE_CHECKING:
+    # The manager module imports this one.
+    from firecube.core.controlplane.manager import ChunkManager
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +94,7 @@ def _contiguous_ranges(indices: Sequence[int]) -> list[tuple[int, int]]:
     return ranges
 
 
-def _span_group_name(span: ChunkInfo) -> str:
+def _span_group_name(span: SpanInfo) -> str:
     meta = span.meta if isinstance(span.meta, dict) else {}
     return str(meta["group"]).strip("/")
 
@@ -168,7 +171,7 @@ def _store_array_probe(store_uri: str, storage_config: Any) -> Callable[[str], b
     return has_array
 
 
-def _chunk_object_uri(product_root: Callable[[str], StorageUri], chunk: ChunkInfo) -> StorageUri:
+def _chunk_object_uri(product_root: Callable[[str], StorageUri], chunk: SpanInfo) -> StorageUri:
     """Return the URI of a chunk record's object inside its product.
 
     `product_root` maps a product label to the product's root URI.
@@ -268,7 +271,7 @@ def _span_state_array_name(
     return clean.rsplit("/", 1)[-1]
 
 
-def _is_completed_region_fill(span: ChunkInfo) -> bool:
+def _is_completed_region_fill(span: SpanInfo) -> bool:
     """True when ``span`` was already replaced by an in-place NaN/fill.
 
     Such spans reach ``delete_spans`` only through ``include_replaced``; their
@@ -711,12 +714,13 @@ class DeletionEngine:
 
     def __init__(
         self,
-        repo: ManifestRepository,
+        manager: ChunkManager,
         filesystem: Any = None,
         *,
         time_dim_name: str = "timestamp",
     ):
-        self.repo = repo
+        self.manager = manager
+        self.repo = manager.repo
         self.filesystem = filesystem
         self.time_dim_name = time_dim_name
         self.log = logging.getLogger(f"{__name__}.DeletionEngine")
@@ -731,11 +735,15 @@ class DeletionEngine:
         status: str | None = None,
         include_metadata: bool = False,
         meta: dict[str, Any] | None = None,
-        filter_fn: Callable[[ChunkInfo], bool] | None = None,
+        filter_fn: Callable[[SpanInfo], bool] | None = None,
         *,
         time_overlaps: tuple[str, str] | None = None,
+        refuse_unparseable: bool = False,
     ) -> DeletionPlan:
-        """Create a plan for deleting chunks based on filters."""
+        """Create a plan for deleting chunks based on filters.
+
+        With ``refuse_unparseable`` a time filter raises on a span whose bounds do not parse.
+        """
         # Query repo
         chunks = self.repo.list_chunks(
             pattern=pattern,
@@ -747,6 +755,7 @@ class DeletionEngine:
             meta=meta,
             filter_fn=filter_fn,
             time_overlaps=time_overlaps,
+            refuse_unparseable=refuse_unparseable,
         )
 
         if not include_metadata and chunk_type != "meta":
@@ -815,7 +824,7 @@ class DeletionEngine:
                     )
                     raise ManifestError(
                         maintenance_refusal_message(
-                            repo=self.repo,
+                            manager=self.manager,
                             product=product,
                             operation=operation,
                             detail=f"active write claim(s) exist: {details}",
@@ -843,7 +852,7 @@ class DeletionEngine:
                     )
                     continue
                 refusal = exclusive_maintenance_holder_refusal(
-                    repo=self.repo,
+                    manager=self.manager,
                     product=acquiring,
                     operation=operation,
                     holder_run_id=holder_run_id,
@@ -861,7 +870,7 @@ class DeletionEngine:
                 blocking = self.repo.list_claims(product=acquiring)
             raise ManifestError(
                 maintenance_refusal_message(
-                    repo=self.repo,
+                    manager=self.manager,
                     product=acquiring,
                     operation=operation,
                     detail=detail,
@@ -1083,7 +1092,7 @@ class DeletionEngine:
         return StorageUri.parse(self.repo.get_product_root_uri(product))
 
     def _delete_from_storage(
-        self, chunks: list[ChunkInfo], storage_config: StorageConfig | None
+        self, chunks: list[SpanInfo], storage_config: StorageConfig | None
     ) -> list[str]:
         """Dispatch to S3 or Local deletion."""
         if self.filesystem is not None:
@@ -1098,7 +1107,7 @@ class DeletionEngine:
         else:
             return self._delete_from_local(chunks, storage_config)
 
-    def _delete_with_filesystem(self, chunks: list[ChunkInfo], filesystem: Any) -> list[str]:
+    def _delete_with_filesystem(self, chunks: list[SpanInfo], filesystem: Any) -> list[str]:
         """Delete the one object each chunk record names, its key taken literally.
 
         An absent object is not an error. A failed or impossible delete is returned as an
@@ -1131,7 +1140,7 @@ class DeletionEngine:
                 errors.append(f"Failed to delete {uri.to_str()}: {e}")
         return errors
 
-    def _delete_from_s3(self, chunks: list[ChunkInfo]) -> list[str]:
+    def _delete_from_s3(self, chunks: list[SpanInfo]) -> list[str]:
         """Delete chunks from S3 storage."""
         errors: list[str] = []
 
@@ -1170,7 +1179,7 @@ class DeletionEngine:
         return errors
 
     def _delete_from_local(
-        self, chunks: list[ChunkInfo], storage_config: StorageConfig | None
+        self, chunks: list[SpanInfo], storage_config: StorageConfig | None
     ) -> list[str]:
         errors = []
         base = _local_base_from_storage_config(storage_config)
@@ -1303,7 +1312,7 @@ class DeletionEngine:
         return measured_aligned, per_array_grids, read_errors, skipped_arrays
 
     @staticmethod
-    def _render_collateral_entry(span: ChunkInfo) -> str:
+    def _render_collateral_entry(span: SpanInfo) -> str:
         meta = span.meta if isinstance(span.meta, dict) else {}
         t_min = meta.get("time_min")
         t_max = meta.get("time_max")
@@ -1320,8 +1329,8 @@ class DeletionEngine:
         product: str,
         target_span_keys: set[str],
         has_array: Callable[[str], bool],
-        all_spans: Sequence[ChunkInfo] | None = None,
-    ) -> list[ChunkInfo]:
+        all_spans: Sequence[SpanInfo] | None = None,
+    ) -> list[SpanInfo]:
         """Return OTHER active spans whose slot data lives in the physical
         chunks about to be deleted.
 
@@ -1372,7 +1381,7 @@ class DeletionEngine:
         if all_spans is None:
             all_spans = self.repo.list_chunks(product=product, chunk_type="span")
 
-        collateral: list[ChunkInfo] = []
+        collateral: list[SpanInfo] = []
         for other in all_spans:
             if other.key in target_span_keys:
                 continue
@@ -1420,14 +1429,14 @@ class DeletionEngine:
     def _delete_span_by_region_fill(
         self,
         *,
-        span: ChunkInfo,
+        span: SpanInfo,
         group_name: str,
         store_uri: str,
         fs: Any,
         spec: dict[str, Any],
         dry_run: bool,
         force: bool,
-        collateral_spans: Sequence[ChunkInfo],
+        collateral_spans: Sequence[SpanInfo],
         arrays: list[Any],
         time_indices: list[int],
         expected_time_dim_name: str,
@@ -1485,14 +1494,14 @@ class DeletionEngine:
     def _delete_span_by_chunk_keys(
         self,
         *,
-        span: ChunkInfo,
+        span: SpanInfo,
         group_name: str,
         store_uri: str,
         fs: Any,
         spec: dict[str, Any],
         dry_run: bool,
         force: bool,
-        collateral_spans: Sequence[ChunkInfo],
+        collateral_spans: Sequence[SpanInfo],
         product: str,
         store_path: str,
         arrays: list[str],
@@ -1501,7 +1510,7 @@ class DeletionEngine:
         update_state: bool,
         update_manifest: bool,
         yes_i_really_mean_it: bool,
-        all_spans: Sequence[ChunkInfo],
+        all_spans: Sequence[SpanInfo],
         target_span_keys: set[str],
     ) -> dict[str, Any]:
         from firecube.core.zarr.validation import read_chunk_grid
@@ -1782,7 +1791,7 @@ class DeletionEngine:
 
     def delete_spans(
         self,
-        spans: Iterable[ChunkInfo],
+        spans: Iterable[SpanInfo],
         *,
         dry_run: bool = False,
         force: bool = False,

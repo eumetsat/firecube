@@ -389,14 +389,19 @@ def _damaged_with_times(entry: Mapping[str, Any], reason: str) -> RunRecord:
 
 
 def _or_zero[N: (int, float)](convert: Callable[[Any], N], value: Any) -> N:
-    """Convert `value`, or return zero when it is empty, a bool, of the wrong type or not finite."""
+    """Convert `value`, or return zero when it is empty, a bool, of the wrong type or not finite.
+
+    An integer stays an integer, so a count above the float range never raises.
+    """
     if isinstance(value, bool):
         return convert(0)
     try:
         converted = convert(value or 0)
     except _FIELD_ERRORS:
         return convert(0)
-    return converted if math.isfinite(converted) else convert(0)
+    if isinstance(converted, float) and not math.isfinite(converted):
+        return convert(0)
+    return converted
 
 
 def _number(entry: Mapping[str, Any], key: str) -> Any:
@@ -429,6 +434,7 @@ def _positive(entry: Mapping[str, Any], key: str, convert: Callable[[Any], float
     Raises:
         TypeError: The field holds a bool, a container or an empty string.
         ValueError: The converted value is not a positive finite number.
+        OverflowError: The value lies above the float range.
     """
     value = _number(entry, key)
     if value is None:
@@ -436,7 +442,9 @@ def _positive(entry: Mapping[str, Any], key: str, convert: Callable[[Any], float
     if isinstance(value, bool):
         raise TypeError(f"run.json field {key!r} holds bool {value!r}")
     converted = convert(value)
-    if not (math.isfinite(converted) and converted > 0):
+    # A run's age is computed in floats, so an integer above the float range is refused here.
+    magnitude = float(converted)
+    if not (math.isfinite(magnitude) and magnitude > 0):
         raise ValueError(f"run.json field {key!r} holds {value!r}, not a positive finite number")
     return converted
 

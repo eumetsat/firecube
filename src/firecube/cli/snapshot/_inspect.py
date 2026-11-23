@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import click
 
-from firecube.cli.snapshot._common import open_manager, snapshot_options
+from firecube.cli.snapshot._common import open_target, snapshot_options
 from firecube.cli.snapshot._render import (
     diff_payload,
     echo_diff,
@@ -60,7 +60,7 @@ def list_cmd(
     consistency, trigger and run. a product with no snapshot prints a notice,
     or an empty list in json, and exits 0.
     """
-    manager, product = open_manager(
+    product = open_target(
         ctx,
         target=target,
         storage_type=storage_type,
@@ -68,7 +68,7 @@ def list_cmd(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    records = manager.list_snapshots(product)
+    records = product.records.list_snapshots()
 
     if output_format == "json":
         echo_json([record_payload(record) for record in records])
@@ -112,7 +112,7 @@ def show(
     snapshot. prints the record and every captured document with its kind,
     size and digest. exits 1 when no such snapshot exists.
     """
-    manager, product = open_manager(
+    product = open_target(
         ctx,
         target=target,
         storage_type=storage_type,
@@ -120,7 +120,7 @@ def show(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    snapshot = manager.read_snapshot(product, snapshot_id)
+    snapshot = product.records.read_snapshot(snapshot_id)
 
     if output_format == "json":
         echo_json(snapshot_payload(snapshot))
@@ -163,7 +163,7 @@ def diff(
     attributes, dimension names, fill value, storage keys and extensions. exits
     0 whether or not the snapshots differ, and 1 when one does not exist.
     """
-    manager, product = open_manager(
+    product = open_target(
         ctx,
         target=target,
         storage_type=storage_type,
@@ -171,7 +171,7 @@ def diff(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    result = manager.diff_snapshots(product, before, after)
+    result = product.manager.diff_snapshots(product.label, before, after)
 
     if output_format == "json":
         echo_json(diff_payload(result))

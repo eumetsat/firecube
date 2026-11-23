@@ -156,19 +156,6 @@ class ReleaseExportResult:
 
 
 @dataclass(frozen=True)
-class ReleaseListing:
-    """The releases of a product.
-
-    Attributes:
-        releases: Every release record, oldest first.
-        current: The version of the current release, or `None` when there is none.
-    """
-
-    releases: tuple[ReleaseRecord, ...]
-    current: str | None
-
-
-@dataclass(frozen=True)
 class ReleaseCheck:
     """The result of `verify_release_for_product`.
 

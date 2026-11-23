@@ -305,9 +305,9 @@ def _require_complete_source(source: Product) -> None:
 
     manager, label = source.manager, source.label
     product_uri = source.identity.product_uri.to_str()
-    if not manager.list_run_journals(label, prefix=RECHUNK_RUN_PREFIX):
+    if not manager._list_run_journals(label, prefix=RECHUNK_RUN_PREFIX):
         return
-    records = manager.list_run_journals(label, prefix=COMPLETENESS_PREFIX)
+    records = manager._list_run_journals(label, prefix=COMPLETENESS_PREFIX)
     live = {
         document.path: document.digest
         for document in _zarr_documents(manager.enumerate_metadata_documents(label))

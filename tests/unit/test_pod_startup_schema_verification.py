@@ -42,7 +42,6 @@ class _ChunkManager:
     def __init__(self) -> None:
         self.audit_records: list[dict[str, Any]] = []
         self.fail_audit = False
-        self.slot_index_model_calls: list[dict[str, Any]] = []
 
     def acquire_claim(
         self, *, product: str, domain: Any, owner_id: str, describe_conflict: bool = True
@@ -54,10 +53,6 @@ class _ChunkManager:
         if self.fail_audit:
             raise RuntimeError("audit unavailable")
         self.audit_records.append(kwargs)
-
-    def ensure_slot_index_model(self, *, product: str, model: Any, run_id: str) -> Any:
-        self.slot_index_model_calls.append({"product": product, "model": model, "run_id": run_id})
-        return SimpleNamespace(identity_hash=model.identity_hash, model=model)
 
 
 def _schema() -> list[ZarrGroupSpec]:

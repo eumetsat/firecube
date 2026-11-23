@@ -187,14 +187,22 @@ def test_abandon_all_stale_skips_a_damaged_run_and_names_it(tmp_path: Path, case
     assert _run_dir_state(store) == before, "the sweep changed a damaged run on the ground of age"
 
 
-@BY_CASE
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(c, id=f"{c}_p23fix_a1") if c == "segment_garbage_line" else c
+        for c in DAMAGE_CASES
+    ],
+)
 def test_ingest_refuses_a_damaged_run_and_names_it(tmp_path: Path, case: str) -> None:
     """Every row except run_json_zero_bytes_no_segments and run_json_field_wrong_type passes
-    before the classifier and is a characterisation."""
+    before the classifier and is a characterisation. The segment_garbage_line row runs with
+    ``validate_zarr=true``: a plain append reads no history and no longer meets that damage."""
     store = _cube_with_damaged_run(tmp_path, case)
     before = sorted(p.name for p in (store / ".firecube" / "runs").iterdir())
+    history = ("--option", "validate_zarr=true") if case == "segment_garbage_line" else ()
 
-    result = _ingest(tmp_path, "--option", "resume_existing=true")
+    result = _ingest(tmp_path, "--option", "resume_existing=true", *history)
 
     _assert_refused_naming_the_run(result)
     assert sorted(p.name for p in (store / ".firecube" / "runs").iterdir()) == before, (
@@ -335,7 +343,15 @@ def test_a_reader_refuses_a_completed_run_with_a_damaged_run_json_symptom_c1(
 
 
 @pytest.mark.parametrize("damage", ["garbage_line", "torn_tail"])
-@pytest.mark.parametrize("command", ["chunks_list", "compact_rebuild", "append_ingest"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "chunks_list",
+        "compact_rebuild",
+        "append_ingest_validate_zarr_p23fix_a1",
+        "append_ingest_force_reingest_p23fix_a1",
+    ],
+)
 def test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command_symptom_c2(
     tmp_path: Path, damage: str, command: str
 ) -> None:
@@ -348,10 +364,32 @@ def test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command
     result = {
         "chunks_list": lambda: _invoke("chunks", "list", *target),
         "compact_rebuild": lambda: _invoke("chunks", "compact", "rebuild", *target),
-        "append_ingest": lambda: _ingest(tmp_path, "--option", "resume_existing=true"),
+        "append_ingest_validate_zarr_p23fix_a1": lambda: _ingest(
+            tmp_path, "--option", "resume_existing=true", "--option", "validate_zarr=true"
+        ),
+        "append_ingest_force_reingest_p23fix_a1": lambda: _ingest(
+            tmp_path, "--option", "force_reingest=true"
+        ),
     }[command]()
 
     _assert_refused_naming_the_abandon_command(result)
+
+
+def test_plain_append_reads_no_history_and_writes_past_a_damaged_segment_symptom_p23_plain_append_damaged_segment_p23fix_a1(
+    tmp_path: Path,
+) -> None:
+    """A plain ``resume_existing`` append, with no slice keys, no ``force_reingest`` and no
+    ``validate_zarr``, reads no history by design: it must stay flat in the number of prior runs.
+    It therefore does not meet a damaged event segment of a complete run, exits 0 and writes its
+    own run. The ingests that do read history refuse the same store (see the symptom_c2 rows)."""
+    store = _cube_with_damaged_run(tmp_path, "segment_garbage_line")
+    runs_dir = store / ".firecube" / "runs"
+    before = {p.name for p in runs_dir.iterdir()}
+
+    result = _ingest(tmp_path, "--option", "resume_existing=true")
+
+    assert result.exit_code == 0, (result.exit_code, result.output)
+    assert {p.name for p in runs_dir.iterdir()} - before, "the append recorded no run"
 
 
 @pytest.mark.parametrize("recorded_run_id", ["other-run", None])
@@ -427,6 +465,38 @@ def test_a_damaged_run_is_never_listed_active_and_rebuild_names_the_abandon_comm
     _assert_refused_naming_the_abandon_command(
         _invoke("chunks", "compact", "rebuild", "--target", store.as_uri())
     )
+
+
+def test_a_run_record_with_an_integer_above_the_float_range_is_damaged_and_recoverable_symptom_h1(
+    tmp_path: Path,
+) -> None:
+    assert _ingest(tmp_path).exit_code == 0
+    store = tmp_path / "t.zarr"
+    run_json = write_intact_run(store, label=LABEL, run_id=RUN_ID, status="started") / "run.json"
+    record = json.loads(run_json.read_text(encoding="utf-8"))
+    run_json.write_text(json.dumps({**record, "updated_at": 0, "events": 10**400}), "utf-8")
+    before = _run_dir_state(store)
+    target = ("--target", store.as_uri())
+
+    listed = _invoke("chunks", "runs", "list", *target)
+
+    assert listed.exit_code == 0, (listed.exit_code, listed.output)
+    (row,) = [line for line in listed.output.splitlines() if line.startswith(RUN_ID)]
+    assert "damaged" in row, row
+    swept = _invoke(
+        "chunks", "runs", "abandon", *target, "--all-stale", "--reason", "sweep",
+        "--yes-i-really-mean-it",
+    )  # fmt: skip
+    assert swept.exit_code == 0, (swept.exit_code, swept.output)
+    assert RUN_ID in swept.output and "damaged" in swept.output.lower(), swept.output
+    assert _run_dir_state(store) == before, "the sweep changed a damaged run"
+    abandoned = _invoke(
+        "chunks", "runs", "abandon", *target, "--run-id", RUN_ID, "--reason", "huge count",
+        "--yes-i-really-mean-it",
+    )  # fmt: skip
+    assert abandoned.exit_code == 0, (abandoned.exit_code, abandoned.output)
+    resumed = _ingest(tmp_path, "--option", "resume_existing=true")
+    assert resumed.exit_code == 0, (resumed.exit_code, resumed.output)
 
 
 @BY_RUN_JSON_CASE

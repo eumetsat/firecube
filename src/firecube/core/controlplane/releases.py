@@ -490,6 +490,17 @@ def read_current_version(fs: StorageFilesystemFull, root: StorageUri) -> str | N
     return version
 
 
+def require_current(release: StoredRelease | None, product: str) -> StoredRelease:
+    """Return the current release `release`; refuse when the product has none.
+
+    Raises:
+        ReleaseNotFoundError: `release` is `None`.
+    """
+    if release is None:
+        raise ReleaseNotFoundError(f"product {product} has no current release", version=None)
+    return release
+
+
 def publish_current(fs: StorageFilesystemFull, root: StorageUri, version: str) -> None:
     """Replace `refs/current.json` so it names `version`; a reader sees the old or the new ref."""
     _publish(fs, _current_uri(root), current_ref_bytes(version))

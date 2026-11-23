@@ -59,6 +59,7 @@ from firecube.ingestor.runtime.zarr.append_services import (
     _normalise_time_values,
     assert_incoming_monotonic,
 )
+from firecube.ingestor.runtime.zarr.root_group import refuse_reserved_attrs_of_group
 from firecube.ingestor.runtime.zarr.schema import validate_existing_time_array_schema
 from firecube.ingestor.runtime.zarr.write import (
     _consolidate_metadata_best_effort,
@@ -728,6 +729,9 @@ def _write_batch(
         write_store=zarr_store,
         resume_store=resume_zarr_store,
     )
+    # The write refuses these attributes too; asked here, before the group is tracked as
+    # touched, the refusal of a run's first write stands on its own and repairs nothing.
+    refuse_reserved_attrs_of_group(group, ds.attrs)
     touched = touched or _touched_slots(group, resume_svc)
     touched_ref[0] = touched
     writer.execute(ds=ds, group=group, mode=write_mode)

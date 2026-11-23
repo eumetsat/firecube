@@ -222,7 +222,7 @@ class MaintenanceRun:
         )
 
         holder = self.holder_run_id if product == self.product else None
-        claims = manager.repo.list_product_claims(product=product)
+        claims = manager.held_claims(product=product)
         blocking = [
             claim
             for claim in claims
@@ -230,9 +230,9 @@ class MaintenanceRun:
             and not is_exclusive_maintenance_holder(claim, product=product, holder_run_id=holder)
         ]
         exempt = {self.run_id, holder}
-        runs, unreadable = manager.unfinished_runs(product=product, upgrade=False)
-        unfinished = [run for run in runs if run.run_id not in exempt]
-        unread = [(run_id, error) for run_id, error in unreadable if run_id not in exempt]
+        found = manager.unfinished_runs(product=product, upgrade=False)
+        unfinished = [run for run in found.runs if run.run_id not in exempt]
+        unread = [(run_id, error) for run_id, error in found.unreadable if run_id not in exempt]
         if blocking or unfinished or unread:
             raise ExclusiveMaintenanceRefusedError(
                 self._refusal(manager, product, blocking, unfinished, unread),
@@ -272,7 +272,7 @@ class MaintenanceRun:
             )
             details.append(f"non-terminal or unreadable run(s) exist: {named}")
         message = maintenance_refusal_message(
-            repo=manager.repo,
+            manager=manager,
             product=product,
             operation=self.op,
             detail="; ".join(details),
@@ -488,7 +488,7 @@ class MaintenanceRun:
 
         assert self.holder_run_id is not None
         refusal = exclusive_maintenance_holder_refusal(
-            repo=manager.repo,
+            manager=manager,
             product=self.product,
             operation=self.op,
             holder_run_id=self.holder_run_id,

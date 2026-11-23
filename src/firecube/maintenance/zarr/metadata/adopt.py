@@ -133,7 +133,7 @@ def _is_product(manager: ChunkManager, label: str) -> bool:
     A run record that cannot be read makes the store a product. A store without runs is
     one when it holds `.firecube/schema.json`.
     """
-    runs, unreadable = manager.scan_runs(product=label)
+    runs, unreadable = manager._scan_runs(product=label)
     if unreadable or any(not _is_ended_adoption(run) for run in runs):
         return True
     return not runs and manager.has_control_plane(label)

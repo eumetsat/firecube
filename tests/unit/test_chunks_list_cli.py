@@ -23,23 +23,23 @@ from click.testing import CliRunner
 from firecube.cli.chunks._common import parse_time_range
 from firecube.cli.chunks._list import list_cmd
 from firecube.cli.main import cli
-from firecube.core.controlplane.types import ChunkInfo
+from firecube.core.controlplane.types import SpanInfo
 from tests.helpers.chunks import bound
 from tests.unit.test_chunk_manager_queries import feb_30_cli_args
 
 
 class _FakeManager:
-    def __init__(self, entries: list[ChunkInfo]):
+    def __init__(self, entries: list[SpanInfo]):
         self._entries = entries
         self.calls: list[dict] = []
 
-    def list_chunks(self, **kwargs):  # pragma: no cover - exercised via click command
+    def list_spans(self, **kwargs):  # pragma: no cover - exercised via click command
         self.calls.append(dict(kwargs))
         return list(self._entries)
 
 
-def _span_chunk() -> ChunkInfo:
-    return ChunkInfo(
+def _span_chunk() -> SpanInfo:
+    return SpanInfo(
         key="span_test_product_run_batch_F120",
         product="TEST_PRODUCT.zarr",
         chunk_type="span",
@@ -135,7 +135,7 @@ def test_parse_time_range_accepts_iso_datetimes_with_colons():
 
 def test_chunks_list_json_calls_span_payload_once_per_row(monkeypatch):
     class _CountingChunk:
-        def __init__(self, inner: ChunkInfo) -> None:
+        def __init__(self, inner: SpanInfo) -> None:
             self._inner = inner
             self.record_reads = 0
 
@@ -166,9 +166,9 @@ def test_chunks_list_include_replaced_requests_history_from_manager(monkeypatch)
     seen: dict[str, object] = {}
 
     class _RecordingManager(_FakeManager):
-        def list_chunks(self, **kwargs):
+        def list_spans(self, **kwargs):
             seen.update(kwargs)
-            return super().list_chunks(**kwargs)
+            return super().list_spans(**kwargs)
 
     runner = CliRunner()
     monkeypatch.setattr(

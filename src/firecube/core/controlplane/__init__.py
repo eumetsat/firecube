@@ -22,22 +22,22 @@ from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.metrics import WalMetrics, active_wal_metrics, collect_wal_metrics
 from firecube.core.controlplane.repo import describe_control_plane
 from firecube.core.controlplane.types import (
-    ChunkInfo,
     ClaimInfo,
     DeletionPlan,
     RunInfo,
     SpanCoverage,
+    SpanInfo,
     WriteDomain,
     build_span_entry,
 )
 
 __all__ = [
-    "ChunkInfo",
     "ChunkManager",
     "ClaimInfo",
     "DeletionPlan",
     "RunInfo",
     "SpanCoverage",
+    "SpanInfo",
     "WalMetrics",
     "WriteDomain",
     "active_wal_metrics",

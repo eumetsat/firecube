@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -28,7 +29,6 @@ from firecube.operations import (
     ReleaseCreateResult,
     ReleaseDiff,
     ReleaseExportResult,
-    ReleaseListing,
     ReleasePlan,
 )
 from firecube.sdk import ReleaseRecord
@@ -137,11 +137,11 @@ def echo_plan(plan: ReleasePlan) -> None:
         click.echo(f"  {render(line)}")
 
 
-def listing_payload(listing: ReleaseListing) -> dict[str, Any]:
-    """Return the JSON-ready fields of a release listing."""
+def listing_payload(releases: Sequence[ReleaseRecord], current: str | None) -> dict[str, Any]:
+    """Return the JSON-ready fields of a release listing: the releases and the current version."""
     return {
-        "current": listing.current,
-        "releases": [release_payload(record) for record in listing.releases],
+        "current": current,
+        "releases": [release_payload(record) for record in releases],
     }
 
 
@@ -195,13 +195,13 @@ def echo_record(record: ReleaseRecord) -> None:
         click.echo(f"  {item.id}  {item.distribution} {item.version}  run={item.run}")
 
 
-def echo_listing(listing: ReleaseListing) -> None:
+def echo_listing(releases: Sequence[ReleaseRecord], current: str | None) -> None:
     """Print one line per release, oldest first, and mark the current one."""
-    if not listing.releases:
+    if not releases:
         click.echo("No releases")
         return
-    for record in listing.releases:
-        marker = "*" if record.version == listing.current else " "
+    for record in releases:
+        marker = "*" if record.version == current else " "
         click.echo(
             f"{marker} {record.version}  {_iso(record.created_at)}  "
             f"kind={record.kind}  snapshot={record.snapshot}"

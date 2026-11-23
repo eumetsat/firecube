@@ -53,10 +53,6 @@ class _ChunkManager:
     def record_schema_verification(self, **kwargs: Any) -> None:
         self.audit_records.append(kwargs)
 
-    def ensure_slot_index_model(self, *, product: str, model: Any, run_id: str) -> Any:
-        _ = (product, model, run_id)
-        return SimpleNamespace(identity_hash=model.identity_hash, model=model)
-
 
 def _schema() -> list[ZarrGroupSpec]:
     return [

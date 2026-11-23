@@ -44,7 +44,7 @@ from firecube.core.controlplane.types import (
     EVENT_REPLACEMENT_COMMITTED,
     EVENT_RUN_STARTED_WITH_REPLACEMENT,
     SCHEMA_VERSION,
-    ChunkInfo,
+    SpanInfo,
 )
 from firecube.core.errors import ControlPlaneCorruptionError
 from firecube.core.storage.uri import StorageUri
@@ -67,11 +67,9 @@ def record_from_event(event: dict[str, Any], log: logging.Logger) -> dict[str, A
     return record
 
 
-def record_to_chunk_info(
-    product: str, record: dict[str, Any], control_uri: StorageUri
-) -> ChunkInfo:
-    """Convert a projected record dict into a ChunkInfo dataclass instance."""
-    return ChunkInfo(
+def record_to_chunk_info(product: str, record: dict[str, Any], control_uri: StorageUri) -> SpanInfo:
+    """Convert a projected record dict into a SpanInfo dataclass instance."""
+    return SpanInfo(
         key=str(record.get("key", "")),
         product=product,
         chunk_type=str(record.get("type", "unknown")),

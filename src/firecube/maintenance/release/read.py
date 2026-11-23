@@ -12,18 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""List, read and verify the releases of a product, writing nothing."""
+"""Verify the releases of a product, writing nothing."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from firecube.maintenance.release.errors import ReleaseCheck, ReleaseListing
-from firecube.maintenance.release.records import to_release_record
+from firecube.maintenance.release.errors import ReleaseCheck
 
 if TYPE_CHECKING:
     from firecube.core.product.open import Product
-    from firecube.core.zarr.migration import ReleaseRecord
 
 
 def verify_release_for_product(
@@ -51,42 +49,3 @@ def verify_release_for_product(
 
     objects = verify_objects(product, version, sample=sample)
     return ReleaseCheck(version=objects.version, objects=objects)
-
-
-def list_releases_for_product(product: Product) -> ReleaseListing:
-    """Return every release of the product, oldest first, and the current version.
-
-    The call writes nothing and takes no claim.
-
-    Args:
-        product: The open product, from `open_product`.
-    """
-    session = product.session
-    manager = session.control_plane()
-    label = session.product.product_name
-    try:
-        current = manager.current_release(label)
-        return ReleaseListing(
-            releases=tuple(to_release_record(item) for item in manager.list_releases(label)),
-            current=None if current is None else current.version,
-        )
-    finally:
-        manager.close()
-
-
-def read_release_for_product(product: Product, *, version: str | None = None) -> ReleaseRecord:
-    """Return release `version` of the product; `None` names the current release.
-
-    Args:
-        product: The open product, from `open_product`.
-        version: The release to read; `None` names the current release.
-
-    Raises:
-        ReleaseNotFoundError: No such release, or no current release.
-    """
-    session = product.session
-    manager = session.control_plane()
-    try:
-        return to_release_record(manager.read_release(session.product.product_name, version))
-    finally:
-        manager.close()

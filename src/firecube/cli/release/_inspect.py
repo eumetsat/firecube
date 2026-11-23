@@ -28,11 +28,8 @@ from firecube.cli.release._render import (
     release_payload,
     verification_payload,
 )
-from firecube.operations import (
-    list_releases_for_product,
-    read_release_for_product,
-    verify_release_for_product,
-)
+from firecube.core.errors import ManifestError
+from firecube.operations import verify_release_for_product
 
 
 @click.command(
@@ -74,11 +71,13 @@ def list_cmd(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    listing = list_releases_for_product(product)
+    releases = product.records.list_releases()
+    current = product.records.current_release()
+    current_version = None if current is None else current.version
     if output_format == "json":
-        echo_json(listing_payload(listing))
+        echo_json(listing_payload(releases, current_version))
         return
-    echo_listing(listing)
+    echo_listing(releases, current_version)
 
 
 @click.command(
@@ -123,7 +122,13 @@ def show(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    record = read_release_for_product(product, version=version)
+    if version is not None:
+        record = product.records.read_release(version)
+    else:
+        current = product.records.current_release()
+        if current is None:
+            raise ManifestError(f"product {product.label} has no current release")
+        record = current
     if output_format == "json":
         echo_json(release_payload(record))
         return

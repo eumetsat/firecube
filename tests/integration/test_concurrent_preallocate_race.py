@@ -200,7 +200,7 @@ def _run_preallocate_subprocess_with_slot_group_env(
     try:
         deadline = time.monotonic() + _SUBPROCESS_TIMEOUT_S
         while proc.poll() is None:
-            for claim in wal.list_claims(product=_PRODUCT):
+            for claim in wal.held_claims(product=_PRODUCT):
                 if ":coord_materialization:" in claim.domain:
                     observed_domains.add(claim.domain)
             if time.monotonic() >= deadline:

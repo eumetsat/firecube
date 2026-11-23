@@ -140,7 +140,7 @@ def test_claim_clear_product_name_matching(subtests: Any, tmp_path: Path) -> Non
         manager = _manager(workdir)
 
         try:
-            manager.list_claims(product=LOGICAL_PRODUCT)
+            manager.held_claims(product=LOGICAL_PRODUCT)
             assert manager.repo.claims is not None
             with pytest.raises(ProductLabelMismatchError):
                 manager.repo.claims.read_claim_by_domain(

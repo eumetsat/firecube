@@ -339,8 +339,8 @@ def test_span_failed_with_ranges_is_excluded_from_active_queries(tmp_path: Path)
         error="boom",
     )
 
-    active = manager.list_chunks(product=product, chunk_type="span", status="active")
-    failed = manager.list_chunks(product=product, chunk_type="span", status="failed")
+    active = manager.list_spans(product=product, chunk_type="span", status="active")
+    failed = manager.list_spans(product=product, chunk_type="span", status="failed")
 
     assert [chunk.key for chunk in active] == [f"span_{run_id}_batch_0000_default"]
     assert [chunk.key for chunk in failed] == [f"span_{run_id}_batch_0001_default"]

@@ -89,7 +89,7 @@ def act():
     with second_manager() as product:
         manager, label = product.manager, spec["label"]
         runs = [r for r in manager.list_runs(product=label) if not r.is_terminal]
-        claims = [c.domain for c in manager.list_claims(product=label)]
+        claims = [c.domain for c in manager.held_claims(product=label)]
         for run in runs:
             manager.abandon_run(product=label, run_id=run.run_id, reason="second manager")
         if not runs:

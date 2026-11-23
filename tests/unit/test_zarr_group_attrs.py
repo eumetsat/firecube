@@ -252,12 +252,12 @@ def test_claim_scope_bounds_the_authority(tmp_path: Path) -> None:
         claim_domain=domain.identifier,
         owner_id="run-1",
     ) as auth:
-        held = [claim.domain for claim in manager.list_claims(product=product)]
+        held = [claim.domain for claim in manager.held_claims(product=product)]
         assert auth.active and auth.basis is AuthorityBasis.CLAIM
         set_attributes(auth, root, "g/a", {"k": 1})
 
     assert held == [domain.identifier]
-    assert manager.list_claims(product=product) == []
+    assert manager.held_claims(product=product) == ()
     assert not auth.active
     with pytest.raises(MetadataAuthorityError, match="was released"):
         set_attributes(auth, root, "g/a", {"k": 2})

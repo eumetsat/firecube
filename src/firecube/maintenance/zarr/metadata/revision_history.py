@@ -24,18 +24,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
 from firecube.core.controlplane._run_state import RunState
+from firecube.core.errors import Message
 from firecube.core.zarr.migration import AttributePatch
-from firecube.maintenance.zarr._journal import (
-    JOURNAL_SCHEMA_VERSION,
-    _journal_content,
-    journaled_runs,
-)
+from firecube.maintenance.zarr._journal import JOURNAL_SCHEMA_VERSION
 from firecube.maintenance.zarr.metadata.errors import MigrationRefusedError
 
 if TYPE_CHECKING:
@@ -95,60 +92,36 @@ def restore_journal(rewritten: Sequence[KeyDigest]) -> dict[str, Any]:
     }
 
 
-def _restore_digests(run_id: str, data: bytes) -> dict[tuple[str, str], str]:
-    """Parse the journal of a restore run into (node path, key) to digest.
+def _asked[T](product: str, ask: Callable[[], T]) -> T:
+    """Return the answer of a journal question of the control plane; refuse what it cannot read.
 
     Raises:
-        MigrationRefusedError: The journal cannot be read; one without a schema version
-            gets the unreleased-version text. The refusal names the run.
+        MigrationRefusedError: A journaled run's record, or a journal the question reads,
+            cannot be read. The refusal names the run.
     """
-    from firecube.maintenance.zarr.metadata.journal import _changed_keys_from
+    from firecube.core.controlplane.manager import (
+        JournaledRunsUnreadableError,
+        RunJournalUnreadableError,
+    )
 
     try:
-        content = _journal_content(run_id, data)
-        items = content["rewritten_keys"]
-        if not isinstance(items, list):
-            raise TypeError("rewritten_keys is not a list")
-        return {(node_path, key): digest for node_path, key, digest in _changed_keys_from(items)}
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        return ask()
+    except JournaledRunsUnreadableError as exc:
+        run_id, why = exc.runs[0]
+        if run_id.startswith(RESTORE_RUN_PREFIX):
+            raise MigrationRefusedError(
+                f"the record of restore run {run_id} cannot be read: {why}"
+            ) from None
+        # A revision run: the text the revision history refuses it with.
         raise MigrationRefusedError(
-            f"the journal of restore run {run_id} cannot be read: {exc}"
-        ) from exc
-
-
-def _journaled_restores(manager: ChunkManager, product: str) -> list[JournaledRun]:
-    """Return every restore run that holds a journal and whose start was recorded, by run id.
-
-    A journaled restore run whose record cannot be read, or is damaged, is refused, never dropped.
-    """
-    journaled = manager.list_run_journals(product, prefix=RESTORE_RUN_PREFIX)
-    if not journaled:
-        return []
-    runs, unreadable = manager.scan_runs(product=product)
-    journaled_ids = set(journaled)
-    recorded, damaged = journaled_runs(runs, journaled_ids)
-    broken = sorted([item for item in unreadable if item[0] in journaled_ids] + damaged)
-    if broken:
-        run_id, why = broken[0]
-        raise MigrationRefusedError(f"the record of restore run {run_id} cannot be read: {why}")
-    return [recorded[run_id] for run_id in journaled if run_id in recorded]
-
-
-def _completed_restores(
-    manager: ChunkManager, product: str
-) -> list[tuple[tuple[float, str], dict[tuple[str, str], str]]]:
-    """Read the journal of every completed snapshot restore, with the run's order key.
-
-    A journal counts only when the run's recorded state is complete.
-    """
-    restores = []
-    for run in _journaled_restores(manager, product):
-        if run.state is not RunState.COMPLETE:
-            continue
-        data = manager.read_run_journal(product, run.run_id)
-        if data is not None:
-            restores.append(((run.started_at, run.run_id), _restore_digests(run.run_id, data)))
-    return restores
+            Message(
+                "Journaled runs of product {product} cannot be read: {runs}",
+                product=product,
+                runs=", ".join(f"{item} ({reason})" for item, reason in exc.runs),
+            )
+        ) from None
+    except RunJournalUnreadableError as exc:
+        raise MigrationRefusedError(exc.args[0]) from exc.__cause__
 
 
 def interrupted_restore_writes(manager: ChunkManager, product: str) -> dict[tuple[str, str], str]:
@@ -161,19 +134,7 @@ def interrupted_restore_writes(manager: ChunkManager, product: str) -> dict[tupl
     Raises:
         MigrationRefusedError: A journaled restore run's record or journal cannot be read.
     """
-    interrupted = {RunState.FAILED, RunState.ABANDONED}
-    latest: dict[tuple[str, str], tuple[tuple[float, str], str, bool]] = {}
-    for run in _journaled_restores(manager, product):
-        if run.state is not RunState.COMPLETE and run.state not in interrupted:
-            continue
-        data = manager.read_run_journal(product, run.run_id)
-        if data is None:
-            continue
-        order = (run.started_at, run.run_id)
-        for key, digest in _restore_digests(run.run_id, data).items():
-            if key not in latest or latest[key][0] < order:
-                latest[key] = (order, digest, run.state in interrupted)
-    return {key: digest for key, (_order, digest, open_) in latest.items() if open_}
+    return _asked(product, lambda: manager.interrupted_restore_writes(product=product))
 
 
 def undone_revisions(
@@ -184,33 +145,28 @@ def undone_revisions(
     The latest write of a key decides, ordered by run start. A run is undone when, for any
     of its keys, the latest write is a restore with another digest than the run wrote. A
     restore that writes the run's digest back leaves the run applied. Only completed runs
-    count as writes.
+    count as writes. Without a restore journal, no run is read.
 
     Raises:
         MigrationRefusedError: A completed restore's journal or a journaled restore run's record cannot be read.
     """
-    restores = _completed_restores(manager, product)
-    if not restores:
+    if not manager._list_run_journals(product, prefix=RESTORE_RUN_PREFIX):
         return {}
-    latest: dict[tuple[str, str], tuple[tuple[float, str], str, bool]] = {}
-
-    def write(order: tuple[float, str], key: tuple[str, str], digest: str, restore: bool) -> None:
-        if key not in latest or latest[key][0] < order:
-            latest[key] = (order, digest, restore)
-
     completed = [(run, journal) for run, journal in history if run.state is RunState.COMPLETE]
-    for run, journal in completed:
-        for node_path, key, digest in journal.changed_keys:
-            write((run.started_at, run.run_id), (node_path, key), digest, False)
-    for order, digests in restores:
-        for key, digest in digests.items():
-            write(order, key, digest, True)
+    keys = {
+        (node_path, key)
+        for _run, journal in completed
+        for node_path, key, _ in journal.changed_keys
+    }
+    latest = _asked(product, lambda: manager.latest_key_writes(product=product, keys=keys))
     undone: dict[str, tuple[tuple[str, str], ...]] = {}
     for run, journal in completed:
         rewritten = tuple(
             (node_path, key)
             for node_path, key, digest in journal.changed_keys
-            if latest[(node_path, key)][2] and latest[(node_path, key)][1] != digest
+            if (write := latest.get((node_path, key))) is not None
+            and write.restore
+            and write.digest != digest
         )
         if rewritten:
             undone[run.run_id] = rewritten

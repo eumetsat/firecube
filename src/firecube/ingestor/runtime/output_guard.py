@@ -50,7 +50,7 @@ def _refuse_reused_output(
 
     Any run counts, whatever its state: a damaged run is a recorded run.
     """
-    if manager.list_runs(product=session.product.product_name):
+    if manager.has_runs(product=session.product.product_name):
         raise ResumeConflictError(
             f"{format_label} ingestion requires a fresh target with no previous runs. "
             "Resume and force-reingest are not supported for this template. "
@@ -100,7 +100,7 @@ def fresh_output_findings(
     product = session.product.product_name
     # The run's acquire refuses any held record, stale or live, even one under its own owner.
     domain = WriteDomain(product=product, category="fresh_output", name="product")
-    holder = manager.repo.read_claim_by_domain(product=product, domain=domain.identifier)
+    holder = manager.find_claim(product=product, domain_id=domain.identifier)
     if holder is not None:
         state = "stale" if holder.stale else "live"
         reason = (

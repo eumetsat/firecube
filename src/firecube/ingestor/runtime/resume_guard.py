@@ -132,7 +132,7 @@ class ResumeGuard:
     ) -> None:
         with resume_guard_span() as metrics:
             try:
-                with self.chunk_manager.repo.run_entries_cache_scope():
+                with self.chunk_manager.history_read_scope():
                     self._enforce(
                         ctx=ctx,
                         product=product,
@@ -232,41 +232,51 @@ class ResumeGuard:
             return  # CRITICAL: Skip legacy broad completed-span check below
 
         # Below: legacy/single-pod path (slot_range is None)
+        # Without slice keys and validation, every outcome of the span read is a proceed,
+        # so the read decides nothing and is skipped.
+        if not self.slice_meta_keys and not validate_zarr and (force_reingest or resume_existing):
+            reason = (
+                "append (overwrite in place): force_reingest=True; span read skipped"
+                if force_reingest
+                else "append (skip existing timestamps): resume_existing=True; span read skipped"
+            )
+            self._log_decision(ResumeDecision(verdict=ResumeVerdict.PROCEED_RESUME, reason=reason))
+            return
+
         plugin_filter = {"plugin": self.plugin_name}
         run_time_min = slice_meta.get("time_min")
         run_time_max = slice_meta.get("time_max")
 
         if run_time_min and run_time_max:
-            existing_records = list(
-                self.chunk_manager.list_chunks(
-                    product=product,
-                    chunk_type="span",
-                    include_replaced=False,
-                    meta=plugin_filter,
-                    time_overlaps=(run_time_min, run_time_max),
-                )
-            )
-            all_plugin_spans = self.chunk_manager.list_chunks(
+            # The overlap query is a subset of the full one, so one listing serves both.
+            all_plugin_spans = self.chunk_manager.list_spans(
                 product=product,
                 chunk_type="span",
                 include_replaced=False,
                 meta=plugin_filter,
             )
-            seen_keys = {getattr(record, "key", None) for record in existing_records}
+            overlaps = self.chunk_manager.repo._meta_time_overlaps
+            existing_records = [
+                span
+                for span in all_plugin_spans
+                if overlaps(getattr(span, "meta", None), run_time_min, run_time_max)
+            ]
             for span in all_plugin_spans:
                 meta = getattr(span, "meta", None) or {}
                 if (
                     "time_min" not in meta
                     and "time_max" not in meta
-                    and getattr(span, "key", None) not in seen_keys
+                    and not overlaps(meta, run_time_min, run_time_max)
                 ):
                     existing_records.append(span)
         else:
-            existing_records = self.chunk_manager.list_chunks(
-                product=product,
-                chunk_type="span",
-                include_replaced=False,
-                meta=plugin_filter,
+            existing_records = list(
+                self.chunk_manager.list_spans(
+                    product=product,
+                    chunk_type="span",
+                    include_replaced=False,
+                    meta=plugin_filter,
+                )
             )
 
         metrics.spans_scanned = len(existing_records)
@@ -513,7 +523,7 @@ class ResumeGuard:
         }
         if time_overlaps is not None:
             kwargs["time_overlaps"] = time_overlaps
-        spans = self.chunk_manager.list_chunks(**kwargs)
+        spans = self.chunk_manager.list_spans(**kwargs)
         return [span for span in spans if self._failed_run_id_for_span(span) in failed_run_ids]
 
     def _failed_run_id_for_span(self, span: Any) -> str:
@@ -541,9 +551,8 @@ class ResumeGuard:
         Raises:
             ControlPlaneCorruptionError: A run of the product cannot be read.
         """
-        non_terminal, unreadable = self.chunk_manager.unfinished_runs(
-            product=product, upgrade=upgrade
-        )
+        found = self.chunk_manager.unfinished_runs(product=product, upgrade=upgrade)
+        non_terminal, unreadable = found.runs, found.unreadable
         if unreadable:
             listed = ", ".join(f"{run_id} ({error})" for run_id, error in unreadable)
             raise ControlPlaneCorruptionError(f"runs of product {product} cannot be read: {listed}")
@@ -570,6 +579,7 @@ class ResumeGuard:
                     target=product_uri,
                     run_id=run_id,
                     reason=Placeholder('"<reason>"'),
+                    yes_i_really_mean_it=True,
                 ),
                 product_uri=product_uri,
             )
@@ -707,7 +717,7 @@ class ResumeGuard:
         Group-aware: when slot_group is set, only considers spans for that group.
         Returns the number of completed spans examined (for telemetry).
         """
-        completed_spans = self.chunk_manager.list_chunks(
+        completed_spans = self.chunk_manager.list_spans(
             product=product,
             chunk_type="span",
             include_replaced=False,

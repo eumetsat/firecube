@@ -322,7 +322,10 @@ def test_failed_stamp_write_leaves_no_run_and_no_claim(tmp_path, new_manager, mo
         _start(alpha, "alpha")
     with pytest.raises(OSError, match="disk full"):
         alpha.acquire_claim(**_claim("alpha"), owner_id="o")
-    assert not list((tmp_path / "cube.zarr").rglob("run.json")) and alpha.list_claims() == []
+    assert (
+        not list((tmp_path / "cube.zarr").rglob("run.json"))
+        and alpha.held_claims(product="alpha") == ()
+    )
 
 
 @pytest.mark.contract

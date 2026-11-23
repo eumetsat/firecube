@@ -141,7 +141,7 @@ def _run_writer(
             outcome.events_recorded += 1
             for span_index in range(_SPANS_PER_WRITER):
                 # Per-writer group name keeps span keys unique across threads
-                # so the active-span dedupe in ``list_chunks`` never collapses
+                # so the active-span dedupe in ``list_spans`` never collapses
                 # spans from different writers.
                 group_name = f"{_GROUP}-{run_id}-{span_index:02d}"
                 manager.record_span(
@@ -320,14 +320,16 @@ def _span_keyset(spans: list[Any]) -> set[tuple[str, str]]:
 
 
 def _collect_live_projection(tmp_path: Path) -> tuple[list[Any], list[Any]]:
-    """Read live ``list_runs`` + ``list_chunks`` via a fresh ChunkManager."""
+    """Read live ``list_runs`` + ``list_spans`` via a fresh ChunkManager."""
     verifier = ChunkManager(
         binding=make_test_binding(tmp_path, product=_PRODUCT),
         workspace=tmp_path / "workspace-verify-live",
     )
     try:
         runs = verifier.list_runs(product=_PRODUCT)
-        spans = verifier.list_chunks(product=_PRODUCT, chunk_type="span", include_replaced=True)
+        spans = list(
+            verifier.list_spans(product=_PRODUCT, chunk_type="span", include_replaced=True)
+        )
         return runs, spans
     finally:
         verifier.close()
@@ -339,7 +341,9 @@ def _collect_snapshot_projection(tmp_path: Path) -> list[Any]:
         workspace=tmp_path / "workspace-verify-snapshot",
     )
     try:
-        return verifier.list_chunks(product=_PRODUCT, chunk_type="span", include_replaced=False)
+        return list(
+            verifier.list_spans(product=_PRODUCT, chunk_type="span", include_replaced=False)
+        )
     finally:
         verifier.close()
 
@@ -534,7 +538,7 @@ def test_torn_wal_segment_raises_controlplane_corruption_error(
     )
     try:
         with pytest.raises(ControlPlaneCorruptionError) as exc_info:
-            verifier.list_chunks(product=_PRODUCT, include_replaced=True)
+            verifier.list_spans(product=_PRODUCT, include_replaced=True)
         message = str(exc_info.value)
         assert "Corrupt WAL event" in message, (
             f"Expected 'Corrupt WAL event' in the corruption error message; got: {message!r}"

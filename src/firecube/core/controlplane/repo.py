@@ -72,11 +72,11 @@ from firecube.core.controlplane.types import (
     RUNS_DIRNAME,
     SCHEMA_VERSION,
     TIME_COORD_CONSOLIDATION_RUN_ID,
-    ChunkInfo,
     ClaimInfo,
     IndexEnsuredEvent,
     RunInfo,
     SpanCoverage,
+    SpanInfo,
     WriteDomain,
 )
 from firecube.core.errors import (
@@ -154,25 +154,30 @@ def _remove_tree_literally(
 
 
 def abandon_needs_confirmation(run: RunInfo) -> bool:
-    """Tell whether abandoning `run` needs the confirmation flag: it is damaged and has segments."""
-    return run.is_damaged and run.parts > 0
+    """Tell whether the printed abandon of `run` carries the confirmation flag: it has event segments."""
+    return run.parts > 0
 
 
 def abandon_hint(product_uri: str, run_id: str, *, confirm: bool) -> Message:
     """Return the line that names the abandon of one run; `confirm` adds the confirmation flag.
 
-    The CLI never prints a confirmation option of an `Operation`, so the template carries it.
+    With `confirm` the `Operation` sets the confirmation, so the CLI prints the flag once.
+    A run that needs none gets a command without it.
     """
     abandon = Operation(
-        "abandon_run", target=product_uri, run_id=run_id, reason=Placeholder('"<reason>"')
+        "abandon_run",
+        target=product_uri,
+        run_id=run_id,
+        reason=Placeholder('"<reason>"'),
+        yes_i_really_mean_it=confirm,
     )
     if not confirm:
         return Message(
             "\nTo give up run {run_id}, abandon it:\n  {abandon}", run_id=run_id, abandon=abandon
         )
     return Message(
-        "\nTo give up run {run_id}, abandon it. Its spans then leave the projection, so the "
-        "command carries the confirmation:\n  {abandon} --yes-i-really-mean-it",
+        "\nTo give up run {run_id}, abandon it. It has event segments, so the "
+        "command carries the confirmation:\n  {abandon}",
         run_id=run_id,
         abandon=abandon,
     )
@@ -237,7 +242,7 @@ class ManifestRepository:
     def __init__(
         self,
         binding: StorageBinding,
-        workspace: Path,
+        workspace: Path | None,
         *,
         filesystem: StorageFilesystem | None = None,
         run_stale_threshold_s: int = DEFAULT_RUN_STALE_THRESHOLD_S,
@@ -475,13 +480,11 @@ class ManifestRepository:
     def discover_manifests(self) -> list[str]:
         return self._projection.discover_manifests()
 
-    def parse_manifest(self, manifest_uri: str) -> Generator[ChunkInfo, None, None]:
+    def parse_manifest(self, manifest_uri: str) -> Generator[SpanInfo, None, None]:
         yield from self._projection.parse_manifest(manifest_uri)
 
-    def list_runs(
-        self, *, product: str, status: str | None = None, non_terminal: bool = False
-    ) -> list[RunInfo]:
-        return self._projection.list_runs(product=product, status=status, non_terminal=non_terminal)
+    def list_runs(self, *, product: str, status: str | None = None) -> list[RunInfo]:
+        return self._projection.list_runs(product=product, status=status)
 
     def list_stale_runs(self, *, product: str) -> list[RunInfo]:
         return [run for run in self.unfinished_runs_strict(product=product) if run.stale]
@@ -665,9 +668,9 @@ class ManifestRepository:
         time_min_after: str | None = None,
         time_max_before: str | None = None,
         time_overlaps: tuple[str, str] | None = None,
-        filter_fn: Callable[[ChunkInfo], bool] | None = None,
+        filter_fn: Callable[[SpanInfo], bool] | None = None,
         refuse_unparseable: bool = False,
-    ) -> list[ChunkInfo]:
+    ) -> list[SpanInfo]:
         return self._projection.list_chunks(
             pattern=pattern,
             product=product,
@@ -700,7 +703,7 @@ class ManifestRepository:
         )
 
     def remove_from_manifest(
-        self, manifest_uri: str, chunks_to_remove: list[ChunkInfo]
+        self, manifest_uri: str, chunks_to_remove: list[SpanInfo]
     ) -> tuple[int, int]:
         return self._wal_writer.remove_from_manifest(chunks_to_remove)
 
@@ -947,9 +950,9 @@ class ManifestRepository:
     def _ensure_bound(self) -> None:
         if self._resolver is not None and self._fs is not None:
             return
-        base_uri = self._base_uri or StorageUri.from_local_path(self.workspace.resolve())
+        base_uri = self._base_uri
         if not base_uri.to_str():
-            raise ManifestError("ChunkManager requires an output base URI or workspace.")
+            raise ManifestError("ChunkManager requires an output base URI.")
         fs, base_path = self._get_fs(base_uri)
         self._resolver = _ControlRootResolver(self, base_path, fs)
         self._fs = fs

@@ -657,7 +657,7 @@ def test_full_state_machine(temp_workspace):
         time_max="2024-01-02T00:00:00Z",
     )
 
-    initial_spans = manager.list_chunks(product=product, chunk_type="span")
+    initial_spans = manager.list_spans(product=product, chunk_type="span")
     assert [span.key for span in initial_spans] == [prior_key]
     assert initial_spans[0].status == "active"
 
@@ -693,7 +693,7 @@ def test_full_state_machine(temp_workspace):
     assert final_current[prior_key]["replaced_by"] == "run-new"
     assert final_current["span_run-new_single_F024"]["status"] == "active"
 
-    final_spans = manager.list_chunks(product=product, chunk_type="span")
+    final_spans = manager.list_spans(product=product, chunk_type="span")
     assert [span.key for span in final_spans] == ["span_run-new_single_F024"]
     assert final_spans[0].status == "active"
     assert (final_spans[0].meta or {})["run_id"] == "run-new"
@@ -713,7 +713,7 @@ def test_replacement_independent_of_run_id_ordering(temp_workspace):
 
     Regression: ``_dedupe_active_spans`` previously compared ``run_id``
     strings, so a newer run with an earlier-sorting id (e.g. "aaa" after
-    "zzz") was silently discarded from ``list_chunks`` output. The
+    "zzz") was silently discarded from ``list_spans`` output. The
     replacement recorder also went through the deduped facade, so the
     prior span it should mark replaced was hidden and never sealed. This
     test uses run_ids that sort in the reverse of temporal order to prove
@@ -760,7 +760,7 @@ def test_replacement_independent_of_run_id_ordering(temp_workspace):
     assert current[prior_key]["replaced_by"] == "aaa-newer"
     assert current["span_aaa-newer_single_F024"]["status"] == "active"
 
-    final_spans = manager.list_chunks(product=product, chunk_type="span")
+    final_spans = manager.list_spans(product=product, chunk_type="span")
     assert [span.key for span in final_spans] == ["span_aaa-newer_single_F024"]
     assert final_spans[0].status == "active"
     assert (final_spans[0].meta or {})["run_id"] == "aaa-newer"

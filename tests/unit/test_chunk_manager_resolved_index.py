@@ -80,10 +80,10 @@ def _claim_file(tmp_path: Path, product: str) -> Path:
 
 
 @pytest.mark.unit
-def test_get_resolved_index_returns_none_for_nonexistent_product(tmp_path: Path) -> None:
+def test_find_index_record_returns_none_for_nonexistent_product(tmp_path: Path) -> None:
     cm = _make_manager(tmp_path)
 
-    assert cm.get_resolved_index(product="missing") is None
+    assert cm.find_index_record(product="missing") is None
 
 
 @pytest.mark.unit
@@ -103,12 +103,12 @@ def test_ensure_resolved_index_fresh_store_returns_created_and_writes_current_js
 
 
 @pytest.mark.unit
-def test_get_resolved_index_returns_record_after_ensure(tmp_path: Path) -> None:
+def test_find_index_record_returns_record_after_ensure(tmp_path: Path) -> None:
     cm = _make_manager(tmp_path)
     declared = _record()
     cm.ensure_resolved_index(product="prod1", record=declared)
 
-    assert cm.get_resolved_index(product="prod1") == declared
+    assert cm.find_index_record(product="prod1") == declared
 
 
 @pytest.mark.unit
@@ -159,11 +159,11 @@ def test_corrupt_current_json_propagates_manifest_error(tmp_path: Path) -> None:
     current.write_bytes(b"not-json")
 
     with pytest.raises(ManifestError, match="resolved-index record is not valid JSON"):
-        cm.get_resolved_index(product="prod1")
+        cm.find_index_record(product="prod1")
 
 
 @pytest.mark.unit
-def test_get_resolved_index_propagates_non_missing_read_errors(
+def test_find_index_record_propagates_non_missing_read_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cm = _make_manager(tmp_path)
@@ -182,7 +182,7 @@ def test_get_resolved_index_propagates_non_missing_read_errors(
     monkeypatch.setattr(cm.repo, "_get_fs", lambda _uri: (_FailingFilesystem(), _FakePath()))
 
     with pytest.raises(PermissionError, match="permission denied"):
-        cm.get_resolved_index(product="prod1")
+        cm.find_index_record(product="prod1")
 
 
 @pytest.mark.unit

@@ -218,7 +218,7 @@ def verify_objects(
         ManifestError: The release's inventory is missing.
         ControlPlaneCorruptionError: The record or the inventory is malformed.
     """
-    from firecube.core.controlplane.releases import RELEASE_KIND_PINNED
+    from firecube.core.controlplane.releases import RELEASE_KIND_PINNED, require_current
     from firecube.maintenance.release.versions import verify_versions
 
     if sample is not None and sample < 1:
@@ -227,7 +227,11 @@ def verify_objects(
     manager = session.control_plane()
     label = session.product.product_name
     try:
-        release = manager.read_release(label, version)
+        release = (
+            require_current(manager.current_release(label), label)
+            if version is None
+            else manager.read_release(label, version)
+        )
         if release.kind == RELEASE_KIND_PINNED:
             return verify_versions(session, manager, release, sample)
         return _verify_artifact(product, manager, label, release)

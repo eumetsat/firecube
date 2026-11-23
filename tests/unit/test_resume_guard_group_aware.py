@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from firecube.core.controlplane.types import RunInfo
+from firecube.core.controlplane.types import RunInfo, UnfinishedRuns
 from firecube.ingestor.errors import RangeOverlapError, ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
 from tests.helpers.rows import table_row
@@ -57,8 +57,8 @@ def _make_run(
 
 def _make_guard(runs: list[RunInfo]) -> ResumeGuard:
     chunk_manager = MagicMock()
-    chunk_manager.unfinished_runs.return_value = (runs, [])
-    chunk_manager.list_chunks.return_value = []
+    chunk_manager.unfinished_runs.return_value = UnfinishedRuns(runs=tuple(runs), unreadable=())
+    chunk_manager.list_spans.return_value = []
     return ResumeGuard(
         plugin_name="test_product",
         chunk_manager=chunk_manager,

@@ -551,7 +551,7 @@ def _started_unjournaled(
     The start record precedes the journal, so such a run wrote nothing and resumes under its id.
     """
     journaled = {run.run_id for run, _journal in history}
-    runs, _unreadable = manager.scan_runs(product=product)
+    runs, _unreadable = manager._scan_runs(product=product)
     started = [
         run
         for run in runs

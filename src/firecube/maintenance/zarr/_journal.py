@@ -210,8 +210,8 @@ def _history[J: _Journal](
         Exception: The error `refuse` builds, naming each run that cannot be read; or the
             error `parse` raises for a journal it cannot read.
     """
-    runs, unreadable = manager.scan_runs(product=label)
-    journaled = manager.list_run_journals(label, prefix=prefix)
+    runs, unreadable = manager._scan_runs(product=label)
+    journaled = manager._list_run_journals(label, prefix=prefix)
     recorded, damaged = journaled_runs(runs, set(journaled))
     broken = [item for item in unreadable if item[0].startswith(prefix)] + damaged
     if broken:
@@ -224,7 +224,7 @@ def _history[J: _Journal](
         )
     history: list[tuple[JournaledRun, J]] = []
     for run_id in journaled:
-        data = manager.read_run_journal(label, run_id)
+        data = manager.find_run_journal(product=label, run_id=run_id)
         if data is None:
             continue
         journal = parse(run_id, data)

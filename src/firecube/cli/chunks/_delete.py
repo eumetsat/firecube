@@ -23,7 +23,7 @@ import click
 from firecube.cli._errors import render
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._shared_options import all_products_flag, target_uri_option
-from firecube.core.controlplane.types import ChunkInfo, DeletionPlan
+from firecube.core.controlplane.types import DeletionPlan, SpanInfo
 
 from ._common import confirm_deletion, parse_datetime, parse_meta_filters, parse_time_range
 from ._manager import BoundProduct, require_one_scope, scoped_products, target_product
@@ -51,18 +51,16 @@ def _store_plan(
     Raises:
         UnparseableSpanBoundsError: A `--time-range` filter meets a span whose bounds do not parse.
     """
-    chunks: list[ChunkInfo] = []
+    chunks: list[SpanInfo] = []
     manifests: set[str] = set()
     seen: set[str] = set()
     for p in patterns:
-        if selection["time_overlaps"] is not None:
-            # The deletion plan leaves unparseable spans out silently; this query makes
-            # the same selection, date window included, but refuses them.
-            product.manager.list_chunks(
-                pattern=p, product=product.label, refuse_unparseable=True, **selection
-            )
         plan = product.manager.create_deletion_plan(
-            pattern=p, product=product.label, include_metadata=include_metadata, **selection
+            pattern=p,
+            product=product.label,
+            include_metadata=include_metadata,
+            refuse_unparseable=selection["time_overlaps"] is not None,
+            **selection,
         )
         manifests.update(plan.manifest_files)
         for chunk in plan.chunks:
@@ -422,7 +420,7 @@ def delete_span_cmd(
     if group_name:
         meta["group"] = group_name
 
-    spans = manager.list_chunks(
+    spans = manager.list_spans(
         product=product_name,
         chunk_type="span",
         meta=meta or None,

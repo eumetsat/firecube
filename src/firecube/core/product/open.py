@@ -35,38 +35,65 @@ from firecube.core.storage.uri import StorageUri
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
+    from firecube.core.product.records import ProductRecords, RevisionsReader
 
 
 class Product:
     """An open product store, bound to the label the store records.
 
-    `open_product` builds it; do not construct it yourself. `.session` and `.manager`
-    expose `StorageSession` and `ChunkManager`. They serve the engine and the operations
-    and are not part of the public contract.
+    `open_product` builds it; do not construct it yourself. `.records` reads the
+    control-plane records. `.session` and `.manager` expose `StorageSession` and
+    `ChunkManager`. They serve the engine and the operations and are not part of the
+    public contract.
 
     Attributes:
         identity: The product's URI, control root, format and label.
         session: The storage session bound to `identity`.
     """
 
-    __slots__ = ("_closed", "_manager", "identity", "session")
+    __slots__ = ("_closed", "_manager", "_records", "_revisions_reader", "identity", "session")
 
-    def __init__(self, identity: ProductIdentity, session: StorageSession) -> None:
+    def __init__(
+        self,
+        identity: ProductIdentity,
+        session: StorageSession,
+        revisions_reader: RevisionsReader | None = None,
+    ) -> None:
         """Bind the handle to `identity` and `session`; build no manager yet.
 
         Args:
             identity: The product's identity, labelled as the store records it.
             session: The storage session bound to `identity`.
+            revisions_reader: Reads the metadata revision runs for `.records`; `None` leaves
+                `list_applied_metadata_revisions` unavailable.
         """
         self.identity = identity
         self.session = session
+        self._revisions_reader = revisions_reader
         self._manager: ChunkManager | None = None
+        self._records: ProductRecords | None = None
         self._closed = False
 
     @property
     def label(self) -> str:
         """The product label of the open store."""
         return self.identity.product_name
+
+    @property
+    def records(self) -> ProductRecords:
+        """The read view of the store's control-plane records.
+
+        It builds the manager on its first question. A question after the block of
+        `open_product` has ended raises `RuntimeError`.
+        """
+        if self._records is None:
+            from firecube.core.product.records import ProductRecords
+
+            reader = self._revisions_reader
+            self._records = ProductRecords(
+                self, None if reader is None else lambda mark_undone: reader(self, mark_undone)
+            )
+        return self._records
 
     @property
     def manager(self) -> ChunkManager:
@@ -102,6 +129,7 @@ def open_product(
     driver: StorageDriverConfig | None = None,
     product_name: str | None = None,
     require_label: bool = True,
+    revisions_reader: RevisionsReader | None = None,
 ) -> Iterator[Product]:
     """Open the product at `target` and yield its handle for the block.
 
@@ -119,6 +147,9 @@ def open_product(
             label is refused. A store that records none opens under this label.
         require_label: Refuse a store that records no label. When `False`, such a
             store opens under `product_name`, else under the normalised URI.
+        revisions_reader: Reads the metadata revision runs for `Product.records`. The
+            public `firecube.operations.open_product` binds it; `None` leaves
+            `list_applied_metadata_revisions` unavailable.
 
     Yields:
         The handle of the open product.
@@ -146,7 +177,7 @@ def open_product(
     )
     identity = ProductIdentity.from_uri(uri, format=format, product_name=label)
     session = StorageSession(StorageBinding(identity=identity, driver=driver_config))
-    product = Product(identity, session)
+    product = Product(identity, session, revisions_reader)
     try:
         yield product
     finally:

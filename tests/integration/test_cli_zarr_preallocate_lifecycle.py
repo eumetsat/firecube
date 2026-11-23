@@ -14,9 +14,9 @@
 
 """Integration tests for the run-lifecycle invariants of ``firecube zarr preallocate``.
 
-``ensure_slot_index_model`` creates a non-terminal ``run.json``
-(``status="started"``). Before this fix, the command never drove that run to a
-terminal state, so ``ChunkManager.list_runs(non_terminal=True)`` kept
+The command opens a non-terminal ``run.json`` (``status="started"``) before its
+first write. Before this fix, the command never drove that run to a
+terminal state, so ``ChunkManager.unfinished_runs`` kept
 returning the stuck ``("preallocate", "started")`` entry. ``ResumeGuard`` then
 blocked the next slot-range ingest with ``ResumeConflictError``.
 
@@ -24,7 +24,7 @@ These tests pin the fix:
 
 * On success, the preallocate run is recorded ``status="complete"`` AND the
   underlying ``ChunkManager`` is closed (WAL events flushed).
-* On a failure that happens AFTER ``ensure_slot_index_model`` succeeds, the
+* On a failure that happens AFTER the run is opened, the
   run is recorded ``status="failed"`` (not left ``started``).
 * As a regression check, ``ResumeGuard._check_non_terminal_runs`` does not
   raise on a slot-range run after a successful preallocate.
@@ -105,8 +105,8 @@ def test_preallocate_records_terminal_run_on_success(tmp_path: Path) -> None:
 
     cm = _open_manager(target_dir)
     try:
-        non_terminal = cm.list_runs(product=PRODUCT_NAME, non_terminal=True)
-        assert non_terminal == [], (
+        non_terminal = cm.unfinished_runs(product=PRODUCT_NAME).runs
+        assert non_terminal == (), (
             f"preallocate left non-terminal run(s) for {PRODUCT_NAME}: "
             f"{[(r.run_id, r.status) for r in non_terminal]}"
         )
@@ -128,7 +128,7 @@ def test_preallocate_records_terminal_run_on_success(tmp_path: Path) -> None:
 def test_preallocate_records_failed_run_on_post_slot_index_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failure AFTER ensure_slot_index_model must terminate the run, not leak it."""
+    """A failure AFTER the run is opened must terminate the run, not leak it."""
     target_dir = tmp_path / "out.zarr"
     import direct_zarr_capable_test_plugin as plugin_module
 
@@ -147,8 +147,8 @@ def test_preallocate_records_failed_run_on_post_slot_index_error(
 
     cm = _open_manager(target_dir)
     try:
-        non_terminal = cm.list_runs(product=PRODUCT_NAME, non_terminal=True)
-        assert non_terminal == [], (
+        non_terminal = cm.unfinished_runs(product=PRODUCT_NAME).runs
+        assert non_terminal == (), (
             f"preallocate failure left non-terminal run(s) for {PRODUCT_NAME}: "
             f"{[(r.run_id, r.status) for r in non_terminal]}"
         )

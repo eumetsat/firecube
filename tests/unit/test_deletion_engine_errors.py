@@ -19,16 +19,16 @@ from typing import Any
 
 import pytest
 
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.deletion import DeletionEngine
-from firecube.core.controlplane.repo import ManifestRepository
-from firecube.core.controlplane.types import ChunkInfo
+from firecube.core.controlplane.types import SpanInfo
 from firecube.core.errors import ManifestError
 from tests.helpers.rows import table_row
 from tests.helpers.storage import make_test_binding
 
 
-def _span_chunk(*, product: str) -> ChunkInfo:
-    return ChunkInfo(
+def _span_chunk(*, product: str) -> SpanInfo:
+    return SpanInfo(
         key=f"span_{product}_b1_F120",
         product=product,
         chunk_type="span",
@@ -42,8 +42,9 @@ def _span_chunk(*, product: str) -> ChunkInfo:
 @pytest.mark.unit
 def test_delete_spans_refusals(subtests: Any, tmp_path: Path) -> None:
     with table_row(subtests, "delete_spans_raises_for_mixed_products", tmp_path) as (workdir, _):
-        repo = ManifestRepository(binding=make_test_binding(workdir), workspace=workdir)
-        engine = DeletionEngine(repo)
+        manager = ChunkManager(binding=make_test_binding(workdir), workspace=workdir)
+        repo = manager.repo
+        engine = DeletionEngine(manager)
 
         spans = [_span_chunk(product="p1"), _span_chunk(product="p2")]
         with pytest.raises(ManifestError) as exc:
@@ -54,13 +55,14 @@ def test_delete_spans_refusals(subtests: Any, tmp_path: Path) -> None:
     with table_row(
         subtests, "delete_spans_raises_when_repository_filesystem_is_missing", tmp_path
     ) as (workdir, _):
-        repo = ManifestRepository(binding=make_test_binding(workdir), workspace=workdir)
+        manager = ChunkManager(binding=make_test_binding(workdir), workspace=workdir)
+        repo = manager.repo
 
         def _missing_fs(_base_uri: str):
             raise ManifestError("filesystem is not available")
 
         repo._get_fs = _missing_fs  # type: ignore[method-assign]
-        engine = DeletionEngine(repo)
+        engine = DeletionEngine(manager)
 
         with pytest.raises(ManifestError) as exc:
             engine.delete_spans([_span_chunk(product="p1")], dry_run=True)

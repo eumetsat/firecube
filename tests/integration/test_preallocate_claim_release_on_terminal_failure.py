@@ -212,7 +212,7 @@ def _install_error_logger_capture() -> tuple[
 def _coord_materialization_claims_on_disk(target: Path) -> list[str]:
     """Return the domains of claim files left under ``<target>/.firecube/claims``.
 
-    Reads the claim JSON payloads directly (not ``ChunkManager.list_claims``)
+    Reads the claim JSON payloads directly (not ``ChunkManager.held_claims``)
     and keeps those whose ``domain`` field names the ``coord_materialization``
     category (``<product>:coord_materialization:<name>``). Filenames are
     hashed, so the payload is the only reliable identifier. The directory must

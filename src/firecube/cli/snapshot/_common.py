@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Options and manager construction shared by the ``firecube snapshot`` commands."""
+"""Options and product opening shared by the ``firecube snapshot`` commands."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ from firecube.cli._shared_options import (
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.operations import ChunkManager, Product, StorageDriverConfig, open_product
+from firecube.operations import Product, StorageDriverConfig, open_product
 
 
 def snapshot_options(tier: Literal["write", "inspect"]) -> Any:
@@ -48,36 +48,6 @@ def snapshot_options(tier: Literal["write", "inspect"]) -> Any:
         return target_uri_option(tier)(func)
 
     return decorator
-
-
-def open_manager(
-    ctx: click.Context,
-    *,
-    target: str,
-    storage_type: str | None,
-    storage_driver: str | None,
-    storage_anonymous: bool | None,
-    writable: bool,
-) -> tuple[ChunkManager, str]:
-    """Admit ``--target`` and return the manager of the product with the recorded product label.
-
-    The manager closes when the Click context closes.
-
-    Raises:
-        click.BadParameter: The target fails the URI rule.
-        click.UsageError: The storage type contradicts the scheme, or a writing command is
-            given anonymous access.
-        ProductLabelMissingError: The store records no product label.
-    """
-    product = open_target(
-        ctx,
-        target=target,
-        storage_type=storage_type,
-        storage_driver=storage_driver,
-        storage_anonymous=storage_anonymous,
-        writable=writable,
-    )
-    return product.manager, product.label
 
 
 def open_target(

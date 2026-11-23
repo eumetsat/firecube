@@ -36,7 +36,7 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.core.archive.tensogram.converter import zarr_to_tgm
-from firecube.core.controlplane import ChunkInfo, ChunkManager
+from firecube.core.controlplane import ChunkManager, SpanInfo
 from firecube.core.controlplane.types import (
     EVENT_MAINTENANCE_COMPLETED,
     EVENT_MAINTENANCE_FAILED,
@@ -168,7 +168,7 @@ def test_delete_spans_creates_audit_run_record(tmp_path):
             status="complete",
         )
 
-        spans = manager.list_chunks(product=product, chunk_type="span")
+        spans = manager.list_spans(product=product, chunk_type="span")
         assert len(spans) == 1
         result = manager.delete_spans(spans, dry_run=False)
         assert result["dry_run"] is False
@@ -196,7 +196,7 @@ def test_execute_deletion_manifest_errors_complete_with_error_details(tmp_path):
     product = "product.zarr"
     manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
 
-    bad_chunk = ChunkInfo(
+    bad_chunk = SpanInfo(
         key="F024/FWI/c/0/0/0",
         product=product,
         chunk_type="chunk",

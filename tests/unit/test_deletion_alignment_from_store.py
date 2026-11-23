@@ -297,9 +297,9 @@ class TestDeletionMeasuresAlignmentFromStore:
     def test_deletion_uses_measured_alignment_not_wal(self, tmp_path: Path) -> None:
         import zarr
 
+        from firecube.core.controlplane import ChunkManager
         from firecube.core.controlplane.deletion import DeletionEngine
-        from firecube.core.controlplane.repo import ManifestRepository
-        from firecube.core.controlplane.types import ChunkInfo
+        from firecube.core.controlplane.types import SpanInfo
         from tests.helpers.storage import make_test_binding
 
         product = "product.zarr"
@@ -318,13 +318,13 @@ class TestDeletionMeasuresAlignmentFromStore:
         )
         arr[:] = np.ones((4, 2), dtype=np.float32)
 
-        repo = ManifestRepository(
-            binding=make_test_binding(tmp_path, product=product),
-            workspace=tmp_path,
+        manager = ChunkManager(
+            binding=make_test_binding(tmp_path, product=product), workspace=tmp_path
         )
-        engine = DeletionEngine(repo)
+        repo = manager.repo
+        engine = DeletionEngine(manager)
 
-        span = ChunkInfo(
+        span = SpanInfo(
             key="span_run1_b1_data",
             product=product,
             chunk_type="span",
@@ -356,9 +356,9 @@ class TestDeletionMeasuresAlignmentFromStore:
     def test_deletion_blocks_when_stored_grid_misaligns_despite_wal(self, tmp_path: Path) -> None:
         import zarr
 
+        from firecube.core.controlplane import ChunkManager
         from firecube.core.controlplane.deletion import DeletionEngine
-        from firecube.core.controlplane.repo import ManifestRepository
-        from firecube.core.controlplane.types import ChunkInfo
+        from firecube.core.controlplane.types import SpanInfo
         from tests.helpers.storage import make_test_binding
 
         product = "product.zarr"
@@ -377,13 +377,13 @@ class TestDeletionMeasuresAlignmentFromStore:
         )
         arr[:] = np.ones((6, 2), dtype=np.float32)
 
-        repo = ManifestRepository(
-            binding=make_test_binding(tmp_path, product=product),
-            workspace=tmp_path,
+        manager = ChunkManager(
+            binding=make_test_binding(tmp_path, product=product), workspace=tmp_path
         )
-        engine = DeletionEngine(repo)
+        repo = manager.repo
+        engine = DeletionEngine(manager)
 
-        span = ChunkInfo(
+        span = SpanInfo(
             key="span_run1_b1_data",
             product=product,
             chunk_type="span",
@@ -420,9 +420,9 @@ def _directzarr_shaped_store_and_span(tmp_path: Path, time_marks: dict | None = 
     """
     import zarr
 
+    from firecube.core.controlplane import ChunkManager
     from firecube.core.controlplane.deletion import DeletionEngine
-    from firecube.core.controlplane.repo import ManifestRepository
-    from firecube.core.controlplane.types import ChunkInfo
+    from firecube.core.controlplane.types import SpanInfo
     from tests.helpers.storage import make_test_binding
 
     product = "product.zarr"
@@ -463,10 +463,9 @@ def _directzarr_shaped_store_and_span(tmp_path: Path, time_marks: dict | None = 
             "time_dim_name": "time",
         }
 
-    repo = ManifestRepository(
-        binding=make_test_binding(tmp_path, product=product), workspace=tmp_path
-    )
-    span = ChunkInfo(
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product=product), workspace=tmp_path)
+    repo = manager.repo
+    span = SpanInfo(
         key="span_run1_b1_data",
         product=product,
         chunk_type="span",
@@ -476,7 +475,7 @@ def _directzarr_shaped_store_and_span(tmp_path: Path, time_marks: dict | None = 
         meta={"group": "data"},
         record={"span": span_record},
     )
-    return DeletionEngine(repo), span, store_root
+    return DeletionEngine(manager), span, store_root
 
 
 def test_repro_span_bare_names_alignment(tmp_path: Path) -> None:
@@ -517,9 +516,9 @@ def test_delete_span_resolves_recorded_name_against_the_store(
 ) -> None:
     import zarr
 
+    from firecube.core.controlplane import ChunkManager
     from firecube.core.controlplane.deletion import DeletionEngine
-    from firecube.core.controlplane.repo import ManifestRepository
-    from firecube.core.controlplane.types import ChunkInfo
+    from firecube.core.controlplane.types import SpanInfo
     from tests.helpers.storage import make_test_binding
 
     store_root = tmp_path / "product.zarr"
@@ -529,10 +528,11 @@ def test_delete_span_resolves_recorded_name_against_the_store(
             path, shape=(2, 2), chunks=(1, 2), dtype="f4", dimension_names=("timestamp", "x")
         )
         arr[:] = np.ones((2, 2), dtype=np.float32)
-    repo = ManifestRepository(
+    manager = ChunkManager(
         binding=make_test_binding(tmp_path, product="product.zarr"), workspace=tmp_path
     )
-    span = ChunkInfo(
+    repo = manager.repo
+    span = SpanInfo(
         key="span_run1_b1_g",
         product="product.zarr",
         chunk_type="span",
@@ -543,7 +543,7 @@ def test_delete_span_resolves_recorded_name_against_the_store(
         record={"span": {"arrays": [recorded], "time_index_ranges": [[0, 0]], "aligned": True}},
     )
 
-    result = DeletionEngine(repo).delete_spans(
+    result = DeletionEngine(manager).delete_spans(
         [span], dry_run=False, force=False, update_manifest=False
     )
 

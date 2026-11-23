@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 from firecube.core.errors import Message, Param
 
 if TYPE_CHECKING:
-    from firecube.core.controlplane.types import ChunkInfo
+    from firecube.core.controlplane.types import SpanInfo
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def resolve_time_dim_index(dim_names: Sequence[str], expected: str) -> int:
 
 
 def resolve_span_time_dims(
-    spans: Sequence[ChunkInfo],
+    spans: Sequence[SpanInfo],
     *,
     store_uri: str,
     storage_config: Any,

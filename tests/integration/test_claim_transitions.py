@@ -21,6 +21,7 @@ The ``claim_env`` tests marked shared are re-collected on S3 by ``test_obstore_c
 
 from __future__ import annotations
 
+import errno
 import json
 import threading
 import time
@@ -36,6 +37,7 @@ import pyarrow as pa
 import pytest
 import xarray as xr
 import zarr
+from botocore.exceptions import ClientError
 
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.claims import (
@@ -294,6 +296,49 @@ def test_claim_read_during_heartbeat_write_returns_the_claim(claim_env: ClaimEnv
     assert gate.reached.wait(WAIT_S), "heartbeat never completed its write"
     listed = [claim.owner_id for claim in service.list_claims(product=PRODUCT)]
     assert (owner_of(service, domain), listed) == ("holder", ["holder"])
+
+
+@pytest.mark.parametrize("claim_env", ["fsspec"], indirect=True)
+def test_acquire_refuses_with_claim_conflict_when_takeover_meets_ceph_409_symptom_p23_409d(
+    claim_env: ClaimEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A released record is taken over by compare_replace; a Ceph 409 there is a lost race, not an I/O error."""
+    domain = claim_env.domain("takeover-409")
+    claim_env.service(hb=3600, stale=120).acquire(product=PRODUCT, domain=domain, owner_id="A")
+    record_file = claim_env.claims_dir / domain.claim_name
+    record_file.write_text(json.dumps(json.loads(record_file.read_text()) | {"state": "released"}))
+
+    s3_driver = FsspecFilesystem(
+        make_test_binding(Path("/unused"), protocol="s3", authority="bucket", product=PRODUCT)
+    )
+    response = {
+        "Error": {"Code": "ConcurrentModification", "Message": "conflicting operation"},
+        "ResponseMetadata": {"HTTPStatusCode": 409},
+    }
+    refusal = OSError(errno.EIO, "conflicting operation")
+    refusal.__cause__ = ClientError(cast(Any, response), "PutObject")
+
+    def put_meets_409(method: str, **params: Any) -> Any:
+        raise refusal
+
+    monkeypatch.setattr(s3_driver._fs, "call_s3", put_meets_409)
+
+    class DriverWhoseReplaceMeets409:
+        def __init__(self, local: Any) -> None:
+            self._local = local
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._local, name)
+
+        def compare_replace(self, uri: StorageUri, validator: str, data: bytes) -> str:
+            remote = StorageUri(protocol="s3", authority="bucket", path=uri.path)
+            return s3_driver.compare_replace(remote, validator, data)
+
+    claim_env.fs = DriverWhoseReplaceMeets409(claim_env.fs)
+    service = claim_env.service(hb=3600, stale=120)
+
+    with pytest.raises(ClaimConflictError):
+        service.acquire(product=PRODUCT, domain=domain, owner_id="B")
 
 
 @pytest.mark.parametrize(

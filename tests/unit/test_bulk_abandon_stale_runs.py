@@ -264,7 +264,7 @@ def test_race_run_becomes_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     ) -> dict[str, Any] | None:
         if run_id == r_race:
             read_counts[r_race] += 1
-        # The preview inside list_stale_runs reads no run through read_run_entry, so call #1
+        # The preview inside stale_runs reads no run through read_run_entry, so call #1
         # for r_race is the first targeted re-check. Trigger on it to simulate a concurrent
         # finalizer flipping r_race to terminal between preview and mutation.
         if run_id == r_race and read_counts[r_race] == 1:
@@ -527,7 +527,7 @@ def test_concurrent_all_stale_sweeps_are_idempotent(
     operator A is about to call ``abandon_run`` on the 5th stale run, operator
     B's full sweep runs first, then A resumes.
 
-    Operator B's ``list_stale_runs`` is captured up-front so its preview holds
+    Operator B's ``stale_runs`` is captured up-front so its preview holds
     all 10 stale runs — as it would if both operators listed at nearly the
     same wall time in a real race. The mutation-time re-check inside each
     sweep is what must actually keep the sweeps idempotent.
@@ -553,7 +553,7 @@ def test_concurrent_all_stale_sweeps_are_idempotent(
             tmp_path, product=product, run_id=rid, status="started", updated_at=now - 7200
         )
 
-    cached_b_preview = manager_b.list_stale_runs(product=product)
+    cached_b_preview = manager_b.stale_runs(product=product)
     assert len(cached_b_preview) == n_stale
     assert sorted(run.run_id for run in cached_b_preview) == sorted(stale_ids)
 
@@ -806,7 +806,7 @@ def test_sweep_releases_claims_of_abandoned_runs(tmp_path: Path) -> None:
             stack.enter_context(manager.acquire_claim(product=product, domain=domain, owner_id=rid))
             _set_heartbeat(tmp_path, domain.identifier, 1000 if rid == "old" else 0)
         result = manager.abandon_stale_runs(product=product, reason="r", dry_run=False)
-        assert [c.owner_id for c in manager.list_claims(product=product)] == ["new"]
+        assert [c.owner_id for c in manager.held_claims(product=product)] == ["new"]
         assert result.abandoned == ["old"]
         assert result.released_claims == [f"{product}:zarr_region:old"]
 
@@ -820,7 +820,7 @@ def test_sweep_releases_claims_left_by_an_abandoned_run(tmp_path: Path) -> None:
         with manager.acquire_claim(product=product, domain=domain, owner_id="run-r:grp"):
             _set_heartbeat(tmp_path, domain.identifier, 1000)
             result = manager.abandon_stale_runs(product=product, reason="finish", dry_run=False)
-            assert manager.list_claims(product=product) == []
+            assert manager.held_claims(product=product) == ()
             assert result.released_claims == [domain.identifier]
     finally:
         manager.close()
@@ -835,7 +835,7 @@ def test_sweep_resolves_no_owner_of_live_slot_claims(tmp_path: Path) -> None:
             fs.reset()
             manager.abandon_stale_runs(product=_P, reason="r", dry_run=False)
             ls_counts.append(fs.counts["ls"])
-            kept.append(len(manager.list_claims(product=_P)))
+            kept.append(len(manager.held_claims(product=_P)))
     assert kept == [2, 20]
     assert ls_counts[0] == ls_counts[1], f"ls calls grow with claims (2 vs 20): {ls_counts}"
 
@@ -856,7 +856,7 @@ def test_sweep_keeps_a_claim_renewed_before_its_delete(tmp_path, monkeypatch):
         monkeypatch.setattr(manager.repo, "abandon_run", renew)
         result = manager.abandon_stale_runs(product=_P, reason="r", dry_run=False)
         assert (result.released_claims, result.skipped_claims) == ([], [domain])
-        assert [c.domain for c in manager.list_claims(product=_P)] == [domain]
+        assert [c.domain for c in manager.held_claims(product=_P)] == [domain]
 
 
 def test_dry_run_previews_claim_releases(tmp_path: Path) -> None:
@@ -865,7 +865,7 @@ def test_dry_run_previews_claim_releases(tmp_path: Path) -> None:
         result = manager.abandon_stale_runs(product=_P, reason="r", dry_run=True)
         assert (result.previewed, result.abandoned) == (["old"], [])
         assert (result.released_claims, result.skipped_claims) == (sorted(held[:2]), held[2:])
-        assert len(manager.list_claims(product=_P)) == 3
+        assert len(manager.held_claims(product=_P)) == 3
 
 
 def test_symptom_s6_sweep_reports_the_claim_of_an_owner_that_names_a_terminal_and_an_unfinished_run(
@@ -893,7 +893,7 @@ def test_symptom_s6_sweep_reports_the_claim_of_an_owner_that_names_a_terminal_an
         stack.enter_context(manager.acquire_claim(product=_P, domain=domain, owner_id="done:grp"))
         _set_heartbeat(tmp_path, domain.identifier, 1000)
         result = manager.abandon_stale_runs(product=_P, reason="r", dry_run=False)
-        assert [c.domain for c in manager.list_claims(product=_P)] == [domain.identifier]
+        assert [c.domain for c in manager.held_claims(product=_P)] == [domain.identifier]
     assert result.abandoned == []
     assert result.released_claims == []
     assert result.skipped_claims == [domain.identifier]
@@ -1058,7 +1058,7 @@ def test_clear_stale_claims_skips_a_claim_whose_heartbeat_moved_but_is_still_sta
         )
         result = manager.clear_stale_claims(product=_P, dry_run=False)
         assert attempts == [], "a claim whose heartbeat moved is not offered for release"
-        assert [c.domain for c in manager.list_claims(product=_P)] == [domain.identifier]
+        assert [c.domain for c in manager.held_claims(product=_P)] == [domain.identifier]
         assert result.previewed == [domain.identifier]
         assert result.skipped_fresh == [domain.identifier]
         assert result.cleared == []
@@ -1265,7 +1265,7 @@ def test_run_record_after_another_manager_abandoned_the_run_raises_and_keeps_it_
                 else:
                     status = "complete" if outcome == "terminal_complete" else "failed"
                     first.record_run_terminal(**common, status=status)
-            claims = first.list_claims(product=_P)
+            claims = list(first.held_claims(product=_P))
         after = {p.name: p.read_bytes() for p in run_dir.iterdir()}
     finally:
         first.close()  # closing flushes cached writers, so a queued event would surface here

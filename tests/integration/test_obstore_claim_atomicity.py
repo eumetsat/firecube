@@ -41,11 +41,15 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import threading
 import time
+import uuid
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import boto3
 import pytest
@@ -250,7 +254,7 @@ def test_abandon_releases_claim_missing_from_a_cached_listing(
 
     try:
         put_claim("slot=0", "other:grp")
-        assert len(manager.list_claims(product=_PRODUCT)) == 1
+        assert len(manager.held_claims(product=_PRODUCT)) == 1
         manager.record_run_started(
             product=_PRODUCT, run_id="run-r", output_path="", output_format="zarr", size=0, meta={}
         )
@@ -306,3 +310,75 @@ def test_s3_if_match_is_sent_unquoted_while_validators_stay_quoted(cond: Any) ->
         fs.compare_replace(uri, first, b"c")
     assert [h for h in _IF_MATCH if h] == [first.strip('"')] * 2
     assert all(v[0] == v[-1] == '"' for v in (first, second))
+
+
+@pytest.mark.skipif(
+    not os.environ.get("FIRECUBE_OBJSTORE_URL"),
+    reason="FIRECUBE_OBJSTORE_URL not set; an external Ceph endpoint is never required for CI",
+)
+@pytest.mark.parametrize("driver", ["fsspec", "obstore"])
+def test_twelve_threads_take_turns_on_one_claim_domain_ceph(driver: str) -> None:
+    """Against a real Ceph RGW no OSError escapes while twelve threads contend for one claim.
+
+    ``FIRECUBE_OBJSTORE_URL`` is ``s3://<bucket>/<prefix>``; the endpoint and the credentials come
+    from ``AWS_ENDPOINT_URL``, ``AWS_ACCESS_KEY_ID`` and ``AWS_SECRET_ACCESS_KEY``. The test writes
+    under a prefix of its own and removes it. Ceph answers a lost conditional write with 409.
+    """
+    target = urlparse(os.environ["FIRECUBE_OBJSTORE_URL"])
+    root = f"{target.path.strip('/')}/claims-ceph-{uuid.uuid4().hex[:12]}".strip("/")
+    uri = StorageUri(protocol="s3", authority=target.netloc, path=f"/{root}/{_PRODUCT}")
+    binding = StorageBinding(
+        identity=ProductIdentity.from_uri(uri, "zarr", product_name=_PRODUCT),
+        driver=StorageDriverConfig(
+            driver=driver,  # type: ignore[arg-type]
+            endpoint_url=os.environ.get("AWS_ENDPOINT_URL"),
+            credentials=Credentials(
+                access_key=os.environ["AWS_ACCESS_KEY_ID"],
+                secret_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+            ),
+            region=os.environ.get("AWS_DEFAULT_REGION", _REGION),
+            path_style=True,
+        ),
+    )
+    env = ClaimEnv(
+        binding,
+        lambda p: StorageUri(
+            protocol="s3", authority=target.netloc, path=f"/{root}/{p}/{CONTROL_DIRNAME}"
+        ),
+    )
+    service = env.service(hb=3600, stale=120)
+    domain = env.domain("ceph-turns")
+    turns, barrier = 3, threading.Barrier(12)
+    escaped: list[BaseException] = []
+    taken: list[str] = []
+
+    def take_turns(idx: int) -> None:
+        barrier.wait()
+        deadline = time.monotonic() + 120
+        while sum(1 for owner in taken if owner == f"t{idx}") < turns:
+            if time.monotonic() > deadline:
+                escaped.append(TimeoutError(f"t{idx} never got its {turns} turns"))
+                return
+            try:
+                handle = service.acquire(product=_PRODUCT, domain=domain, owner_id=f"t{idx}")
+            except ClaimConflictError:
+                time.sleep(0.05)
+                continue
+            except OSError as exc:
+                escaped.append(exc)
+                return
+            taken.append(f"t{idx}")
+            handle.release()
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            for future in [pool.submit(take_turns, i) for i in range(12)]:
+                future.result()
+        assert not escaped, f"an error other than a claim conflict escaped: {escaped!r}"
+        assert len(taken) == 12 * turns
+    finally:
+        env.close()
+        with suppress(Exception):
+            # The bound product URI, not its parent: the obstore driver prepends the product
+            # prefix to every path, so a parent URI would list a prefix that does not exist.
+            env.fs.rm(uri, recursive=True)

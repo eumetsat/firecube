@@ -15,7 +15,7 @@
 """Domain types and constants for the Firecube control plane.
 
 Defines the data structures used throughout the control-plane subsystem:
-WriteDomain, ChunkEvent, ClaimInfo, RunInfo, SpanCoverage, ChunkInfo,
+WriteDomain, ChunkEvent, ClaimInfo, RunInfo, SpanCoverage, SpanInfo,
 DeletionPlan, and the build_span_entry factory function.
 """
 
@@ -148,6 +148,16 @@ MAINTENANCE_OPS = frozenset(
     }
 )
 RUN_JOURNAL_FILENAME = "plan.json"
+RUN_JOURNAL_SCHEMA_VERSION: Final = "v1"
+"""The schema version of every run journal envelope this version writes and reads."""
+METADATA_REVISION_RUN_PREFIX: Final = "zarr-metadata-revision-"
+"""The prefix of every Zarr metadata revision run id."""
+SNAPSHOT_RESTORE_RUN_PREFIX: Final = "snapshot-restore-"
+"""The prefix of every snapshot restore run id."""
+ARCHIVE_CREATE_RUN_PREFIX: Final = "archive-create-"
+"""The prefix of every archive create run id."""
+ARCHIVE_CREATE_JOURNAL_KIND: Final = "archive-create"
+"""The `kind` an archive create run's journal names."""
 MAINTENANCE_KIND = "maintenance"
 
 
@@ -541,6 +551,64 @@ class RunInfo:
         return is_damaged_status(self.status)
 
 
+@dataclass(frozen=True, slots=True)
+class UnfinishedRuns:
+    """The answer to "is any run of the product unfinished or damaged?".
+
+    Attributes:
+        runs: Each run that is started or damaged.
+        unreadable: `(run_id, error)` for each run that storage could not read.
+    """
+
+    runs: tuple[RunInfo, ...]
+    unreadable: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RunProducer:
+    """The producer record of a run, as its `run_started` event holds it.
+
+    Attributes:
+        plugin: The plugin name the record holds; empty when it holds none.
+        details: The whole producer record, read-only.
+    """
+
+    plugin: str
+    details: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class RunJournal:
+    """One run journal and the run that holds it.
+
+    Attributes:
+        run_id: The run the journal belongs to.
+        run: The run's record, or `None` when its start was never recorded.
+        journal: The journal's bytes.
+    """
+
+    run_id: str
+    run: RunInfo | None
+    journal: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class KeyWrite:
+    """The completed run whose journal last wrote one attribute key.
+
+    Attributes:
+        run_id: The run that wrote the key.
+        started_at: When that run started; the latest start decides.
+        digest: The digest of the value the run wrote.
+        restore: True when a snapshot restore wrote it, False for a metadata revision.
+    """
+
+    run_id: str
+    started_at: float
+    digest: str
+    restore: bool
+
+
 @dataclass(slots=True)
 class SpanCoverage:
     """Coverage information for a span record.
@@ -641,8 +709,11 @@ def build_span_entry(
 
 
 @dataclass
-class ChunkInfo:
-    """Materialized current or historical control-plane record."""
+class SpanInfo:
+    """Materialized current or historical control-plane record.
+
+    `record` stores slot ranges inclusive; `slot_ranges` reports them half-open.
+    """
 
     key: str
     product: str
@@ -681,12 +752,33 @@ class ChunkInfo:
             return 0
         return int(span.get("timestamps_written", 0))
 
+    @property
+    def slot_ranges(self) -> tuple[tuple[int, int], ...]:
+        """Return the slots the record stores as half-open `(start, end)` ranges, in stored order.
+
+        The record stores inclusive `[first, last]` pairs. The view skips an entry that is
+        not two integers, or that ends before it starts.
+        """
+        payload = self.record.get("span") if isinstance(self.record, dict) else None
+        entries = payload.get("time_index_ranges") if isinstance(payload, dict) else None
+        ranges: list[tuple[int, int]] = []
+        for entry in entries if isinstance(entries, (list, tuple)) else ():
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                continue
+            try:
+                first, last = int(entry[0]), int(entry[1])
+            except (TypeError, ValueError):
+                continue
+            if first <= last:
+                ranges.append((first, last + 1))
+        return tuple(ranges)
+
 
 @dataclass
 class DeletionPlan:
     """Plan for chunk deletion operations."""
 
-    chunks: list[ChunkInfo]
+    chunks: list[SpanInfo]
     total_size: int
     products_affected: set[str]
     manifest_files: set[str]

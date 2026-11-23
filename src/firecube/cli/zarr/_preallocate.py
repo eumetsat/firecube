@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 from typing import TYPE_CHECKING, Any, cast
 
@@ -42,7 +41,6 @@ from firecube.ingestor.templates.direct_zarr import DirectZarrIngestor
 from firecube.operations import (
     ATTR_COORD_MANAGED,
     ATTR_PREALLOCATED,
-    ChunkManager,
     StorageDriverConfig,
     open_product,
     resolve_slot_window,
@@ -216,70 +214,64 @@ def preallocate(
             require_label=False,
         )
     )
-    # Built here, not by the handle, so its close below can stay suppressed. The
-    # plugin and the operation share it.
-    chunk_manager = ChunkManager(binding=product.session.binding)
+    # The plugin and the operation share the control plane of the product, which
+    # closes with the command.
+    ingestor = ingestor_cls(chunk_manager=product.manager)
+
+    if not isinstance(ingestor, DirectZarrIngestor):
+        raise click.ClickException(
+            f"Plugin '{plugin}' does not support slot-range parallelism. "
+            "See the plugin's documentation for parallel-write support."
+        )
+
+    plugin_ctx = _configure_ingestor_for_cli(
+        ingestor,
+        target=target,
+        sources=sources,
+        options=option,
+        input_filters=input_filters,
+        stac_search=stac_search,
+        run_id="zarr-preallocate",
+        execution=ExecutionParams(write_mode=write_mode),
+    )
+    # A dry run records no run, so it captures no producer.
+    producer = (
+        None
+        if dry_run
+        else capture_producer(
+            plugin_name=plugin,
+            plugin_cls=type(ingestor),
+            configs={
+                "engine": ingestor.engine_config,
+                "template": ingestor.template_config,
+                "plugin": ingestor.plugin_config,
+            },
+        )
+    )
+
     try:
-        ingestor = ingestor_cls(chunk_manager=chunk_manager)
-
-        if not isinstance(ingestor, DirectZarrIngestor):
-            raise click.ClickException(
-                f"Plugin '{plugin}' does not support slot-range parallelism. "
-                "See the plugin's documentation for parallel-write support."
-            )
-
-        plugin_ctx = _configure_ingestor_for_cli(
+        # The operation records the run as terminal and releases its claim
+        # before it returns or raises.
+        preallocate_product(
+            product,
             ingestor,
-            target=target,
-            sources=sources,
-            options=option,
-            input_filters=input_filters,
-            stac_search=stac_search,
-            run_id="zarr-preallocate",
-            execution=ExecutionParams(write_mode=write_mode),
+            plugin_ctx=plugin_ctx,
+            plugin_name=plugin,
+            storage_config=storage_config,
+            write_mode=write_mode,
+            input_data=sources or None,
+            slot_start=resolved_slot_start,
+            slot_end=resolved_slot_end,
+            slot_group=resolved_slot_group,
+            dry_run=dry_run,
+            report=echo_rendered,
+            warn=_echo_err,
+            on_dry_run_group=_echo_dry_run_group,
+            logger=logger,
+            producer=producer,
         )
-        # A dry run records no run, so it captures no producer.
-        producer = (
-            None
-            if dry_run
-            else capture_producer(
-                plugin_name=plugin,
-                plugin_cls=type(ingestor),
-                configs={
-                    "engine": ingestor.engine_config,
-                    "template": ingestor.template_config,
-                    "plugin": ingestor.plugin_config,
-                },
-            )
-        )
-
-        try:
-            # The operation records the run as terminal and releases its claim
-            # before it returns or raises; the manager is closed below.
-            preallocate_product(
-                product,
-                ingestor,
-                plugin_ctx=plugin_ctx,
-                plugin_name=plugin,
-                chunk_manager=chunk_manager,
-                storage_config=storage_config,
-                write_mode=write_mode,
-                input_data=sources or None,
-                slot_start=resolved_slot_start,
-                slot_end=resolved_slot_end,
-                slot_group=resolved_slot_group,
-                dry_run=dry_run,
-                report=echo_rendered,
-                warn=_echo_err,
-                on_dry_run_group=_echo_dry_run_group,
-                logger=logger,
-                producer=producer,
-            )
-        except SlotWindowError as exc:
-            raise click.UsageError(render(exc)) from exc
-    finally:
-        with contextlib.suppress(Exception):
-            chunk_manager.close()
+    except SlotWindowError as exc:
+        raise click.UsageError(render(exc)) from exc
 
 
 def _echo_err(line: str) -> None:

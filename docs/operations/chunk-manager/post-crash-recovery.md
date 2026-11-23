@@ -76,7 +76,7 @@ firecube chunks runs list \
 
 A damaged run has the status `damaged` and a line that names the reason. A stray file under `runs/`, or a `run.json` that is a directory, is also a damaged run. The sweep in the next steps skips every damaged run. Abandon each one by its id with `chunks runs abandon --run-id`. See [Abandon A Damaged Run](abandon-damaged-run.md).
 
-A damaged run that has event segments blocks more than a started run. These commands refuse, exit 1, name the run and print the `chunks runs abandon` command: `chunks list`, also with `--include-replaced`, `chunks compact rebuild` and an ingest that appends. The abandon of such a run needs `--yes-i-really-mean-it`, because the spans of the run leave the projection. Run `chunks runs abandon --dry-run` first. It says what leaves the projection.
+A damaged run that has event segments blocks more than a started run. These commands refuse, exit 1, name the run and print the `chunks runs abandon` command. They are `chunks list`, also with `--include-replaced`, `chunks compact rebuild` and an ingest that appends. The abandon of such a run needs `--yes-i-really-mean-it`, because the spans of the run leave the projection. Run `chunks runs abandon --dry-run` first. It says what leaves the projection.
 
 If both lists are empty, the product is already clean. Skip to
 [Resume Ingestion](#resume-ingestion).

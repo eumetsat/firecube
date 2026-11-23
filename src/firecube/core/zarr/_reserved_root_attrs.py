@@ -18,10 +18,10 @@ This guard is for code paths that accept root attrs from EXTERNAL sources — us
 plugin output, or any other non-firecube author. Use this guard wherever such attrs are about
 to be persisted to a Zarr root.
 
-Firecube-internal writers MUST NOT call this guard. The slot-index service
-(ChunkManager.ensure_slot_index_model._mirror_attrs) is the authoritative writer for the
+Firecube-internal writers MUST NOT call this guard. The control plane
+(ChunkManager.ensure_resolved_index) is the authoritative writer for the
 reserved index root attrs and writes them DIRECTLY. Drift detection on subsequent runs is handled by
-the precedence matrix in _apply_slot_model_precedence, not by this guard. The metadata
+the precedence rules of that method, not by this guard. The metadata
 revision executor is the only writer of `firecube_last_modifier`. Nothing writes
 `firecube_release` any more; the name stays reserved because older stores carry it.
 

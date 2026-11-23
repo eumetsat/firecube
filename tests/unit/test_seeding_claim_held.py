@@ -23,7 +23,7 @@ surrounding ``AppendStrategy.write_groups`` loop wraps every write with
 Two temporal invariants are pinned here:
 
 1. ``seed_touched_data_chunks`` observes a ``:zarr_append:`` claim in
-   ``ChunkManager.list_claims`` while it runs, and no ``:zarr_append:``
+   ``ChunkManager.held_claims`` while it runs, and no ``:zarr_append:``
    claim remains after the run terminates.
 2. ``seed_staged_metadata_pre_batch`` (the metadata pre-batch hook that
    runs BEFORE ``host._process_batch`` in
@@ -124,7 +124,7 @@ def test_seed_touched_data_chunks_inside_group_claim(
     The resume run's ``_write_batch`` acquires the per-group append claim
     around every write; the seeder call happens between
     ``classify_dataset`` and ``writer.execute``, so a live snapshot of
-    ``ChunkManager.list_claims`` must include a ``zarr_append`` domain
+    ``ChunkManager.held_claims`` must include a ``zarr_append`` domain
     while the spy runs. After the run terminates the claim is released.
 
     The ``spy invoked >= 1`` assertion is load-bearing: a run that
@@ -152,7 +152,7 @@ def test_seed_touched_data_chunks_inside_group_claim(
     original_seed = staged_metadata.seed_touched_data_chunks
 
     def spy_seed(**kwargs: Any) -> Any:
-        claims = host._chunk_manager.list_claims(product=product)
+        claims = host._chunk_manager.held_claims(product=product)
         observed_domains.append([c.domain for c in claims])
         return original_seed(**kwargs)
 
@@ -178,7 +178,7 @@ def test_seed_touched_data_chunks_inside_group_claim(
             f"Seeding call #{i} observed no active zarr_append claim: domains={domains!r}"
         )
 
-    assert host._chunk_manager.list_claims(product=product) == [], (
+    assert host._chunk_manager.held_claims(product=product) == (), (
         "Append claim leaked after successful run"
     )
 
@@ -192,7 +192,7 @@ def test_metadata_pre_batch_hook_runs_before_claim(
     and is invoked by ``_process_batch_timed`` before
     ``host._process_batch(...)`` — which is where
     ``AppendStrategy.write_groups`` opens the per-group append claim.
-    Snapshotting ``list_claims`` from inside the pre-batch hook must show
+    Snapshotting ``held_claims`` from inside the pre-batch hook must show
     NO ``zarr_append`` claim. This documents WHY data-chunk seeding (T8/T9),
     not metadata seeding, is the correct target for a claim-held assertion:
     the metadata hook fires too early to be under the append claim.
@@ -215,7 +215,7 @@ def test_metadata_pre_batch_hook_runs_before_claim(
     original_pre_batch = batch_runner.seed_staged_metadata_pre_batch
 
     def spy_pre_batch(**kwargs: Any) -> Any:
-        claims = host._chunk_manager.list_claims(product=product)
+        claims = host._chunk_manager.held_claims(product=product)
         observed_domains.append([c.domain for c in claims])
         return original_pre_batch(**kwargs)
 

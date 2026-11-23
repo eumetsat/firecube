@@ -254,7 +254,7 @@ def test_force_reingest_partial_overlap_leaves_untouched_slots_covered(
     assert current[keys["old_full"]]["status"] == "replaced"
     assert _span_ranges(current[keys["old_partial"]]) == [[10, 13]]
 
-    untouched = manager.list_chunks(
+    untouched = manager.list_spans(
         product=product,
         chunk_type="span",
         time_overlaps=("2024-01-11T00:00:00Z", "2024-01-14T00:00:00Z"),

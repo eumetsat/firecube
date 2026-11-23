@@ -266,7 +266,7 @@ def _verify_wal_projection_single_run(tmp_path: Path, winner: _ThreadOutcome) ->
             f"Winner's run must be terminal-complete, got {runs[0].status!r}"
         )
 
-        spans = verifier.list_chunks(product=_PRODUCT, chunk_type="span")
+        spans = verifier.list_spans(product=_PRODUCT, chunk_type="span")
         active = [s for s in spans if s.status == "active"]
         assert len(active) == 1, (
             f"Expected exactly 1 active span (no duplicates), got {len(active)}: "
@@ -278,9 +278,9 @@ def _verify_wal_projection_single_run(tmp_path: Path, winner: _ThreadOutcome) ->
             f"sole winner {winner.owner_id!r}"
         )
 
-        assert verifier.list_claims(product=_PRODUCT) == [], (
+        assert verifier.held_claims(product=_PRODUCT) == (), (
             "Expected no leftover claims after winner released; found: "
-            f"{verifier.list_claims(product=_PRODUCT)!r}"
+            f"{verifier.held_claims(product=_PRODUCT)!r}"
         )
     finally:
         verifier.close()

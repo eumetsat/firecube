@@ -71,7 +71,7 @@ class _FakeChunkManager:
         _ = product
         return None
 
-    def get_resolved_index(self, *, product: str) -> ResolvedIndexRecord | None:
+    def find_index_record(self, *, product: str) -> ResolvedIndexRecord | None:
         _ = product
         return None
 

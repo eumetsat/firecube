@@ -126,7 +126,7 @@ def _time_bnds_values(length: int, dtype: str) -> np.ndarray:
 def _span_key(tmp_path: Path, run_id: str) -> str:
     manager = _manager(tmp_path)
     try:
-        spans = manager.list_chunks(product=PRODUCT, chunk_type="span")
+        spans = manager.list_spans(product=PRODUCT, chunk_type="span")
     finally:
         manager.close()
     keys = [span.key for span in spans if (span.meta or {}).get("run_id") == run_id]
@@ -137,7 +137,7 @@ def _span_key(tmp_path: Path, run_id: str) -> str:
 def _span_history(tmp_path: Path) -> list[tuple[str, str | None, dict[str, Any]]]:
     manager = _manager(tmp_path)
     try:
-        spans = manager.list_chunks(product=PRODUCT, chunk_type="span", include_replaced=True)
+        spans = manager.list_spans(product=PRODUCT, chunk_type="span", include_replaced=True)
     finally:
         manager.close()
     return [(span.key, span.status, dict(span.meta or {})) for span in spans]
@@ -149,7 +149,7 @@ def _delete_spans(tmp_path: Path, run_id: str) -> dict[str, Any]:
     try:
         spans = [
             span
-            for span in manager.list_chunks(product=PRODUCT, chunk_type="span")
+            for span in manager.list_spans(product=PRODUCT, chunk_type="span")
             if (span.meta or {}).get("run_id") == run_id
         ]
         assert len(spans) == 1
@@ -472,7 +472,7 @@ def _seed_raw_store_with_sibling_state(tmp_path: Path) -> None:
 def _replaced_span_meta(tmp_path: Path, run_id: str) -> dict:
     manager = _manager(tmp_path)
     try:
-        spans = manager.list_chunks(product=PRODUCT, chunk_type="span", include_replaced=True)
+        spans = manager.list_spans(product=PRODUCT, chunk_type="span", include_replaced=True)
     finally:
         manager.close()
 
@@ -574,7 +574,7 @@ def test_delete_span_target_deletes_its_own_stores_chunk_key_not_a_sibling_by_la
     assert sibling.exists(), "span deletion reached the sibling store with the same label"
     sibling_manager = _manager(tmp_path)
     try:
-        assert len(sibling_manager.list_chunks(product=PRODUCT, chunk_type="span")) == 1
+        assert len(sibling_manager.list_spans(product=PRODUCT, chunk_type="span")) == 1
     finally:
         sibling_manager.close()
 
@@ -714,7 +714,7 @@ def test_delete_span_reports_state_expansion_failure_and_keeps_span_active(
     try:
         spans = [
             span
-            for span in manager.list_chunks(product=PRODUCT, chunk_type="span")
+            for span in manager.list_spans(product=PRODUCT, chunk_type="span")
             if (span.meta or {}).get("run_id") == "run-sibling"
         ]
         assert len(spans) == 1
@@ -728,7 +728,7 @@ def test_delete_span_reports_state_expansion_failure_and_keeps_span_active(
         assert SIBLING_STATE_PATH in result["errors"][0]
         assert "simulated missing zarr.json" in result["errors"][0]
 
-        history = manager.list_chunks(product=PRODUCT, chunk_type="span", include_replaced=True)
+        history = manager.list_spans(product=PRODUCT, chunk_type="span", include_replaced=True)
         assert [(span.key, span.status) for span in history] == [(span_key, "active")]
     finally:
         manager.close()
@@ -743,7 +743,7 @@ def test_include_replaced_lists_each_span_once_and_refills_only_with_force(
 
     manager = _manager(tmp_path)
     try:
-        history = manager.list_chunks(product=PRODUCT, chunk_type="span", include_replaced=True)
+        history = manager.list_spans(product=PRODUCT, chunk_type="span", include_replaced=True)
     finally:
         manager.close()
     keys = [span.key for span in history]
@@ -775,7 +775,7 @@ def test_include_replaced_lists_each_span_once_and_refills_only_with_force(
 
     manager = _manager(tmp_path)
     try:
-        history = manager.list_chunks(product=PRODUCT, chunk_type="span", include_replaced=True)
+        history = manager.list_spans(product=PRODUCT, chunk_type="span", include_replaced=True)
     finally:
         manager.close()
     assert sorted(span.key for span in history) == sorted(keys)

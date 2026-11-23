@@ -55,11 +55,7 @@ def serialize_controlplane(
         OSError: The claims directory cannot be listed.
         ControlPlaneCorruptionError: A claim record cannot be read or parsed.
     """
-    list_kwargs: dict[str, Any] = {"product": product, "chunk_type": "span"}
-    if group is not None:
-        list_kwargs["meta"] = {"group": group}
-
-    spans = manager.list_chunks(**list_kwargs)
+    spans = manager.list_spans(product=product, chunk_type="span", group=group)
 
     span_records: list[dict[str, Any]] = []
     run_ids_seen: set[str] = set()
@@ -103,7 +99,7 @@ def serialize_controlplane(
             "owner_id": claim.owner_id,
             "acquired_at": claim.acquired_at,
         }
-        for claim in manager.list_claims(product=product)
+        for claim in manager.held_claims(product=product)
     ]
 
     state: dict[str, Any] = {

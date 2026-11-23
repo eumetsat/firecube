@@ -46,43 +46,72 @@ from tests.helpers.storage import make_test_binding
 
 
 class _CountingAtomicWriter:
-    def __init__(self, writer: AtomicWriter, counts: dict[str, int]) -> None:
+    def __init__(self, writer: AtomicWriter, counts: dict[str, int], lock: threading.Lock) -> None:
         self._writer = writer
         self._counts = counts
+        self._lock = lock
 
     def write_atomic(self, uri: StorageUri, data: bytes) -> None:
-        self._counts["write_atomic"] = self._counts.get("write_atomic", 0) + 1
+        with self._lock:
+            self._counts["write_atomic"] = self._counts.get("write_atomic", 0) + 1
         self._writer.write_atomic(uri, data)
 
     def replace_atomic(self, uri: StorageUri, data: bytes) -> None:
-        self._counts["replace_atomic"] = self._counts.get("replace_atomic", 0) + 1
+        with self._lock:
+            self._counts["replace_atomic"] = self._counts.get("replace_atomic", 0) + 1
         self._writer.replace_atomic(uri, data)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._writer, name)
 
 
+def _listed_names(entries: Any) -> list[str]:
+    """The names of one ``ls`` or ``find`` result: a path string, a ``detail`` entry or a URI."""
+    return [
+        str(entry["name"] if isinstance(entry, dict) else getattr(entry, "path", entry))
+        for entry in entries
+    ]
+
+
 class CountingFilesystem:
-    """Thin pass-through wrapper that counts filesystem calls."""
+    """Thin pass-through wrapper that counts filesystem calls.
+
+    ``counts`` holds the calls by method name; a method not yet called has no key.
+    ``listed`` holds, for each ``ls`` and ``find`` call in order, ``(method, names)`` with the
+    names that call returned, so ``len(names)`` is the size of the listing.
+    """
 
     def __init__(self, fs: StorageFilesystemFull) -> None:
         self._fs: Any = fs
         self.counts: dict[str, int] = {"ls": 0, "exists": 0, "open": 0, "rm": 0}
+        self.listed: list[tuple[str, list[str]]] = []
+        # One lock guards every counter and the listed names; it is never held across filesystem I/O.
+        self._lock = threading.Lock()
         self._atomic_writer = None
         if hasattr(fs, "atomic_writer"):
             self.counts["write_atomic"] = 0
-            self._atomic_writer = _CountingAtomicWriter(fs.atomic_writer, self.counts)
+            self._atomic_writer = _CountingAtomicWriter(fs.atomic_writer, self.counts, self._lock)
 
     def reset(self) -> None:
-        for key in self.counts:
-            self.counts[key] = 0
+        with self._lock:
+            for key in self.counts:
+                self.counts[key] = 0
+            self.listed.clear()
 
     def _bump(self, name: str) -> None:
-        self.counts[name] = self.counts.get(name, 0) + 1
+        with self._lock:
+            self.counts[name] = self.counts.get(name, 0) + 1
+
+    def _record_listing(self, method: str, entries: Any) -> None:
+        names = _listed_names(entries)
+        with self._lock:
+            self.listed.append((method, names))
 
     def ls(self, uri: StorageUri, detail: bool = False, refresh: bool = False) -> list[Any]:
         self._bump("ls")
-        return self._fs.ls(uri, detail=detail, refresh=refresh)
+        entries = self._fs.ls(uri, detail=detail, refresh=refresh)
+        self._record_listing("ls", entries)
+        return entries
 
     def exists(self, uri: StorageUri) -> bool:
         self._bump("exists")
@@ -93,31 +122,56 @@ class CountingFilesystem:
         return self._fs.open(uri, mode)
 
     def read_bytes(self, uri: StorageUri) -> bytes:
+        self._bump("read_bytes")
         return self._fs.read_bytes(uri)
 
     def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        self._bump("hash_object")
         return self._fs.hash_object(uri)
 
     def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
-        return self._fs.find(uri, hidden=hidden)
+        self._bump("find")
+        entries = self._fs.find(uri, hidden=hidden)
+        self._record_listing("find", entries)
+        return entries
 
     def isdir(self, uri: StorageUri) -> bool:
+        self._bump("isdir")
         return self._fs.isdir(uri)
+
+    def read_snapshot(self, uri: StorageUri) -> tuple[bytes, str]:
+        self._bump("read_snapshot")
+        return self._fs.read_snapshot(uri)
+
+    def create_if_absent(self, uri: StorageUri, data: bytes) -> str:
+        self._bump("create_if_absent")
+        return self._fs.create_if_absent(uri, data)
+
+    def compare_replace(self, uri: StorageUri, validator: str, data: bytes) -> str:
+        self._bump("compare_replace")
+        return self._fs.compare_replace(uri, validator, data)
+
+    def compare_delete(self, uri: StorageUri, validator: str) -> None:
+        self._bump("compare_delete")
+        self._fs.compare_delete(uri, validator)
 
     def rm(self, uri: StorageUri, recursive: bool = False) -> None:
         self._bump("rm")
         self._fs.rm(uri, recursive=recursive)
 
     def put(self, src_uri: StorageUri, dst_uri: StorageUri) -> None:
+        self._bump("put")
         self._fs.put(src_uri, dst_uri)
 
     def info(self, uri: StorageUri) -> dict[str, Any]:
+        self._bump("info")
         return self._fs.info(uri)
 
     def capabilities(self) -> set[type]:
         return self._fs.capabilities()
 
     def makedirs(self, uri: StorageUri, exist_ok: bool = True) -> None:
+        self._bump("makedirs")
         self._fs.makedirs(uri, exist_ok=exist_ok)
 
     def multipart_upload(
@@ -140,15 +194,21 @@ class CountingFilesystem:
 
 
 class RequestLog(Counter[str]):
-    """Driver calls by method name; ``paths`` holds each call as ``(method, path)``."""
+    """Driver calls by method name; ``paths`` holds each call as ``(method, path)``.
+
+    ``listed`` holds, for each ``ls`` and ``find`` call, ``(method, names)`` with the names the
+    call returned, so ``len(names)`` is the size of the listing.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self.paths: list[tuple[str, str]] = []
+        self.listed: list[tuple[str, list[str]]] = []
 
     def clear(self) -> None:
         super().clear()
         self.paths.clear()
+        self.listed.clear()
 
     def touching(self, pattern: str, *methods: str) -> int:
         """Count the calls, of ``methods`` when given, whose path matches the regex ``pattern``."""
@@ -167,22 +227,37 @@ _DRIVER_METHODS = (
 
 
 def count_driver_requests(
-    monkeypatch: pytest.MonkeyPatch, driver: type, writer: type
+    monkeypatch: pytest.MonkeyPatch, driver: type, writer: type, *, root: Path | None = None
 ) -> RequestLog:
-    """Count every call of ``driver`` and of its atomic ``writer`` class until the test ends."""
+    """Count every call of ``driver`` and of its atomic ``writer`` class until the test ends.
+
+    The patch is on the classes, so it sees every thread of the process. A claim that an earlier
+    test of the same xdist worker acquired and never released keeps a heartbeat thread beating
+    against that test's own store, and each beat is a call of the driver. With ``root`` given,
+    a call counts only when its first argument is ``root`` or lies under it, so the log holds the
+    calls on the store under test and no call on another test's store.
+    """
     log = RequestLog()
     lock = threading.Lock()
+    prefix = str(root.resolve()) if root is not None else None
 
     def counted(cls: type, name: str) -> None:
         original = getattr(cls, name)
 
         @functools.wraps(original)
         def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
-            with lock:
-                log[name] += 1
-                target = args[0] if args else next(iter(kwargs.values()), "")
-                log.paths.append((name, str(getattr(target, "path", target))))
-            return original(self, *args, **kwargs)
+            target = args[0] if args else next(iter(kwargs.values()), "")
+            path = str(getattr(target, "path", target))
+            ours = prefix is None or path == prefix or path.startswith(f"{prefix}/")
+            if ours:
+                with lock:
+                    log[name] += 1
+                    log.paths.append((name, path))
+            result = original(self, *args, **kwargs)
+            if ours and name in ("ls", "find"):
+                with lock:
+                    log.listed.append((name, _listed_names(result)))
+            return result
 
         monkeypatch.setattr(cls, name, wrapper)
 

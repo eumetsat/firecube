@@ -212,6 +212,7 @@ def _resume_refusal(
                 target=product_uri,
                 run_id=journal.run_id,
                 reason=Placeholder('"<reason>"'),
+                yes_i_really_mean_it=True,
             ),
         )
     return MetadataStateError(
@@ -246,6 +247,7 @@ def _options_refusal(
                 target=product_uri,
                 run_id=journal.run_id,
                 reason=Placeholder('"<reason>"'),
+                yes_i_really_mean_it=True,
             ),
         ),
         step_id=journal.step_id,

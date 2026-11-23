@@ -85,7 +85,7 @@ def _time_steps(product: Product, source: _Source, profile: LayoutProfile) -> di
     hours = _hours_dimensions(profile)
     if not hours:
         return {}
-    record = product.manager.get_resolved_index(product=product.label)
+    record = product.manager.find_index_record(product=product.label)
     groups = record.index.get("groups") if record is not None else None
     described: dict[str, tuple[str, int]] = {}
     for group, entry in groups.items() if isinstance(groups, Mapping) else ():

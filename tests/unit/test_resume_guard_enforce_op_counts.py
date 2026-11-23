@@ -15,10 +15,14 @@
 from __future__ import annotations
 
 import logging
+import re
+import shutil
 import uuid
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import boto3
@@ -28,9 +32,12 @@ from direct_zarr_capable_test_plugin import DirectZarrCapableTestIngestor
 from s3fs import S3FileSystem
 
 from firecube.cli.main import cli
+from firecube.core.controlplane.claims import FilesystemClaimService
+from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.types import SpanCoverage
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
+from firecube.core.filesystem.obstore_backend import ObstoreAtomicWriter, ObstoreFilesystem
 from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.errors import ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
@@ -227,15 +234,19 @@ def driver_requests(monkeypatch: pytest.MonkeyPatch) -> RequestLog:
     return count_driver_requests(monkeypatch, FsspecFilesystem, FsspecAtomicWriter)
 
 
+def _cube_flags(cube: Path, driver: str) -> list[str]:
+    return [
+        *["--target", cube.as_uri(), "--product-name", "p"],
+        *["--storage-type", "local", "--storage-driver", driver, "--write-mode", "direct"],
+    ]
+
+
 def _cube_with_prior_runs(
     tmp_path: Path, prior_runs: int, driver: str = "fsspec"
 ) -> tuple[Path, list[str]]:
     """Preallocate a cube with the fixture plugin and record ``prior_runs`` completed runs."""
     cube = tmp_path / "cube.zarr"
-    flags = [
-        *["--target", cube.as_uri(), "--product-name", "p"],
-        *["--storage-type", "local", "--storage-driver", driver, "--write-mode", "direct"],
-    ]
+    flags = _cube_flags(cube, driver)
     preallocated = CliRunner().invoke(cli, ["zarr", "preallocate", DIRECT_PLUGIN, *flags])
     assert preallocated.exit_code == 0, preallocated.output
     manager = ChunkManager(
@@ -446,3 +457,133 @@ def test_symptom_p3_fsspec_append_cost_per_prior_run_is_checked_in_the_default_l
 ) -> None:
     """The per-run cost of p1 on fsspec with 2 and 4 prior runs, so the default CI lane sees it."""
     _assert_append_cost_is_flat_per_prior_run(monkeypatch, "fsspec", 2, 4)
+
+
+DRIVER_CLASSES = {
+    "fsspec": (FsspecFilesystem, FsspecAtomicWriter),
+    "obstore": (ObstoreFilesystem, ObstoreAtomicWriter),
+}
+HISTORY_SIZES = (10, 1000)
+PRIOR_RUN_READS = re.compile(r"/\.firecube/runs/prior-\d+/")
+SLICE_WITH_TIME_BOUNDS = {"time_min": "2024-01-01T00:00:00", "time_max": "2024-01-02T00:00:00"}
+
+
+@pytest.fixture(scope="module")
+def prior_run_cube(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Callable[[str, int, Path], tuple[Path, list[str]]]:
+    """Copy a cube with N prior runs into a directory; each history is built once per module."""
+    built: dict[tuple[str, int], Path] = {}
+
+    def copy_into(driver: str, prior_runs: int, into: Path) -> tuple[Path, list[str]]:
+        if (driver, prior_runs) not in built:
+            root = tmp_path_factory.mktemp(f"{driver}-{prior_runs}")
+            built[driver, prior_runs] = _cube_with_prior_runs(root, prior_runs, driver)[0]
+        cube = into / "cube.zarr"
+        shutil.copytree(built[driver, prior_runs], cube)
+        return cube, _cube_flags(cube, driver)
+
+    return copy_into
+
+
+def _most_reads_of_one_prior_run_file(log: RequestLog) -> int:
+    reads = Counter(
+        path
+        for name, path in log.paths
+        if name in ("open", "read_bytes", "read_snapshot") and PRIOR_RUN_READS.search(path)
+    )
+    return max(reads.values(), default=0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+def test_symptom_p23_e1_p23fix_a1_resume_append_makes_the_same_driver_calls_at_any_history_size(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    prior_run_cube: Callable[[str, int, Path], tuple[Path, list[str]]],
+    driver: str,
+) -> None:
+    """A DirectZarr append that only proceeds makes no more driver calls and lists no more names at 1000 prior runs than at 10."""
+    # Two writes follow the wall clock, not the history: the run record is rewritten on an append
+    # once 30 s have passed since its last write, and a held claim is renewed every 30 s. A run
+    # that a loaded machine stretches past 30 s makes those calls at one size and not at the
+    # other, so no renewal may fire here. Every other call is still counted.
+    # The count also keeps to this test's own directory. The driver patch sees every thread of the
+    # worker process, and a claim that an earlier test left held keeps a heartbeat thread that
+    # renews it against that test's store every 30 s. Those calls are on another store, not part
+    # of the cost of this append, and they land in one size's window and not the other's.
+    writer_defaults = cast(dict[str, Any], RunEventWriter.__init__.__kwdefaults__)
+    claim_defaults = cast(dict[str, Any], FilesystemClaimService.__init__.__kwdefaults__)
+    monkeypatch.setitem(writer_defaults, "heartbeat_threshold_s", 1e9)
+    monkeypatch.setitem(claim_defaults, "heartbeat_interval_s", 10**9)
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
+    calls: dict[int, int] = {}
+    listed_names: dict[int, int] = {}
+    for prior_runs in HISTORY_SIZES:
+        (tmp_path / str(prior_runs)).mkdir()
+        _, flags = prior_run_cube(driver, prior_runs, tmp_path / str(prior_runs))
+        log.clear()
+        argv = ["ingest", DIRECT_PLUGIN, "--input-data", "file:///tmp", *flags]
+        ingested = CliRunner().invoke(
+            cli, [*argv, "--option", "no_progress=true", "--option", "resume_existing=true"]
+        )
+        assert ingested.exit_code == 0, ingested.output
+        calls[prior_runs] = sum(log.values())
+        listed_names[prior_runs] = sum(len(names) for _, names in log.listed)
+    assert calls[max(HISTORY_SIZES)] == calls[min(HISTORY_SIZES)], calls
+    assert listed_names[max(HISTORY_SIZES)] == listed_names[min(HISTORY_SIZES)], listed_names
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prior_runs", HISTORY_SIZES)
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+def test_symptom_p23_p1c_p23fix_a1_guard_with_time_bounds_reads_each_prior_run_record_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    prior_run_cube: Callable[[str, int, Path], tuple[Path, list[str]]],
+    driver: str,
+    prior_runs: int,
+) -> None:
+    """With time bounds in the slice meta the guard reads no prior run's record more than once."""
+    cube, _ = prior_run_cube(driver, prior_runs, tmp_path)
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver])
+    manager = ChunkManager(
+        binding=make_test_binding(tmp_path, product=cube.name, label="p", driver=driver),  # type: ignore[arg-type]
+        workspace=tmp_path,
+    )
+    try:
+        guard = ResumeGuard(
+            plugin_name=DIRECT_PLUGIN,
+            chunk_manager=manager,
+            log=logging.getLogger(__name__),
+            slice_meta_keys=(),
+        )
+        log.clear()
+        guard.enforce(ctx=_make_ctx(), product="p", slice_meta=SLICE_WITH_TIME_BOUNDS)
+    finally:
+        manager.close()
+
+    assert _most_reads_of_one_prior_run_file(log) <= 1, dict(log)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("prior_runs", HISTORY_SIZES)
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+def test_symptom_p23_p3a_p23fix_a1_force_reingest_reads_each_prior_run_record_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    prior_run_cube: Callable[[str, int, Path], tuple[Path, list[str]]],
+    driver: str,
+    prior_runs: int,
+) -> None:
+    """A force_reingest append with no slice keys reads no prior run's record more than once."""
+    _, flags = prior_run_cube(driver, prior_runs, tmp_path)
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver])
+    argv = ["ingest", DIRECT_PLUGIN, "--input-data", "file:///tmp", *flags]
+
+    ingested = CliRunner().invoke(
+        cli, [*argv, "--option", "no_progress=true", "--option", "force_reingest=true"]
+    )
+
+    assert ingested.exit_code == 0, ingested.output
+    assert _most_reads_of_one_prior_run_file(log) <= 1, dict(log)

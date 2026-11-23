@@ -137,7 +137,9 @@ def test_populated_product_counts_runs_and_spans_slot_range(tmp_path: Path) -> N
 
 
 @pytest.mark.unit
-def test_populated_product_counts_runs_and_spans_legacy_path(tmp_path: Path) -> None:
+def test_symptom_p23_e1_p23fix_a1_populated_product_counts_runs_and_spans_legacy_path(
+    tmp_path: Path,
+) -> None:
     manager = _make_manager(tmp_path)
     _seed_completed_runs_with_spans(manager, run_count=5, span_count=3)
     guard = _make_guard(manager)
@@ -150,7 +152,7 @@ def test_populated_product_counts_runs_and_spans_legacy_path(tmp_path: Path) -> 
     assert guard.last_metrics is not None
     summary = guard.last_metrics.as_summary()
     assert summary["resume_guard_runs_enumerated"] == 0
-    assert summary["resume_guard_spans_scanned"] == 3
+    assert summary["resume_guard_spans_scanned"] == 0
     assert summary["resume_guard_enforce_duration_s"] >= 0.0
 
 

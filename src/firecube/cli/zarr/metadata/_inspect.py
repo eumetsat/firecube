@@ -24,7 +24,7 @@ import click
 
 from firecube.cli._shared_options import format_option
 from firecube.cli.zarr._common import echo_json, open_target, product_options
-from firecube.operations import list_applied_zarr_metadata_revisions, load_zarr_metadata_revisions
+from firecube.operations import load_zarr_metadata_revisions
 
 
 def _iso(timestamp: float) -> str:
@@ -114,7 +114,7 @@ def list_cmd(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    runs = list_applied_zarr_metadata_revisions(product, mark_undone=True)
+    runs = product.records.list_applied_metadata_revisions(mark_undone=True)
 
     if output_format == "json":
         echo_json(

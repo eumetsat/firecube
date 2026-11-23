@@ -12,13 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Convergence-policy alignment between ``ensure_resolved_index`` and
-``ensure_slot_index_model``.
+"""Convergence policy of ``ensure_resolved_index`` in its ClaimConflictError loser branch.
 
-Both primitives must apply the SAME 5-row policy in their ClaimConflictError
-loser branch — divergence causes one primitive to self-heal via re-mirror
-while the other refuses loudly, breaking operator expectations and pre-mirror
-cube startup:
+The loser applies a 5-row policy, so pre-mirror cube startup self-heals via
+re-mirror and a real disagreement is refused loudly:
 
 +-----+------------+---------------------+-----------------------+
 | Row | CP record  | Attrs hash          | Action                |
@@ -30,9 +27,8 @@ cube startup:
 | 5   | mismatches | *                   | reject (CP conflict)  |
 +-----+------------+---------------------+-----------------------+
 
-Each row is parametrized over both primitives so the assertion pair proves the
-policies stayed aligned. The transient-error row exercises the D14e exception
-categorization landed by task 29.
+The transient-error row exercises the D14e exception categorization landed by
+task 29.
 """
 
 from __future__ import annotations
@@ -45,18 +41,14 @@ import pytest
 
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
-    EVENT_SLOT_INDEX_MODEL_VERIFIED,
     ResolvedIndexRecord,
-    SlotIndexModelRecord,
     canonical_index_bytes,
 )
 from firecube.core.errors import (
     ClaimConflictError,
     ManifestError,
     ResolvedIndexConflictError,
-    SlotIndexModelConflictError,
 )
-from firecube.core.slot_index import SlotAxis, SlotIndexModel
 from tests.helpers.storage import make_test_binding
 
 pytestmark = [pytest.mark.integration, pytest.mark.architecture]
@@ -88,30 +80,12 @@ def _resolved_record(
     )
 
 
-def _slot_model(*, name: str = "align_model_v1") -> SlotIndexModel:
-    return SlotIndexModel(
-        name=name,
-        epoch="2026-01-01T00:00:00Z",
-        groups={"g1": SlotAxis(cadence_s=300, mode="exact")},
-    )
-
-
-def _slot_cp_record(model: SlotIndexModel) -> SlotIndexModelRecord:
-    return SlotIndexModelRecord(
-        model=model,
-        identity_hash=model.identity_hash,
-        schema_version="v1",
-        recorded_at="2026-01-01T00:00:00+00:00",
-        recorded_by_run_id="winner",
-    )
-
-
 class _ResolvedInvocation:
     """Bindings for ``ChunkManager.ensure_resolved_index``."""
 
     conflict_error: type[BaseException] = ResolvedIndexConflictError
     drift_error: type[BaseException] = ManifestError
-    get_cp_method: str = "get_resolved_index"
+    get_cp_method: str = "find_index_record"
     read_attrs_method: str = "read_resolved_index_attrs_hash"
     mirror_method: str = "_mirror_resolved_index_attrs"
 
@@ -142,75 +116,12 @@ class _ResolvedInvocation:
         return record
 
 
-class _SlotInvocation:
-    """Bindings for ``ChunkManager.ensure_slot_index_model``."""
-
-    conflict_error: type[BaseException] = SlotIndexModelConflictError
-    drift_error: type[BaseException] = SlotIndexModelConflictError
-    get_cp_method: str = "get_slot_index_model"
-    read_attrs_method: str = "read_slot_index_attrs_hash"
-    mirror_method: str = "_mirror_attrs"
-
-    def __init__(self, cm: ChunkManager) -> None:
-        self.cm = cm
-        self.model = _slot_model()
-
-    def call(self) -> Any:
-        return self.cm.ensure_slot_index_model(
-            product=_PRODUCT,
-            model=self.model,
-            run_id="loser",
-            max_retries=0,
-            initial_backoff_s=0.001,
-        )
-
-    def matching_cp(self) -> Any:
-        return _slot_cp_record(self.model)
-
-    def mismatched_cp(self) -> Any:
-        return _slot_cp_record(_slot_model(name="other_variant_v1"))
-
-    def declared_hash(self) -> str:
-        return self.model.identity_hash
-
-    def extract_record(self, result: Any) -> Any:
-        return result
-
-
-@pytest.fixture(
-    params=[
-        pytest.param(_ResolvedInvocation, id="ensure_resolved_index"),
-        pytest.param(_SlotInvocation, id="ensure_slot_index_model"),
-    ]
-)
-def invocation_cls(request: pytest.FixtureRequest) -> type[Any]:
-    return request.param
-
-
 def _install_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
     def _raise_conflict(self: ChunkManager, *_args: Any, **_kwargs: Any) -> Any:
         _ = self
         raise ClaimConflictError("winner-holds-claim")
 
     monkeypatch.setattr(ChunkManager, "acquire_claim", _raise_conflict)
-
-
-def _suppress_slot_event(monkeypatch: pytest.MonkeyPatch, cm: ChunkManager) -> list[str]:
-    """Suppress ``record_slot_index_model_event`` and capture invocations.
-
-    The slot loser branch emits ``EVENT_SLOT_INDEX_MODEL_VERIFIED`` after
-    accepting; the resolved-index primitive has no equivalent WAL event on
-    the loser branch. Returning a shared capture list lets Row 1 / Row 3
-    tests verify the slot primitive emitted VERIFIED without polluting the
-    resolved-index parametrization.
-    """
-    events: list[str] = []
-
-    def _record(*, event_type: str, **_: Any) -> None:
-        events.append(event_type)
-
-    monkeypatch.setattr(cm.repo, "record_slot_index_model_event", _record)
-    return events
 
 
 def _suppress_resolved_conflict_wal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -224,7 +135,6 @@ def _suppress_resolved_conflict_wal(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_row1_cp_match_attrs_absent_remirrors_and_accepts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    invocation_cls: type[Any],
 ) -> None:
     """Row 1: CP matches + attrs absent (None) → re-mirror + accept.
 
@@ -233,7 +143,7 @@ def test_row1_cp_match_attrs_absent_remirrors_and_accepts(
     authoritative CP record so older cubes converge cleanly on startup.
     """
     cm = _make_manager(tmp_path)
-    inv = invocation_cls(cm)
+    inv = _ResolvedInvocation(cm)
     _install_conflict(monkeypatch)
 
     cp = inv.matching_cp()
@@ -247,7 +157,6 @@ def test_row1_cp_match_attrs_absent_remirrors_and_accepts(
         mirror_calls.append((product, record))
 
     monkeypatch.setattr(ChunkManager, inv.mirror_method, _mirror)
-    slot_events = _suppress_slot_event(monkeypatch, cm)
 
     result = inv.call()
 
@@ -255,11 +164,6 @@ def test_row1_cp_match_attrs_absent_remirrors_and_accepts(
         f"Row 1 must call re-mirror exactly once with the CP record; got {mirror_calls!r}"
     )
     assert inv.extract_record(result) == cp
-
-    if isinstance(inv, _SlotInvocation):
-        assert slot_events == [EVENT_SLOT_INDEX_MODEL_VERIFIED], (
-            f"slot loser must emit VERIFIED after re-mirror; got {slot_events!r}"
-        )
 
 
 @pytest.mark.parametrize(
@@ -275,7 +179,6 @@ def test_row1_cp_match_attrs_absent_remirrors_and_accepts(
 def test_row2_cp_match_attrs_transient_error_propagates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    invocation_cls: type[Any],
     transient_exc: BaseException,
 ) -> None:
     """Row 2: CP matches + attrs read raises transient error → propagate.
@@ -284,7 +187,7 @@ def test_row2_cp_match_attrs_transient_error_propagates(
     silently swallowing them here would mask cluster-wide storage faults.
     """
     cm = _make_manager(tmp_path)
-    inv = invocation_cls(cm)
+    inv = _ResolvedInvocation(cm)
     _install_conflict(monkeypatch)
 
     cp = inv.matching_cp()
@@ -302,7 +205,6 @@ def test_row2_cp_match_attrs_transient_error_propagates(
         inv.mirror_method,
         lambda self, product, record: mirror_calls.append((product, record)),
     )
-    _suppress_slot_event(monkeypatch, cm)
 
     with pytest.raises(type(transient_exc)):
         inv.call()
@@ -315,11 +217,10 @@ def test_row2_cp_match_attrs_transient_error_propagates(
 def test_row3_cp_match_attrs_match_accepts_without_remirror(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    invocation_cls: type[Any],
 ) -> None:
     """Row 3: CP matches + attrs matches → accept (no re-mirror needed)."""
     cm = _make_manager(tmp_path)
-    inv = invocation_cls(cm)
+    inv = _ResolvedInvocation(cm)
     _install_conflict(monkeypatch)
 
     cp = inv.matching_cp()
@@ -336,27 +237,20 @@ def test_row3_cp_match_attrs_match_accepts_without_remirror(
         inv.mirror_method,
         lambda self, product, record: mirror_calls.append((product, record)),
     )
-    slot_events = _suppress_slot_event(monkeypatch, cm)
 
     result = inv.call()
 
     assert mirror_calls == [], "Row 3 must NOT re-mirror when attrs already match"
     assert inv.extract_record(result) == cp
 
-    if isinstance(inv, _SlotInvocation):
-        assert slot_events == [EVENT_SLOT_INDEX_MODEL_VERIFIED], (
-            f"slot loser must emit VERIFIED on full convergence; got {slot_events!r}"
-        )
-
 
 def test_row4_cp_match_attrs_mismatch_rejects_with_drift(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    invocation_cls: type[Any],
 ) -> None:
     """Row 4: CP matches + attrs mismatch → reject with drift error naming both hashes."""
     cm = _make_manager(tmp_path)
-    inv = invocation_cls(cm)
+    inv = _ResolvedInvocation(cm)
     _install_conflict(monkeypatch)
 
     cp = inv.matching_cp()
@@ -370,7 +264,6 @@ def test_row4_cp_match_attrs_mismatch_rejects_with_drift(
         inv.mirror_method,
         lambda self, product, record: mirror_calls.append((product, record)),
     )
-    _suppress_slot_event(monkeypatch, cm)
 
     with pytest.raises(inv.drift_error) as excinfo:
         inv.call()
@@ -388,11 +281,10 @@ def test_row4_cp_match_attrs_mismatch_rejects_with_drift(
 def test_row5_cp_mismatch_rejects_with_conflict(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    invocation_cls: type[Any],
 ) -> None:
     """Row 5: CP mismatch → reject with conflict error (existing behavior)."""
     cm = _make_manager(tmp_path)
-    inv = invocation_cls(cm)
+    inv = _ResolvedInvocation(cm)
     _install_conflict(monkeypatch)
 
     other_cp = inv.mismatched_cp()
@@ -407,7 +299,6 @@ def test_row5_cp_mismatch_rejects_with_conflict(
         return None
 
     monkeypatch.setattr(ChunkManager, inv.read_attrs_method, _read_attrs)
-    _suppress_slot_event(monkeypatch, cm)
 
     with pytest.raises(inv.conflict_error) as excinfo:
         inv.call()

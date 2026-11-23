@@ -648,7 +648,7 @@ def test_bt2_poison_delete_flow(tmp_path: Path, driver: Literal["fsspec", "obsto
             meta={"plugin": "test"},
         )
 
-        non_terminal_before = manager.list_runs(product=product, non_terminal=True)
+        non_terminal_before = manager.unfinished_runs(product=product).runs
         assert [run.run_id for run in non_terminal_before] == [run_id]
         assert non_terminal_before[0].status == "started"
 
@@ -672,7 +672,7 @@ def test_bt2_poison_delete_flow(tmp_path: Path, driver: Literal["fsspec", "obsto
         statuses = {run.run_id: run.status for run in runs_after}
         assert statuses == {run_id: "abandoned"}
 
-        assert manager.list_runs(product=product, non_terminal=True) == []
+        assert manager.unfinished_runs(product=product).runs == ()
     finally:
         manager.close()
 

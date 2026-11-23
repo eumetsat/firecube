@@ -14,7 +14,7 @@
 
 """Architectural gate for the CLI boundary, with a tagged allowlist of today's debt.
 
-Seven checks walk ``src/firecube`` with :mod:`ast`:
+Eleven checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operations``:
 
 1. Click is imported only below ``src/firecube/cli/``.
 2. ``firecube.cli`` is imported only below ``src/firecube/cli/``.
@@ -28,6 +28,16 @@ Seven checks walk ``src/firecube`` with :mod:`ast`:
 7. ``cli/`` imports from ``firecube`` only ``firecube.cli``, ``firecube.operations``,
    ``firecube.sdk`` and ``firecube.core.errors``; imports
    under ``TYPE_CHECKING`` and inside functions count. Other imports are rows.
+8. No ``cli/`` module constructs ``ChunkManager``; a command reaches the control plane through
+   ``product.manager`` (row table ``_CHUNK_MANAGER_ROWS``, empty).
+9. No ``cli/`` module imports ``ChunkManager`` from ``firecube.operations``, and the name is not
+   in ``firecube.operations.__all__``.
+10. The CLI read commands (``_READ_COMMANDS``: chunks list, chunks runs list, chunks claims
+    list, release list and show, snapshot list and show, zarr slots, zarr metadata list)
+    reach no ``.manager`` attribute, in the command function or a module-level helper of its
+    module; they read through ``product.records``. The other commands keep ``product.manager``.
+11. No ``cli/`` module still imports from ``firecube.core`` what the read view exports
+    (``_SURFACE_READ_VIEW_ROWS``, allowed until then, never required).
 
 Existing debt is listed in the row tables below. Each row carries a tag,
 ``PERMANENT: <reason>`` or ``UNTIL <owner>: <reason>``. Rows only shrink by
@@ -65,9 +75,6 @@ _CLI_IMPORT_ROWS: dict[str, str] = {
 }
 # Text rows, one per line: "path below src/firecube | enclosing scope | sorted tokens".
 _CLI_TEXT_PERMANENT = {
-    "core/controlplane/manager.py | ChunkManager._apply_slot_model_precedence | firecube will": (
-        "PERMANENT: prose, the phrase firecube will not adopt it names no command"
-    ),
     "core/filesystem/_obstore_compat.py | require_obstore | --storage-driver": (
         "PERMANENT: dependency-install hint that names --storage-driver"
     ),
@@ -112,7 +119,6 @@ advise.py | firecube.core.cf.validator | advise on the facade
 archive/_inspect.py | firecube.core.archive.tensogram.inspection | inspect dispatch
 archive/_inspect.py | firecube.core.archive.zip.archive | inspect dispatch
 chunks/_delete.py | firecube.core.controlplane.types | chunks multi-store
-chunks/_list.py | firecube.core.controlplane.types | chunks multi-store
 chunks/_manager.py | firecube.core.config | chunks multi-store
 chunks/_manager.py | firecube.core.product.identity | chunks multi-store
 chunks/_manager.py | firecube.core.runtime | chunks multi-store
@@ -167,10 +173,31 @@ zarr/_slots.py | firecube.ingestor.runtime.slot_plan | slot-plan errors, PLAN_RA
 zarr/_slots.py | firecube.ingestor.templates.direct_zarr | DirectZarrIngestor type check
 zarr/_validate.py | firecube.core.zarr.validation | validation
 """
+# path below src/firecube -> tag. A cli/ module that constructs ChunkManager itself. Empty: every
+# command reaches the control plane through `product.manager`.
+_CHUNK_MANAGER_ROWS: dict[str, str] = {}
 _SURFACE_ROWS: dict[str, str] = {
     f"{path} | {module}": f"UNTIL {owner}: {why}"
     for owner, table in (("phase-b", _SURFACE_PHASE_B), ("unscheduled", _SURFACE_UNSCHEDULED))
     for path, module, why in (row.split(" | ") for row in table.strip().splitlines())
+}
+# Rows the read view removes: `chunks list` takes SpanInfo from firecube.operations. Allowed until
+# the read-view change lands, never required, and `test_cli_surface_rows_of_the_read_view_*`
+# fails while the import is still there.
+_SURFACE_READ_VIEW_ROWS: dict[str, str] = {
+    "chunks/_list.py | firecube.core.controlplane.types": "UNTIL read-view: SpanInfo import",
+}
+# The CLI read commands: id -> (module below src/firecube/cli, command function).
+_READ_COMMANDS: dict[str, tuple[str, str]] = {
+    "chunks-list": ("chunks/_list.py", "list_cmd"),
+    "chunks-runs-list": ("chunks/_runs.py", "list_cmd"),
+    "chunks-claims-list": ("chunks/_claims.py", "list_cmd"),
+    "release-list": ("release/_inspect.py", "list_cmd"),
+    "release-show": ("release/_inspect.py", "show"),
+    "snapshot-list": ("snapshot/_inspect.py", "list_cmd"),
+    "snapshot-show": ("snapshot/_inspect.py", "show"),
+    "zarr-slots": ("zarr/_slots.py", "slots"),
+    "zarr-metadata-list": ("zarr/metadata/_inspect.py", "list_cmd"),
 }
 
 
@@ -514,7 +541,8 @@ def test_cli_exits_only_through_exit_code() -> None:
     _fail("cli/ must end a command with click.exceptions.Exit(ExitCode.X)", offenders, [])
 
 
-def test_cli_imports_only_the_public_surface() -> None:
+def _surface_imports_found() -> set[str]:
+    """Return ``path | module`` for every firecube import of a cli/ module beyond the surface."""
     found: set[str] = set()
     for path in _py_files(_CLI_ROOT):
         tree = _parse(path)
@@ -530,25 +558,167 @@ def test_cli_imports_only_the_public_surface() -> None:
                 continue
             if module not in _PUBLIC_SURFACE:
                 found.add(f"{path.relative_to(_CLI_ROOT).as_posix()} | {module}")
+    return found
+
+
+def test_cli_imports_only_the_public_surface() -> None:
+    found = _surface_imports_found()
     _fail(
         "cli/ imports firecube beyond the public surface (row key: path | module)",
         [
             f"not allowed, add a tagged row or use the facade: {key!r}"
-            for key in found - _SURFACE_ROWS.keys()
+            for key in found - _SURFACE_ROWS.keys() - _SURFACE_READ_VIEW_ROWS.keys()
         ],
         _stale_keys(_SURFACE_ROWS, found, "public-surface import"),
     )
 
 
+def test_cli_surface_rows_of_the_read_view_are_gone_symptom_p23_cli_surface_p23fix_d1() -> None:
+    still = [
+        f"{key!r}: import it from firecube.operations"
+        for key in sorted(_surface_imports_found() & _SURFACE_READ_VIEW_ROWS.keys())
+    ]
+    _fail("cli/ still imports what the read view exports", still, [])
+
+
+def _manager_access_lines(path: Path, function: str) -> list[int]:
+    """Return the lines where a command function or an undecorated helper reaches `.manager`.
+
+    A helper is a module-level function that is no Click command. A `getattr(x, "manager")`
+    call counts as an access.
+    """
+    scope = [
+        node
+        for node in _parse(path).body
+        if isinstance(node, ast.FunctionDef)
+        and (
+            node.name == function
+            or not any("command" in ast.unparse(deco) for deco in node.decorator_list)
+        )
+    ]
+    return sorted(
+        node.lineno
+        for fn in scope
+        for node in ast.walk(fn)
+        if (isinstance(node, ast.Attribute) and node.attr == "manager")
+        or (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", "") == "getattr"
+            and any(isinstance(a, ast.Constant) and a.value == "manager" for a in node.args[1:])
+        )
+    )
+
+
+@pytest.mark.parametrize("command", _READ_COMMANDS)
+def test_symptom_p23_cli_reads_view_read_commands_reach_no_manager_p23fix_d1(
+    command: str,
+) -> None:
+    module, function = _READ_COMMANDS[command]
+    path = _CLI_ROOT / module
+    assert function in {n.name for n in _parse(path).body if isinstance(n, ast.FunctionDef)}
+    _fail(
+        f"`{command}` must read through product.records",
+        [
+            f"{_rel(path)}:{line}: reaches .manager"
+            for line in _manager_access_lines(path, function)
+        ],
+        [],
+    )
+
+
+def _chunk_manager_construction_lines(tree: ast.Module) -> list[int]:
+    """Return the lines of calls that build a ChunkManager, through any alias in the module.
+
+    A name counts as ChunkManager when it is ``ChunkManager``, an attribute spelled
+    ``ChunkManager`` of any object, a ``getattr(..., "ChunkManager")`` call, a name bound by
+    ``from ... import ChunkManager as <name>``, or a name assigned from any of these. Assignments
+    are followed to a fixed point, in every scope of the module.
+    """
+    aliases: set[str] = set()
+
+    def is_chunk_manager(node: ast.expr | None) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id == "ChunkManager" or node.id in aliases
+        if isinstance(node, ast.Attribute):
+            return node.attr == "ChunkManager"
+        if isinstance(node, ast.Call) and len(node.args) == 2:
+            name = getattr(node.func, "id", "")
+            second = node.args[1]
+            return (
+                name == "getattr"
+                and isinstance(second, ast.Constant)
+                and second.value == "ChunkManager"
+            )
+        return False
+
+    nodes = list(ast.walk(tree))
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            aliases |= {a.asname or a.name for a in node.names if a.name == "ChunkManager"}
+    grown = True
+    while grown:
+        grown = False
+        for node in nodes:
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr):
+                targets, value = [node.target], node.value
+            else:
+                continue
+            if is_chunk_manager(value):
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id not in aliases:
+                        aliases.add(target.id)
+                        grown = True
+    return [n.lineno for n in nodes if isinstance(n, ast.Call) and is_chunk_manager(n.func)]
+
+
+def test_cli_constructs_no_chunk_manager_symptom_p23_cm_public_p23fix_c7() -> None:
+    found: dict[str, list[int]] = {}
+    for path in _py_files(_CLI_ROOT):
+        if lines := _chunk_manager_construction_lines(_parse(path)):
+            found[path.relative_to(_SRC_ROOT.parent).as_posix()] = lines
+    offenders = [
+        f"src/{rel}:{line}: constructs ChunkManager, use product.manager"
+        for rel, lines in found.items()
+        if rel not in _CHUNK_MANAGER_ROWS
+        for line in lines
+    ]
+    _fail(
+        "cli/ builds its own ChunkManager",
+        offenders,
+        _stale_keys(_CHUNK_MANAGER_ROWS, set(found), "ChunkManager construction path"),
+    )
+
+
+def test_chunk_manager_is_not_public_symptom_p23_cm_public_p23fix_c7() -> None:
+    import firecube.operations as operations
+
+    imports = [
+        f"{_rel(path)}:{node.lineno}: imports ChunkManager from firecube.operations"
+        for path in _py_files(_CLI_ROOT)
+        for node in ast.walk(_parse(path))
+        if isinstance(node, ast.ImportFrom)
+        and node.module == "firecube.operations"
+        and any(alias.name == "ChunkManager" for alias in node.names)
+    ]
+    exported = ["firecube.operations.__all__ lists ChunkManager"] * (
+        "ChunkManager" in operations.__all__
+    )
+    _fail("ChunkManager is not part of the public surface", [*exported, *imports], [])
+
+
 def test_allowlist_tags_are_well_formed() -> None:
     tags = [
         *_SURFACE_ROWS.values(),
+        *_SURFACE_READ_VIEW_ROWS.values(),
         *_CLICK_ROWS.values(),
         *_CLI_IMPORT_ROWS.values(),
         *_CLI_TEXT_ROWS.values(),
         *_CLI_TEXT_FILE_ROWS.values(),
         *_PRIVATE_IMPORT_ROWS.values(),
         *_URI_PARSE_ROWS.values(),
+        *_CHUNK_MANAGER_ROWS.values(),
         *(tag for _cap, tag in _LINE_CEILING_ROWS.values()),
     ]
     bad = [f"malformed tag: {tag!r}" for tag in tags if not _TAG.match(tag)]

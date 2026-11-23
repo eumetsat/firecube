@@ -75,7 +75,7 @@ def list_cmd(
     rows: list[tuple[BoundProduct, ClaimInfo]] = [
         (product, claim)
         for product in scoped_products(ctx, workspace, target, all_products)
-        for claim in product.manager.list_claims(product=product.label)
+        for claim in product.records.held_claims(order="listing")
     ]
     claims = [claim for _product, claim in rows]
 

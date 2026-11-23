@@ -63,12 +63,6 @@ class _AdHocRevision:
         return (self._patch,)
 
 
-def _plugin_name(producer: Mapping[str, Any]) -> str:
-    plugin = producer.get("plugin")
-    name = plugin.get("name") if isinstance(plugin, Mapping) else None
-    return name if isinstance(name, str) and name else "unknown"
-
-
 def apply_ad_hoc_zarr_metadata_revision(
     product: Product,
     *,
@@ -135,8 +129,8 @@ def apply_ad_hoc_zarr_metadata_revision(
     )
     producer = None
     if product.manager.has_control_plane(product.label):
-        found = product.manager.latest_run_producer(product.label)
-        producer = None if found is None else _plugin_name(found[1])
+        found = product.manager.latest_producer(product=product.label)
+        producer = None if found is None else found.plugin or "unknown"
     result = _apply_step(
         product,
         step=_AdHocRevision(revision_id, patch),

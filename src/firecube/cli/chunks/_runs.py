@@ -177,7 +177,7 @@ def list_cmd(
     use to identify stuck or failed runs before abandoning"""
     product = target_product(ctx, workspace, target)
     product_name = product.label
-    runs = product.manager.list_runs(product=product_name, status=status)
+    runs = product.records.list_runs(status=status, order="listing")
 
     if output_format == "json":
         click.echo(

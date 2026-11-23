@@ -26,16 +26,6 @@ StorageDriverConfig = importlib.import_module(
 ).StorageDriverConfig
 
 
-class _FakeChunkManager:
-    def __init__(self, *, binding, workspace, filesystem=None) -> None:
-        self.binding = binding
-        self.workspace = workspace
-        self.base_uri = binding.identity.product_uri
-
-    def close(self) -> None:
-        pass
-
-
 def _recorded_label(uri, *, format, driver):
     return "TEST_PRODUCT.zarr"
 
@@ -59,7 +49,6 @@ def test_target_product_uses_default_driver_when_storage_config_missing(
         "from_storage_config_or_default",
         classmethod(_recording_factory),
     )
-    monkeypatch.setattr(manager_module, "ChunkManager", _FakeChunkManager)
     monkeypatch.setattr("firecube.core.product.open._recorded_label", _recorded_label)
     monkeypatch.setattr(manager_module, "get_config", lambda ctx: {})
     monkeypatch.setattr(manager_module, "get_storage_config", lambda *args, **kwargs: None)
@@ -69,7 +58,7 @@ def test_target_product_uses_default_driver_when_storage_config_missing(
     ).manager
 
     assert calls == [None]
-    assert manager.binding.driver == StorageDriverConfig.from_storage_config_or_default(None)
+    assert manager.repo.binding.driver == StorageDriverConfig.from_storage_config_or_default(None)
 
 
 def test_target_product_uses_storage_config_driver_when_present(
@@ -96,7 +85,6 @@ def test_target_product_uses_storage_config_driver_when_present(
         "from_storage_config_or_default",
         classmethod(_recording_factory),
     )
-    monkeypatch.setattr(manager_module, "ChunkManager", _FakeChunkManager)
     monkeypatch.setattr("firecube.core.product.open._recorded_label", _recorded_label)
     monkeypatch.setattr(manager_module, "get_config", lambda ctx: {"storage": True})
     monkeypatch.setattr(
@@ -110,4 +98,4 @@ def test_target_product_uses_storage_config_driver_when_present(
     ).manager
 
     assert calls == [storage_config]
-    assert manager.binding.driver == StorageDriverConfig.from_storage_config(storage_config)
+    assert manager.repo.binding.driver == StorageDriverConfig.from_storage_config(storage_config)

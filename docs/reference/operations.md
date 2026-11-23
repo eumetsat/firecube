@@ -27,10 +27,6 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ::: firecube.operations.StorageUri
 
-::: firecube.operations.ChunkManager
-    options:
-        members: false
-
 ### Resolving Settings
 
 ::: firecube.operations.resolve_product_name
@@ -38,6 +34,28 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 ::: firecube.operations.resolve_storage_config
 
 ::: firecube.operations.resolve_slot_window
+
+### Building an Ingestor
+
+::: firecube.operations.create_ingestor
+
+## Reading Records
+
+`Product.records` returns the read view of the control-plane records of a product.
+
+::: firecube.operations.ProductRecords
+
+::: firecube.operations.RunInfo
+
+::: firecube.operations.SpanInfo
+
+::: firecube.operations.ClaimInfo
+
+::: firecube.operations.RunProducer
+
+::: firecube.operations.UnfinishedRuns
+
+::: firecube.operations.Snapshot
 
 ## Archive
 
@@ -69,8 +87,6 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ::: firecube.operations.apply_ad_hoc_zarr_metadata_revision
 
-::: firecube.operations.list_applied_zarr_metadata_revisions
-
 ::: firecube.operations.load_zarr_metadata_revisions
 
 ::: firecube.operations.ZarrMetadataRevisionResult
@@ -87,10 +103,6 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 
 ::: firecube.operations.create_release_for_product
 
-::: firecube.operations.list_releases_for_product
-
-::: firecube.operations.read_release_for_product
-
 ::: firecube.operations.verify_release_for_product
 
 ::: firecube.operations.diff_release_for_product
@@ -102,8 +114,6 @@ The module does not re-export exceptions. Most are in `firecube.core.errors`. So
 ::: firecube.operations.ReleasePlan
 
 ::: firecube.operations.ReleaseCreateResult
-
-::: firecube.operations.ReleaseListing
 
 ::: firecube.operations.ReleaseCheck
 
