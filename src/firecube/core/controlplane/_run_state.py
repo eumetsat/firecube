@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final
@@ -367,6 +367,186 @@ class RunSegmentJudge:
         ):
             return None
         return f"Run {self._run_id} has a torn WAL tail in a non-recoverable position."
+
+
+class LedgerKind(StrEnum):
+    """The kind of one ledger entry."""
+
+    COMPLETE = "complete"
+    FAILED = "failed"
+    ABANDON = "abandon"
+    DELETE = "delete"
+    REPLACE = "replace"
+    MAINTENANCE = "maintenance"
+
+
+LEDGER_WINDOW: Final = 1000
+"""H: a completion created more than this many entries after its `seen` is void."""
+
+_KIND_STATES: Final[Mapping[LedgerKind, RunState]] = {
+    LedgerKind.COMPLETE: RunState.COMPLETE,
+    LedgerKind.MAINTENANCE: RunState.COMPLETE,
+    LedgerKind.DELETE: RunState.COMPLETE,
+    LedgerKind.REPLACE: RunState.COMPLETE,
+    LedgerKind.FAILED: RunState.FAILED,
+    LedgerKind.ABANDON: RunState.ABANDONED,
+}
+_SPAN_EFFECT_KINDS: Final = frozenset(
+    {LedgerKind.COMPLETE, LedgerKind.MAINTENANCE, LedgerKind.DELETE, LedgerKind.REPLACE}
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LedgerEntry:
+    """One parsed ledger entry.
+
+    Attributes:
+        n: The entry's number.
+        kind: What the entry records.
+        op: The writer's token; an entry with the own token is the writer's own.
+        run_id: The run the entry belongs to.
+        attempt: The attempt of that run, or None.
+        seen: The ledger head the writer saw before its create, or None.
+        base: The ledger position the entry was planned on, or None.
+        footprint: Merged inclusive slot ranges per group the entry touches; None means unknown.
+        run_dir: The run directory relative to `.firecube/`, or None.
+        segments: The event segment names whose events the entry puts in effect.
+        replans: How often the entry was planned again; information only.
+    """
+
+    n: int
+    kind: LedgerKind
+    op: str
+    run_id: str
+    attempt: str | None = None
+    seen: int | None = None
+    base: int | None = None
+    footprint: Mapping[str, tuple[tuple[int, int], ...]] | None = None
+    run_dir: str | None = None
+    segments: tuple[str, ...] = ()
+    replans: int = 0
+
+    @property
+    def state(self) -> RunState | None:
+        """The terminal state the entry gives its attempt; a delete or replace completes it."""
+        return _KIND_STATES.get(self.kind)
+
+    @property
+    def is_terminal(self) -> bool:
+        """True when the entry ends its attempt."""
+        return self.kind in _KIND_STATES
+
+    @property
+    def puts_spans_in_effect(self) -> bool:
+        """True when the entry, once it takes effect, puts its run's events in effect."""
+        return self.kind in _SPAN_EFFECT_KINDS
+
+    @property
+    def key(self) -> tuple[str, str | None]:
+        """The attempt the entry belongs to, as `(run_id, attempt)`."""
+        return (self.run_id, self.attempt)
+
+    def touches(self, group: str, start: int, end: int) -> bool:
+        """Tell whether the footprint meets the half-open slots `[start, end)` of `group`."""
+        if self.footprint is None:
+            return True
+        return any(first < end and last >= start for first, last in self.footprint.get(group, ()))
+
+
+def parse_ledger_entry(data: bytes, *, n: int) -> LedgerEntry:
+    """Parse the bytes stored as ledger entry `n`.
+
+    Raises:
+        ValueError: The bytes are not an entry document, or record another number.
+    """
+    payload = json.loads(data.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"ledger entry {n} is not a JSON object")
+    if payload.get("n") != n:
+        raise ValueError(f"ledger entry {n} records the number {payload.get('n')!r}")
+    kind = LedgerKind(payload.get("kind"))
+    op, run_id = payload.get("op"), payload.get("run_id")
+    if not isinstance(op, str) or not op or not isinstance(run_id, str) or not run_id:
+        raise ValueError(f"ledger entry {n} records no op or no run id")
+    attempt = payload.get("attempt")
+    found_run = payload.get("run")
+    run: dict[str, Any] = found_run if isinstance(found_run, dict) else {}
+    found_names = run.get("segments")
+    names: list[Any] = found_names if isinstance(found_names, list) else []
+    return LedgerEntry(
+        n=n,
+        kind=kind,
+        op=op,
+        run_id=run_id,
+        attempt=attempt if isinstance(attempt, str) else None,
+        seen=_optional_int(payload.get("seen")),
+        base=_optional_int(payload.get("base")),
+        footprint=_footprint(payload.get("footprint")),
+        run_dir=run.get("dir") if isinstance(run.get("dir"), str) else None,
+        segments=tuple(str(name) for name in names),
+        replans=_optional_int(payload.get("replans")) or 0,
+    )
+
+
+def first_terminal_entries(
+    entries: Iterable[LedgerEntry], *, window: int = LEDGER_WINDOW
+) -> dict[tuple[str, str | None], LedgerEntry]:
+    """Fold entries in number order: the first terminal entry of each attempt wins.
+
+    A later terminal entry of the same attempt is void, and so is a completion created more
+    than `window` entries after its `seen`.
+    """
+    winners: dict[tuple[str, str | None], LedgerEntry] = {}
+    for entry in sorted(entries, key=lambda item: item.n):
+        if not entry.is_terminal or entry.key in winners:
+            continue
+        if entry.seen is not None and entry.n - entry.seen > window:
+            continue
+        winners[entry.key] = entry
+    return winners
+
+
+def ledger_run_state(
+    record: RunRecord,
+    attempt: object,
+    winners: Mapping[tuple[str, str | None], LedgerEntry],
+    *,
+    run_id: str,
+) -> RunState:
+    """Return the state of a run of the ledger layout, its `run.json` judged as `record`.
+
+    The winning terminal entry of the attempt that `run.json` names decides; without one,
+    `run.json` decides, except that a recorded completion without an entry is no completion.
+    A damaged `run.json` takes the newest winning entry of the run. A record that names no
+    attempt was written before the ledger, and `run.json` decides.
+    """
+    if isinstance(attempt, str) and not record.is_damaged:
+        winner = winners.get((run_id, attempt))
+        if winner is not None and winner.state is not None:
+            return winner.state
+        return RunState.STARTED if record.state is RunState.COMPLETE else record.state
+    if record.is_damaged:
+        own = [entry for (rid, _), entry in winners.items() if rid == run_id]
+        newest = max(own, key=lambda entry: entry.n).state if own else None
+        if newest is not None:
+            return newest
+    return record.state
+
+
+def _optional_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _footprint(value: object) -> dict[str, tuple[tuple[int, int], ...]] | None:
+    if not isinstance(value, dict):
+        return None
+    found: dict[str, tuple[tuple[int, int], ...]] = {}
+    for group, ranges in value.items():
+        if not isinstance(ranges, list):
+            return None
+        pairs = [r for r in ranges if isinstance(r, list) and len(r) == 2]
+        found[str(group)] = tuple((int(r[0]), int(r[1])) for r in pairs)
+    return found
 
 
 def _damaged(reason: str) -> RunRecord:

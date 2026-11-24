@@ -16,34 +16,54 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
 import time
-import uuid
 from collections.abc import Callable, Generator, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from firecube.core.controlplane._active import unfinished_runs, upgrade_store
-from firecube.core.controlplane._compact import (
-    read_latest_pointer,
+from firecube.core.controlplane._checkpoint import (
+    CHECKPOINT_INTERVAL,
+    LONG_TAIL,
+    CheckpointDamageError,
+    CheckpointStore,
+    CheckpointWriter,
+    LoadedState,
+    Scope,
+    hint_uri,
+    load_state,
+    manifest_key,
+    read_hint,
+    stale_hours,
 )
+from firecube.core.controlplane._event_processor import apply_events, record_to_chunk_info
 from firecube.core.controlplane._helpers import (
     describe_control_plane,
 )
 from firecube.core.controlplane._helpers import (
     open_controlplane_fs_cached as _open_controlplane_fs_cached,
 )
+from firecube.core.controlplane._ledger import (
+    ATTEMPT_STALE_S,
+    LayoutMode,
+    Ledger,
+    LedgerRunWriter,
+    MarkerView,
+    read_layout,
+    view_markers,
+    winners,
+)
 from firecube.core.controlplane._paths import run_dir_for
 from firecube.core.controlplane._projection import ManifestProjection
 from firecube.core.controlplane._run_state import (
     RUN_ENTRY_NOT_A_DIRECTORY,
     UNREADABLE_RUN_SEGMENT,
+    LedgerEntry,
     RunState,
     classify_entry,
     describe_damage,
@@ -64,13 +84,10 @@ from firecube.core.controlplane.repo_utils import (
 )
 from firecube.core.controlplane.types import (
     CLAIMS_DIRNAME,
-    COMPACT_DIRNAME,
     CONTROL_DIRNAME,
     DEFAULT_RUN_STALE_THRESHOLD_S,
     EVENT_CONSOLIDATED_TIME_COORD,
-    LATEST_POINTER,
     RUNS_DIRNAME,
-    SCHEMA_VERSION,
     TIME_COORD_CONSOLIDATION_RUN_ID,
     ClaimInfo,
     IndexEnsuredEvent,
@@ -90,9 +107,11 @@ from firecube.core.filesystem import StorageFilesystem, StorageFilesystemFull
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.session import _literal_delete
 from firecube.core.storage.uri import StorageUri
-from firecube.core.uris import is_remote_target
 
 log = logging.getLogger(__name__)
+
+# The claim categories an attempt takes only while it holds a marker (P8).
+_MARKER_COVERED_CATEGORIES = frozenset({"zarr_region", "parquet_path"})
 
 
 class UnparseableSpanBoundsError(ManifestError):
@@ -258,8 +277,8 @@ class ManifestRepository:
         self._run_entries_cache: _RunEntriesCache | None = None
         self.log = logging.getLogger(f"{__name__}.ManifestRepository")
         self._writers: dict[tuple[str, str], RunEventWriter] = {}
-        # Products whose store mark this repository has seen or written (see `_active`).
-        self._marked_products: set[str] = set()
+        # The layout each product's `schema.json` named, once it named one (see `_ledger`).
+        self._layouts: dict[str, LayoutMode] = {}
         self._resolver: _ControlRootResolver | None = None
         self._fs: Any | None = None
         self.claims: FilesystemClaimService | None = None
@@ -484,7 +503,32 @@ class ManifestRepository:
         yield from self._projection.parse_manifest(manifest_uri)
 
     def list_runs(self, *, product: str, status: str | None = None) -> list[RunInfo]:
-        return self._projection.list_runs(product=product, status=status)
+        """List the runs of the product, of one `status` when it is given.
+
+        On a ledger store a started run's age is the newest `hb` of its attempt markers, as
+        `unfinished_runs` reads it; a run without a marker keeps its `run.json` age.
+        """
+        runs = self._projection.list_runs(product=product, status=status)
+        started = RunState.STARTED.value
+        if self._layout(product) is not LayoutMode.LEDGER or all(
+            run.status != started for run in runs
+        ):
+            return runs
+        heartbeats: dict[str, float] = {}
+        for view in self.attempt_markers(product):
+            heartbeats[view.run_id] = max(
+                view.heartbeat, heartbeats.get(view.run_id, view.heartbeat)
+            )
+        return [
+            replace(
+                run,
+                updated_at=heartbeats[run.run_id],
+                stale_threshold_s=int(ATTEMPT_STALE_S),
+            )
+            if run.status == started and run.run_id in heartbeats
+            else run
+            for run in runs
+        ]
 
     def list_stale_runs(self, *, product: str) -> list[RunInfo]:
         return [run for run in self.unfinished_runs_strict(product=product) if run.stale]
@@ -524,38 +568,207 @@ class ManifestRepository:
     def unfinished_runs(
         self, *, product: str, upgrade: bool = False
     ) -> tuple[list[RunInfo], list[tuple[str, str]]]:
-        """Answer "is any run unfinished or damaged?" from the markers, else the full scan.
+        """Answer "is any run unfinished or damaged?".
 
         Returns the started and damaged runs, and `(run_id, error)` for each run storage
-        could not read. With `upgrade`, an unmarked store is marked on the way (see `_active`).
-        A writer passes `upgrade=True`; a dry run or a read-only command passes False. A full
-        scan that cannot list `runs/` raises the driver's error.
+        could not read. In the ledger layout the attempt markers answer (see
+        `_unfinished_from_markers`); a store written before it gets the full scan of `runs/`.
+        `upgrade` is kept for callers and changes nothing. A full scan that cannot list
+        `runs/` raises the driver's error.
         """
+        _ = upgrade
         self._ensure_bound()
+        assert self._wal_reader is not None
+        if self._layout(product) is LayoutMode.LEDGER:
+            answer = self._unfinished_from_markers(product)
+            if answer is not None:
+                return answer
+        entries, unreadable, _pending = self._wal_reader.scan_run_entries(product)
+        unfinished = [entry for entry in entries if not classify_entry(entry).is_terminal]
+        runs = [self._run_info_from_entry(product, entry) for entry in unfinished]
+        return runs, list(unreadable)
+
+    def _unfinished_from_markers(
+        self, product: str
+    ) -> tuple[list[RunInfo], list[tuple[str, str]]] | None:
+        """Answer from one listing of `attempts/`; None when the full scan must answer.
+
+        A marker's run is unfinished while the marker is a tombstone, names an attempt that
+        `run.json` does not record as ended, or sits beside a damaged record. Its age is the
+        marker's `hb`, stale after 120 s. A failed listing, or a run whose `run.json` cannot
+        be read, gets the full scan.
+        """
         assert self._wal_reader is not None and self._resolver is not None
-        reader, resolver = self._wal_reader, self._resolver
-        control_path, _control_uri = resolver(product)
-
-        def read_run(run_id: str) -> dict[str, Any] | None:
+        fs, control = self._control_fs(product)
+        try:
+            views = view_markers(fs, control)
+        except Exception:
+            self.log.warning("Attempt markers of %s not listed; scanning every run", product)
+            return None
+        by_run: dict[str, list[MarkerView]] = {}
+        for view in views:
+            by_run.setdefault(view.run_id, []).append(view)
+        runs: list[RunInfo] = []
+        for run_id, found in sorted(by_run.items()):
             try:
-                run_dir, run_uri = run_dir_for(resolver, product, run_id)
-            except ValueError as exc:
-                raise RunReadError(f"marker names no run id: {exc}") from exc
-            return reader.read_fresh_run_entry(
-                product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
-            )
+                run_dir, run_uri = run_dir_for(self._resolver, product, run_id)
+                entry = self._wal_reader.read_fresh_run_entry(
+                    product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
+                )
+            except (RunReadError, ValueError):
+                self.log.warning(
+                    "Marked run %s of %s not read; scanning every run", run_id, product
+                )
+                return None
+            info = self._unfinished_attempt(product, run_id, entry, found)
+            if info is not None:
+                runs.append(info)
+        return runs, []
 
-        answer = unfinished_runs(
-            cast(StorageFilesystemFull, self._fs),
-            control_path,
-            read_run=read_run,
-            scan=lambda: reader.scan_run_entries(product),
-            upgrade=upgrade,
+    def _unfinished_attempt(
+        self,
+        product: str,
+        run_id: str,
+        entry: dict[str, Any] | None,
+        views: list[MarkerView],
+    ) -> RunInfo | None:
+        """The unfinished run the markers of one run id show, or None when every attempt ended."""
+        record = classify_entry(entry) if entry is not None else None
+        named = entry.get("attempt") if entry is not None and record is not None else None
+        live = [
+            view
+            for view in views
+            if view.tomb
+            or record is None
+            or record.is_damaged
+            or view.attempt != named
+            or not record.is_terminal
+        ]
+        if not live:
+            return None
+        base = entry if entry is not None else {"run_id": run_id, "status": RunState.STARTED.value}
+        heartbeat = max(view.heartbeat for view in live)
+        info = self._run_info_from_entry(product, {**base, "run_id": run_id})
+        if info.is_damaged:
+            return info
+        return replace(info, updated_at=heartbeat, stale_threshold_s=int(ATTEMPT_STALE_S))
+
+    def attempt_markers(self, product: str) -> list[MarkerView]:
+        """List the attempt markers of the product and read each; a listing error raises."""
+        fs, control = self._control_fs(product)
+        return view_markers(fs, control)
+
+    def _layout(self, product: str) -> LayoutMode:
+        """The layout of the product's control plane; read once it names one."""
+        found = self._layouts.get(product)
+        if found is not None:
+            return found
+        fs, control = self._control_fs(product)
+        found = read_layout(fs, control)
+        if found is not LayoutMode.FRESH:
+            self._layouts[product] = found
+        return found
+
+    def _control_fs(self, product: str) -> tuple[StorageFilesystemFull, StorageUri]:
+        """The bound driver and the product's `.firecube/` as that driver addresses it."""
+        self._ensure_bound()
+        assert self._resolver is not None
+        control_path, _control_uri = self._resolver(product)
+        return cast(StorageFilesystemFull, self._fs), control_path
+
+    def ledger(self, product: str) -> Ledger:
+        """The ledger of the product, read through the bound driver; its writers checkpoint."""
+        fs, control = self._control_fs(product)
+        return Ledger(fs, control, after_numbered=self.checkpoint_hook(product))
+
+    def checkpoint_hook(self, product: str) -> Callable[[int, int, int | None], None]:
+        """Return the hook a writer calls after its own entry: it writes a checkpoint when due.
+
+        The writer of every `CHECKPOINT_INTERVAL`-th number writes one at its number. A writer
+        that saw more than `LONG_TAIL` entries after the hint reads the hint again. It writes
+        one at its number when the tail is still that long. The hint the writer starts from is
+        the one `Ledger.head` found anchored in the ledger.
+        """
+
+        def after_numbered(n: int, seen: int, hint_n: int | None) -> None:
+            due = n % CHECKPOINT_INTERVAL == 0
+            if not due and (hint_n is None or seen - hint_n <= LONG_TAIL):
+                return
+            ledger = self.ledger(product)
+            ledger.head()
+            current = ledger.hint
+            if not due and seen - (current.n if current is not None else 0) <= LONG_TAIL:
+                return
+            self._checkpoint_writer(product).write(n, hint=current, verify=False)
+
+        return after_numbered
+
+    def _checkpoint_store(self, product: str) -> CheckpointStore:
+        fs, control = self._control_fs(product)
+        return CheckpointStore(fs, control)
+
+    def _checkpoint_writer(self, product: str) -> CheckpointWriter:
+        ledger = self.ledger(product)
+        return CheckpointWriter(
+            self._checkpoint_store(product),
+            read_entry=ledger.read,
+            read_events=lambda entry: self._read_entry_events(product, entry),
         )
-        if answer.marked:
-            self._marked_products.add(product)
-        runs = [self._run_info_from_entry(product, entry) for entry in answer.entries]
-        return runs, answer.unreadable
+
+    def _read_entry_events(self, product: str, entry: LedgerEntry) -> list[dict[str, Any]]:
+        """The events ledger entry `entry` puts in effect: those of its frozen segments."""
+        return self._read_run_events(product, self._entry_run_entry(product, entry))
+
+    def _entry_run_entry(self, product: str, entry: LedgerEntry) -> dict[str, Any]:
+        """The run entry of a ledger entry that took effect, naming only its frozen segments."""
+        self._ensure_bound()
+        assert self._resolver is not None
+        control_path, _control_uri = self._resolver(product)
+        return {
+            "product": product,
+            "run_id": entry.run_id,
+            "attempt": entry.attempt,
+            "status": RunState.COMPLETE.value,
+            "run_dir": control_path.join(RUNS_DIRNAME, entry.run_id).to_str(),
+            "segments": list(entry.segments),
+            "ledger_number": entry.n,
+        }
+
+    def checkpoint_state(self, product: str, scope: Scope) -> LoadedState | None:
+        """Load what `scope` needs from the product's checkpoint; None to replay every entry.
+
+        A hint older than a day logs a warning that names the rebuild command.
+        """
+        ledger = self.ledger(product)
+        head = ledger.head()
+        if head == 0:
+            return None
+        loaded = load_state(
+            self._checkpoint_store(product),
+            head=head,
+            hint=ledger.hint,
+            read_entry=ledger.read,
+            scope=scope,
+        )
+        hours = stale_hours(ledger.hint)
+        if loaded is not None and hours is not None:
+            self.log.warning(
+                Message(
+                    "Checkpoint {n} of {product} is {hours:.1f} hours old and {tail} ledger "
+                    "entries behind the head. Consider writing a new one: {rebuild}",
+                    n=loaded.n,
+                    product=product,
+                    hours=hours,
+                    tail=head - loaded.n,
+                    rebuild=Operation("write_checkpoint"),
+                )
+            )
+        return loaded
+
+    def has_numbered_or_marked_runs(self, product: str) -> bool:
+        """Tell whether the ledger holds an entry or `attempts/` lists a marker."""
+        fs, control = self._control_fs(product)
+        return Ledger(fs, control).head() > 0 or bool(view_markers(fs, control))
 
     def unfinished_runs_strict(self, *, product: str, upgrade: bool = False) -> list[RunInfo]:
         """Return the started and damaged runs; a run storage cannot read raises.
@@ -569,25 +782,6 @@ class ManifestRepository:
             listed = ", ".join(f"{run_id} ({error})" for run_id, error in unreadable)
             raise ControlPlaneCorruptionError(f"runs of product {product} cannot be read: {listed}")
         return runs
-
-    def ensure_store_marked(self, product: str) -> None:
-        """Upgrade an unmarked store before a run starts: one full scan, its markers, the mark.
-
-        This repository checks the mark once. A failed check or scan raises, so no run starts.
-        """
-        if product in self._marked_products:
-            return
-        self._ensure_bound()
-        assert self._wal_reader is not None and self._resolver is not None
-        reader = self._wal_reader
-        control_path, _control_uri = self._resolver(product)
-        answer = upgrade_store(
-            cast(StorageFilesystemFull, self._fs),
-            control_path,
-            scan=lambda: reader.scan_run_entries(product),
-        )
-        if answer is None or not answer.unreadable:
-            self._marked_products.add(product)
 
     def abandon_run(
         self,
@@ -637,6 +831,8 @@ class ManifestRepository:
             _remove_tree_literally(fs, meta_uri, delete)
         else:
             return None
+        if self._layout(product) is LayoutMode.LEDGER:
+            return self._wal_writer._abandon_damaged(product, run_id, reason, entry, None)
         self._wal_writer.record_run_terminal(
             product=product,
             run_id=run_id,
@@ -670,8 +866,11 @@ class ManifestRepository:
         time_overlaps: tuple[str, str] | None = None,
         filter_fn: Callable[[SpanInfo], bool] | None = None,
         refuse_unparseable: bool = False,
+        touching: tuple[str, int, int] | None = None,
     ) -> list[SpanInfo]:
+        """List records; `touching`, `(group, start, end)`, lets a ledger store skip other entries."""
         return self._projection.list_chunks(
+            touching=touching,
             pattern=pattern,
             product=product,
             before=before,
@@ -708,10 +907,33 @@ class ManifestRepository:
         return self._wal_writer.remove_from_manifest(chunks_to_remove)
 
     def acquire_claim(self, *, product: str, domain: WriteDomain, owner_id: str):
+        """Acquire a claim; a region or Parquet path claim of an ended attempt is let go.
+
+        Such a claim is covered by its attempt's marker (P8). When `owner_id` names a ledger
+        attempt this process writes, its marker is read after the claim exists, so a sweep
+        that tombstoned the marker before listing claims is never outrun.
+
+        Raises:
+            RunAlreadyTerminalError: The attempt's marker is a tombstone or gone; the claim
+                is released.
+        """
         if self.claims is None:
             self._ensure_bound()
         assert self.claims is not None
-        return self.claims.acquire(product=product, domain=domain, owner_id=owner_id)
+        handle = self.claims.acquire(product=product, domain=domain, owner_id=owner_id)
+        if domain.category not in _MARKER_COVERED_CATEGORIES:
+            return handle
+        for (writer_product, run_id), writer in list(self._writers.items()):
+            covered = owner_id == run_id or owner_id.startswith(f"{run_id}:")
+            if writer_product != product or not covered or not isinstance(writer, LedgerRunWriter):
+                continue
+            try:
+                writer.refuse_ended_marker()
+            except BaseException:
+                with suppress(Exception):
+                    handle.release()
+                raise
+        return handle
 
     def list_claims(self, *, product: str | None = None) -> list[ClaimInfo]:
         if self.claims is None:
@@ -774,116 +996,91 @@ class ManifestRepository:
                 runs.append(self._run_info_from_entry(product, {**entry, "run_id": candidate}))
         return ClaimOwner(owner_id=owner_id, runs=tuple(runs))
 
-    def rebuild_compact(self, product: str) -> dict[str, Any]:
-        """Project every completed run into a new compact-cache generation under compact/.
+    def write_checkpoint(self, product: str) -> dict[str, Any]:
+        """Write the checkpoint at the ledger head, reading and repairing every block it names.
 
-        Writes the records, their meta file and compact/LATEST.json, and returns the
-        generation summary; refuses while claims or non-terminal runs exist.
+        Refuses while claims or unfinished runs exist, as the compact cache did. Returns the
+        checkpoint number, the head, the manifest and the repaired blocks. A store written
+        before the ledger has nothing to checkpoint: it returns checkpoint 0 and writes nothing.
+
+        Raises:
+            ManifestError: Claims or unfinished runs exist; nothing is written.
+            CheckpointDamageError: A damaged block cannot be rebuilt to its recorded digest.
         """
-        _rebuild_t0 = time.time()
+        started = time.time()
         self._ensure_product_control_root(product)
         self._assert_compaction_allowed(product)
-        if self._resolver is None:
-            raise ManifestError("Repository not bound — call bind() first")
-        if self._fs is None:
-            raise ManifestError("Repository not bound — call bind() first")
-        control_path, control_uri = self._resolver(product)
-        try:
-            self._fs.makedirs(control_path.join(COMPACT_DIRNAME), exist_ok=True)
-        except Exception:
-            self.log.debug("makedirs failed for %s (non-fatal)", control_path.join(COMPACT_DIRNAME))
-
-        is_remote = is_remote_target(control_uri.to_str())
-        lock_path = control_path.join(COMPACT_DIRNAME, "compact.lock")
-        lock_token = uuid.uuid4().hex
-        lock_acquired = False
-        if is_remote:
-            self.log.debug(
-                "rebuild_compact for %s: skipping local lock (remote target — orchestration handles exclusion)",
-                product,
-            )
-        if not is_remote:
-            try:
-                lock_bytes = json.dumps({"token": lock_token, "created_at": time.time()}).encode(
-                    "utf-8"
-                )
-                self._fs.atomic_writer.write_atomic(lock_path, lock_bytes)
-                lock_acquired = True
-            except FileExistsError:
-                return {"product": product, "skipped": True, "locked": True}
-
-        judged = [(classify_entry(run), run) for run in self._projected_run_entries(product)]
-        completed_runs = [run for record, run in judged if record.is_complete]
-        records = self._project_records_from_runs(completed_runs)
-        completed_before = max(
-            (record.completed_at or 0.0 for record, _run in judged if record.is_complete),
-            default=0.0,
-        )
-        generation = str(time.time_ns())
-        compact_path = control_path.join(COMPACT_DIRNAME, f"compact-{generation}.jsonl")
-        compact_meta_path = control_path.join(COMPACT_DIRNAME, f"compact-{generation}.meta.json")
-        latest_path = control_path.join(COMPACT_DIRNAME, LATEST_POINTER)
-
-        try:
-            payload = "\n".join(
-                json.dumps(record, separators=(",", ":"))
-                for record in sorted(records.values(), key=lambda item: item.get("key", ""))
-            )
-            if payload:
-                payload += "\n"
-            with self._fs.open(compact_path, "w") as handle:
-                handle.write(payload)
-            meta = {
-                "schema_version": SCHEMA_VERSION,
-                "generation": generation,
-                "completed_before": completed_before,
-                "created_at": time.time(),
-                "records": len(records),
-                "product": product,
-            }
-            with self._fs.open(compact_meta_path, "w") as handle:
-                json.dump(meta, handle, separators=(",", ":"))
-            with self._fs.open(latest_path, "w") as handle:
-                json.dump(
-                    {
-                        "schema_version": SCHEMA_VERSION,
-                        "generation": generation,
-                        "snapshot_path": (
-                            compact_path.path
-                            if compact_path.protocol == "file"
-                            else compact_path.to_str()
-                        ),
-                        "snapshot_meta_path": (
-                            compact_meta_path.path
-                            if compact_meta_path.protocol == "file"
-                            else compact_meta_path.to_str()
-                        ),
-                        "completed_before": completed_before,
-                        "product": product,
-                    },
-                    handle,
-                    separators=(",", ":"),
-                )
-            record_wal_snapshot_rebuild(time.time() - _rebuild_t0)
-            self.log.debug("rebuild_compact for %s: %.2fs", product, time.time() - _rebuild_t0)
-            compact_uri = control_uri.join(COMPACT_DIRNAME, f"compact-{generation}.jsonl").to_str()
+        if self._layout(product) is not LayoutMode.LEDGER:
+            # A store written before the ledger has no entry to checkpoint; its readers replay.
             return {
                 "product": product,
-                "generation": generation,
-                "records": len(records),
-                "snapshot_path": compact_uri,
-                "locked": False,
-                "remote": is_remote,
+                "checkpoint": 0,
+                "head": 0,
+                "written": False,
+                "manifest": None,
+                "repaired": [],
             }
-        finally:
-            if lock_acquired:
-                try:
-                    with self._fs.open(lock_path, "r") as handle:
-                        payload = json.load(handle)
-                    if payload.get("token") == lock_token:
-                        self._fs.rm(lock_path, recursive=False)
-                except Exception:
-                    self.log.debug("lock cleanup failed for %s (non-fatal)", lock_path)
+        ledger = self.ledger(product)
+        head = ledger.head()
+        result = self._checkpoint_writer(product).write(head, hint=ledger.hint, verify=True)
+        record_wal_snapshot_rebuild(time.time() - started)
+        _control_path, control_uri = self._resolver(product)  # type: ignore[misc]
+        return {
+            "product": product,
+            "checkpoint": result.n,
+            "head": head,
+            "written": result.written,
+            "manifest": control_uri.join(*manifest_key(result.n).split("/")).to_str()
+            if result.n
+            else None,
+            "repaired": list(result.repaired),
+        }
+
+    def checkpoint_status(self, product: str) -> dict[str, Any]:
+        """Report the checkpoint the hint names: its number, the head, the tail and its age.
+
+        Raises:
+            ManifestError: The hint does not parse, or the manifest it names is missing or
+                does not match it.
+        """
+        fs, control = self._control_fs(product)
+        hint_at = hint_uri(control)
+        try:
+            raw = fs.read_bytes(hint_at)
+        except FileNotFoundError:
+            return {"exists": False}
+        hint = read_hint(fs, control)
+        if hint is None:
+            raise ManifestError(
+                f"The checkpoint hint {hint_at.to_str()} is damaged: {bytes(raw)[:80]!r}. "
+                "Rebuild the checkpoint."
+            )
+        store = self._checkpoint_store(product)
+        manifest_at = store.uri(hint.manifest)
+        try:
+            manifest = store.read_manifest(hint.n, digest=hint.sha256)
+        except CheckpointDamageError as exc:
+            raise ManifestError(
+                f"The checkpoint manifest {manifest_at.to_str()} that the hint names is missing "
+                f"or unreadable: {exc}. Rebuild the checkpoint."
+            ) from exc
+        head = self.ledger(product).head()
+        age = time.time() - hint.written_at if hint.written_at is not None else 0.0
+        return {
+            "exists": True,
+            "checkpoint": hint.n,
+            "head": head,
+            "tail": head - hint.n,
+            "manifest": manifest_at.to_str(),
+            "blocks": len(manifest.refs),
+            "active_spans": manifest.active_spans,
+            "written_at": (
+                datetime.fromtimestamp(hint.written_at, tz=UTC).isoformat()
+                if hint.written_at is not None
+                else None
+            ),
+            "age_seconds": age,
+        }
 
     def get_product_root_uri(self, product: str) -> str:
         self._ensure_bound()
@@ -1072,6 +1269,62 @@ class ManifestRepository:
                 )
         return projected
 
+    def _effective_run_entries(
+        self, product: str, touching: tuple[str, int, int] | None = None
+    ) -> list[dict[str, Any]]:
+        """The runs whose ledger entry took effect, in number order, as run entries.
+
+        Each names only the segments its entry freezes. With `touching`, `(group, start,
+        end)`, an entry whose footprint misses those half-open slots is left out unread.
+        An entry of a run folded before it is kept: it may move that run's records.
+        """
+        self._ensure_bound()
+        entries = self.ledger(product).entries()
+        winning = winners(entries)
+        effective: list[dict[str, Any]] = []
+        # An entry of a run already folded may move that run's records out of the slots.
+        folded_runs: set[str] = set()
+        for entry in entries:
+            won = winning.get(entry.key)
+            if not entry.puts_spans_in_effect or won is None or won.n != entry.n:
+                continue
+            if (
+                touching is not None
+                and entry.run_id not in folded_runs
+                and not entry.touches(*touching)
+            ):
+                continue
+            folded_runs.add(entry.run_id)
+            effective.append(self._entry_run_entry(product, entry))
+        return effective
+
+    def own_run_spans(self, *, product: str, run_id: str) -> list[SpanInfo]:
+        """The active spans a run that has not ended recorded so far, by its own segments.
+
+        The run's cached writer flushes first. In the ledger layout only the segments of the
+        writer's own attempt count.
+        """
+        self._ensure_bound()
+        assert self._resolver is not None
+        writer = self._writers.get((product, run_id))
+        if writer is not None:
+            writer.flush()
+        _control_path, control_uri = self._resolver(product)
+        entry = self._get_run_entry(product=product, run_id=run_id)
+        if isinstance(writer, LedgerRunWriter):
+            entry = {**entry, "segments": writer.own_segments}
+        current: dict[str, dict[str, Any]] = {}
+        apply_events(current, self._read_run_events(product, entry), self.log)
+        return [
+            record_to_chunk_info(product, record, control_uri)
+            for record in current.values()
+            if record.get("type") == "span" and record.get("status") == "active"
+        ]
+
+    def _ledger_winners(self, product: str) -> dict[tuple[str, str | None], Any]:
+        """The winning terminal entry of each attempt, from every entry of the ledger."""
+        return winners(self.ledger(product).entries())
+
     def _read_run_events(self, product: str, run_entry: dict[str, Any]) -> list[dict[str, Any]]:
         """Return the events of one run.
 
@@ -1160,27 +1413,14 @@ class ManifestRepository:
     def _load_history_records(self, product: str) -> list[dict[str, Any]]:
         return self._projection._load_history_records(product)
 
-    def _project_records_from_runs(
+    def _run_info_from_entry(
         self,
-        run_entries: list[dict[str, Any]],
+        product: str,
+        payload: dict[str, Any],
         *,
-        completed_before: float | None = None,
-    ) -> dict[str, dict[str, Any]]:
-        return self._projection._project_records_from_runs(
-            run_entries,
-            completed_before=completed_before,
-        )
-
-    def _read_latest_pointer(self, product: str) -> dict[str, Any] | None:
-        self._ensure_bound()
-        assert self._fs is not None
-        return read_latest_pointer(product, fs=self._fs, resolver=self._resolver, log=self.log)
-
-    def _read_compact_records(self, latest: dict[str, Any]) -> list[dict[str, Any]]:
-        return self._projection._read_compact_records(latest)
-
-    def _run_info_from_entry(self, product: str, payload: dict[str, Any]) -> RunInfo:
-        return self._projection._run_info_from_entry(product, payload)
+        winning: dict[tuple[str, str | None], Any] | None = None,
+    ) -> RunInfo:
+        return self._projection._run_info_from_entry(product, payload, winning=winning)
 
     def _get_run_entry(self, *, product: str, run_id: str) -> dict[str, Any]:
         self._ensure_bound()
@@ -1210,7 +1450,10 @@ class ManifestRepository:
             ControlPlaneCorruptionError: Storage cannot read the run.
         """
         entry = self._get_run_entry(product=product, run_id=run_id)
-        info = self._run_info_from_entry(product, entry)
+        winning = (
+            self._ledger_winners(product) if self._layout(product) is LayoutMode.LEDGER else None
+        )
+        info = self._run_info_from_entry(product, entry, winning=winning)
         assert self._wal_reader is not None
         if info.is_terminal and self._wal_reader.segment_damage(product, entry) is not None:
             info = replace(info, status=RunState.DAMAGED.value, error=UNREADABLE_RUN_SEGMENT)
@@ -1229,7 +1472,11 @@ class ManifestRepository:
             )
 
         # A rebuild starts no run, so it never marks a store; an unmarked store gets the full scan.
-        blocking_runs = self.unfinished_runs_strict(product=product)
+        # A tombstone whose run is recorded ended (an abandon) blocks nothing: the ledger holds
+        # its terminal entry already.
+        blocking_runs = [
+            run for run in self.unfinished_runs_strict(product=product) if not run.is_terminal
+        ]
         if blocking_runs:
             rendered = ", ".join(
                 f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
@@ -1259,8 +1506,10 @@ class ManifestRepository:
                 writer.flush()
             except Exception:
                 self.log.warning("Failed to flush WAL writer on close (events may be lost)")
+            with suppress(Exception):
+                writer.close()
         self._writers.clear()
-        self._marked_products.clear()
+        self._layouts.clear()
         self._fs_cache.clear()
         self._resolver = None
         self._fs = None

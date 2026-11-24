@@ -267,7 +267,7 @@ def test_finalize_tolerates_bad_aggregate_metrics(subtests: Any, tmp_path: Path)
             assert warning in warning_calls[0][0][0]
 
 
-def test_finalize_injects_control_plane_storage_metrics(tmp_path):
+def test_finalize_injects_control_plane_storage_metrics_p23fix_e2(tmp_path):
     executor = PipelineExecutor()
     executor._log = MagicMock(spec=logging.Logger)
 
@@ -304,5 +304,5 @@ def test_finalize_injects_control_plane_storage_metrics(tmp_path):
     assert storage["control_root"]
     assert storage["latest_pointer"]
     assert storage["control_root"].endswith("/product.zarr/.firecube")
-    assert storage["latest_pointer"].endswith("/product.zarr/.firecube/compact/LATEST.json")
+    assert storage["latest_pointer"].endswith("/product.zarr/.firecube/checkpoint/_hint.json")
     assert "._firecube_manifest.jsonl" not in str(storage.values())

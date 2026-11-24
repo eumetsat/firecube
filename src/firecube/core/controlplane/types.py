@@ -40,12 +40,21 @@ RUN_EVENT_SCHEMA_VERSION: Final = "v3"
 """The event-level `schema_version` every run event is written with; v0.1.8 refuses it."""
 READABLE_RUN_EVENT_SCHEMA_VERSIONS: Final = frozenset({SCHEMA_VERSION, RUN_EVENT_SCHEMA_VERSION})
 """The event-level `schema_version` values a reader accepts."""
+LAYOUT_SCHEMA_VERSION: Final = "v3"
+"""The `schema_version` of `schema.json` for the layout `LEDGER_LAYOUT`."""
+LEDGER_LAYOUT: Final = "ledger-v1"
+"""The `layout` that `schema.json` names for the numbered ledger and its attempt markers."""
 CONTROL_DIRNAME = ".firecube"
 ACTIVE_DIRNAME = "active"
+"""The marker directory of a store written before the ledger; no ledger writer uses it."""
 ACTIVE_MARK_FILENAME = "_mark.json"
-"""The store mark's file name inside `ACTIVE_DIRNAME`; no marker name equals it."""
-LATEST_POINTER = "LATEST.json"
-COMPACT_DIRNAME = "compact"
+"""The store mark's file name inside `ACTIVE_DIRNAME`, written before the ledger."""
+LEDGER_DIRNAME = "ledger"
+ATTEMPTS_DIRNAME = "attempts"
+CHECKPOINT_DIRNAME: Final = "checkpoint"
+"""The directory of the checkpoint of the ledger: its hint, manifests and blocks."""
+CHECKPOINT_HINT_FILENAME: Final = "_hint.json"
+"""The file inside `CHECKPOINT_DIRNAME` that names the newest checkpoint."""
 RUNS_DIRNAME = "runs"
 CLAIMS_DIRNAME = "claims"
 METADATA_DIRNAME = "metadata"
@@ -93,23 +102,14 @@ INDEX_ENSURED_OUTCOMES = frozenset(
 STATE_DELETED_BY_FIRECUBE: Final[int] = 2
 
 
-_MARKER_ESCAPES: Final = MappingProxyType({"%25": "%", "%2F": "/", "%5F": "_"})
-_MARKER_ESCAPE = re.compile("|".join(_MARKER_ESCAPES))
-
-
 def active_marker_name(run_id: str) -> str:
-    """Return the file name of the active-run marker of `run_id`: one path segment.
+    """Return the file name a writer before the ledger gave the marker of `run_id`.
 
-    `%` becomes `%25`, `/` becomes `%2F`, then a leading `_` becomes `%5F`, so no marker
-    name starts with `_` and none equals `ACTIVE_MARK_FILENAME`.
+    `%` becomes `%25`, `/` becomes `%2F`, then a leading `_` becomes `%5F`. Archive code
+    uses it to keep or skip a leftover marker under `ACTIVE_DIRNAME`.
     """
     name = run_id.replace("%", "%25").replace("/", "%2F")
     return "%5F" + name[1:] if name.startswith("_") else name
-
-
-def run_id_of_active_marker(name: str) -> str:
-    """Return the run id that an active-run marker file name names, reversing `active_marker_name`."""
-    return _MARKER_ESCAPE.sub(lambda match: _MARKER_ESCAPES[match.group()], name)
 
 
 # NOTE: legacy slot-index attrs live in core/slot_index.py alongside SlotIndexModel; resolved-index attrs live here alongside ResolvedIndexRecord. Both follow the pattern "co-locate reserved attr constants with the type that uses them".
@@ -502,6 +502,20 @@ class RunAlreadyTerminalError(ManifestError):
     """A run's run.json is terminal already, so this process records no outcome for it.
 
     Another process abandoned or finished the run. The refusing call writes nothing.
+    """
+
+
+class RunCompletedFirstError(RunAlreadyTerminalError):
+    """A failure was asked for an attempt whose own completion had already taken effect.
+
+    The run stays complete: `run.json` records the completion and no failure is numbered.
+    """
+
+
+class CommitOutcomeUnknownError(ManifestError):
+    """The attempt's terminal entry may exist, but reading the ledger back failed.
+
+    The attempt keeps its pending token; its next terminal record looks for that entry first.
     """
 
 

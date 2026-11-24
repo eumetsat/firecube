@@ -41,8 +41,10 @@ from firecube.core.controlplane._content_addressed import (
     require_id,
     sha256_hex,
 )
+from firecube.core.controlplane._ledger import escape_run_id
 from firecube.core.controlplane.types import (
     ACTIVE_DIRNAME,
+    ATTEMPTS_DIRNAME,
     CLAIMS_DIRNAME,
     CONTROL_DIRNAME,
     INVENTORIES_DIRNAME,
@@ -54,6 +56,7 @@ from firecube.core.controlplane.types import (
     canonical_json_bytes,
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message
+from firecube.core.filesystem.conditional import is_guard_file
 from firecube.core.filesystem.protocol import StorageFilesystemFull
 from firecube.core.filesystem.publication import is_publication_temp
 from firecube.core.storage.uri import StorageUri
@@ -97,11 +100,17 @@ def _product_key(product_root: StorageUri, uri: StorageUri) -> str:
 
 
 def _is_writer_temporary(key: str) -> bool:
-    """Return whether *key* names a publication temporary or an atomic-writer temporary."""
+    """Return whether *key* names a publication temporary, an atomic-writer temporary or a guard.
+
+    The guard is the permanent `.firecube-claims.lock` a local conditional write leaves in
+    its directory below `.firecube/`; both drivers leave it out of a listing.
+    """
     name = key.rsplit("/", 1)[-1]
     if is_publication_temp(key):
         return True
-    return key.startswith(_CONTROL_PREFIX) and _ATOMIC_WRITER_TEMP.fullmatch(name) is not None
+    return key.startswith(_CONTROL_PREFIX) and (
+        _ATOMIC_WRITER_TEMP.fullmatch(name) is not None or is_guard_file(key)
+    )
 
 
 def _run_records_prefix(run_id: str) -> str:
@@ -114,10 +123,9 @@ def excluded_from_inventory(
 ) -> bool:
     """Return whether an inventory of *product_root* leaves *key* out, or refuse the key.
 
-    Claims, local publication temporaries and atomic-writer temporaries below
+    Claims, local publication temporaries, atomic-writer temporaries and guard files below
     `.firecube/` are left out. With *exclude_run*, so are the keys under
-    `.firecube/runs/<exclude_run>/` and the run's active-run marker, which its terminal
-    record removes.
+    `.firecube/runs/<exclude_run>/` and the run's markers, which its end removes.
 
     Raises:
         ManifestError: On s3 the key contains `?versionId=`; on a remote product its
@@ -153,6 +161,7 @@ def excluded_from_inventory(
     if exclude_run is not None and (
         key.startswith(_run_records_prefix(exclude_run))
         or key == f"{CONTROL_DIRNAME}/{ACTIVE_DIRNAME}/{active_marker_name(exclude_run)}"
+        or key.startswith(f"{CONTROL_DIRNAME}/{ATTEMPTS_DIRNAME}/{escape_run_id(exclude_run)}~")
     ):
         return True
     if product_root.protocol == "file" and _LOCAL_STAGING_SUFFIX.search(key.rsplit("/", 1)[-1]):

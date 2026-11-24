@@ -504,7 +504,7 @@ def test_zip_restore_writes_through_the_session(tmp_path: Path, monkeypatch, dri
 
 
 @pytest.mark.parametrize("driver", _DRIVERS)
-def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
+def test_incremental_backup_chain_restore_equals_the_second_release_inventory_p23fix_e5(
     tmp_path: Path, driver
 ) -> None:
     import hashlib
@@ -513,7 +513,6 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
 
     import zarr
 
-    from firecube.core.archive._common import is_active_run_key
     from firecube.maintenance.archive import create_archive, restore_archive
     from firecube.maintenance.release import create_release_for_product
     from firecube.maintenance.zarr.metadata import adopt_product
@@ -580,6 +579,9 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
             if f.is_file() and not f.relative_to(p).as_posix().startswith(skipped)
         }
 
+    # The restore numbers its own run, so ledger/ and checkpoint/ hold more than the inventory
+    # names: the entries of the archive stay byte for byte, and no attempt marker is restored.
+    own = (".firecube/ledger/", ".firecube/checkpoint/", ".firecube/attempts/")
     expected = {o["key"]: o["digest"] for o in inventory["objects"]}
     assert "gone/zarr.json" not in expected and "new/zarr.json" in expected
     assert {"grow/c/0/0", "shrink/c/0"} <= set(expected)
@@ -587,10 +589,14 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
     labels = {json.loads((root / stamp).read_text())["product"] for root in (target, source)}
     assert labels == {"p.zarr"}
     restored = digests(target)
-    # The restore copies neither the store mark nor a run marker: the store stays unmarked.
-    assert not [key for key in restored if is_active_run_key(key)]
-    expected_restored = {k: v for k, v in expected.items() if not is_active_run_key(k)}
-    assert {**restored, stamp: expected[stamp]} == expected_restored
+    assert not [key for key in restored if key.startswith(".firecube/attempts/")]
+    hint = ".firecube/checkpoint/_hint.json"  # the restore's own commit may advance it
+    archived_control = {k: v for k, v in expected.items() if k.startswith(own) and k != hint}
+    assert archived_control.items() <= restored.items()
+    schema = ".firecube/schema.json"  # inventories skip it (the layout is not product data)
+    kept = {k: v for k, v in restored.items() if not k.startswith(own) and k != schema}
+    expected_restored = {k: v for k, v in expected.items() if not k.startswith(own)}
+    assert {**kept, stamp: expected[stamp]} == expected_restored
 
 
 @pytest.mark.parametrize("entry", ["zip_to_zarr", "tgm_to_zarr"])
@@ -672,7 +678,10 @@ def test_bt2_poison_delete_flow(tmp_path: Path, driver: Literal["fsspec", "obsto
         statuses = {run.run_id: run.status for run in runs_after}
         assert statuses == {run_id: "abandoned"}
 
-        assert manager.unfinished_runs(product=product).runs == ()
+        # The abandon leaves its marker as a tombstone (rule 8), so the run stays in the
+        # unfinished answer, as abandoned, until the stale sweep removes the marker.
+        unfinished = manager.unfinished_runs(product=product).runs
+        assert [(run.run_id, run.status) for run in unfinished] == [(run_id, "abandoned")]
     finally:
         manager.close()
 

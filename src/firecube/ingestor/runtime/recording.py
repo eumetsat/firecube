@@ -18,10 +18,14 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from firecube.core.controlplane import ChunkManager, SpanCoverage
+from firecube.core.controlplane._ledger import REPLACES_INDEX_RANGES, EntryPlan, footprint_of
 from firecube.core.controlplane.ranges import (
     intersect_index_ranges as _intersect_index_ranges,
 )
@@ -89,7 +93,13 @@ class SpanRecorder:
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
     ) -> None:
-        """Record the terminal run event and any final span coverage through ChunkManager."""
+        """Record the run's final span coverage, then its terminal record, through ChunkManager.
+
+        Every refusal comes before the terminal record: a `force_reingest` with prior spans
+        and no new coverage raises ManifestError and leaves the run unfinished. The spans,
+        their overwritten ranges and the replacement are recorded before the run completes,
+        so the run's ledger entry puts them in effect together.
+        """
         if threading.current_thread() is not threading.main_thread():
             raise ManifestError("Run registration must occur on the main thread.")
 
@@ -118,6 +128,33 @@ class SpanRecorder:
         if storage_summary is not None and storage_summary.bytes is not None:
             storage_bytes = storage_summary.bytes
 
+        changed: dict[str, dict[str, Any]] = {}
+        common: dict[str, Any] = {
+            "product": product,
+            "run_id": run_id,
+            "meta": meta,
+            "coverage": coverage,
+            "record_spans": record_spans,
+            "changed": changed,
+        }
+        plan, base = _ReplacementPlan(), 0
+        entry_plan: EntryPlan | None = None
+        if force_reingest:
+            base, plan = self._plan_replacement(
+                product=product, run_id=run_id, meta=meta, coverage=coverage
+            )
+        self._record_coverage(**common, plan=plan, again=False)
+        if force_reingest:
+            entry_plan = EntryPlan(base=base, footprint=plan.read_set(coverage, changed))
+
+        def replan() -> EntryPlan:
+            """Plan the replacement again on a newer view and record what it changes."""
+            base, found = self._plan_replacement(
+                product=product, run_id=run_id, meta=meta, coverage=coverage
+            )
+            self._record_coverage(**common, plan=found, again=True)
+            return EntryPlan(base=base, footprint=found.read_set(coverage, changed))
+
         # Ingest keeps its own handling of an already ended run for now.
         self._chunk_manager.record_run_terminal(
             product=product,
@@ -130,55 +167,86 @@ class SpanRecorder:
             slot_range=slot_range,
             slot_group=slot_group,
             refuse_ended=False,
+            plan=entry_plan,
+            replan=None if entry_plan is None else replan,
         )
-        post_terminal_events_recorded = False
-        prior_spans: list[Any] = []
-        replaced_span_keys: list[str] = []
-        overwrites_by_coverage: dict[int, list[list[int]]] = {}
+        result.registered = True
 
-        if force_reingest:
-            prior_spans = _list_prior_active_spans_for_replacement(
-                self._chunk_manager,
-                product=product,
-                run_id=run_id,
-                slice_meta=meta,
-            )
-            if prior_spans and not coverage:
-                product_uri = self._chunk_manager.get_product_root(product)
-                raise ManifestError(
-                    Message(
-                        "force_reingest refusing to commit replacement for product={product!r}: "
-                        "prior_spans={prior_spans} but new coverage is empty. "
-                        "This would erase active coverage. Abandon the run first:\n  {abandon}",
-                        product=product,
-                        prior_spans=len(prior_spans),
-                        abandon=Operation(
-                            "abandon_run",
-                            target=product_uri,
-                            run_id=run_id,
-                            reason=Placeholder('"<reason>"'),
-                            yes_i_really_mean_it=True,
-                        ),
-                        product_uri=product_uri,
+    def _plan_replacement(
+        self,
+        *,
+        product: str,
+        run_id: str,
+        meta: dict[str, Any],
+        coverage: list[SpanCoverage] | None,
+    ) -> tuple[int, _ReplacementPlan]:
+        """Read the ledger head, then the prior spans, and plan what the run replaces (P4).
+
+        Returns the head, the base of the plan: it is read first, so the view holds at
+        least every entry up to it, and the commit reads every entry after it.
+
+        Raises:
+            ManifestError: Prior spans exist and the new coverage is empty.
+        """
+        base = self._chunk_manager.repo.ledger(product).head()
+        prior_spans = _list_prior_active_spans_for_replacement(
+            self._chunk_manager, product=product, run_id=run_id, slice_meta=meta
+        )
+        if prior_spans and not coverage:
+            product_uri = self._chunk_manager.get_product_root(product)
+            raise ManifestError(
+                Message(
+                    "force_reingest refusing to commit replacement for product={product!r}: "
+                    "prior_spans={prior_spans} but new coverage is empty. "
+                    "This would erase active coverage. Abandon the run first:\n  {abandon}",
+                    product=product,
+                    prior_spans=len(prior_spans),
+                    abandon=Operation(
+                        "abandon_run",
+                        target=product_uri,
                         run_id=run_id,
-                    )
+                        reason=Placeholder('"<reason>"'),
+                        yes_i_really_mean_it=True,
+                    ),
+                    product_uri=product_uri,
+                    run_id=run_id,
                 )
-            replaced_span_keys, overwrites_by_coverage = _replacement_plan(
-                prior_spans=prior_spans,
-                coverage=coverage,
             )
+        return base, _replacement_plan(prior_spans=prior_spans, coverage=coverage)
 
+    def _record_coverage(
+        self,
+        *,
+        product: str,
+        run_id: str,
+        meta: dict[str, Any],
+        coverage: list[SpanCoverage] | None,
+        record_spans: bool,
+        plan: _ReplacementPlan,
+        again: bool,
+        changed: dict[str, dict[str, Any]],
+    ) -> None:
+        """Record the run's spans with what `plan` does to prior spans, then its replacement.
+
+        Each trimmed prior span gets a copy with the slots it keeps, so the trim outlives
+        the new span. With `again`, a plan made again records over the earlier one: records
+        of the same key win in segment order, a prior span an earlier plan trimmed gets its
+        current record again, or a replaced copy once it is no longer active, and the
+        replacement adds only keys not recorded yet. `changed` holds, by key, every prior
+        span record a plan of this run wrote over.
+        """
         if record_spans and coverage:
             base_meta = dict(meta)
             base_meta["run_id"] = run_id
-            for cov_index, cov in enumerate(coverage):
+            for cov in coverage:
                 span_meta = dict(base_meta)
                 if cov.time_min:
                     span_meta["time_min"] = cov.time_min
                 if cov.time_max:
                     span_meta["time_max"] = cov.time_max
-                if overwrites := overwrites_by_coverage.get(cov_index):
-                    span_meta["overwrites_index_ranges"] = overwrites
+                span_meta.update(
+                    plan.span_meta(cov.group, _normalize_index_ranges(cov.time_index_ranges))
+                )
                 self._chunk_manager.record_span(
                     product=product,
                     run_id=str(run_id),
@@ -188,32 +256,34 @@ class SpanRecorder:
                     coverage=cov,
                     meta=span_meta,
                 )
-            post_terminal_events_recorded = True
-        elif coverage and overwrites_by_coverage:
-            post_terminal_events_recorded = (
-                _record_overwrite_metadata_for_existing_spans(
-                    self._chunk_manager,
-                    product=product,
-                    run_id=run_id,
-                    coverage=coverage,
-                    overwrites_by_coverage=overwrites_by_coverage,
-                )
-                or post_terminal_events_recorded
+        elif coverage and (again or plan.changes_prior_spans):
+            _record_replacement_metadata_for_existing_spans(
+                self._chunk_manager, product=product, run_id=run_id, plan=plan
             )
-
-        if force_reingest and replaced_span_keys:
+        changes = list(plan.trims.values())
+        for key, earlier in changed.items():
+            if key in plan.trims or key in plan.replaced_span_keys:
+                continue
+            current = plan.prior_records.get(key)
+            if current is None:
+                changes.append((earlier, []))
+            else:
+                changes.append((current, _record_extent(current)[1]))
+        if changes:
+            self._chunk_manager.record_prior_span_changes(
+                product=product,
+                run_id=run_id,
+                changes=changes,
+                replacement_timestamp=time.time(),
+            )
+        changed.update({str(record.get("key")): record for record, _left in plan.trims.values()})
+        if plan.replaced_span_keys:
             self._chunk_manager.record_replacement_committed(  # pyright: ignore[reportAttributeAccessIssue]
                 product=product,
                 run_id=run_id,
                 replacing_run_id=run_id,
-                replaced_span_keys=replaced_span_keys,
+                replaced_span_keys=plan.replaced_span_keys,
             )
-            post_terminal_events_recorded = True
-
-        if post_terminal_events_recorded:
-            _rewrite_terminal_run_metadata(self._chunk_manager, product=product, run_id=run_id)
-
-        result.registered = True
 
     def register_run_failure(
         self,
@@ -477,117 +547,177 @@ def _list_prior_active_spans_for_replacement(
     ]
 
 
+@dataclass
+class _ReplacementPlan:
+    """What a force_reingest does to the prior spans of the groups it wrote.
+
+    Attributes:
+        replaced_span_keys: Prior spans the run replaces whole.
+        overwritten_by_group: Per group, the merged slots of the prior spans it trims.
+        replaces_by_group: Per group, the merged whole slots of every prior span it replaces
+            or trims; the footprint its entry records (rule 9).
+        trims: Per trimmed prior span, its current record and the slots it keeps; the run
+            records the kept slots on the prior span itself.
+        prior_records: The current record of every prior span the plan read, by key.
+    """
+
+    replaced_span_keys: list[str] = field(default_factory=list)
+    overwritten_by_group: dict[str, list[list[int]]] = field(default_factory=dict)
+    replaces_by_group: dict[str, list[list[int]]] = field(default_factory=dict)
+    trims: dict[str, tuple[dict[str, Any], list[list[int]]]] = field(default_factory=dict)
+    prior_records: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    @property
+    def changes_prior_spans(self) -> bool:
+        """True when the run replaces or trims a prior span."""
+        return bool(self.replaced_span_keys or self.overwritten_by_group)
+
+    def read_set(
+        self, coverage: list[SpanCoverage] | None, changed: Mapping[str, Mapping[str, Any]]
+    ) -> dict[str, list[list[int]]]:
+        """The slots the plan depends on, whole: the new coverage and every span it copies.
+
+        That is every prior span this plan replaces or trims, and every prior span record
+        any plan of the run wrote a copy of (`changed`), at its earlier and its current
+        extent: a newer entry that touches one of them makes the run plan again.
+        """
+        slots: dict[str, list[list[int]]] = {
+            group: list(ranges) for group, ranges in self.replaces_by_group.items()
+        }
+        for cov in coverage or []:
+            slots.setdefault(cov.group, []).extend(_normalize_index_ranges(cov.time_index_ranges))
+        for key, earlier in changed.items():
+            for record in (earlier, self.prior_records.get(key)):
+                if record is not None:
+                    group, extent = _record_extent(record)
+                    slots.setdefault(group, []).extend(extent)
+        return footprint_of(slots)
+
+    def span_meta(self, group: str, ranges: list[list[int]]) -> dict[str, Any]:
+        """The meta a new span of `group` over `ranges` records about the prior spans."""
+        if not self.changes_prior_spans:
+            return {}
+        found: dict[str, Any] = {REPLACES_INDEX_RANGES: self.replaces_by_group.get(group, [])}
+        overwrites = _intersect_index_ranges(ranges, self.overwritten_by_group.get(group, []))
+        if overwrites:
+            found["overwrites_index_ranges"] = overwrites
+        return found
+
+
+def _record_extent(record: Mapping[str, Any]) -> tuple[str, list[list[int]]]:
+    """The group and the merged inclusive slot ranges a span record holds."""
+    meta = record.get("meta")
+    group = str((meta if isinstance(meta, dict) else {}).get("group", "") or "")
+    payload = record.get("span")
+    ranges = payload.get("time_index_ranges") if isinstance(payload, dict) else None
+    return group, _normalize_index_ranges(ranges)
+
+
 def _replacement_plan(
     *,
     prior_spans: list[Any],
     coverage: list[SpanCoverage] | None,
-) -> tuple[list[str], dict[int, list[list[int]]]]:
-    """Classify prior spans as fully replaced or partially overwritten.
+) -> _ReplacementPlan:
+    """Classify prior spans as replaced whole, trimmed or untouched, group by group.
 
-    Full prior-span coverage keeps the historical replacement behaviour.  A
-    partial overlap keeps the prior span active and records the overwritten
-    sub-range on the new span that wrote those slots; projection readers subtract
-    those ranges from the prior span's effective coverage.
+    A prior span of a group the new coverage does not write is untouched. In a group it
+    writes, a prior span all of whose slots it covers, or one without slots, or any prior
+    span when the coverage of that group records no slots, is replaced whole. A partial
+    overlap keeps the prior span active with the slots it keeps, recorded on the prior span
+    itself; the new span also records the overwritten slots, which projection readers
+    subtract from the prior span's coverage while the new span is active. The plan reads
+    each prior span as the current records give it.
     """
     if not coverage:
-        return [], {}
+        return _ReplacementPlan()
 
+    written_groups = {cov.group for cov in coverage}
     coverage_ranges_by_group: dict[str, list[list[int]]] = {}
     for cov in coverage:
         ranges = _normalize_index_ranges(cov.time_index_ranges)
         if ranges:
             coverage_ranges_by_group.setdefault(cov.group, []).extend(ranges)
 
-    replaced_span_keys: list[str] = []
-    overwrites_by_coverage: dict[int, list[list[int]]] = {}
+    plan = _ReplacementPlan()
     for prior_span in prior_spans:
-        prior_ranges = _span_index_ranges(prior_span)
         prior_group = str((prior_span.meta or {}).get("group", "") or "")
+        record = prior_span.record if isinstance(prior_span.record, dict) else {}
+        plan.prior_records[str(prior_span.key)] = record
+        if prior_group not in written_groups:
+            continue
+        prior_ranges = _span_index_ranges(prior_span)
         new_ranges = _merge_index_ranges(coverage_ranges_by_group.get(prior_group, []))
+        remaining_ranges = (
+            _subtract_index_ranges(prior_ranges, new_ranges) if prior_ranges and new_ranges else []
+        )
+        if remaining_ranges == prior_ranges and prior_ranges:
+            continue  # no slot in common: the prior span is untouched
+        if remaining_ranges:
+            plan.overwritten_by_group.setdefault(prior_group, []).extend(prior_ranges)
+            plan.trims[str(prior_span.key)] = (record, remaining_ranges)
+        else:
+            plan.replaced_span_keys.append(str(prior_span.key))
+        plan.replaces_by_group.setdefault(prior_group, []).extend(prior_ranges)
 
-        if not prior_ranges or not new_ranges:
-            replaced_span_keys.append(str(prior_span.key))
-            continue
-
-        remaining_ranges = _subtract_index_ranges(prior_ranges, new_ranges)
-        if not remaining_ranges:
-            replaced_span_keys.append(str(prior_span.key))
-            continue
-
-        for cov_index, cov in enumerate(coverage):
-            if cov.group != prior_group:
-                continue
-            intersections = _intersect_index_ranges(
-                prior_ranges,
-                _normalize_index_ranges(cov.time_index_ranges),
-            )
-            if intersections:
-                overwrites_by_coverage.setdefault(cov_index, []).extend(intersections)
-
-    return replaced_span_keys, {
-        cov_index: _merge_index_ranges(ranges)
-        for cov_index, ranges in overwrites_by_coverage.items()
-    }
+    for groups in (plan.overwritten_by_group, plan.replaces_by_group):
+        for group, ranges in groups.items():
+            groups[group] = _merge_index_ranges(ranges)
+    return plan
 
 
-def _record_overwrite_metadata_for_existing_spans(
+def _record_replacement_metadata_for_existing_spans(
     chunk_manager: ChunkManager,
     *,
     product: str,
     run_id: str,
-    coverage: list[SpanCoverage],
-    overwrites_by_coverage: dict[int, list[list[int]]],
+    plan: _ReplacementPlan,
 ) -> bool:
-    """Append enriched span records for spans already recorded per batch."""
-    # Every active span of this run, none dropped for sharing a slice with another run.
-    current_run_spans = [
-        span
-        for span in chunk_manager.spans_of_run(product=product, run_id=run_id)
-        if span.status == "active"
-    ]
-    used_keys: set[str] = set()
+    """Record again, with what they do to prior spans, the spans recorded per batch.
+
+    Each active span of the run in a group whose prior spans it replaces or trims gets the
+    slots it overwrites and the whole slots of those prior spans, before the run ends. A
+    span an earlier plan recorded so loses what this plan no longer says.
+    """
+    # Every active span this run recorded so far: the run is not complete yet.
+    current_run_spans = chunk_manager.repo.own_run_spans(product=product, run_id=run_id)
     recorded = False
-    for cov_index, overwrites in overwrites_by_coverage.items():
-        if cov_index >= len(coverage):
-            continue
-        cov = coverage[cov_index]
-        span = _match_recorded_span(current_run_spans, cov, used_keys)
-        if span is None:
-            continue
-        used_keys.add(str(span.key))
+    for span in current_run_spans:
         span_meta = dict(span.meta or {})
-        span_meta["overwrites_index_ranges"] = overwrites
-        if cov.time_min:
-            span_meta["time_min"] = cov.time_min
-        if cov.time_max:
-            span_meta["time_max"] = cov.time_max
+        if span_meta.get("run_id") != run_id:
+            continue  # a copy of a prior span this run trims, not a span of the run
+        group = str(span_meta.get("group", "") or "")
+        if group not in plan.replaces_by_group and REPLACES_INDEX_RANGES not in span_meta:
+            continue
+        span_meta.pop(REPLACES_INDEX_RANGES, None)
+        span_meta.pop("overwrites_index_ranges", None)
+        payload = span.record.get("span") if isinstance(span.record, dict) else None
+        spec: dict[str, Any] = payload if isinstance(payload, dict) else {}
+        ranges = _span_index_ranges(span)
+        span_meta.update(plan.span_meta(group, ranges))
         chunk_manager.record_span(
             product=product,
             run_id=run_id,
             batch_id=str(span_meta.get("batch_id", "single") or "single"),
-            group=cov.group,
+            group=group,
             status="active",
-            coverage=cov,
+            coverage=SpanCoverage(
+                group=group,
+                arrays=list(spec.get("arrays") or []),
+                time_index_ranges=spec.get("time_index_ranges"),
+                aligned=bool(spec.get("aligned", True)),
+                state_array=spec.get("state_array"),
+                state_deleted_value=int(spec.get("state_deleted_value", 2)),
+                time_min=span_meta.get("time_min"),
+                time_max=span_meta.get("time_max"),
+                region_spec=spec.get("region_spec"),
+                write_strategy=spec.get("write_strategy"),
+                time_dim_name=spec.get("time_dim_name"),
+                chunk_len_used=spec.get("chunk_len_used"),
+            ),
             meta=span_meta,
         )
         recorded = True
     return recorded
-
-
-def _match_recorded_span(
-    spans: list[Any],
-    coverage: SpanCoverage,
-    used_keys: set[str],
-) -> Any | None:
-    coverage_ranges = _normalize_index_ranges(coverage.time_index_ranges)
-    for span in spans:
-        if str(span.key) in used_keys:
-            continue
-        if str((span.meta or {}).get("group", "") or "") != coverage.group:
-            continue
-        if _span_index_ranges(span) == coverage_ranges:
-            return span
-    return None
 
 
 def _span_index_ranges(span: Any) -> list[list[int]]:
@@ -596,19 +726,6 @@ def _span_index_ranges(span: Any) -> list[list[int]]:
     if not isinstance(payload, dict):
         return []
     return _normalize_index_ranges(payload.get("time_index_ranges"))
-
-
-def _rewrite_terminal_run_metadata(
-    chunk_manager: ChunkManager,
-    *,
-    product: str,
-    run_id: str,
-) -> None:
-    """Re-finalize run metadata after post-terminal WAL appends."""
-    repo = chunk_manager.repo
-    writer = repo._writer(product, run_id, resume_existing=True)
-    writer.finalize(status="complete")
-    repo._writers.pop((product, run_id), None)
 
 
 def _coverage_from_nested_mapping(metrics: Any, *, key: str = "coverage") -> Any | None:

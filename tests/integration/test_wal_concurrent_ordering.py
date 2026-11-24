@@ -393,13 +393,13 @@ def _span_keyset_with_dupes(spans: list[Any]) -> list[tuple[str, str]]:
     ]
 
 
-def _rebuild_compact(tmp_path: Path) -> dict[str, Any]:
+def _write_checkpoint(tmp_path: Path) -> None:
     rebuilder = ChunkManager(
         binding=make_test_binding(tmp_path, product=_PRODUCT),
         workspace=tmp_path / "workspace-rebuild",
     )
     try:
-        return rebuilder.rebuild_compact(_PRODUCT)
+        rebuilder.write_checkpoint(_PRODUCT)
     finally:
         rebuilder.close()
 
@@ -408,13 +408,14 @@ def _assert_snapshot_rebuild_matches_live(
     tmp_path: Path,
     live_spans: list[Any],
 ) -> None:
-    """rebuild_compact, then re-read; the snapshot must mirror the live WAL projection."""
-    rebuild_result = _rebuild_compact(tmp_path)
-    expected_records = _WRITER_THREAD_COUNT * (1 + _SPANS_PER_WRITER)
-    assert rebuild_result.get("records") == expected_records, (
-        f"rebuild_compact reported {rebuild_result.get('records')!r} records; "
-        f"expected {expected_records} "
-        f"({_WRITER_THREAD_COUNT} run records + {_WRITER_THREAD_COUNT * _SPANS_PER_WRITER} span records)"
+    """write_checkpoint, then re-read; the answers must mirror the live projection."""
+    _write_checkpoint(tmp_path)
+    hint = tmp_path / _PRODUCT / ".firecube" / "checkpoint" / "_hint.json"
+    assert hint.is_file(), "write_checkpoint wrote no checkpoint/_hint.json"
+    numbers = sorted(int(p.stem) for p in (hint.parent.parent / "ledger").glob("*/*.json"))
+    assert numbers == list(range(1, _WRITER_THREAD_COUNT + 1)), "one number per run, no gap"
+    assert json.loads(hint.read_text())["N"] == _WRITER_THREAD_COUNT, (
+        "checkpoint is not at the head"
     )
 
     snapshot_spans = _collect_snapshot_projection(tmp_path)
@@ -427,7 +428,7 @@ def _assert_snapshot_rebuild_matches_live(
     )
 
 
-def test_wal_event_ordering_under_concurrent_batch_completion(tmp_path: Path) -> None:
+def test_wal_event_ordering_under_concurrent_batch_completion_p23fix_e2(tmp_path: Path) -> None:
     """8 writer threads x 20 events each → WAL stays consistent and complete.
 
     Asserts that under maximum-concurrency batch completion the control

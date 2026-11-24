@@ -68,6 +68,9 @@ _TERMINAL_EVENT_TYPES: Final = frozenset(
     {EVENT_RUN_COMPLETED, EVENT_RUN_FAILED, EVENT_RUN_ABANDONED}
 )
 
+# How many `/` a run id may hold for a scan of `runs/` to find it.
+_NESTED_RUN_DEPTH: Final = 4
+
 # The text of errno ENOTDIR in an obstore local-store error.
 _OS_ERROR_NOT_A_DIRECTORY: Final = "Not a directory (os error 20)"
 
@@ -395,8 +398,9 @@ class WalReader:
             self.log.error(msg)
             raise ControlPlaneCorruptionError(msg) from exc
         run_entries: list[dict[str, Any]] = []
-        for entry in entries:
-            run_dir = self._entry_to_uri(entry, runs_dir)
+        todo = [(self._entry_to_uri(entry, runs_dir), 0) for entry in entries]
+        while todo:
+            run_dir, depth = todo.pop(0)
             run_id = self._run_id_from_dir(run_dir, runs_dir)
             run_uri = control_uri.join(
                 RUNS_DIRNAME,
@@ -409,6 +413,7 @@ class WalReader:
                     run_uri=run_uri,
                     run_id=run_id,
                 )
+                nested = self._nested_run_dirs(run_dir, depth) if payload is None else []
             except Exception as exc:
                 record_wal_corruption()
                 msg = f"Failed to read run metadata for {run_dir.to_str()}: {exc}"
@@ -416,7 +421,36 @@ class WalReader:
                 raise ControlPlaneCorruptionError(msg) from exc
             if payload is not None:
                 run_entries.append(payload)
+            todo.extend((child, depth + 1) for child in nested)
         return run_entries
+
+    def _nested_run_dirs(
+        self, run_dir: StorageUri, depth: int, *, refresh: bool = False
+    ) -> list[StorageUri]:
+        """The directories below a directory that holds no run: a run id may hold a `/`.
+
+        A file, such as a run's `plan.json` journal, is never a nested run. A listing
+        without entry types falls back to skipping segment and `run.json` names.
+        """
+        if depth >= _NESTED_RUN_DEPTH:
+            return []
+        try:
+            listed = self._fs.ls(run_dir, detail=True, **({"refresh": True} if refresh else {}))
+        except FileNotFoundError:
+            return []
+        nested: list[StorageUri] = []
+        for item in listed:
+            if isinstance(item, dict) and item.get("type") not in (None, "directory"):
+                continue
+            child = self._entry_to_uri(item, run_dir)
+            if (
+                child.path.endswith(".jsonl")
+                or child.path.rstrip("/").endswith("/run.json")
+                or child.path.rstrip("/") == run_dir.path.rstrip("/")
+            ):
+                continue
+            nested.append(child)
+        return nested
 
     def scan_run_entries(
         self, product: str
@@ -441,8 +475,9 @@ class WalReader:
         entries: list[dict[str, Any]] = []
         unreadable: list[tuple[str, str]] = []
         pending: list[str] = []
-        for item in listed:
-            run_dir = self._entry_to_uri(item, runs_dir)
+        todo = [(self._entry_to_uri(item, runs_dir), 0) for item in listed]
+        while todo:
+            run_dir, depth = todo.pop(0)
             run_id = self._run_id_from_dir(run_dir, runs_dir)
             run_uri = control_uri.join(RUNS_DIRNAME, run_id).to_str()
             try:
@@ -452,10 +487,18 @@ class WalReader:
             except RunReadError as exc:
                 unreadable.append((run_id, str(exc)))
                 continue
-            if entry is None:
-                pending.append(run_id)
-            else:
+            if entry is not None:
                 entries.append(entry)
+                continue
+            try:
+                nested = self._nested_run_dirs(run_dir, depth, refresh=True)
+            except Exception as exc:
+                unreadable.append((run_id, f"run directory not listed: {exc}"))
+                continue
+            if nested:
+                todo.extend((child, depth + 1) for child in nested)
+            else:
+                pending.append(run_id)
         return entries, unreadable, pending
 
     def read_fresh_run_entry(
@@ -527,15 +570,25 @@ class WalReader:
         return parsed.events, parsed.torn_tail
 
     def _parse_segment(
-        self, *, path: StorageUri, product: str, run_id: str, allow_torn_tail: bool
+        self,
+        *,
+        path: StorageUri,
+        product: str,
+        run_id: str,
+        allow_torn_tail: bool,
+        by_key: bool = False,
     ) -> SegmentParse:
         """Read one segment's bytes and parse them; a read error raises ControlPlaneCorruptionError.
 
-        Bytes that do not decode are segment damage, judged by `parse_run_segment`.
+        Bytes that do not decode are segment damage, judged by `parse_run_segment`. With
+        `by_key` the bytes come from one GET, for a segment no listing has named.
         """
         try:
-            with self._fs.open(path, "rb") as handle:
-                payload = handle.read()
+            if by_key:
+                payload = self._fs.read_bytes(path)
+            else:
+                with self._fs.open(path, "rb") as handle:
+                    payload = handle.read()
         except Exception as exc:
             msg = self._corruption(f"Failed to read WAL segment {path.to_str()}: {exc}")
             raise ControlPlaneCorruptionError(msg) from exc
@@ -590,17 +643,21 @@ class WalReader:
         """
         run_dir = StorageUri.parse(str(run_entry["run_dir"]))
         run_id = str(run_entry.get("run_id", "unknown"))
-        try:
-            entries = self._fs.ls(run_dir, detail=False)
-        except Exception as exc:
-            msg = self._corruption(f"Failed to list WAL segments for run {run_id}: {exc}")
-            raise ControlPlaneCorruptionError(msg) from exc
-
-        segment_paths = [self._entry_to_uri(item, run_dir) for item in entries]
-        event_paths = sorted(
-            (path for path in segment_paths if path.path.endswith(".jsonl")),
-            key=lambda p: p.to_str(),
-        )
+        frozen = run_entry.get("segments")
+        if isinstance(frozen, list):
+            # A ledger entry names the segments it put in effect; no listing is needed.
+            event_paths = [run_dir.join(str(name)) for name in frozen]
+        else:
+            try:
+                entries = self._fs.ls(run_dir, detail=False)
+            except Exception as exc:
+                msg = self._corruption(f"Failed to list WAL segments for run {run_id}: {exc}")
+                raise ControlPlaneCorruptionError(msg) from exc
+            listed = [self._entry_to_uri(item, run_dir) for item in entries]
+            event_paths = sorted(
+                (path for path in listed if path.path.endswith(".jsonl")),
+                key=lambda p: p.to_str(),
+            )
         judge = RunSegmentJudge(
             run_id=run_id,
             terminal=is_terminal_status(run_entry.get("status")),
@@ -609,7 +666,11 @@ class WalReader:
         events: list[dict[str, Any]] = []
         for path in event_paths:
             parsed = self._parse_segment(
-                path=path, product=product, run_id=run_id, allow_torn_tail=True
+                path=path,
+                product=product,
+                run_id=run_id,
+                allow_torn_tail=True,
+                by_key=isinstance(frozen, list),
             )
             damage = judge.add(parsed)
             if damage is not None:

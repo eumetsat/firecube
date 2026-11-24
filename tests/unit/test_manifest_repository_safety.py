@@ -14,13 +14,18 @@
 
 from __future__ import annotations
 
+import contextlib
+import gzip
+import hashlib
 import json
 import shutil
-from pathlib import Path
+import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.repo import ManifestRepository
 from firecube.core.controlplane.types import SpanCoverage
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError
@@ -179,10 +184,14 @@ def test_abandon_run_appends_after_existing_segments_even_if_parts_is_stale(temp
     run_meta["parts"] = 0
     run_meta_path.write_text(json.dumps(run_meta), encoding="utf-8")
 
+    attempt = run_meta["attempt"]
+    own = [f"events-{attempt}-00000.jsonl", f"events-{attempt}-00001.jsonl"]
+    assert sorted(path.name for path in run_dir.glob("events-*.jsonl")) == own
+
     repo.abandon_run(product=product, run_id="run-001", reason="worker-crash")
 
     event_files = sorted(path.name for path in run_dir.glob("events-*.jsonl"))
-    assert event_files == ["events-00000.jsonl", "events-00001.jsonl", "events-00002.jsonl"]
+    assert event_files == [*own, f"events-{attempt}-abandon.jsonl"]
 
 
 def test_torn_tail_followed_by_abandon_terminal_segment_is_recovered(temp_workspace):
@@ -217,82 +226,50 @@ def test_malformed_middle_line_fails_closed(temp_workspace):
         repo.list_chunks(product=product, include_replaced=True)
 
 
-def test_missing_snapshot_falls_back_to_wal(temp_workspace):
+@pytest.mark.parametrize("damage", ["missing", "garbage"])
+@pytest.mark.parametrize("groups", [("F024",), ("F024", "F048")], ids=["one_run", "two_runs"])
+def test_damaged_checkpoint_block_falls_back_to_the_full_fold_p23fix_e2(
+    temp_workspace, damage, groups
+):
+    """A missing or unreadable block answers as the full fold does, with one run or several."""
     product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    key = _record_completed_span(
-        repo, product=product, run_id="run-001", group="F024", batch_id="b001"
-    )
-    repo.rebuild_compact(product)
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    keys = {
+        _record_completed_span(
+            manager.repo, product=product, run_id=f"run-00{n}", group=group, batch_id=f"b00{n}"
+        )
+        for n, group in enumerate(groups, start=1)
+    }
+    manager.write_checkpoint(product)
 
-    control_root = temp_workspace / product / ".firecube"
-    latest = json.loads((control_root / "compact" / "LATEST.json").read_text(encoding="utf-8"))
-    Path(latest["snapshot_path"]).unlink()
+    blocks = list((temp_workspace / product / ".firecube" / "checkpoint").rglob("*.json.gz"))
+    assert blocks, "the checkpoint must hold a block to damage"
+    for block in blocks:
+        if damage == "missing":
+            block.unlink()
+        else:
+            block.write_bytes(b"{not-json}\n")
 
-    active = repo.list_chunks(product=product)
-
-    assert len(active) == 1
-    assert active[0].key == key
+    assert {c.key for c in manager.list_spans(product=product)} == keys
 
 
-def test_invalid_snapshot_line_falls_back_to_wal(temp_workspace):
+def test_missing_run_json_is_surfaced_as_damaged_and_blocks_checkpoint_p23fix_e2(temp_workspace):
     product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    key = _record_completed_span(
-        repo, product=product, run_id="run-001", group="F024", batch_id="b001"
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    _record_nonterminal_span(
+        manager.repo, product=product, run_id="run-001", group="F024", batch_id="b001"
     )
-    repo.rebuild_compact(product)
-
-    control_root = temp_workspace / product / ".firecube"
-    latest = json.loads((control_root / "compact" / "LATEST.json").read_text(encoding="utf-8"))
-    snapshot_path = Path(latest["snapshot_path"])
-    snapshot_path.write_text("{not-json}\n", encoding="utf-8")
-
-    active = repo.list_chunks(product=product)
-
-    assert len(active) == 1
-    assert active[0].key == key
-
-
-def test_missing_snapshot_falls_back_to_wal_with_parallel_replay(temp_workspace):
-    """With 2+ runs, snapshot fallback exercises the parallel WAL replay path."""
-    product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    key1 = _record_completed_span(
-        repo, product=product, run_id="run-001", group="F024", batch_id="b001"
-    )
-    key2 = _record_completed_span(
-        repo, product=product, run_id="run-002", group="F048", batch_id="b002"
-    )
-    repo.rebuild_compact(product)
-
-    control_root = temp_workspace / product / ".firecube"
-    latest = json.loads((control_root / "compact" / "LATEST.json").read_text(encoding="utf-8"))
-    Path(latest["snapshot_path"]).unlink()
-
-    active = repo.list_chunks(product=product)
-
-    assert len(active) == 2
-    returned_keys = {c.key for c in active}
-    assert key1 in returned_keys
-    assert key2 in returned_keys
-
-
-def test_missing_run_json_is_surfaced_as_damaged_and_blocks_rebuild(temp_workspace):
-    product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    _record_nonterminal_span(repo, product=product, run_id="run-001", group="F024", batch_id="b001")
 
     run_dir = temp_workspace / product / ".firecube" / "runs" / "run-001"
     (run_dir / "run.json").unlink()
 
-    runs = repo.list_runs(product=product)
+    runs = manager.list_runs(product=product)
     assert len(runs) == 1
     assert runs[0].status == "damaged"
     assert runs[0].error == "missing_run_meta"
 
     with pytest.raises(ManifestError, match="damaged") as refusal:
-        repo.rebuild_compact(product)
+        manager.write_checkpoint(product)
     assert "run-001" in str(refusal.value)
 
 
@@ -310,30 +287,34 @@ def test_unreadable_run_json_is_surfaced_as_damaged(temp_workspace):
     assert runs[0].error == "unreadable_run_meta"
 
 
-def test_non_terminal_runs_block_rebuild_until_abandoned(temp_workspace):
+def test_non_terminal_runs_block_checkpoint_until_abandoned_p23fix_e2(temp_workspace):
     product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    _record_nonterminal_span(repo, product=product, run_id="run-001", group="F024", batch_id="b001")
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    _record_nonterminal_span(
+        manager.repo, product=product, run_id="run-001", group="F024", batch_id="b001"
+    )
 
     with pytest.raises(ManifestError, match="non-terminal runs"):
-        repo.rebuild_compact(product)
+        manager.write_checkpoint(product)
 
-    repo.abandon_run(product=product, run_id="run-001", reason="stale")
-    result = repo.rebuild_compact(product)
+    manager.abandon_run(product=product, run_id="run-001", reason="stale")
+    manager.write_checkpoint(product)
 
-    assert result["records"] == 0
+    assert manager.list_spans(product=product) == ()
 
 
-def test_no_auto_compaction_during_wal_writes(temp_workspace):
+def test_no_checkpoint_is_written_before_the_tenth_entry_p23fix_e2(temp_workspace):
     product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    _record_completed_span(repo, product=product, run_id="run-001", group="F024", batch_id="b001")
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    _record_completed_span(
+        manager.repo, product=product, run_id="run-001", group="F024", batch_id="b001"
+    )
 
-    control_root = temp_workspace / product / ".firecube"
-    assert not (control_root / "compact" / "LATEST.json").exists()
+    checkpoint = temp_workspace / product / ".firecube" / "checkpoint"
+    assert not checkpoint.exists()
 
-    repo.rebuild_compact(product)
-    assert (control_root / "compact" / "LATEST.json").exists()
+    manager.write_checkpoint(product)
+    assert (checkpoint / "_hint.json").is_file()
 
 
 def test_parallel_replay_propagates_corrupt_run_error(temp_workspace):
@@ -352,110 +333,66 @@ def test_parallel_replay_propagates_corrupt_run_error(temp_workspace):
         repo.list_chunks(product=product)
 
 
-def test_parallel_replay_deterministic_key_projection_order(temp_workspace):
-    """Later completed run wins when two runs produce the same span key.
+def _set_completed_at(temp_workspace, product: str, run_id: str, completed_at: float) -> None:
+    """Skew the informational completion time that run.json records for a run."""
+    run_json = temp_workspace / product / ".firecube" / "runs" / run_id / "run.json"
+    run_meta = json.loads(run_json.read_text(encoding="utf-8"))
+    run_meta["completed_at"] = completed_at
+    run_json.write_text(json.dumps(run_meta), encoding="utf-8")
 
-    Verifies the invariant from _sorted_complete_runs() + _apply_events():
-    runs are sorted by (completed_at, run_id) in ascending order, and
-    _apply_events() does current[key] = record (last write wins).
-    """
-    import time as _time
 
+def test_fold_follows_ledger_number_not_completed_at_p23fix_e1a(temp_workspace):
+    """The run numbered later wins, whatever completed_at its run.json records."""
     product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-
-    # Record 2 completed runs normally (they produce different keys)
-    _record_completed_span(repo, product=product, run_id="run-001", group="F024", batch_id="b001")
-    _record_completed_span(repo, product=product, run_id="run-002", group="F048", batch_id="b002")
-
-    shared_key = "span_shared_conflict_key"
-    now = _time.time()
-
-    # Monkeypatch _read_run_events to return synthetic events with the SAME key
-    original_read = repo._read_run_events
-
-    def patched_read(product: str, run_entry: dict[str, Any]) -> list[dict[str, Any]]:
-        run_id = run_entry.get("run_id", "")
-        if run_id == "run-001":
-            return [
-                {
-                    "event_type": "span",
-                    "record": {
-                        "key": shared_key,
-                        "type": "span",
-                        "size": 0,
-                        "timestamp": now,
-                        "status": "active",
-                        "meta": {"version": 1, "group": "F024"},
-                        "span": {
-                            "arrays": ["F024/FWI"],
-                            "time_index_ranges": [[0, 1]],
-                            "timestamps_written": 2,
-                            "aligned": True,
-                        },
-                        "schema_version": "v2",
-                    },
-                }
-            ]
-        elif run_id == "run-002":
-            return [
-                {
-                    "event_type": "span",
-                    "record": {
-                        "key": shared_key,
-                        "type": "span",
-                        "size": 0,
-                        "timestamp": now + 1,
-                        "status": "active",
-                        "meta": {"version": 2, "group": "F024"},
-                        "span": {
-                            "arrays": ["F024/FWI"],
-                            "time_index_ranges": [[0, 1]],
-                            "timestamps_written": 2,
-                            "aligned": True,
-                        },
-                        "schema_version": "v2",
-                    },
-                }
-            ]
-        return original_read(product, run_entry)
-
-    repo._read_run_events = patched_read
-
-    chunks = repo.list_chunks(product=product)
-
-    # Should have exactly 1 chunk for the shared key (later run wins)
-    shared_chunks = [c for c in chunks if c.key == shared_key]
-    assert len(shared_chunks) == 1, f"Expected 1 chunk for shared key, got {len(shared_chunks)}"
-    assert shared_chunks[0].meta is not None
-    assert shared_chunks[0].meta["version"] == 2, (
-        f"Expected version=2 (later run wins), got {shared_chunks[0].meta}"
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    old_key = _record_completed_span(
+        manager.repo, product=product, run_id="run-001", group="F024", batch_id="b001"
     )
+    common: dict[str, Any] = {"product": product, "run_id": "run-002"}
+    manager.record_run_started(
+        **common, output_path="/tmp/p", output_format="zarr", size=0, meta={"plugin": "test"}
+    )
+    manager.record_span(
+        **common,
+        batch_id="b002",
+        group="F024",
+        status="active",
+        coverage=_span_coverage("F024", [[0, 1]]),
+        meta={"plugin": "test", "group": "F024", "run_id": "run-002"},
+    )
+    manager.record_replacement_committed(
+        **common, replacing_run_id="run-002", replaced_span_keys=[old_key]
+    )
+    manager.record_run_terminal(
+        **common,
+        output_path="/tmp/p",
+        output_format="zarr",
+        size=1,
+        meta={"plugin": "test"},
+        status="complete",
+    )
+    new_key = "span_run-002_b002_F024"
+    # run-001 reads as completed after run-002: the old order would apply its span last.
+    _set_completed_at(temp_workspace, product, "run-001", time.time() + 3600)
+
+    assert [c.key for c in manager.list_spans(product=product)] == [new_key]
 
 
-def test_snapshot_cutoff_tie_does_not_miss_run(temp_workspace):
-    """A run completing at exactly the snapshot cutoff timestamp must still be visible."""
+def test_run_numbered_after_a_checkpoint_stays_visible_p23fix_e2(temp_workspace):
+    """A run numbered after the checkpoint is visible even if run.json dates it before."""
     product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-
-    _record_completed_span(repo, product=product, run_id="run-001", group="F024", batch_id="b001")
-    repo.rebuild_compact(product)
-
-    control_root = temp_workspace / product / ".firecube"
-    latest = json.loads((control_root / "compact" / "LATEST.json").read_text(encoding="utf-8"))
-    cutoff = latest["completed_before"]
-
-    _record_completed_span(repo, product=product, run_id="run-002", group="F048", batch_id="b002")
-    # Patch run-002 completed_at to exactly equal the snapshot cutoff
-    run_dir = control_root / "runs" / "run-002"
-    run_meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-    run_meta["completed_at"] = cutoff
-    (run_dir / "run.json").write_text(json.dumps(run_meta), encoding="utf-8")
-
-    chunks = repo.list_chunks(product=product)
-    assert len(chunks) == 2, (
-        f"Expected 2 chunks (snapshot + tied run), got {len(chunks)}: {[c.key for c in chunks]}"
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    _record_completed_span(
+        manager.repo, product=product, run_id="run-001", group="F024", batch_id="b001"
     )
+    manager.write_checkpoint(product)
+
+    _record_completed_span(
+        manager.repo, product=product, run_id="run-002", group="F048", batch_id="b002"
+    )
+    _set_completed_at(temp_workspace, product, "run-002", 0.0)
+
+    assert len(manager.list_spans(product=product)) == 2
 
 
 def test_custom_stale_threshold_persisted_to_run_json(temp_workspace):
@@ -477,54 +414,72 @@ def test_custom_stale_threshold_persisted_to_run_json(temp_workspace):
 
 
 @pytest.mark.contract
-def test_v018_cache_layout_is_ignored_and_wal_replayed(temp_workspace):
+def test_v018_cache_layout_is_ignored_and_wal_replayed_p23fix_e2(temp_workspace):
     product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     key = _record_completed_span(
-        repo, product=product, run_id="run-001", group="F024", batch_id="b001"
+        manager.repo, product=product, run_id="run-001", group="F024", batch_id="b001"
     )
-    repo.rebuild_compact(product)
+    manager.write_checkpoint(product)
     control_root = temp_workspace / product / ".firecube"
-    latest = json.loads((control_root / "compact" / "LATEST.json").read_text(encoding="utf-8"))
+    shutil.rmtree(control_root / "checkpoint")
     (control_root / "snapshots").mkdir()
-    old_cache = control_root / "snapshots" / f"snapshot-{latest['generation']}.jsonl"
+    old_cache = control_root / "snapshots" / "snapshot-1.jsonl"
     old_meta = old_cache.with_suffix(".meta.json")
     ghost = {"key": "span_ghost", "type": "span", "size": 0, "timestamp": 1.0, "status": "active"}
-    old_cache.write_text(
-        Path(latest["snapshot_path"]).read_text(encoding="utf-8") + json.dumps(ghost) + "\n",
-        encoding="utf-8",
+    old_cache.write_text(json.dumps({**ghost, "schema_version": "v2"}) + "\n", encoding="utf-8")
+    old_meta.write_text(json.dumps({"schema_version": "v2", "records": 1}), encoding="utf-8")
+    pointer = json.dumps(
+        {
+            "schema_version": "v2",
+            "generation": "1",
+            "snapshot_path": str(old_cache),
+            "snapshot_meta_path": str(old_meta),
+            "completed_before": 1e18,
+        }
     )
-    old_meta.write_text(Path(latest["snapshot_meta_path"]).read_text(encoding="utf-8"))
-    latest.update(snapshot_path=str(old_cache), snapshot_meta_path=str(old_meta))
-    (control_root / "LATEST.json").write_text(json.dumps(latest), encoding="utf-8")
-    shutil.rmtree(control_root / "compact")
+    (control_root / "compact").mkdir()
+    for latest in (control_root / "LATEST.json", control_root / "compact" / "LATEST.json"):
+        latest.write_text(pointer, encoding="utf-8")
 
-    assert [c.key for c in repo.list_chunks(product=product)] == [key]
+    assert [c.key for c in manager.list_spans(product=product)] == [key]
 
 
 @pytest.mark.contract
-def test_rebuild_compact_writes_files_under_compact_dir_and_reads_them(temp_workspace):
+def test_write_checkpoint_writes_a_valid_chain_that_a_fresh_reader_consumes_p23fix_e2(
+    temp_workspace, monkeypatch
+):
     product = "product"
-    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     key = _record_completed_span(
-        repo, product=product, run_id="run-001", group="F024", batch_id="b001"
+        manager.repo, product=product, run_id="run-001", group="F024", batch_id="b001"
     )
 
-    generation = repo.rebuild_compact(product)["generation"]
+    manager.write_checkpoint(product)
 
-    compact = temp_workspace / product / ".firecube" / "compact"
-    assert {p.name for p in compact.iterdir() if p.name != "compact.lock"} == {
-        f"compact-{generation}.jsonl",
-        f"compact-{generation}.meta.json",
-        "LATEST.json",
-    }
-    cache = compact / f"compact-{generation}.jsonl"
-    span = next(json.loads(x) for x in cache.read_text().splitlines() if '"span"' in x)
-    cache.write_text(cache.read_text() + json.dumps({**span, "key": "span_cache_only"}) + "\n")
+    control_root = temp_workspace / product / ".firecube"
+    checkpoint = control_root / "checkpoint"
+    hint = json.loads((checkpoint / "_hint.json").read_text(encoding="utf-8"))
+    manifest_file = next((checkpoint / "manifests").glob("*/*.json"))
+    manifest_bytes = manifest_file.read_bytes()
+    assert hint["N"] == int(manifest_file.stem)
+    assert hint["sha256"] == hashlib.sha256(manifest_bytes).hexdigest()
+    blocks = list((checkpoint / "blocks").glob("*/*/*.json.gz"))
+    assert blocks
+    records = []
+    for block in blocks:
+        data = block.read_bytes()
+        assert hashlib.sha256(data).hexdigest().startswith(block.stem.split("-")[-1].split(".")[0])
+        records.extend(gzip.decompress(data).splitlines())
+    assert records
+    assert not (control_root / "compact").exists()
 
-    assert sorted(c.key for c in repo.list_chunks(product=product)) == sorted(
-        [key, "span_cache_only"]
-    )
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("a healthy checkpoint must answer without reading run segments")
+
+    monkeypatch.setattr(ManifestRepository, "_read_run_events", forbidden)
+    fresh = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    assert [c.key for c in fresh.list_spans(product=product)] == [key]
 
 
 @pytest.mark.contract
@@ -535,3 +490,126 @@ def test_new_control_root_creates_no_cache_directory(temp_workspace):
     control_root = temp_workspace / "product" / ".firecube"
     assert not (control_root / "snapshots").exists()
     assert not (control_root / "compact").exists()
+
+
+def _span_coverage(group: str, slots: list[list[int]]) -> SpanCoverage:
+    return SpanCoverage(
+        group=group,
+        arrays=[f"{group}/counts"],
+        time_index_ranges=slots,
+        time_min="2024-01-01T00:00:00",
+        time_max="2024-01-02T00:00:00",
+    )
+
+
+def test_symptom_p23_zombie_p23fix_e1a_run_abandoned_elsewhere_shows_no_spans(temp_workspace):
+    """A run another process abandoned must show no span when its owner completes it afterwards."""
+    product = "product"
+    owner = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    other = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    common: dict[str, Any] = {"product": product, "run_id": "run-zombie"}
+    owner.record_run_started(
+        **common, output_path="/tmp/p", output_format="zarr", size=0, meta={"plugin": "test"}
+    )
+    owner.record_span(
+        **common,
+        batch_id="b001",
+        group="F024",
+        status="active",
+        coverage=_span_coverage("F024", [[0, 1]]),
+        meta={"plugin": "test", "group": "F024", "run_id": "run-zombie"},
+    )
+    other.abandon_run(**common, reason="stale")
+
+    with contextlib.suppress(ManifestError):
+        owner.record_run_terminal(
+            **common,
+            output_path="/tmp/p",
+            output_format="zarr",
+            size=1,
+            meta={"plugin": "test"},
+            status="complete",
+            refuse_ended=False,
+        )
+
+    observer = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    assert observer.list_spans(product=product) == ()
+    assert [r.status for r in observer.list_runs(product=product)] != ["complete"]
+
+
+def test_symptom_p23_skew_p23fix_e1a_span_from_a_fast_clock_stays_deleted(
+    temp_workspace, monkeypatch
+):
+    """A delete made with a correct clock outlasts a span completed with a clock 120 s fast."""
+    from firecube.core.controlplane import events
+
+    product = "product"
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    real_time = time.time
+    with monkeypatch.context() as skewed:
+        skewed.setattr(events, "time", SimpleNamespace(time=lambda: real_time() + 120))
+        key = _record_completed_span(
+            manager.repo, product=product, run_id="run-001", group="F024", batch_id="b001"
+        )
+
+    manager.mark_chunks_replaced([key], product, time.time())
+
+    fresh = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    assert fresh.list_spans(product=product) == ()
+
+
+def test_symptom_p23_stale_base_p23fix_e1b_delete_and_active_spans_agree_after_replan(
+    temp_workspace,
+):
+    """A delete planned before a force_reingest took the same slots leaves payload and manifest
+    in agreement: the payload is gone only if no span is active over it."""
+    import numpy as np
+    import zarr
+
+    product = "product"
+    store = temp_workspace / product
+    group = zarr.open_group(store=str(store), mode="w", zarr_format=3).require_group("data")
+    counts = group.create_array(
+        "counts", shape=(4, 2), chunks=(4, 2), dtype="f4", dimension_names=("timestamp", "x")
+    )
+    counts[:] = np.ones((4, 2), dtype=np.float32)
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    old_key = "span_run-old_b001_data"
+    planned_on: tuple = ()
+    # The second run is a force_reingest that takes the next number on the same slots, after
+    # the delete was planned on the view that holds only the first span.
+    for run_id, batch_id, replaces in (("run-old", "b001", []), ("run-new", "b002", [old_key])):
+        common: dict[str, Any] = {"product": product, "run_id": run_id}
+        manager.record_run_started(
+            **common, output_path=str(store), output_format="zarr", size=0, meta={"plugin": "t"}
+        )
+        manager.record_span(
+            **common,
+            batch_id=batch_id,
+            group="data",
+            status="active",
+            coverage=_span_coverage("data", [[0, 3]]),
+            meta={"plugin": "t", "group": "data", "run_id": run_id},
+        )
+        if replaces:
+            manager.record_replacement_committed(
+                **common, replacing_run_id=run_id, replaced_span_keys=replaces
+            )
+        manager.record_run_terminal(
+            **common,
+            output_path=str(store),
+            output_format="zarr",
+            size=1,
+            meta={"plugin": "t"},
+            status="complete",
+        )
+        planned_on = planned_on or manager.list_spans(product=product)
+    assert [s.key for s in planned_on] == [old_key]
+    assert manager.slot_coverage(product=product, group="data") == {"data": ((0, 4),)}
+
+    manager.delete_spans(planned_on, dry_run=False, force=False)
+
+    assert (store / "data" / "counts" / "c" / "0" / "0").exists()
+    active = manager.list_spans(product=product, include_replaced=False)
+    assert [s.key for s in active] == ["span_run-new_b002_data"]
+    assert manager.slot_coverage(product=product, group="data") == {"data": ((0, 4),)}

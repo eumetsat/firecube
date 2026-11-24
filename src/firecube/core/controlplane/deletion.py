@@ -28,6 +28,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from firecube.core.config import StorageConfig
+from firecube.core.controlplane._run_state import LedgerKind
+from firecube.core.controlplane.ranges import (
+    intersect_index_ranges,
+    merge_index_ranges,
+    normalize_index_ranges,
+)
 from firecube.core.controlplane.time_dim import resolve_span_time_dims, resolve_time_dim_index
 from firecube.core.controlplane.types import (
     EVENT_SCHEMA_VERIFICATION,
@@ -252,6 +258,61 @@ def _expand_ranges_over_grids(
         ):
             slots.update(range(start, end + 1))
     return [[start, end] for start, end in _contiguous_ranges(sorted(slots))]
+
+
+def _physical_ranges_by_array(
+    arrays: Sequence[str],
+    time_ranges: Sequence[Any],
+    per_array_grids: dict[str, tuple[list[str], list[int], list[int], int]],
+) -> dict[str, list[tuple[int, int]]]:
+    """Return, per array, the inclusive slots of the time chunks that `time_ranges` meet."""
+    per_array_physical: dict[str, list[tuple[int, int]]] = {}
+    for array_path in arrays:
+        grid = per_array_grids.get(array_path)
+        if grid is None:
+            continue
+        _dim_names, shape, chunk_shape, time_dim = grid
+        if not shape or not chunk_shape:
+            continue
+        time_chunk = int(chunk_shape[time_dim] or 0)
+        time_length = int(shape[time_dim] or 0)
+        if time_chunk <= 0 or time_length <= 0:
+            continue
+        physical_ranges: list[tuple[int, int]] = []
+        for pair in time_ranges:
+            if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+                continue
+            try:
+                s_i, e_i = int(pair[0]), int(pair[1])
+            except Exception:
+                continue
+            if e_i < s_i:
+                continue
+            phys_lo = (s_i // time_chunk) * time_chunk
+            phys_hi = min(time_length - 1, (e_i // time_chunk + 1) * time_chunk - 1)
+            physical_ranges.append((phys_lo, phys_hi))
+        if physical_ranges:
+            per_array_physical[array_path] = physical_ranges
+    return per_array_physical
+
+
+def _slots_held_by_active_spans(span: SpanInfo, active: Sequence[SpanInfo]) -> bool:
+    """Tell whether an active span of `span`'s group, other than `span`, covers one of its slots."""
+    group = _span_group_name(span)
+    ranges = _span_slot_ranges(span)
+    return any(
+        other.key != span.key
+        and other.is_active
+        and _span_group_name(other) == group
+        and intersect_index_ranges(ranges, _span_slot_ranges(other))
+        for other in active
+    )
+
+
+def _span_slot_ranges(span: SpanInfo) -> list[list[int]]:
+    payload = span.record if isinstance(span.record, dict) else {}
+    spec = payload.get("span") if isinstance(payload, dict) else None
+    return normalize_index_ranges(spec.get("time_index_ranges") if isinstance(spec, dict) else None)
 
 
 def _span_state_array_name(
@@ -1344,37 +1405,7 @@ class DeletionEngine:
         on disk. ``arrays`` holds store paths; each other span's names are
         resolved under its own meta group before the comparison.
         """
-        per_array_physical: dict[str, list[tuple[int, int]]] = {}
-        for array_path in arrays:
-            grid = per_array_grids.get(array_path)
-            if grid is None:
-                continue
-            _dim_names, shape, chunk_shape, time_dim = grid
-            if not shape or not chunk_shape:
-                continue
-            time_chunk = int(chunk_shape[time_dim] or 0)
-            time_length = int(shape[time_dim] or 0)
-            if time_chunk <= 0 or time_length <= 0:
-                continue
-
-            physical_ranges: list[tuple[int, int]] = []
-            for pair in time_ranges:
-                if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
-                    continue
-                try:
-                    s_i, e_i = int(pair[0]), int(pair[1])
-                except Exception:
-                    continue
-                if e_i < s_i:
-                    continue
-                lo_chunk = s_i // time_chunk
-                hi_chunk = e_i // time_chunk
-                phys_lo = lo_chunk * time_chunk
-                phys_hi = min(time_length - 1, (hi_chunk + 1) * time_chunk - 1)
-                physical_ranges.append((phys_lo, phys_hi))
-            if physical_ranges:
-                per_array_physical[array_path] = physical_ranges
-
+        per_array_physical = _physical_ranges_by_array(arrays, time_ranges, per_array_grids)
         if not per_array_physical:
             return []
 
@@ -1425,6 +1456,36 @@ class DeletionEngine:
                 collateral.append(other)
 
         return collateral
+
+    @staticmethod
+    def _removed_slots_of(
+        other: SpanInfo,
+        *,
+        arrays: list[str],
+        time_ranges: list[Any],
+        per_array_grids: dict[str, tuple[list[str], list[int], list[int], int]],
+        has_array: Callable[[str], bool],
+    ) -> list[list[int]]:
+        """Return the slots of the removed chunks in the arrays `other` shares with the target.
+
+        Inclusive pairs, merged. The chunk removal destroys these slots of `other`; its
+        other slots keep their data (D13).
+        """
+        payload = other.record if isinstance(other.record, dict) else {}
+        spec = payload.get("span") if isinstance(payload, dict) else None
+        other_arrays = spec.get("arrays") if isinstance(spec, dict) else None
+        if not isinstance(other_arrays, list):
+            return []
+        meta = other.meta if isinstance(other.meta, dict) else {}
+        paths = set(_span_array_store_paths(other_arrays, str(meta.get("group") or ""), has_array))
+        physical = _physical_ranges_by_array(arrays, time_ranges, per_array_grids)
+        removed = [
+            [first, last]
+            for array_path, ranges in physical.items()
+            if array_path in paths
+            for first, last in ranges
+        ]
+        return merge_index_ranges(removed)
 
     def _delete_span_by_region_fill(
         self,
@@ -1541,6 +1602,7 @@ class DeletionEngine:
         errors: list[str] = []
         warnings: list[str] = []
         collateral_span_keys: list[str] = []
+        collateral_removed: dict[str, list[list[int]]] = {}
         pending_paths: list[str] = []
         pending_limit = 1000
         wal_aligned = bool(spec.get("aligned", True))
@@ -1669,6 +1731,16 @@ class DeletionEngine:
                 }
             else:
                 collateral_span_keys = [c.key for c in collateral_spans]
+                collateral_removed = {
+                    c.key: self._removed_slots_of(
+                        c,
+                        arrays=store_paths,
+                        time_ranges=time_ranges,
+                        per_array_grids=per_array_grids,
+                        has_array=has_array,
+                    )
+                    for c in collateral_spans
+                }
 
         for array_path in store_paths:
             grid = per_array_grids.get(array_path)
@@ -1774,8 +1846,10 @@ class DeletionEngine:
                     errors.append(f"Failed to update state: {e}")
 
         if errors or span_paths_added <= 0:
+            # A payload change that failed records nothing, for the span or its collateral (P17).
             deleted_spans = 0
             replaced_span_keys: list[str] = []
+            collateral_removed = {}
         else:
             deleted_spans = 1
             replaced_span_keys = [span.key] if update_manifest else []
@@ -1786,6 +1860,7 @@ class DeletionEngine:
             "errors": errors,
             "warnings": warnings,
             "collateral_spans": collateral_span_keys,
+            "collateral_removed_slots": collateral_removed if update_manifest else {},
             "replaced_span_keys": replaced_span_keys,
         }
 
@@ -1871,11 +1946,32 @@ class DeletionEngine:
             replaced_span_keys: list[str] = []
             replacement_meta_updates_by_key: dict[str, dict[str, Any]] = {}
             target_span_keys = {s.key for s in spans_list}
+            # The view the delete is planned on: the active spans after its claims are held.
             all_spans = self.repo.list_chunks(product=product, chunk_type="span")
+            active_by_key = {s.key: s for s in all_spans if s.is_active}
             group_array_cache: dict[tuple[str, str], bool] = {}
             outcomes: list[dict[str, Any]] = []
 
-            for span in spans_list:
+            for listed in spans_list:
+                # The view's record of an active span decides, not the caller's copy. A span
+                # the view holds no active record of is left alone where an active span of
+                # its group covers its slots: those chunks hold that span's data.
+                span = active_by_key.get(listed.key)
+                if span is None and _slots_held_by_active_spans(listed, all_spans):
+                    outcomes.append(
+                        {
+                            "warnings": [
+                                Message(
+                                    "Span {span} is not active, and an active span covers its "
+                                    "slots, so it is skipped: a later run replaced it after it "
+                                    "was listed.",
+                                    span=listed.key,
+                                )
+                            ]
+                        }
+                    )
+                    continue
+                span = span or listed
                 if _is_completed_region_fill(span) and not force:
                     outcomes.append(
                         {
@@ -1951,7 +2047,7 @@ class DeletionEngine:
                     )
                 )
 
-            collateral_replaced_keys: set[str] = set()
+            collateral_removed: dict[str, list[list[int]]] = {}
             for outcome in outcomes:
                 errors.extend(outcome.get("errors", []))
                 warnings.extend(outcome.get("warnings", []))
@@ -1962,21 +2058,28 @@ class DeletionEngine:
                     outcome.get("replacement_meta_updates_by_key", {})
                 )
                 for key in outcome.get("collateral_spans", []):
-                    if key not in collateral_replaced_keys:
+                    if key not in collateral_span_keys:
                         collateral_span_keys.append(key)
-                        collateral_replaced_keys.add(key)
+                for key, slots in outcome.get("collateral_removed_slots", {}).items():
+                    collateral_removed.setdefault(key, []).extend(slots)
 
-            all_replaced_keys = list(dict.fromkeys([*replaced_span_keys, *collateral_span_keys]))
+            # A deleted span goes whole; a collateral span loses only the slots of the removed
+            # chunks, and goes whole when no slot is left (D13).
+            removals: dict[str, list[list[int]] | None] = {
+                key: merge_index_ranges(slots) for key, slots in collateral_removed.items()
+            }
+            removals.update(dict.fromkeys(replaced_span_keys))
 
-            if update_manifest and all_replaced_keys and not dry_run:
+            if update_manifest and removals and not dry_run:
                 import time
 
                 try:
-                    self.repo.mark_chunks_replaced(
-                        all_replaced_keys,
-                        product,
-                        time.time(),
+                    self.repo._wal_writer.record_span_removals(
+                        product=product,
+                        removals=removals,
+                        replacement_timestamp=time.time(),
                         meta_updates_by_key=replacement_meta_updates_by_key,
+                        kind=LedgerKind.DELETE,
                     )
                 except ManifestError as exc:
                     errors.append(f"Manifest update failed: {exc}")

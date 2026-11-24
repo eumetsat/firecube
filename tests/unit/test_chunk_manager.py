@@ -28,6 +28,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -36,6 +37,7 @@ from firecube.cli._errors import render
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager, SpanCoverage, SpanInfo, build_span_entry
 from firecube.core.controlplane import types as controlplane_types
+from firecube.core.controlplane._ledger import AttemptHeartbeat
 from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.manager import (
     JournaledRunsUnreadableError,
@@ -153,6 +155,18 @@ def _record_started_run(
         size=0,
         meta={"plugin": "test"},
     )
+
+
+def _kill_writer(root: Path, run_id: str) -> None:
+    """Make the writer of ``run_id`` look dead: its marker's heartbeat is an hour old.
+
+    A run is stale by the heartbeat of its attempt marker, and an abandoned run's tombstoned
+    marker is removed only by the stale sweep.
+    """
+    for marker in root.rglob(f"attempts/{run_id}~*.json"):
+        document = json.loads(marker.read_text(encoding="utf-8"))
+        document["hb"] = time.time() - 3600
+        marker.write_text(json.dumps(document), encoding="utf-8")
 
 
 def _chunk_group(chunk: SpanInfo) -> str:
@@ -508,6 +522,8 @@ class TestChunkManager:
                 )
                 _record_started_run(manager, product="P", run_id="run-abandoned")
                 manager.abandon_run(product="P", run_id="run-abandoned", reason="stale")
+                _kill_writer(workdir, "run-abandoned")
+                manager.abandon_stale_runs(product="P", reason="sweep", dry_run=False)
 
                 if query == {"unfinished": True}:
                     runs = manager.unfinished_runs(product="P").runs
@@ -860,12 +876,12 @@ def test_abandon_refuses_when_claims_cannot_be_listed(temp_workspace):
         assert [c.owner_id for c in manager.held_claims(product=product)] == ["run-r:grp:slot=0"]
 
 
-def test_repro_stale_snapshot_warning_names_only_options_snapshots_rebuild_has(
+def test_repro_stale_snapshot_warning_names_only_options_snapshots_rebuild_has_p23fix_e2(
     temp_workspace, monkeypatch, caplog
 ):
     with closing(_chunk_manager(temp_workspace)) as manager:
         _record_completed_span_run(manager, product="p", run_id="run-1", group="g", batch_id="b")
-        manager.rebuild_compact("p")
+        manager.write_checkpoint("p")
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now + 2 * 86400)
 
@@ -1038,12 +1054,12 @@ def question_history(tmp_path_factory):
             window=("2024-03-01", "2024-03-05"), terminal=None,
         )  # fmt: skip
         manager.abandon_run(product=product, run_id="run-abandon", reason="history fixture")
-        for run_id in ("run-live", "run-stale"):
-            _record_started_run(manager, product=product, run_id=run_id)
-        stale_record = root / product / ".firecube" / "runs" / "run-stale" / "run.json"
-        aged = json.loads(stale_record.read_text(encoding="utf-8"))
-        aged["updated_at"] = time.time() - 7200
-        stale_record.write_text(json.dumps(aged), encoding="utf-8")
+        _kill_writer(root, "run-abandon")
+        manager.abandon_stale_runs(product=product, reason="history fixture", dry_run=False)
+        _record_started_run(manager, product=product, run_id="run-live")
+        with patch.object(AttemptHeartbeat, "start"):  # a writer that never beats again
+            _record_started_run(manager, product=product, run_id="run-stale")
+        _kill_writer(root, "run-stale")
         manager.write_run_journal(product, "run-live", b"{}")
 
         for name in ("g1:slot=0", "g2:slot=0"):

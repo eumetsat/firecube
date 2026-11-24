@@ -45,6 +45,7 @@ from firecube.ingestor.errors import (
     IntegrityGuardError,
 )
 from firecube.ingestor.runtime.zarr.alignment import AlignmentMonitor
+from firecube.ingestor.runtime.zarr.append_order import StoredCoordinates, normalise_store_uri
 from firecube.ingestor.runtime.zarr.resume_cache import (
     ResumeCacheEntry,
     drop_resume_cache_entry,
@@ -179,6 +180,35 @@ class AppendClassification:
     new_values: list[Any]
 
 
+@dataclass(frozen=True, slots=True)
+class _StateSlots:
+    """The timestamp-state array of one group, read only at the slots a caller asks for.
+
+    Each call reads the store and keeps nothing, because another writer can change a
+    state in place between batches.
+
+    Attributes:
+        array: The opened state array; ``None`` for a legacy store whose stored timestamps
+            are all present.
+        length: Number of state slots.
+    """
+
+    array: Any | None
+    length: int
+
+    def between(self, start: int, stop: int) -> np.ndarray:
+        """Read the states of slots ``start`` to ``stop``; a stop past the end is clipped."""
+        if self.array is None:
+            return np.ones(max(0, min(stop, self.length) - start), dtype=np.uint8)
+        return np.asarray(self.array[start:stop])
+
+    def at(self, indices: list[int]) -> np.ndarray:
+        """Read the states of the given slots, each below ``length``."""
+        if self.array is None:
+            return np.ones(len(indices), dtype=np.uint8)
+        return np.asarray(self.array.oindex[np.asarray(indices, dtype=np.intp)])
+
+
 def _contains_nat(values: np.ndarray) -> bool:
     array = np.asarray(values)
     if array.dtype.kind == "m":
@@ -275,7 +305,9 @@ class AppendResumeService:
         storage_config: StorageConfig | None = None,
         read_zarr_store: ZarrStoreHandle | None = None,
         time_dim_name: str | None = None,
+        coordinates: StoredCoordinates | None = None,
     ) -> None:
+        self._coordinates = coordinates
         self._read_source_uri = read_source_uri
         self._write_target_uri: str | None = None
         self._read_storage_options = read_storage_options
@@ -621,10 +653,10 @@ class AppendResumeService:
         write = self._write_target_uri
         if read is None or write is None:
             return False
-        return _normalise_store_uri(read) != _normalise_store_uri(write)
+        return normalise_store_uri(read) != normalise_store_uri(write)
 
-    def _read_state_array(self, group: zarr.Group) -> np.ndarray:
-        """Read the timestamp-state array named by the constructor.
+    def _state_slots(self, group: zarr.Group) -> _StateSlots:
+        """Open the timestamp-state array named by the constructor, reading no slot yet.
 
         On the write target, ``prepare_write`` upgrades legacy groups through
         ``ensure_existing`` before any classification, so a missing array there
@@ -634,11 +666,11 @@ class AppendResumeService:
         target, which this run never writes before upload), ``ensure_existing``
         cannot have upgraded it. A store written before the state array existed
         had no deletions, so every stored timestamp is present; that legacy case
-        is answered with an all-present array and a warning. The array itself is
+        is answered with all slots present and a warning. The array itself is
         created on upload or on the next direct write.
         """
         try:
-            return np.asarray(cast(Any, group[self._state_var_name])[:])
+            array = cast(Any, group[self._state_var_name])
         except KeyError as exc:
             array_path = f"{group.path}/{self._state_var_name}"
             if self._reads_from_distinct_store():
@@ -651,12 +683,31 @@ class AppendResumeService:
                     array_path,
                     length,
                 )
-                return np.ones(length, dtype=np.uint8)
+                return _StateSlots(array=None, length=length)
             raise AppendOverwriteRefused(
                 refused_timestamps=[],
                 reason="state_array_missing",
                 array_path=array_path,
             ) from exc
+        return _StateSlots(array=array, length=int(array.shape[0]))
+
+    def _read_state_array(self, group: zarr.Group) -> np.ndarray:
+        """Read the whole timestamp-state array; ``_state_slots`` states the legacy rules."""
+        slots = self._state_slots(group)
+        return slots.between(0, slots.length)
+
+    def _stored_append_values(
+        self, group: zarr.Group, append_dim: str, time_arr: Any
+    ) -> np.ndarray:
+        """Return the stored append coordinate through the run's copy when one is bound."""
+        store_uri = (
+            self._read_zarr_store.target_uri
+            if self._read_zarr_store is not None
+            else self._read_source_uri
+        )
+        if self._coordinates is None or store_uri is None:
+            return np.asarray(time_arr[:])
+        return self._coordinates.values(store_uri, group.path, append_dim, time_arr)
 
     def read_indexed_append_coordinate(
         self,
@@ -671,8 +722,16 @@ class AppendResumeService:
         The state array is ``self._state_var_name``; its absence raises
         ``AppendOverwriteRefused(reason="state_array_missing")``.
         """
+        coord = self._index_append_coordinate(group, append_dim)
+        coord.state = self._read_state_array(group)
+        return coord
+
+    def _index_append_coordinate(
+        self, group: zarr.Group, append_dim: str
+    ) -> IndexedAppendCoordinate:
+        """Index the stored append coordinate as ``read_indexed_append_coordinate`` does, without state."""
         time_arr = cast(Any, group[append_dim])
-        raw_values = np.asarray(time_arr[:])
+        raw_values = self._stored_append_values(group, append_dim, time_arr)
         coord_attrs = dict(time_arr.attrs)
         units = coord_attrs.get("units")
         try:
@@ -686,9 +745,8 @@ class AppendResumeService:
                 f"dtype={str(raw_values.dtype)!r} units={units!r}: {exc}"
             ) from exc
         values = _normalise_time_values(values, target="ns")
-        state = self._read_state_array(group)
         if values.size == 0:
-            return IndexedAppendCoordinate(values=values, value_to_index={}, state=state)
+            return IndexedAppendCoordinate(values=values, value_to_index={})
 
         diagnostics: list[str] = []
         # ``missing_time_mask`` covers datetime64 NaT and, for an object array of
@@ -733,7 +791,6 @@ class AppendResumeService:
             values=values,
             value_to_index=value_to_index,
             duplicate_diagnostics=diagnostics,
-            state=state,
             is_sorted=is_sorted,
         )
 
@@ -749,8 +806,10 @@ class AppendResumeService:
 
         This method is intentionally read-only: it inspects the coordinate and
         timestamp-state arrays, then returns the mode a later writer may use.
+        It reads the state only at the stored slots the batch overlaps.
         """
-        coord = self.read_indexed_append_coordinate(group, self._append_dim)
+        coord = self._index_append_coordinate(group, self._append_dim)
+        state_slots = self._state_slots(group)
         original_batch_values = np.asarray(batch_values)
 
         if coord.duplicate_diagnostics and _has_duplicate_non_nat_values(coord.values):
@@ -845,8 +904,10 @@ class AppendResumeService:
             )
 
         overwrite_slice = slice(min_store_idx, max_store_idx + 1)
+        overlap_states = state_slots.between(min_store_idx, max_store_idx + 1)
         overlap_state_by_index = {
-            i: int(coord.state[i]) for i in range(min_store_idx, max_store_idx + 1)
+            i: int(overlap_states[i - min_store_idx])
+            for i in range(min_store_idx, max_store_idx + 1)
         }
         if len(overlap_indices) == len(batch_key_list):
             return AppendClassification(
@@ -941,6 +1002,7 @@ class AppendResumeService:
         treated as ABSENT (refillable) and are NEVER reported as overlaps. Only
         state=1 (``present``) slots count as a real duplicate that must be
         silently filtered from the incoming batch under ``resume_existing``.
+        It reads the state only at the stored slots of overlapping values.
 
         Args:
             incoming_values: Normalized incoming timestamp values (as produced
@@ -959,15 +1021,16 @@ class AppendResumeService:
         if not incoming_values:
             return set()
 
-        coord = self.read_indexed_append_coordinate(group, self._append_dim)
+        coord = self._index_append_coordinate(group, self._append_dim)
+        state_slots = self._state_slots(group)
         values_arr = coord.values
-        state_arr = coord.state
 
-        if values_arr.size == 0 or state_arr.size == 0:
+        if values_arr.size == 0 or state_slots.length == 0:
             return set()
 
         is_datetime_coord = values_arr.dtype.kind == "M"
-        normalized_to_state: dict[Any, int] = {}
+        # The last stored slot of a value wins, as it did when every state was read.
+        normalized_to_index: dict[Any, int] = {}
         for idx in range(int(values_arr.size)):
             raw = values_arr[idx]
             if is_datetime_coord:
@@ -981,9 +1044,16 @@ class AppendResumeService:
                     normalized = normalized.tz_convert("UTC").tz_localize(None)
             else:
                 normalized = raw.item() if hasattr(raw, "item") else raw
-            if idx < int(state_arr.size):
-                normalized_to_state[normalized] = int(state_arr[idx])
-        return {v for v in incoming_values if normalized_to_state.get(v) == 1}
+            if idx < state_slots.length:
+                normalized_to_index[normalized] = idx
+        overlapping = {
+            v: normalized_to_index[v] for v in incoming_values if v in normalized_to_index
+        }
+        if not overlapping:
+            return set()
+        slots = sorted(set(overlapping.values()))
+        stored_states = dict(zip(slots, (int(s) for s in state_slots.at(slots)), strict=True))
+        return {v for v, idx in overlapping.items() if stored_states[idx] == 1}
 
     def compute_state_aware_skip_set(
         self,
@@ -1235,14 +1305,6 @@ class AppendCoverageBuilder:
         if chunk_len_used is not None:
             entry["chunk_len_used"] = int(chunk_len_used)
         return entry
-
-
-def _normalise_store_uri(uri: str) -> str:
-    """Compare store URIs by path, tolerating ``file://`` prefixes and trailing slashes."""
-    text = str(uri).strip()
-    if text.startswith("file://"):
-        text = text[len("file://") :]
-    return text.rstrip("/")
 
 
 def verify_post_write_integrity(

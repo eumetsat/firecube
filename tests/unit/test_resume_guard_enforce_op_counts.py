@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
@@ -22,7 +23,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from unittest.mock import MagicMock
 
 import boto3
@@ -150,7 +151,9 @@ def test_enforce_lists_runs_directory_once_across_scan_passes(tmp_path: Path) ->
         slot_group="group-a",
     )
 
-    assert _runs_ls_count(counting_fs) == 1
+    # The ledger layout answers from the attempt markers and the ledger: runs/ is listed no time
+    # (the old layout listed it once, by a full scan), so no scan pass lists it again.
+    assert _runs_ls_count(counting_fs) == 0
 
 
 @pytest.mark.unit
@@ -229,9 +232,19 @@ RUNS_LIST_REQUESTS = {
 
 
 @pytest.fixture
-def driver_requests(monkeypatch: pytest.MonkeyPatch) -> RequestLog:
-    """Count every call of the fsspec driver and its atomic writer made while the fixture lives."""
-    return count_driver_requests(monkeypatch, FsspecFilesystem, FsspecAtomicWriter)
+def driver_requests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> RequestLog:
+    """Count the fsspec driver calls on the test's own directory while the fixture lives.
+
+    The driver patch sees every thread of the worker process, and a claim that an earlier test
+    left held keeps a heartbeat thread that renews it against that test's store. Those calls are
+    on another store, so the count keeps to ``tmp_path``. No run-record rewrite and no claim
+    renewal may fire inside the window either: both follow the wall clock, not the history.
+    """
+    writer_defaults = cast(dict[str, Any], RunEventWriter.__init__.__kwdefaults__)
+    claim_defaults = cast(dict[str, Any], FilesystemClaimService.__init__.__kwdefaults__)
+    monkeypatch.setitem(writer_defaults, "heartbeat_threshold_s", 1e9)
+    monkeypatch.setitem(claim_defaults, "heartbeat_interval_s", 10**9)
+    return count_driver_requests(monkeypatch, FsspecFilesystem, FsspecAtomicWriter, root=tmp_path)
 
 
 def _cube_flags(cube: Path, driver: str) -> list[str]:
@@ -274,7 +287,7 @@ def _cube_with_prior_runs(
 def test_append_ingest_requests_stay_within_recorded_baseline(
     tmp_path: Path, driver_requests: RequestLog, prior_runs: int
 ) -> None:
-    """An append ingest makes at most the storage requests it made at 36b4e660 (equal at base)."""
+    """An append ingest makes at most the storage requests it made at 36b4e660, plus one per claim taken."""
     _, flags = _cube_with_prior_runs(tmp_path, prior_runs)
     driver_requests.clear()
 
@@ -287,9 +300,11 @@ def test_append_ingest_requests_stay_within_recorded_baseline(
     )
 
     assert ingested.exit_code == 0, ingested.output
-    assert sum(driver_requests.values()) <= sum(APPEND_INGEST_REQUESTS[prior_runs].values()), dict(
-        driver_requests
-    )
+    # A claim taken by an attempt reads that attempt's marker once (P8): at most one more request
+    # per claim than at 36b4e660. The claims taken follow the slot range, never the history.
+    claims_taken = driver_requests.touching(r"/\.firecube/claims/", "create_if_absent")
+    ceiling = sum(APPEND_INGEST_REQUESTS[prior_runs].values()) + claims_taken
+    assert sum(driver_requests.values()) <= ceiling, (claims_taken, dict(driver_requests))
 
 
 @pytest.mark.unit
@@ -497,13 +512,18 @@ def _most_reads_of_one_prior_run_file(log: RequestLog) -> int:
 
 @pytest.mark.unit
 @pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
-def test_symptom_p23_e1_p23fix_a1_resume_append_makes_the_same_driver_calls_at_any_history_size(
+def test_symptom_p23_e1_p23fix_e2_resume_append_makes_the_same_driver_calls_at_any_history_size(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    prior_run_cube: Callable[[str, int, Path], tuple[Path, list[str]]],
+    ledger_histories: Callable[[str, int | str, int], Path],
     driver: str,
 ) -> None:
-    """A DirectZarr append that only proceeds makes no more driver calls and lists no more names at 1000 prior runs than at 10."""
+    """A DirectZarr append that only proceeds makes no more driver calls and lists no more names at 2010 prior runs than at 1010.
+
+    The two ledger heads sit at the same offset of shard 1 and shard 2 (P10): the head shard's fill
+    depends on the head modulo 1000, so a pair such as 10 and 1000 lists different name counts.
+    Tagged e2: until the forward-only hint finds the head, the head is found by listing ``ledger/``,
+    which names one more shard at 2010 than at 1010."""
     # Two writes follow the wall clock, not the history: the run record is rewritten on an append
     # once 30 s have passed since its last write, and a held claim is renewed every 30 s. A run
     # that a loaded machine stretches past 30 s makes those calls at one size and not at the
@@ -519,9 +539,9 @@ def test_symptom_p23_e1_p23fix_a1_resume_append_makes_the_same_driver_calls_at_a
     log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
     calls: dict[int, int] = {}
     listed_names: dict[int, int] = {}
-    for prior_runs in HISTORY_SIZES:
-        (tmp_path / str(prior_runs)).mkdir()
-        _, flags = prior_run_cube(driver, prior_runs, tmp_path / str(prior_runs))
+    for prior_runs in PRIOR_HEADS:
+        cube = _copy(ledger_histories(driver, prior_runs, 0), tmp_path / str(prior_runs))
+        flags = _cube_flags(cube, driver)
         log.clear()
         argv = ["ingest", DIRECT_PLUGIN, "--input-data", "file:///tmp", *flags]
         ingested = CliRunner().invoke(
@@ -530,8 +550,8 @@ def test_symptom_p23_e1_p23fix_a1_resume_append_makes_the_same_driver_calls_at_a
         assert ingested.exit_code == 0, ingested.output
         calls[prior_runs] = sum(log.values())
         listed_names[prior_runs] = sum(len(names) for _, names in log.listed)
-    assert calls[max(HISTORY_SIZES)] == calls[min(HISTORY_SIZES)], calls
-    assert listed_names[max(HISTORY_SIZES)] == listed_names[min(HISTORY_SIZES)], listed_names
+    assert calls[max(PRIOR_HEADS)] == calls[min(PRIOR_HEADS)], calls
+    assert listed_names[max(PRIOR_HEADS)] == listed_names[min(PRIOR_HEADS)], listed_names
 
 
 @pytest.mark.unit
@@ -587,3 +607,465 @@ def test_symptom_p23_p3a_p23fix_a1_force_reingest_reads_each_prior_run_record_on
 
     assert ingested.exit_code == 0, ingested.output
     assert _most_reads_of_one_prior_run_file(log) <= 1, dict(log)
+
+
+# The cost gate of the ledger (P10). Every row runs one path on a copy of a history whose ledger head
+# is 1010 and on a copy whose head is 2010: shard 1 against shard 2 of the ledger at the same offset,
+# with the same checkpoint and the same tail. The calls and the listed names must be equal, and the
+# calls must stay within the formula of the bounds table. The histories are built through
+# record_run_started and record_run_terminal, once per driver for the whole module.
+SHARD_NAMES = 1000
+CHECKPOINT_EVERY = 10
+PRIOR_HEADS = (1010, 2010)
+TAILS = (0, 2 * CHECKPOINT_EVERY)
+SCHEMA_READ = 1  # schema.json, read once per ChunkManager before the first question
+# The first write on a v2 store: one full scan (about 4 calls per run) and one create per run, plus
+# the constant calls the formula leaves out: the fence run, the checkpoint at the head, the
+# schema.json reads and swap, and the removal of the old markers.
+FULL_SCAN_PER_RUN = 4
+CREATE_PER_RUN = 1
+UPGRADE_FIXED_CALLS = 60
+
+Op = Callable[[Path, str, RequestLog], None]
+
+
+def _question(tail: int, shards: int, blocks: int = 0) -> int:
+    """Hint, manifest, ``blocks`` blocks, the tail listing, one read per tail entry."""
+    return 2 + blocks + shards + tail
+
+
+def _commit(shards: int) -> int:
+    """Marker compare-and-swap, head listing, create, read-back of the one entry up to the own."""
+    return 1 + shards + 1 + 1
+
+
+def _open_manager(cube: Path, driver: str) -> ChunkManager:
+    binding = make_test_binding(cube.parent, product=cube.name, label="p", driver=driver)  # type: ignore[arg-type]
+    return ChunkManager(binding=binding, workspace=cube.parent)
+
+
+def _run_record(run_id: str) -> dict[str, Any]:
+    return {
+        "product": "p",
+        "run_id": run_id,
+        "output_path": "file:///tmp/prior",
+        "output_format": "zarr",
+        "size": 1,
+        "meta": {"plugin": DIRECT_PLUGIN},
+    }
+
+
+def _seed_cube(root: Path, driver: str) -> Path:
+    """A preallocated cube: a span with time bounds on slots 500-599, and an ingest of slots 0-100."""
+    cube, flags = _cube_with_prior_runs(root, 0, driver)
+    april = "2024-04-01T00:00:00"
+    coverage = SpanCoverage(
+        group="data",
+        arrays=["data"],
+        time_index_ranges=[[500, 599]],
+        time_min=april,
+        time_max=april,
+    )
+    manager = _open_manager(cube, driver)
+    try:
+        manager.record_run_started(**_run_record("seed-span"))
+        meta = {"plugin": DIRECT_PLUGIN, "group": "data", "time_min": april, "time_max": april}
+        manager.record_span(
+            "p", "seed-span", "seed-batch", "data", "active", coverage=coverage, meta=meta
+        )
+        manager.record_run_terminal(**_run_record("seed-span"), status="complete")
+    finally:
+        manager.close()
+    argv = ["ingest", DIRECT_PLUGIN, "--input-data", "file:///tmp", "--option", "no_progress=true"]
+    ingested = CliRunner().invoke(cli, [*argv, *flags, "--slot-start", "0", "--slot-end", "100"])
+    assert ingested.exit_code == 0, ingested.output
+    return cube
+
+
+def _head(cube: Path) -> int:
+    """The ledger head; before the ledger exists, the number of recorded runs."""
+    ledger = cube / ".firecube" / "ledger"
+    counted = ledger.rglob("*.json") if ledger.is_dir() else (cube / ".firecube" / "runs").iterdir()
+    return sum(1 for _ in counted)
+
+
+def _add_runs(cube: Path, driver: str, count: int) -> None:
+    first = sum(1 for _ in (cube / ".firecube" / "runs").iterdir())
+    manager = _open_manager(cube, driver)
+    try:
+        for index in range(first, first + count):
+            manager.record_run_started(**_run_record(f"prior-{index:05d}"))
+            manager.record_run_terminal(**_run_record(f"prior-{index:05d}"), status="complete")
+    finally:
+        manager.close()
+
+
+def _copy(source: Path, into: Path) -> Path:
+    into.mkdir(parents=True)
+    shutil.copytree(source, into / "cube.zarr")
+    return into / "cube.zarr"
+
+
+def _with_tail(source: Path, driver: str, tail: int, into: Path) -> Path:
+    """A copy with ``tail`` more runs whose checkpoints are dropped: the newest stays source's."""
+    cube = _copy(source, into)
+    checkpoint = cube / ".firecube" / "checkpoint"
+    if checkpoint.is_dir():
+        shutil.copytree(checkpoint, into / "saved")
+    _add_runs(cube, driver, tail)
+    if checkpoint.is_dir():
+        shutil.rmtree(checkpoint)
+        shutil.copytree(into / "saved", checkpoint)
+    return cube
+
+
+def _build_histories(root: Path, driver: str) -> dict[tuple[int | str, int], Path]:
+    """Cubes by (ledger head, tail): head 0 is the seed alone, ``"cross"`` ends at 2010 past 1990."""
+    (root / "work").mkdir()
+    work = _seed_cube(root / "work", driver)
+    built: dict[tuple[int | str, int], Path] = {(0, 0): _copy(work, root / "empty")}
+    tail = TAILS[1]
+    _add_runs(work, driver, max(PRIOR_HEADS[0] - _head(work), 0))
+    built[PRIOR_HEADS[0], 0] = _copy(work, root / "first")
+    built[PRIOR_HEADS[0], tail] = _with_tail(work, driver, tail, root / "first-tail")
+    _add_runs(work, driver, max(PRIOR_HEADS[1] - tail - _head(work), 0))
+    built["cross", tail] = _with_tail(work, driver, tail, root / "cross")
+    _add_runs(work, driver, max(PRIOR_HEADS[1] - _head(work), 0))
+    built[PRIOR_HEADS[1], 0] = work
+    built[PRIOR_HEADS[1], tail] = _with_tail(work, driver, tail, root / "second-tail")
+    return built
+
+
+@pytest.fixture(scope="module")
+def ledger_histories(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Callable[[str, int | str, int], Path]:
+    """The cube of one driver at a ledger head and a tail length; built once per driver."""
+    built: dict[str, dict[tuple[int | str, int], Path]] = {}
+
+    def history(driver: str, head: int | str, tail: int) -> Path:
+        if driver not in built:
+            built[driver] = _build_histories(tmp_path_factory.mktemp(f"ledger-{driver}"), driver)
+        return built[driver][head, tail]
+
+    return history
+
+
+@pytest.fixture
+def pinned_heartbeats(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No run-record rewrite and no claim renewal fires inside a counting window.
+
+    Both follow the wall clock, not the history: a loaded machine that stretches a row past 30 s
+    would make those calls at one size and not at the other.
+    """
+    writer_defaults = cast(dict[str, Any], RunEventWriter.__init__.__kwdefaults__)
+    claim_defaults = cast(dict[str, Any], FilesystemClaimService.__init__.__kwdefaults__)
+    monkeypatch.setitem(writer_defaults, "heartbeat_threshold_s", 1e9)
+    monkeypatch.setitem(claim_defaults, "heartbeat_interval_s", 10**9)
+
+
+def _cli_op(*words: str, chunks: bool = False, exit_code: int = 0) -> Op:
+    """Run ``firecube <words>`` against the cube and count only its calls."""
+
+    def op(cube: Path, driver: str, log: RequestLog) -> None:
+        argv = [*words, *_cube_flags(cube, driver)]
+        env = {}
+        if chunks:
+            argv = ["chunks", *words, "--target", cube.as_uri()]
+            env = {"FIRECUBE_STORAGE_TYPE": "local", "FIRECUBE_STORAGE_DRIVER": driver}
+        log.clear()
+        result = CliRunner().invoke(cli, argv, env=env)
+        assert result.exit_code == exit_code, result.output
+        assert "No chunks found" not in result.output, result.output
+
+    return op
+
+
+def _ingest_op(*options: str, exit_code: int = 0) -> Op:
+    words = ["ingest", DIRECT_PLUGIN, "--input-data", "file:///tmp", "--option", "no_progress=true"]
+    return _cli_op(*words, *options, exit_code=exit_code)
+
+
+def _question_op(ask: Callable[[ChunkManager], object]) -> Op:
+    def op(cube: Path, driver: str, log: RequestLog) -> None:
+        manager = _open_manager(cube, driver)
+        try:
+            log.clear()
+            ask(manager)
+        finally:
+            manager.close()
+
+    return op
+
+
+def _commit_op(cube: Path, driver: str, log: RequestLog) -> None:
+    manager = _open_manager(cube, driver)
+    try:
+        manager.record_run_started(**_run_record("commit-probe"))
+        log.clear()
+        manager.record_run_terminal(**_run_record("commit-probe"), status="complete")
+    finally:
+        manager.close()
+
+
+# One row per path: the op, the calls its formula adds to the same op on a store with no prior runs
+# (``tail`` ledger entries after the checkpoint, ``shards`` shards the tail spans), and whether the
+# formula adds to that cost. A question has no cost of its own: its formula is the whole cost.
+# The history holds spans on slots 0-99 and 500-599 of the group "data". Blocks are 256 slots (P2),
+# so the spans occupy three blocks: 0 (slots 0-255), 1 (256-511) and 2 (512-767). A range query
+# reads the blocks it touches: [100, 200) and [0, 100) one (block 0), the April filter two (1, 2),
+# and a listing of every span of the group all three.
+#
+# A row is (op, calls its formula adds to the same op on a store with no prior runs, whether that
+# baseline is added, how many logical tail traversals the formula allows). A traversal is one
+# question or one head listing: slot_range asks one question and commits (2), force_reingest asks
+# twice and commits (3: the bounds table allows the question twice, with no shared listing).
+# The commit row's ``s - 1`` is a delta over the baseline, not the table's absolute formula
+# (1 + s + 1 + (c - seen)); e1a replaces it with the decomposition of the real terminal path.
+_SLOT_RANGE = ("--slot-start", "100", "--slot-end", "200")
+_FORCE_REINGEST = ("--slot-start", "0", "--slot-end", "100", "--option", "force_reingest=true")
+_ZARR_SLOTS = ("zarr", "slots", DIRECT_PLUGIN, "--input-data", "file:///tmp")
+_DELETE_APRIL = ("delete", "--time-range", "2024-04-01:2024-04-01", "--manifest-only")
+COST_ROWS = [
+    pytest.param(
+        _ingest_op(*_SLOT_RANGE),
+        lambda t, s: SCHEMA_READ + _question(t, s, 1) + _commit(s),
+        True,
+        2,
+        id="symptom_p23_cost_slot_range_p23fix_e4",
+    ),
+    pytest.param(
+        _ingest_op(*_FORCE_REINGEST),
+        lambda t, s: SCHEMA_READ + 2 * _question(t, s, 1) + _commit(s),
+        True,
+        3,
+        id="symptom_p23_cost_force_reingest_p23fix_e4",
+    ),
+    pytest.param(
+        _ingest_op(exit_code=1),
+        lambda t, s: SCHEMA_READ + _question(t, s),
+        True,
+        1,
+        id="symptom_p23_cost_refused_rerun_p23fix_e4",
+    ),
+    pytest.param(
+        _cli_op(*_ZARR_SLOTS),
+        lambda t, s: SCHEMA_READ + _question(t, s),
+        True,
+        1,
+        id="symptom_p23_cost_zarr_slots_p23fix_e4",
+    ),
+    pytest.param(
+        _cli_op("list", "-f", "json", chunks=True),
+        lambda t, s: SCHEMA_READ + _question(t, s, 3),
+        True,
+        1,
+        id="symptom_p23_cost_chunks_list_p23fix_e4",
+    ),
+    pytest.param(
+        _cli_op(*_DELETE_APRIL, "--yes-i-really-mean-it", chunks=True),
+        lambda t, s: SCHEMA_READ + _question(t, s, 2) + _commit(s),
+        True,
+        2,
+        id="symptom_p23_cost_chunks_delete_p23fix_e4",
+    ),
+    pytest.param(_commit_op, lambda t, s: s - 1, True, 1, id="symptom_p23_cost_commit_p23fix_e2"),
+    *[
+        pytest.param(
+            _question_op(ask),
+            lambda t, s, extra=extra: SCHEMA_READ + extra(t, s),
+            False,
+            1,
+            id=f"symptom_p23_cost_question_{name}_p23fix_e4",
+        )
+        for name, ask, extra in [
+            ("unfinished_runs", lambda m: m.unfinished_runs(product="p"), lambda t, s: 1),
+            ("stale_runs", lambda m: m.stale_runs(product="p"), lambda t, s: 1),
+            ("has_runs", lambda m: m.has_runs(product="p"), lambda t, s: 2),
+            ("has_active_spans", lambda m: m.has_active_spans(product="p"), _question),
+            (
+                "spans_overlapping",
+                lambda m: m.spans_overlapping(product="p", group="data", start=100, end=200),
+                lambda t, s: _question(t, s, 1),
+            ),
+            (
+                "spans_of_run",
+                lambda m: m.spans_of_run(product="p", run_id="seed-span"),
+                lambda t, s: 6,
+            ),
+            ("slot_coverage", lambda m: m.slot_coverage(product="p"), _question),
+            (
+                "list_spans",
+                lambda m: m.list_spans(product="p"),
+                lambda t, s: _question(t, s, 3),
+            ),
+        ]
+    ],
+]
+
+
+class Cost(NamedTuple):
+    """What one run of a path cost: its calls, its listed names, and the ledger it met."""
+
+    calls: int
+    names: int
+    tail: int | None  # ledger entries after the checkpoint; None while no ledger or hint exists
+    checkpoint: int | None  # the N of the hint
+    listings: list[list[str]]  # the names of each ls and find call, in order
+
+
+LEDGER_ENTRY = re.compile(r"(?:^|/)ledger/(\d{8})/\d{20}\.json$")
+
+
+def _checkpoint_of(cube: Path) -> tuple[int, int] | None:
+    """The hint's N and the number of ledger entries; None while the ledger or the hint is absent."""
+    firecube = cube / ".firecube"
+    hint, ledger = firecube / "checkpoint" / "_hint.json", firecube / "ledger"
+    if not (hint.is_file() and ledger.is_dir()):
+        return None
+    return json.loads(hint.read_text())["N"], sum(1 for _ in ledger.rglob("*.json"))
+
+
+def _cost_of(op: Op, source: Path, into: Path, log: RequestLog, driver: str) -> Cost:
+    """Run ``op`` on a copy of ``source`` and return what it cost."""
+    cube = _copy(source, into)
+    found = _checkpoint_of(cube)
+    op(cube, driver, log)
+    return Cost(
+        calls=sum(log.values()),
+        names=sum(len(names) for _, names in log.listed),
+        tail=None if found is None else found[1] - found[0],
+        checkpoint=None if found is None else found[0],
+        listings=[names for _, names in log.listed],
+    )
+
+
+def _assert_ledger_listings(cost: Cost, traversals: int) -> None:
+    """No listing is past one page, and each tail traversal lists at most two shards from the checkpoint's.
+
+    A listing whose names are all entries of one ledger shard is a shard listing. A traversal is a
+    run of shard listings with rising shard numbers; a listing of the same or an earlier shard
+    starts the next one. The names of the ledger are compared, not the call order of the threads.
+    Listings of anything else are bounded by the page alone; their growth is the equality rows' job.
+    """
+    assert cost.checkpoint is not None
+    first_shard = cost.checkpoint // SHARD_NAMES
+    assert max((len(names) for names in cost.listings), default=0) <= SHARD_NAMES, cost.listings
+    traversal: list[int] = []
+    traversals_seen: list[list[int]] = [traversal]
+    for names in cost.listings:
+        shards = {int(m.group(1)) for n in names if (m := LEDGER_ENTRY.search(n))}
+        assert len(shards) <= 1, f"a listing names the ledger shards {sorted(shards)} at once"
+        if not shards:
+            continue
+        (shard,) = shards
+        assert shard >= first_shard, f"shard {shard} listed before the checkpoint's {first_shard}"
+        if traversal and shard <= traversal[-1]:
+            traversal = []
+            traversals_seen.append(traversal)
+        traversal.append(shard)
+    shard_listings = [t for t in traversals_seen if t]
+    assert all(len(t) <= 2 for t in shard_listings), (
+        f"a traversal lists more than 2 shards: {shard_listings}"
+    )
+    assert len(shard_listings) <= traversals, f"{len(shard_listings)} traversals: {shard_listings}"
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pinned_heartbeats")
+@pytest.mark.parametrize("tail", TAILS, ids=lambda tail: f"tail{tail}")
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+@pytest.mark.parametrize(("op", "extra", "adds", "traversals"), COST_ROWS)
+def test_cost_of_a_path_is_the_same_at_any_ledger_shard_and_within_its_formula(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ledger_histories: Callable[[str, int | str, int], Path],
+    op: Op,
+    extra: Callable[[int, int], int],
+    adds: bool,
+    traversals: int,
+    driver: str,
+    tail: int,
+) -> None:
+    """Driver calls and listed names at ledger head 2010 equal those at 1010, and fit the formula."""
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
+    cost = {
+        head: _cost_of(op, ledger_histories(driver, head, tail), tmp_path / str(head), log, driver)
+        for head in PRIOR_HEADS
+    }
+    empty = _cost_of(op, ledger_histories(driver, 0, 0), tmp_path / "empty", log, driver)
+    own = empty.calls if adds else 0
+    low, high = (cost[head] for head in PRIOR_HEADS)
+    assert high.calls == low.calls, (low[:3], high[:3])
+    assert high.names == low.names, (low[:3], high[:3])
+    assert low.calls <= own + extra(tail, 1), (low.calls, own, extra(tail, 1))
+    assert (low.tail, high.tail) == (tail, tail), (
+        "the histories hold no ledger with this checkpoint tail"
+    )
+    for met in (low, high):
+        _assert_ledger_listings(met, traversals)
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pinned_heartbeats")
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+@pytest.mark.parametrize(("op", "extra", "adds", "traversals"), COST_ROWS)
+def test_cost_of_a_tail_across_a_shard_boundary_lists_at_most_two_shards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ledger_histories: Callable[[str, int | str, int], Path],
+    op: Op,
+    extra: Callable[[int, int], int],
+    adds: bool,
+    traversals: int,
+    driver: str,
+) -> None:
+    """A checkpoint at 1990 and a head at 2010: each tail traversal lists at most 2 x 1000 names."""
+    tail = TAILS[1]
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
+    met = _cost_of(op, ledger_histories(driver, "cross", tail), tmp_path / "x", log, driver)
+    empty = _cost_of(op, ledger_histories(driver, 0, 0), tmp_path / "empty", log, driver)
+    own = empty.calls if adds else 0
+    assert met.calls <= own + extra(tail, 2), (met.calls, own, extra(tail, 2))
+    assert met.tail == tail, "the history holds no ledger with this checkpoint tail"
+    _assert_ledger_listings(met, traversals)
+
+
+def _as_v2(cube: Path) -> None:
+    """Turn a cube recorded by this version into the store of v0.1.8: no ledger, runs not numbered."""
+    firecube = cube / ".firecube"
+    for name in ("ledger", "checkpoint", "attempts"):
+        shutil.rmtree(firecube / name, ignore_errors=True)
+    (firecube / "schema.json").write_text(json.dumps({"schema_version": "v2"}))
+    for path in firecube.glob("runs/*/run.json"):
+        record = json.loads(path.read_text())
+        path.write_text(json.dumps({k: v for k, v in record.items() if k not in _LEDGER_FIELDS}))
+
+
+_LEDGER_FIELDS = ("attempt", "ledger_number")
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pinned_heartbeats")
+@pytest.mark.parametrize("prior_runs", (10, 100))
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+def test_symptom_p23_cost_first_write_p23fix_e3_numbers_every_prior_run_within_one_scan_and_one_create_per_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str, prior_runs: int
+) -> None:
+    """The first write on a v2 store numbers every prior run in the ledger for one scan and R creates."""
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
+    write = _ingest_op("--slot-start", "0", "--slot-end", "100")
+    calls = {}
+    for runs in (0, prior_runs):
+        (tmp_path / str(runs)).mkdir()
+        cube = _cube_with_prior_runs(tmp_path / str(runs), runs, driver)[0]
+        _as_v2(cube)
+        write(cube, driver, log)
+        calls[runs] = sum(log.values())
+    bound = calls[0] + (FULL_SCAN_PER_RUN + CREATE_PER_RUN) * prior_runs + UPGRADE_FIXED_CALLS
+    assert calls[prior_runs] <= bound, (calls, bound)
+    firecube = cube / ".firecube"
+    schema = json.loads((firecube / "schema.json").read_text())
+    numbered = {json.loads(p.read_text())["run_id"] for p in (firecube / "ledger").rglob("*.json")}
+    assert (schema.get("schema_version"), schema.get("layout")) == ("v3", "ledger-v1"), schema
+    assert {f"prior-{i:04d}" for i in range(prior_runs)} <= numbered

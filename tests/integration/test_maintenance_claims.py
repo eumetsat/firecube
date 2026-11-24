@@ -40,6 +40,7 @@ from firecube.core.archive.tensogram.converter import zarr_to_tgm
 from firecube.core.archive.zip import archive as zip_archive
 from firecube.core.controlplane import ChunkManager, SpanInfo
 from firecube.core.controlplane.claims import FilesystemClaimService
+from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.controlplane.repo import ManifestRepository
 from firecube.core.controlplane.types import (
     EVENT_MAINTENANCE_COMPLETED,
@@ -59,7 +60,8 @@ from firecube.core.errors import (
     ProductUnderMaintenanceError,
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
-from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
+from firecube.core.filesystem.obstore_backend import ObstoreAtomicWriter, ObstoreFilesystem
 from firecube.core.index_spec import IndexSpec, IntegerAxis, RegularTimeAxis
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.product.open import open_product
@@ -73,7 +75,9 @@ from firecube.maintenance._run import MaintenanceRun
 from firecube.maintenance.archive import ArchiveClaimError, create_archive, restore_archive
 from tests.helpers.cli_hints import run_hint
 from tests.helpers.maintenance import hold_exclusive_maintenance
+from tests.helpers.runs import age_run
 from tests.helpers.storage import make_test_binding, make_test_session, stamp_test_label
+from tests.unit._helpers.counting_fs import count_driver_requests
 
 pytestmark = pytest.mark.integration
 
@@ -1159,3 +1163,146 @@ def test_run_under_a_second_label_is_refused(tmp_path: Path) -> None:
     finally:
         alpha.close()
         beta.close()
+
+
+_ADMISSION_DRIVERS = {
+    "fsspec": (FsspecFilesystem, FsspecAtomicWriter),
+    "obstore": (ObstoreFilesystem, ObstoreAtomicWriter),
+}
+_REGION = WriteDomain(product=GATED, category="zarr_region", name="F024:slot=1")
+
+
+def _admit(manager: ChunkManager) -> None:
+    MaintenanceRun(manager, product=GATED, op=MAINTENANCE_OP_SCRUB, run_id=MAINT).admit()
+
+
+@pytest.mark.parametrize("driver", sorted(_ADMISSION_DRIVERS))
+def test_symptom_p23_admission_p23fix_f3_makes_the_same_driver_calls_at_any_claim_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str
+) -> None:
+    """The admission makes the same driver calls with 10 as with 100 released region claims."""
+    # A run record rewrite and a claim renewal follow the wall clock, not the claim history:
+    # no heartbeat may fire in the counted window. The count keeps to this test's own directory.
+    monkeypatch.setitem(
+        cast(dict[str, Any], RunEventWriter.__init__.__kwdefaults__), "heartbeat_threshold_s", 1e9
+    )
+    monkeypatch.setitem(
+        cast(dict[str, Any], FilesystemClaimService.__init__.__kwdefaults__),
+        "heartbeat_interval_s",
+        10**9,
+    )
+    log = count_driver_requests(monkeypatch, *_ADMISSION_DRIVERS[driver], root=tmp_path)
+    calls: dict[int, int] = {}
+    for released in (10, 100):
+        root = tmp_path / str(released)
+        root.mkdir()
+        binding = make_test_binding(root, product=GATED, driver=driver)  # type: ignore[arg-type]
+        manager = ChunkManager(binding=binding, workspace=root)
+        try:
+            with manager.acquire_claim(product=GATED, domain=_REGION, owner_id="stamp"):
+                pass  # the first claim records the product label
+        finally:
+            manager.close()
+        # A driver without compare-delete leaves a released record behind; write those records.
+        for index in range(released):
+            domain = WriteDomain(GATED, "zarr_region", f"F024:slot={index}")
+            (root / GATED / ".firecube" / "claims" / domain.claim_name).write_text(
+                json.dumps(
+                    {
+                        "domain": domain.identifier,
+                        "owner_id": f"released-{index}",
+                        "acquired_at": 1.0,
+                        "last_heartbeat_at": 2.0,
+                        "state": "released",
+                        "revision": f"r{index}",
+                    }
+                )
+            )
+        assert len(_claim_records(root / GATED)) == released
+        manager = ChunkManager(binding=binding, workspace=root)
+        try:
+            log.clear()
+            _admit(manager)
+            calls[released] = sum(log.values())
+        finally:
+            manager.close()
+    assert calls[100] == calls[10], calls
+
+
+def _hold_live_attempt(manager: ChunkManager, run_id: str):
+    """Start `run_id` and hold a region claim for it, as an ingest attempt that is alive does."""
+    _start(manager, run_id)
+    return manager.acquire_claim(product=GATED, domain=_REGION, owner_id=run_id)
+
+
+def _attempt_markers(tmp_path: Path, run_id: str) -> list[dict[str, Any]]:
+    markers = (tmp_path / GATED / ".firecube" / "attempts").glob(f"{run_id}~*.json")
+    return [json.loads(path.read_text()) for path in markers]
+
+
+def test_symptom_p23_admission_abandoned_live_p23fix_e1a_refuses_while_the_attempt_holds_a_claim(
+    pair, tmp_path
+):
+    """An attempt abandoned while it is alive keeps its tombstoned marker, and the admission refuses."""
+    attempt, operator = pair
+    held = _hold_live_attempt(attempt, "live-attempt")
+    try:
+        operator.abandon_run(product=GATED, run_id="live-attempt", reason="operator")
+        with pytest.raises(ExclusiveMaintenanceRefusedError):
+            _admit(operator)
+        assert [bool(marker["tomb"]) for marker in _attempt_markers(tmp_path, "live-attempt")] == [
+            True
+        ]
+    finally:
+        held.release()
+
+
+def test_symptom_p23_admission_stale_run_live_claim_p23fix_e1a_keeps_the_marker_of_a_live_attempt(
+    pair, tmp_path
+):
+    """A stale run.json beside a fresh marker and claim refuses the admission and survives the sweep."""
+    attempt, operator = pair
+    held = _hold_live_attempt(attempt, "live-attempt")
+    try:
+        age_run(tmp_path / GATED / ".firecube" / "runs" / "live-attempt", 7200)
+        with pytest.raises(ExclusiveMaintenanceRefusedError):
+            _admit(operator)
+
+        swept = operator.abandon_stale_runs(product=GATED, reason="sweep", dry_run=False)
+
+        assert (swept.abandoned, swept.skipped_fresh) == ([], ["live-attempt"])
+        assert len(_attempt_markers(tmp_path, "live-attempt")) == 1
+        with pytest.raises(ExclusiveMaintenanceRefusedError):
+            _admit(operator)
+    finally:
+        held.release()
+
+
+@pytest.mark.parametrize(
+    "category,name",
+    [
+        ("maintenance", "archive_create"),
+        ("fresh_output", "product"),
+        ("zarr_region", "F024:slot=1"),
+    ],
+    ids=[
+        "live_archive_create_claim",
+        "live_fresh_output_claim",
+        "held_region_claim_of_a_marked_run",
+    ],
+)
+def test_guard_p23_admission_p23fix_f3_refuses_while_another_owner_holds_a_live_claim(
+    pair, category, name
+):
+    """A live claim of another owner refuses the admission and the refusal names its owner."""
+    holder, operator = pair
+    if category == "zarr_region":
+        _start(holder, "holder")  # a region claim is held by a run that has a marker
+    with (
+        holder.acquire_claim(
+            product=GATED, domain=WriteDomain(GATED, category, name), owner_id="holder"
+        ),
+        pytest.raises(ExclusiveMaintenanceRefusedError) as refused,
+    ):
+        _admit(operator)
+    assert "holder" in str(refused.value)

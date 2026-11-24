@@ -21,8 +21,11 @@ Key concepts:
   - Events are raw WAL entries with event_type, record, timestamp, meta
   - Records are projected state: the authoritative view of a chunk's existence
   - Upsert-by-key: each record has a unique key; later events overwrite earlier ones
-  - Deterministic ordering: runs are sorted by (completed_at, run_id) ascending,
-    ensuring the last-written record for a key always comes from the latest run
+  - Deterministic ordering: in the ledger layout runs apply in ledger number order;
+    before it, runs are sorted by (completed_at, run_id) ascending. Either way the
+    last-written record for a key comes from the latest run
+  - Removal: a run that removes slots writes a copy of each span it changes, replaced
+    whole or trimmed to the slots left, so the upsert puts the change in effect
 
 Why sequential application is required after parallel reads:
   - WAL segments can be read in parallel (IO-bound, thread-safe)
@@ -119,9 +122,11 @@ def apply_events(
 
 
 def sorted_complete_runs(run_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Sort completed runs by (completed_at, run_id) for deterministic projection.
+    """Sort completed runs of a store written before the ledger by (completed_at, run_id).
 
-    Only runs with status='complete' are included. The sort guarantees:
+    A store of the ledger layout folds its runs in ledger number order instead (see
+    `ManifestRepository._effective_run_entries`). Only runs with status='complete' are
+    included. The sort guarantees:
     - Earlier completions are processed first
     - run_id breaks ties (alphabetical) for determinism
     - When applied sequentially, the LAST run's records win on key conflict

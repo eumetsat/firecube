@@ -24,6 +24,7 @@ etc.) must still surface and block span replacement.
 
 from __future__ import annotations
 
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -65,7 +66,7 @@ def _make_engine_with_mocked_repo(tmp_path):
     repo.record_maintenance_started = MagicMock()
     repo.record_maintenance_completed = MagicMock()
     repo.record_maintenance_failed = MagicMock()
-    repo.mark_chunks_replaced = MagicMock()
+    repo._wal_writer.record_span_removals = MagicMock()
 
     return DeletionEngine(manager)
 
@@ -102,7 +103,9 @@ def test_missing_chunk_key_treated_as_absent(tmp_path):
     assert result["errors"] == [], f"Expected no errors, got: {result['errors']}"
     assert result["deleted_spans"] == 1
     assert result["deleted_keys"] == 0
-    engine.repo.mark_chunks_replaced.assert_called_once()  # type: ignore[attr-defined] # mock method
+    recorded = cast(MagicMock, engine.repo._wal_writer.record_span_removals)
+    recorded.assert_called_once()
+    assert recorded.call_args.kwargs["removals"] == {span.key: None}
 
 
 @pytest.mark.unit
@@ -137,4 +140,4 @@ def test_real_error_still_fails(tmp_path):
     assert result["errors"], "Expected errors for PermissionError, got none"
     assert any("access denied" in e for e in result["errors"])
     assert result["deleted_spans"] == 0
-    engine.repo.mark_chunks_replaced.assert_not_called()  # type: ignore[attr-defined] # mock method
+    cast(MagicMock, engine.repo._wal_writer.record_span_removals).assert_not_called()

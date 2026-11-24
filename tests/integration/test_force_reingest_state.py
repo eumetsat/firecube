@@ -24,6 +24,7 @@ from firecube.cli._errors import render
 from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.controlplane.types import EVENT_REPLACEMENT_COMMITTED
 from firecube.core.errors import ManifestError, StorageError
+from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.ingestor.runtime.recording import SpanRecorder
 from firecube.ingestor.types.context import (
     IngestResult,
@@ -33,6 +34,7 @@ from firecube.ingestor.types.context import (
 from firecube.ingestor.types.result_metrics import PipelineMetrics, StorageMetrics
 from firecube.sdk import ExecutionParams
 from tests.helpers.cli_hints import run_hint
+from tests.helpers.ledger import ledger_entries
 from tests.helpers.rows import table_row
 from tests.helpers.storage import make_test_binding
 
@@ -47,6 +49,7 @@ def _record_completed_span_run(
     group: str,
     time_min: str,
     time_max: str,
+    time_index_ranges: list[list[int]] | None = None,
 ) -> str:
     output_path = f"{manager.base_uri.rstrip('/')}/{product}"
     meta = {"plugin": "test_product", "group": group, "time_min": time_min, "time_max": time_max}
@@ -67,7 +70,7 @@ def _record_completed_span_run(
         coverage=SpanCoverage(
             group=group,
             arrays=[f"{group}/FWI"],
-            time_index_ranges=[[0, 1]],
+            time_index_ranges=time_index_ranges or [[0, 1]],
             time_min=time_min,
             time_max=time_max,
         ),
@@ -96,7 +99,14 @@ def _start_run(manager: ChunkManager, *, product: str, run_id: str, output_path:
     )
 
 
-def _make_result(*, output_path: str, group: str, time_min: str, time_max: str) -> IngestResult:
+def _make_result(
+    *,
+    output_path: str,
+    group: str,
+    time_min: str,
+    time_max: str,
+    time_index_ranges: list[list[int]] | None = None,
+) -> IngestResult:
     return IngestResult(
         outputs=OutputPaths(primary=output_path),
         output_format="zarr",
@@ -107,7 +117,7 @@ def _make_result(*, output_path: str, group: str, time_min: str, time_max: str) 
                     SpanCoverage(
                         group=group,
                         arrays=[f"{group}/FWI"],
-                        time_index_ranges=[[0, 1]],
+                        time_index_ranges=time_index_ranges or [[0, 1]],
                         time_min=time_min,
                         time_max=time_max,
                     )
@@ -420,7 +430,7 @@ def test_crash_preserves_prior_spans(temp_workspace):
     )
 
 
-def test_success_replaces_prior_spans(temp_workspace):
+def test_success_replaces_prior_spans_p23fix_e2(temp_workspace):
     product = "test_product"
     output_path = str(temp_workspace / product)
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
@@ -458,7 +468,7 @@ def test_success_replaces_prior_spans(temp_workspace):
     )
     manager.close()
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    manager.rebuild_compact(product)
+    manager.write_checkpoint(product)
 
     current = _current_state(manager, product=product)
     assert current[prior_key]["status"] == "replaced"
@@ -600,7 +610,8 @@ def test_replacement_only_at_terminal(temp_workspace):
 
     current = _current_state(manager, product=product)
     assert current[prior_key]["status"] == "active"
-    assert _replacement_events(temp_workspace, product=product, run_id="run-new") == []
+    entries = ledger_entries(temp_workspace / product)
+    assert [entry["run_id"] for entry in entries] == ["run-old"], "run-new took a ledger number"
 
 
 def test_idempotent_replay(temp_workspace):
@@ -642,7 +653,7 @@ def test_idempotent_replay(temp_workspace):
     assert len(replacement_events) == 1
 
 
-def test_full_state_machine(temp_workspace):
+def test_full_state_machine_p23fix_e2(temp_workspace):
     product = "test_product"
     output_path = str(temp_workspace / product)
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
@@ -686,7 +697,7 @@ def test_full_state_machine(temp_workspace):
     )
     manager.close()
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    manager.rebuild_compact(product)
+    manager.write_checkpoint(product)
 
     final_current = _current_state(manager, product=product)
     assert final_current[prior_key]["status"] == "replaced"
@@ -707,7 +718,7 @@ def test_full_state_machine(temp_workspace):
     assert summary[0]["time_max"] == "2024-01-02T00:00:00Z"
 
 
-def test_replacement_independent_of_run_id_ordering(temp_workspace):
+def test_replacement_independent_of_run_id_ordering_p23fix_e2(temp_workspace):
     """Dedupe winner must be the run with the highest ``started_at``, NOT the
     lexicographically-greatest ``run_id``.
 
@@ -753,7 +764,7 @@ def test_replacement_independent_of_run_id_ordering(temp_workspace):
 
     manager.close()
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
-    manager.rebuild_compact(product)
+    manager.write_checkpoint(product)
 
     current = _current_state(manager, product=product)
     assert current[prior_key]["status"] == "replaced"
@@ -764,3 +775,313 @@ def test_replacement_independent_of_run_id_ordering(temp_workspace):
     assert [span.key for span in final_spans] == ["span_aaa-newer_single_F024"]
     assert final_spans[0].status == "active"
     assert (final_spans[0].meta or {})["run_id"] == "aaa-newer"
+
+
+def test_symptom_p23_xgroup_p23fix_e1b_force_reingest_leaves_other_groups_active(temp_workspace):
+    """A force_reingest of group_a slots 5 to 14 must not touch the spans of group_b."""
+    product = "test_product"
+    output_path = str(temp_workspace / product)
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    bounds = {"time_min": "2024-01-01T00:00:00Z", "time_max": "2024-01-02T00:00:00Z"}
+    for run_id, group, slots in (("run-a0", "group_a", [[0, 9]]), ("run-b0", "group_b", [[5, 14]])):
+        b_key = _record_completed_span_run(
+            manager,
+            product=product,
+            run_id=run_id,
+            group=group,
+            time_index_ranges=slots,
+            **bounds,
+        )
+    _start_run(manager, product=product, run_id="run-new", output_path=output_path)
+
+    SpanRecorder(manager).register_run(
+        result=_make_result(
+            output_path=output_path, group="group_a", time_index_ranges=[[5, 14]], **bounds
+        ),
+        run_id="run-new",
+        product=product,
+        slice_meta={"plugin": "test_product"},
+        force_reingest=True,
+    )
+
+    group_b = manager.list_spans(product=product, group="group_b")
+    assert [span.key for span in group_b] == [b_key]
+    assert manager.slot_coverage(product=product, group="group_b") == {"group_b": ((5, 15),)}
+
+
+def test_symptom_p23_footprint_p23fix_e1b_force_reingest_footprint_is_exact_per_batch(
+    temp_workspace,
+):
+    """Spans of ga at [0, 14] and [20, 29] give that footprint, not their hull, and none for gb."""
+    product = "test_product"
+    output_path = str(temp_workspace / product)
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    bounds = {"time_min": "2024-01-01T00:00:00Z", "time_max": "2024-01-02T00:00:00Z"}
+    for run_id, group, slots in (
+        ("run-a0", "ga", [[0, 14]]),
+        ("run-a1", "ga", [[20, 29]]),
+        ("run-b0", "gb", [[0, 29]]),
+    ):
+        b_key = _record_completed_span_run(
+            manager, product=product, run_id=run_id, group=group, time_index_ranges=slots, **bounds
+        )
+    _start_run(manager, product=product, run_id="run-new", output_path=output_path)
+    for batch_id, slots in (("batch-001", [[0, 14]]), ("batch-002", [[20, 29]])):
+        manager.record_span(
+            product=product,
+            run_id="run-new",
+            batch_id=batch_id,
+            group="ga",
+            status="active",
+            coverage=SpanCoverage(
+                group="ga",
+                arrays=["ga/FWI"],
+                time_index_ranges=slots,
+                time_min=bounds["time_min"],
+                time_max=bounds["time_max"],
+            ),
+            meta={"plugin": "test_product", "group": "ga", **bounds},
+        )
+
+    SpanRecorder(manager).register_run(
+        result=_make_result(
+            output_path=output_path, group="ga", time_index_ranges=[[0, 14], [20, 29]], **bounds
+        ),
+        run_id="run-new",
+        product=product,
+        slice_meta={"plugin": "test_product", "group": "ga"},
+        force_reingest=True,
+    )
+
+    (entry,) = [e for e in ledger_entries(temp_workspace / product) if e["run_id"] == "run-new"]
+    assert entry["footprint"] == {"ga": [[0, 14], [20, 29]]}
+    assert manager.slot_coverage(product=product) == {"ga": ((0, 15), (20, 30)), "gb": ((0, 30),)}
+    assert [s.key for s in manager.list_spans(product=product, group="gb")] == [b_key]
+
+
+_BOUNDS = {"time_min": "2024-01-01T00:00:00Z", "time_max": "2024-01-02T00:00:00Z"}
+
+
+def _force_partial(
+    manager: ChunkManager, run_id: str, slots: list[list[int]], per_batch: bool = False
+) -> None:
+    """A force_reingest of group ``g`` that overwrites the inclusive ``slots``.
+
+    With ``per_batch`` each range is recorded as its own batch span before the run ends.
+    """
+    output_path = f"{manager.base_uri.rstrip('/')}/test_product"
+    _start_run(manager, product="test_product", run_id=run_id, output_path=output_path)
+    for index, pair in enumerate(slots if per_batch else []):
+        manager.record_span(
+            product="test_product",
+            run_id=run_id,
+            batch_id=f"b{index}",
+            group="g",
+            status="active",
+            coverage=SpanCoverage(
+                group="g",
+                arrays=["g/FWI"],
+                time_index_ranges=[pair],
+                time_min=_BOUNDS["time_min"],
+                time_max=_BOUNDS["time_max"],
+            ),
+            meta={"plugin": "test_product", "group": "g", **_BOUNDS},
+        )
+    SpanRecorder(manager).register_run(
+        result=_make_result(output_path=output_path, group="g", time_index_ranges=slots, **_BOUNDS),
+        run_id=run_id,
+        product="test_product",
+        slice_meta={"plugin": "test_product"},
+        force_reingest=True,
+        record_spans=not per_batch,
+    )
+
+
+def _slots(manager: ChunkManager) -> dict[str, tuple[tuple[int, int], ...]]:
+    return {s.key: s.slot_ranges for s in manager.list_spans(product="test_product")}
+
+
+@pytest.mark.parametrize(
+    ("rival", "old_slots"),
+    [
+        ("same_slots", ((0, 4), (6, 10))),
+        ("other_slot", ((0, 4), (6, 7), (8, 10))),
+        ("replaces_old", None),
+    ],
+)
+def test_symptom_p23_replan_p23fix_e1b_a_replanned_force_reingest_keeps_what_the_rival_did(
+    temp_workspace, monkeypatch, rival, old_slots
+):
+    """Old covers [0, 9]; this force_reingest of [4, 5] plans, then a rival entry lands first."""
+    product = "test_product"
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    other = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    old = _record_completed_span_run(
+        manager, product=product, run_id="old", group="g", time_index_ranges=[[0, 9]], **_BOUNDS
+    )
+    fired: list[bool] = []
+    real = FsspecFilesystem.create_if_absent
+
+    def before_the_create(self, uri, *args, **kwargs):
+        if "/.firecube/ledger/" in str(uri) and not fired:
+            fired.append(True)
+            if rival == "replaces_old":
+                other.mark_chunks_replaced([old], product, 1.0)
+            else:
+                _force_partial(other, "rival", [[7, 7]] if rival == "other_slot" else [[4, 5]])
+        return real(self, uri, *args, **kwargs)
+
+    monkeypatch.setattr(FsspecFilesystem, "create_if_absent", before_the_create)
+
+    _force_partial(manager, "force", [[4, 5]])
+
+    (entry,) = [e for e in ledger_entries(temp_workspace / product) if e["run_id"] == "force"]
+    assert (entry["n"], entry["base"]) == (3, 2), "the entry was not planned on the rival's entry"
+    assert entry["replans"] >= 1
+    fresh = _slots(
+        ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    )
+    assert fresh.get(old) == old_slots
+    assert fresh["span_force_single_g"] == ((4, 6),)
+
+
+@pytest.mark.parametrize("case", ["second_force", "carrier_removed"])
+def test_symptom_p23_overwrite_p23fix_e1b_replacing_a_trim_carrier_leaves_the_old_span_trimmed(
+    temp_workspace, case
+):
+    """The span that overwrote [4, 5] of old is replaced or removed: old must not cover them again."""
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    old = _record_completed_span_run(
+        manager,
+        product="test_product",
+        run_id="old",
+        group="g",
+        time_index_ranges=[[0, 9]],
+        **_BOUNDS,
+    )
+    _force_partial(manager, "first", [[4, 5]])
+
+    if case == "second_force":
+        _force_partial(manager, "second", [[4, 5]])
+    else:
+        manager.mark_chunks_replaced(["span_first_single_g"], "test_product", 1.0)
+
+    assert _slots(manager)[old] == ((0, 4), (6, 10))
+
+
+def test_symptom_p23_overwrite_p23fix_e1b_a_span_delete_over_overwritten_slots_leaves_old_trimmed(
+    temp_workspace,
+):
+    """Deleting the span that overwrote slots 4 and 5 removes their payload; old must not claim it."""
+    import numpy as np
+    import zarr
+
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    group = zarr.open_group(str(temp_workspace / "test_product"), mode="a", zarr_format=3)
+    array = group.require_group("g").create_array(
+        "FWI",
+        shape=(10,),
+        chunks=(2,),
+        dtype="f4",
+        fill_value=float("nan"),
+        dimension_names=("timestamp",),
+    )
+    array[:] = np.arange(10, dtype="f4")
+    old = _record_completed_span_run(
+        manager,
+        product="test_product",
+        run_id="old",
+        group="g",
+        time_index_ranges=[[0, 9]],
+        **_BOUNDS,
+    )
+    _force_partial(manager, "force", [[4, 5]])
+    target = next(s for s in manager.list_spans(product="test_product") if "force" in s.key)
+
+    result = manager.delete_spans([target], time_dim_name="timestamp")
+
+    assert not result["errors"], result["errors"]
+    assert np.isnan(array[4:6]).all()
+    assert _slots(manager)[old] == ((0, 4), (6, 10))
+
+
+@pytest.mark.parametrize("per_batch", [False, True], ids=["run_spans", "batch_spans"])
+def test_symptom_p23_replan_p23fix_e1b_a_third_run_after_the_first_replan_leaves_no_old_span(
+    temp_workspace, monkeypatch, per_batch
+):
+    """Old covers [0, 9]. A rival trims it before the first create and a third run replaces the
+    rest before the second: the run plans three times, old stays gone, and so do the slots of
+    the third run once it is deleted."""
+    import numpy as np
+    import zarr
+
+    product = "test_product"
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    other = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    array = zarr.open_group(str(temp_workspace / product), mode="a", zarr_format=3)
+    array = array.require_group("g").create_array(
+        "FWI", shape=(10,), chunks=(1,), dtype="f4", fill_value=float("nan"),
+        dimension_names=("timestamp",),
+    )  # fmt: skip
+    array[:] = np.arange(10, dtype="f4")
+    old = _record_completed_span_run(
+        manager, product=product, run_id="old", group="g", time_index_ranges=[[0, 9]], **_BOUNDS
+    )
+    rivals = iter([("rival", [[4, 5]]), ("third", [[0, 3], [6, 9]])])
+    busy: list[bool] = []
+    real = FsspecFilesystem.create_if_absent
+
+    def before_the_create(self, uri, *args, **kwargs):
+        if "/.firecube/ledger/" in str(uri) and not busy:
+            busy.append(True)
+            if rival := next(rivals, None):
+                _force_partial(other, *rival, per_batch)
+            busy.clear()
+        return real(self, uri, *args, **kwargs)
+
+    monkeypatch.setattr(FsspecFilesystem, "create_if_absent", before_the_create)
+
+    _force_partial(manager, "force", [[4, 5]], per_batch)
+
+    (entry,) = [e for e in ledger_entries(temp_workspace / product) if e["run_id"] == "force"]
+    assert (entry["n"], entry["base"]) == (4, 3)
+    assert entry["replans"] >= 2
+    fresh = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    assert old not in _slots(fresh), "the trims of the earlier plan brought old back"
+    third = [s for s in fresh.list_spans(product=product) if "third" in s.key]
+    result = fresh.delete_spans(third, time_dim_name="timestamp")
+    assert not result["errors"], result["errors"]
+    assert fresh.slot_coverage(product=product) == {"g": ((4, 6),)}
+
+
+def test_symptom_p23_refusal_after_complete_p23fix_e1a_refused_commit_is_never_complete(
+    temp_workspace,
+):
+    """A force_reingest whose commit is refused must not leave the run complete."""
+    product = "test_product"
+    output_path = str(temp_workspace / product)
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    _record_completed_span_run(
+        manager,
+        product=product,
+        run_id="run-old",
+        group="F024",
+        time_min="2024-01-01T00:00:00Z",
+        time_max="2024-01-02T00:00:00Z",
+    )
+    _start_run(manager, product=product, run_id="run-new", output_path=output_path)
+
+    with pytest.raises(ManifestError, match="new coverage is empty"):
+        SpanRecorder(manager).register_run(
+            result=_make_empty_coverage_result(output_path=output_path),
+            run_id="run-new",
+            product=product,
+            slice_meta={"plugin": "test_product", "group": "F024"},
+            force_reingest=True,
+        )
+
+    run_json = temp_workspace / product / ".firecube" / "runs" / "run-new" / "run.json"
+    assert json.loads(run_json.read_text(encoding="utf-8"))["status"] != "complete"
+    assert [r.status for r in manager.list_runs(product=product) if r.run_id == "run-new"] != [
+        "complete"
+    ]

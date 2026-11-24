@@ -41,10 +41,9 @@ from firecube.cli.main import cli
 from tests.helpers.runs import (
     DAMAGE_CASES,
     RUN_JSON_DAMAGE_CASES,
+    age_run,
     damage_run,
     run_dir_of,
-    unmark_store,
-    write_damaged_run,
     write_intact_run,
 )
 
@@ -91,12 +90,46 @@ def _ingest(root: Path, *extra: str) -> Result:
     )
 
 
+def _kill_writer(store: Path, run_id: str) -> None:
+    """Make the writer of ``run_id`` look dead: its marker's heartbeat is an hour old."""
+    for marker in (store / ".firecube" / "attempts").glob(f"{run_id}~*.json"):
+        record = json.loads(marker.read_text(encoding="utf-8"))
+        record["hb"] -= 3600
+        marker.write_text(json.dumps(record), encoding="utf-8")
+
+
+def _sweep(store: Path) -> Result:
+    """Sweep the stale runs: the sweep is what removes the marker of an abandoned, dead writer."""
+    return _invoke(
+        "chunks", "runs", "abandon", "--target", store.as_uri(), "--all-stale",
+        "--reason", "sweep", "--yes-i-really-mean-it",
+    )  # fmt: skip
+
+
+def _plant_damaged_run(store: Path, case: str, *, age_s: float = 0) -> Path:
+    """Plant one run damaged as ``case`` says and return its directory.
+
+    A run is complete when its ledger entry exists, whatever ``run.json`` says, so damage to
+    ``run.json`` only matters for a run with no entry: a started run whose writer was killed
+    (its marker stays, its heartbeat stale). A damaged segment is judged of a complete run.
+    """
+    if case == "segment_garbage_line":
+        run_dir = write_intact_run(store, label=LABEL, run_id=RUN_ID)
+    else:
+        run_dir = write_intact_run(store, label=LABEL, run_id=RUN_ID, status="started")
+        _kill_writer(store, RUN_ID)
+    damage_run(run_dir, case)
+    if age_s:
+        age_run(run_dir, age_s)
+    return run_dir
+
+
 def _cube_with_damaged_run(root: Path, case: str, *, age_s: float = 0) -> Path:
-    """Ingest a cube, then add one completed run and damage it as ``case`` says."""
+    """Ingest a cube, then plant one damaged run as ``case`` says."""
     first = _ingest(root)
     assert first.exit_code == 0, first.output
     store = root / "t.zarr"
-    write_damaged_run(store, label=LABEL, run_id=RUN_ID, case=case, age_s=age_s)
+    _plant_damaged_run(store, case, age_s=age_s)
     return store
 
 
@@ -145,6 +178,7 @@ def test_abandon_by_id_recovers_a_damaged_run_and_ingest_then_succeeds(
     assert listed.exit_code == 0, listed.output
     states = {run["run_id"]: run["status"] for run in json.loads(listed.stdout)}
     assert states[RUN_ID] == "abandoned", states
+    assert _sweep(store).exit_code == 0
     resumed = _ingest(tmp_path, "--option", "resume_existing=true")
     assert resumed.exit_code == 0, (resumed.exit_code, resumed.output)
 
@@ -215,7 +249,9 @@ def test_ingest_refuses_a_started_run_damaged_in_place_behind_its_marker(tmp_pat
     store = tmp_path / "t.zarr"
     run_dir = write_intact_run(store, label=LABEL, run_id=RUN_ID, status="started")
     damage_run(run_dir, "run_json_not_json_with_segments")
-    assert (store / ".firecube" / "active" / RUN_ID).exists(), "the run has no marker"
+    assert list((store / ".firecube" / "attempts").glob(f"{RUN_ID}~*.json")), (
+        "the run has no marker"
+    )
 
     _assert_refused_naming_the_run(_ingest(tmp_path, "--option", "resume_existing=true"))
 
@@ -244,7 +280,7 @@ def test_snapshot_restore_refuses_a_damaged_run_and_names_it(tmp_path: Path, cas
     taken = _invoke("snapshot", "take", "--target", store.as_uri(), "-f", "json")
     assert taken.exit_code == 0, taken.output
     snapshot_id = json.loads(taken.stdout)["snapshot_id"]
-    write_damaged_run(store, label=LABEL, run_id=RUN_ID, case=case)
+    _plant_damaged_run(store, case)
 
     result = _invoke(
         "snapshot", "restore", snapshot_id, "--target", store.as_uri(), "--yes-i-really-mean-it"
@@ -302,12 +338,12 @@ def _assert_refused_naming_the_abandon_command(result: Result) -> None:
 
 
 def _cube_with_run_json_edited(root: Path, edit: Callable[[str], str]) -> Path:
-    """Ingest a cube, add a completed run, rewrite its ``run.json`` through ``edit``."""
+    """Ingest a cube, add a started run whose writer died, rewrite its ``run.json`` through ``edit``."""
     assert _ingest(root).exit_code == 0
     store = root / "t.zarr"
-    run_json = write_intact_run(store, label=LABEL, run_id=RUN_ID) / "run.json"
+    run_json = write_intact_run(store, label=LABEL, run_id=RUN_ID, status="started") / "run.json"
     run_json.write_text(edit(run_json.read_text(encoding="utf-8")), encoding="utf-8")
-    unmark_store(store)
+    _kill_writer(store, RUN_ID)
     return store
 
 
@@ -335,6 +371,24 @@ READERS: dict[str, Callable[[Path, Path], Result]] = {
 def test_a_reader_refuses_a_completed_run_with_a_damaged_run_json_symptom_c1(
     tmp_path: Path, edit: Callable[[str], str], reader: str
 ) -> None:
+    """A run with no ledger entry and a damaged ``run.json`` is refused, with the abandon command,
+    by every reader that meets it. The current listing never meets it: it folds the ledger. A
+    damaged ``run.json`` is informational (rule 2), so it no longer hides a completed run:
+    ``chunks list`` still lists the spans of the run the first ingest completed."""
+    if reader == "current_listing":
+        assert _ingest(tmp_path).exit_code == 0
+        store = tmp_path / "t.zarr"
+        target = ("--target", store.as_uri(), "-f", "json")
+        before = {row["key"] for row in json.loads(_invoke("chunks", "list", *target).stdout)}
+        assert before, "the completed run planted no span"
+        (run_json,) = (store / ".firecube" / "runs").glob("*/run.json")
+        run_json.write_text(edit(run_json.read_text(encoding="utf-8")), encoding="utf-8")
+
+        result = _invoke("chunks", "list", *target)
+
+        assert result.exit_code == 0, (result.exit_code, result.output)
+        assert {row["key"] for row in json.loads(result.stdout)} == before
+        return
     store = _cube_with_run_json_edited(tmp_path, edit)
 
     result = READERS[reader](tmp_path, store)
@@ -403,6 +457,7 @@ def test_a_started_run_that_records_another_run_id_is_damaged_under_its_director
     (run_dir / "run.json").write_text(
         json.dumps({**record, "run_id": recorded_run_id}), encoding="utf-8"
     )
+    _kill_writer(store, "victim-run")
     target = ("--target", store.as_uri())
 
     listed = json.loads(_invoke("chunks", "runs", "list", *target, "-f", "json").stdout)
@@ -416,6 +471,7 @@ def test_a_started_run_that_records_another_run_id_is_damaged_under_its_director
     assert refused.exit_code == 1, refused.output
     recovered = _invoke(*_printed_abandon_command(refused.output))
     assert recovered.exit_code == 0, (recovered.exit_code, recovered.output)
+    assert _sweep(store).exit_code == 0
     assert _ingest(tmp_path, "--option", "resume_existing=true").exit_code == 0
 
 
@@ -425,21 +481,31 @@ def _plant_a_stray_jsonl_file(store: Path) -> str:
 
 
 def _plant_a_run_json_directory(store: Path) -> str:
-    run_json = write_intact_run(store, label=LABEL, run_id=RUN_ID) / "run.json"
+    # A run with no ledger entry: the entry, not run.json, says a run completed.
+    run_json = write_intact_run(store, label=LABEL, run_id=RUN_ID, status="started") / "run.json"
+    _kill_writer(store, RUN_ID)
     run_json.unlink()
     run_json.mkdir()
     return RUN_ID
 
 
-@pytest.mark.parametrize("plant", [_plant_a_stray_jsonl_file, _plant_a_run_json_directory])
+@pytest.mark.parametrize(
+    ("plant", "blocks_writers"),
+    [(_plant_a_stray_jsonl_file, False), (_plant_a_run_json_directory, True)],
+    ids=["_plant_a_stray_jsonl_file", "_plant_a_run_json_directory"],
+)
 def test_abandon_by_id_clears_a_run_entry_that_is_not_a_run_directory_symptom_c5(
-    tmp_path: Path, plant: Callable[[Path], str]
+    tmp_path: Path, plant: Callable[[Path], str], blocks_writers: bool
 ) -> None:
+    """A stray file under ``runs/`` has no marker and no ledger entry, so no writer meets it:
+    only the listing, which scans ``runs/``, reports it."""
     assert _ingest(tmp_path).exit_code == 0
     store = tmp_path / "t.zarr"
     entry = plant(store)
-    unmark_store(store)  # found by the full scan only
-    assert _ingest(tmp_path, "--option", "resume_existing=true").exit_code == 1
+    listed = _invoke("chunks", "runs", "list", "--target", store.as_uri())
+    assert any(row.startswith(entry) and "damaged" in row for row in listed.output.splitlines())
+    if blocks_writers:
+        assert _ingest(tmp_path, "--option", "resume_existing=true").exit_code == 1
 
     abandoned = _invoke(
         "chunks", "runs", "abandon", "--target", store.as_uri(), "--run-id", entry,
@@ -447,6 +513,10 @@ def test_abandon_by_id_clears_a_run_entry_that_is_not_a_run_directory_symptom_c5
     )  # fmt: skip
 
     assert abandoned.exit_code == 0, (abandoned.exit_code, abandoned.output)
+    listed = _invoke("chunks", "runs", "list", "--target", store.as_uri(), "-f", "json")
+    states = {run["run_id"]: run["status"] for run in json.loads(listed.stdout)}
+    assert states[entry] == "abandoned", states
+    assert _sweep(store).exit_code == 0
     resumed = _ingest(tmp_path, "--option", "resume_existing=true")
     assert resumed.exit_code == 0, (resumed.exit_code, resumed.output)
 
@@ -475,6 +545,7 @@ def test_a_run_record_with_an_integer_above_the_float_range_is_damaged_and_recov
     run_json = write_intact_run(store, label=LABEL, run_id=RUN_ID, status="started") / "run.json"
     record = json.loads(run_json.read_text(encoding="utf-8"))
     run_json.write_text(json.dumps({**record, "updated_at": 0, "events": 10**400}), "utf-8")
+    _kill_writer(store, RUN_ID)
     before = _run_dir_state(store)
     target = ("--target", store.as_uri())
 
@@ -495,6 +566,7 @@ def test_a_run_record_with_an_integer_above_the_float_range_is_damaged_and_recov
         "--yes-i-really-mean-it",
     )  # fmt: skip
     assert abandoned.exit_code == 0, (abandoned.exit_code, abandoned.output)
+    assert _sweep(store).exit_code == 0
     resumed = _ingest(tmp_path, "--option", "resume_existing=true")
     assert resumed.exit_code == 0, (resumed.exit_code, resumed.output)
 

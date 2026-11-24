@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import zipfile
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -36,12 +38,14 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.core.archive.tensogram.converter import zarr_to_tgm
+from firecube.core.archive.zip import archive as zip_archive
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import MAINTENANCE_OP_SCRUB, WriteDomain
 from firecube.core.errors import (
     ConfigurationError,
     ExclusiveMaintenanceRefusedError,
     ProductLabelMismatchError,
+    ProductUnderMaintenanceError,
 )
 from firecube.core.product.open import open_product
 from firecube.core.storage.uri import StorageUri
@@ -53,6 +57,7 @@ from firecube.maintenance.archive import (
     restore_archive,
 )
 from firecube.maintenance.zarr.metadata import adopt_product
+from tests.helpers.ledger import FIXTURES, attempt_markers, ledger_entries, schema_doc
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration
@@ -536,9 +541,9 @@ def _restore_chain_holding_active_keys(tmp_path: Path, *, delta_deletes: str | N
     """Restore a two-archive chain whose archives hold active-run keys; return the target.
 
     The CLI makes a full and a delta archive of a plain store. The test then adds the keys the
-    way an archive of a live product holds them: markers for runs `run-a` and `run-b` and the
-    store mark in the full archive; a marker for `run-c` and a changed store mark in the delta,
-    which also lists `delta_deletes` as deleted.
+    way an archive of a live product holds them: attempt markers for runs `run-a` and `run-b`
+    in the full archive; a marker for `run-c` in the delta, which also lists the marker of
+    `delta_deletes` as deleted.
     """
     store, full, inc, restored = (tmp_path / n for n in ("p.zarr", "f.zip", "i.zip", "r.zarr"))
     xr.Dataset({"t": (("x",), np.arange(4.0))}).to_zarr(store, zarr_format=3)
@@ -562,18 +567,12 @@ def _restore_chain_holding_active_keys(tmp_path: Path, *, delta_deletes: str | N
             for name, data in members.items():
                 out.writestr(name, data)
 
-    held = {
-        ".firecube/active/run-a": b"{}",
-        ".firecube/active/run-b": b"{}",
-        ".firecube/active/_mark.json": b'{"schema_version":"v2"}',
-    }
-    rewrite(full, held)
+    rewrite(
+        full, {".firecube/attempts/run-a~1.json": b"{}", ".firecube/attempts/run-b~1.json": b"{}"}
+    )
     digest = "sha256:" + hashlib.sha256(full.read_bytes()).hexdigest()
-    deleted = [f".firecube/active/{delta_deletes}"] if delta_deletes else []
-    newer = {
-        ".firecube/active/run-c": b"{}",
-        ".firecube/active/_mark.json": b'{"schema_version":"v2"}\n',
-    }
+    deleted = [f".firecube/attempts/{delta_deletes}~1.json"] if delta_deletes else []
+    newer = {".firecube/attempts/run-c~1.json": b"{}"}
     rewrite(inc, newer, {"deleted_keys": deleted, "previous_backup_digest": digest})
     restore = ["archive", "restore", "--archive", inc.as_uri(), "--target", restored.as_uri()]
     back = runner.invoke(cli, restore)
@@ -581,14 +580,130 @@ def _restore_chain_holding_active_keys(tmp_path: Path, *, delta_deletes: str | N
     return restored
 
 
-def test_chain_restore_copies_no_active_marker_and_no_store_mark_symptom_k1(tmp_path: Path):
+def test_chain_restore_copies_no_attempt_marker_symptom_k1_p23fix_e5(tmp_path: Path):
     restored = _restore_chain_holding_active_keys(tmp_path, delta_deletes=None)
 
-    assert sorted(p.name for p in (restored / ".firecube" / "active").glob("*")) == []
-    assert not (restored / ".firecube" / "active" / "_mark.json").exists()
+    assert sorted(p.name for p in (restored / ".firecube" / "attempts").glob("*")) == []
 
 
-def test_chain_restore_keeps_no_marker_after_a_delta_deletes_one_symptom_k2(tmp_path: Path):
+def test_chain_restore_keeps_no_marker_after_a_delta_deletes_one_symptom_k2_p23fix_e5(
+    tmp_path: Path,
+):
     restored = _restore_chain_holding_active_keys(tmp_path, delta_deletes="run-a")
 
-    assert sorted(p.name for p in (restored / ".firecube" / "active").glob("*")) == []
+    assert sorted(p.name for p in (restored / ".firecube" / "attempts").glob("*")) == []
+
+
+_SCHEMA_KEY = ".firecube/schema.json"
+_SCHEMA_V2 = b'{"schema_version": "v2", "layout": "chunkmanager-v2", "created_at": 1.0}'
+_SCHEMA_V3 = b'{"schema_version": "v3", "layout": "ledger-v1", "created_at": 1.0}'
+
+
+def _rewrite_zip(archive: Path, *, drop: tuple[str, ...] = (), add: dict[str, bytes]) -> None:
+    with zipfile.ZipFile(archive) as zf:
+        members = {n: zf.read(n) for n in zf.namelist() if not n.startswith(drop)}
+    with zipfile.ZipFile(archive, "w") as out:
+        for name, data in (members | add).items():
+            out.writestr(name, data)
+
+
+def _marked_runs(store: Path) -> set[str]:
+    return {marker["run_id"] for marker in attempt_markers(store)}
+
+
+def _adopted_target(path: Path) -> list[str]:
+    """Make a store labelled LBL that holds one adopt run; return its run ids."""
+    zarr.open_group(str(path), mode="w").create_array("a", shape=(3,), dtype="f8")
+    with _open(path) as product:
+        adopt_product(product)
+        return [run.run_id for run in product.manager.list_runs(product="LBL")]
+
+
+def test_symptom_p23_restore_preledger_upgrades_the_archive_and_numbers_the_restore_once_p23fix_e5(
+    labelled_zip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A zip taken before the ledger is upgraded by its own restore, into a target that held a ledger.
+
+    The archived history is the frozen v0.1.8 fixture, so its `run.json` files carry no `attempt`
+    field and the upgrade must number each of them. The started run gets an attempt marker.
+    """
+    archive, target = labelled_zip / "made.zip", labelled_zip / "r.zarr"
+    old_runs = FIXTURES / "v018-minimal" / ".firecube" / "runs"
+    history = {
+        f".firecube/runs/{p.parent.name}/{p.name}": p.read_bytes().replace(b"store.zarr", b"LBL")
+        for p in old_runs.rglob("*")
+        if p.is_file()
+    }
+    assert b'"attempt"' not in b"".join(history.values()), "the fixture holds a new-layout run"
+    _rewrite_zip(
+        archive,
+        drop=(
+            ".firecube/ledger/",
+            ".firecube/checkpoint/",
+            ".firecube/attempts/",
+            ".firecube/runs/",
+        ),
+        add={_SCHEMA_KEY: _SCHEMA_V2, **history},
+    )
+    archived = {p.name for p in old_runs.iterdir()}
+    targets_own = _adopted_target(target)
+    hooked: list[str] = []
+    outcome: list[str] = []
+    real_clear = zip_archive.clear_target
+
+    def clear_then_start_an_ingest(*args: Any, **kwargs: Any) -> Any:
+        cleared = real_clear(*args, **kwargs)
+        hooked.append("cleared")
+        with _open(target) as other:
+            record = {"product": "LBL", "run_id": "refused-ingest", "output_path": "", "size": 0}
+            try:
+                other.manager.record_run_started(**record, output_format="zarr", meta={})
+                outcome.append("admitted")
+            except ProductUnderMaintenanceError:
+                outcome.append("refused")
+        return cleared
+
+    monkeypatch.setattr(zip_archive, "clear_target", clear_then_start_an_ingest)
+    with _open(target) as product:
+        restore_archive(product, **_zip_args(archive), overwrite=True)
+        visible = {run.run_id for run in product.manager.list_runs(product="LBL")}
+
+    assert hooked == ["cleared"] and outcome == ["refused"], (hooked, outcome)
+    assert (schema_doc(target)["schema_version"], schema_doc(target)["layout"]) == (
+        "v3",
+        "ledger-v1",
+    )
+    numbered = [entry["run_id"] for entry in ledger_entries(target)]
+    assert archived <= visible
+    assert sorted(i for i in numbered if i in archived) == sorted(archived - {"run-started"})
+    assert "run-started" in _marked_runs(target)
+    assert len([i for i in numbered if i.startswith("archive-restore-")]) == 1
+    assert not set(numbered) & ({"refused-ingest"} | set(targets_own))
+
+
+def test_symptom_p23_restore_ledger_carries_ledger_and_checkpoint_as_bytes_p23fix_e5(
+    labelled_zip: Path,
+) -> None:
+    """A zip of a ledger store restored into a v2 target is that ledger, and nothing is numbered twice."""
+    archive, target = labelled_zip / "made.zip", labelled_zip / "r.zarr"
+    _rewrite_zip(archive, add={_SCHEMA_KEY: _SCHEMA_V3})
+    with zipfile.ZipFile(archive) as zf:
+        carried = {n: zf.read(n) for n in zf.namelist() if n.startswith((".firecube/ledger/", ".firecube/checkpoint/"))}  # fmt: skip
+    _adopted_target(target)
+    for directory in ("ledger", "checkpoint", "attempts"):
+        shutil.rmtree(target / ".firecube" / directory, ignore_errors=True)
+    (target / _SCHEMA_KEY).write_bytes(_SCHEMA_V2)
+    with _open(target) as product:
+        restore_archive(product, **_zip_args(archive), overwrite=True)
+
+    assert schema_doc(target)["layout"] == "ledger-v1"
+    assert carried, "the zip of a ledger store holds no ledger/"
+    assert {name: (target / name).read_bytes() for name in carried} == carried
+    numbered = len(ledger_entries(target))
+    record = {"product": "LBL", "run_id": "next", "output_path": "", "size": 0}
+    with _open(target) as product:
+        product.manager.record_run_started(**record, output_format="zarr", meta={})
+        product.manager.record_run_terminal(
+            **record, output_format="zarr", meta={}, status="complete"
+        )
+    assert len(ledger_entries(target)) == numbered + 1

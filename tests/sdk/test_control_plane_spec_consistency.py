@@ -45,15 +45,20 @@ def _spec_text() -> str:
     return SPEC_PAGE.read_text(encoding="utf-8")
 
 
-def test_layout_paths_match_constants() -> None:
+def test_symptom_p23_spec_layout_p23fix_e3_layout_paths_match_constants_and_the_ledger_keys() -> (
+    None
+):
     spec = _spec_text()
     expected_paths = [
         cp_types.CONTROL_DIRNAME,
         cp_types.SCHEMA_FILENAME,
-        cp_types.LATEST_POINTER,
+        "ledger/",
+        "checkpoint/manifests/",
+        "checkpoint/blocks/",
+        "checkpoint/_hint.json",
+        "attempts/",
         f"{cp_types.RUNS_DIRNAME}/",
         f"{cp_types.CLAIMS_DIRNAME}/",
-        f"{cp_types.COMPACT_DIRNAME}/",
         f"{cp_types.METADATA_DIRNAME}/",
         f"{cp_types.RELEASES_DIRNAME}/",
         f"{cp_types.INDEX_DIRNAME}/{cp_types.INDEX_CURRENT_FILENAME}",
@@ -81,10 +86,14 @@ def test_every_wal_event_type_is_documented() -> None:
     )
 
 
-def test_schema_versions_and_stale_default_match_code() -> None:
+def test_symptom_p23_spec_version_p23fix_e3_schema_versions_and_stale_default_match_code() -> None:
     spec = _spec_text()
+    assert f'`"{cp_types.LAYOUT_SCHEMA_VERSION}"`' in spec, (
+        f'spec must state the layout version `"{cp_types.LAYOUT_SCHEMA_VERSION}"` of schema.json '
+        f"from types.LAYOUT_SCHEMA_VERSION"
+    )
     assert f'`"{cp_types.SCHEMA_VERSION}"`' in spec, (
-        f"spec must state the control-plane envelope version "
+        f"spec must state the version of the records "
         f'`"{cp_types.SCHEMA_VERSION}"` from types.SCHEMA_VERSION'
     )
     record_version = cp_types.ResolvedIndexRecord.__dataclass_fields__["schema_version"].default

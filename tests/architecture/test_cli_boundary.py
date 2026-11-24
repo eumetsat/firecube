@@ -14,7 +14,7 @@
 
 """Architectural gate for the CLI boundary, with a tagged allowlist of today's debt.
 
-Eleven checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operations``:
+Twelve checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operations``:
 
 1. Click is imported only below ``src/firecube/cli/``.
 2. ``firecube.cli`` is imported only below ``src/firecube/cli/``.
@@ -38,6 +38,8 @@ Eleven checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operation
     module; they read through ``product.records``. The other commands keep ``product.manager``.
 11. No ``cli/`` module still imports from ``firecube.core`` what the read view exports
     (``_SURFACE_READ_VIEW_ROWS``, allowed until then, never required).
+12. Every ``WriteDomain`` category in ``src/firecube`` is in ``ADMISSION_CLAIM_DOMAINS`` or in
+    the marker-covered set of ``maintenance/_run.py``, both read from its source.
 
 Existing debt is listed in the row tables below. Each row carries a tag,
 ``PERMANENT: <reason>`` or ``UNTIL <owner>: <reason>``. Rows only shrink by
@@ -723,3 +725,85 @@ def test_allowlist_tags_are_well_formed() -> None:
     ]
     bad = [f"malformed tag: {tag!r}" for tag in tags if not _TAG.match(tag)]
     _fail("allowlist tags must be 'PERMANENT: <reason>' or 'UNTIL <owner>: <reason>'", bad, [])
+
+
+def _write_domain_categories() -> dict[str, str]:
+    """Map each literal claim category in ``src/firecube`` to one place that names it.
+
+    A category is the second positional argument of ``WriteDomain(...)`` or the value of any
+    ``category=`` keyword, when that value is a string literal. A name or an f-string is no
+    category: ``ClaimService._claim_path_for`` rebuilds a domain from an identifier it was given.
+    """
+    found: dict[str, str] = {}
+    for path in _py_files(_SRC_ROOT):
+        for node in ast.walk(_parse(path)):
+            if not isinstance(node, ast.Call):
+                continue
+            values = [kw.value for kw in node.keywords if kw.arg == "category"]
+            if getattr(node.func, "id", getattr(node.func, "attr", "")) == "WriteDomain":
+                values += node.args[1:2]
+            for value in values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    found.setdefault(value.value, f"{_rel(path)}:{node.lineno}")
+    return found
+
+
+def _admission_tables() -> dict[str, set[str]]:
+    """Read the category tables of ``maintenance/_run.py`` from its source, without importing it.
+
+    Exactly two module-level names count: ``ADMISSION_CLAIM_DOMAINS`` and
+    ``MARKER_COVERED_CATEGORIES`` (the marker-covered set). Any other assignment is ignored. The
+    categories of a table are the string literals of the assigned value, whatever the container:
+    a tuple, a frozenset, the keys of a mapping, or ``WriteDomain(...)`` calls, of which only
+    the category literal counts.
+    """
+    names = ("ADMISSION_CLAIM_DOMAINS", "MARKER_COVERED_CATEGORIES")
+    tables: dict[str, set[str]] = {}
+    for node in _parse(_SRC_ROOT / "maintenance" / "_run.py").body:
+        targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+        value = getattr(node, "value", None)
+        for target in targets:
+            name = getattr(target, "id", "")
+            if value is None or name not in names:
+                continue
+            found = tables.setdefault(name, set())
+            skipped: set[int] = set()
+            for sub in ast.walk(value):
+                if isinstance(sub, ast.Call) and getattr(sub.func, "id", "") == "WriteDomain":
+                    category = [kw.value for kw in sub.keywords if kw.arg == "category"]
+                    category += sub.args[1:2]
+                    skipped |= {id(part) for part in ast.walk(sub)}
+                    found |= {
+                        c.value
+                        for c in category
+                        if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                    }
+                elif (
+                    id(sub) not in skipped
+                    and isinstance(sub, ast.Constant)
+                    and isinstance(sub.value, str)
+                ):
+                    found.add(sub.value)
+    return tables
+
+
+def test_symptom_p23_domains_p23fix_f3_every_write_domain_category_is_admitted_or_marker_covered() -> (
+    None
+):
+    """A claim category in neither admission table is a conflict the admission would miss."""
+    categories = _write_domain_categories()
+    assert {"zarr_append", "zarr_region", "fresh_output"} <= categories.keys(), categories
+    tables = _admission_tables()
+    missing = {"ADMISSION_CLAIM_DOMAINS", "MARKER_COVERED_CATEGORIES"} - tables.keys()
+    if missing:
+        pytest.fail(f"maintenance/_run.py defines no {sorted(missing)}", pytrace=False)
+    covered = set().union(*tables.values())
+    _fail(
+        "every WriteDomain category is in ADMISSION_CLAIM_DOMAINS or in the marker-covered set",
+        [
+            f"{where}: category {category!r} is in neither table of maintenance/_run.py"
+            for category, where in categories.items()
+            if category not in covered
+        ],
+        [],
+    )

@@ -14,15 +14,17 @@
 
 from __future__ import annotations
 
+import gzip
 import json
+from typing import Any
 
 from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.types import SpanCoverage
 from tests.helpers.storage import make_test_binding
 
 
-def test_control_plane_schema_version(tmp_path):
-    """Verify that `.firecube/` event envelopes carry schema_version='v3'; the v2 records and the compact cache keep 'v2'."""
+def test_control_plane_schema_version_p23fix_e2(tmp_path):
+    """Verify that `.firecube/` event envelopes carry schema_version='v3'; the v2 records and the checkpoint blocks keep 'v2'."""
     workspace = tmp_path / "workspace"
     output_root = tmp_path / "repo"
     output_root.mkdir()
@@ -59,7 +61,7 @@ def test_control_plane_schema_version(tmp_path):
         meta={"env": "test"},
         status="complete",
     )
-    cm.rebuild_compact("test-product")
+    cm.write_checkpoint("test-product")
     cm.close()
 
     control_root = output_root / "test-product" / ".firecube"
@@ -79,14 +81,17 @@ def test_control_plane_schema_version(tmp_path):
         assert "event_type" in event
         assert event["record"]["schema_version"] == "v2"
 
-    latest = json.loads((control_root / "compact" / "LATEST.json").read_text(encoding="utf-8"))
-    assert latest["schema_version"] == "v2"
+    assert not (control_root / "compact").exists()
+    blocks = sorted((control_root / "checkpoint" / "blocks").glob("*/*/*.json.gz"))
+    assert blocks, "write_checkpoint stored no block"
+    versions: list[Any] = []
 
-    compact_path = control_root / "compact" / f"compact-{latest['generation']}.jsonl"
-    snapshot_lines = [
-        json.loads(line)
-        for line in compact_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    assert snapshot_lines
-    assert all(record["schema_version"] == "v2" for record in snapshot_lines)
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            versions.extend([node["schema_version"]] if "schema_version" in node else [])
+            [collect(child) for child in node.values()]
+        elif isinstance(node, list):
+            [collect(child) for child in node]
+
+    [collect(json.loads(gzip.decompress(block.read_bytes()))) for block in blocks]
+    assert versions and set(versions) == {"v2"}, "records in a block keep the record version"

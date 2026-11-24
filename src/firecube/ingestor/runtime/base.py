@@ -32,7 +32,11 @@ from typing import Any, ClassVar, cast, get_type_hints
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.claims import ClaimLossLatch, reporting_claim_loss
 from firecube.core.controlplane.metrics import collect_wal_metrics
-from firecube.core.controlplane.types import IndexEnsuredOutcome, WriteDomain
+from firecube.core.controlplane.types import (
+    IndexEnsuredOutcome,
+    RunCompletedFirstError,
+    WriteDomain,
+)
 from firecube.core.discovery import DiscoveryRequest, SourceItem, discover
 from firecube.core.errors import (
     ClaimLostError,
@@ -1387,6 +1391,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             output_format=str(runtime_ctx.output_format or ""),
         )
         run_started_recorded = False
+        terminal_recorded = False
         producer: dict[str, Any] | None = None
         # Every claim of this run reports its loss here: claims taken on this thread
         # through `reporting_claim_loss`, worker claims by explicit attachment.
@@ -1530,9 +1535,20 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                         force_reingest=runtime_ctx.force_reingest,
                         record_spans=not execution_result.spans_recorded,
                     )
+                terminal_recorded = True
 
                 return execution_result
         except Exception as exc:
+            if terminal_recorded:
+                # The run's terminal record took effect; a later step, such as a claim
+                # release, records no failure and leaves the run complete.
+                self._log.warning(
+                    "Run %s is complete, but a step after its terminal record failed: %s. "
+                    "The stale sweep or a claim clear finishes it.",
+                    run_id,
+                    exc,
+                )
+                return execution_result
             # Record a terminal failure only for runs that reached "started" but
             # never reached a terminal WAL event. After the output-completion
             # reorder above, execution_result.registered becomes True only after
@@ -1540,21 +1556,34 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             # A batch that failed for another reason after a claim was lost still names
             # the lost claim, from the run's latch.
             lost = _claim_loss_behind(exc) or claim_latch.error()
+            completed_first: RunCompletedFirstError | None = None
             if run_started_recorded and not execution_result.registered:
                 with contextlib.suppress(Exception):
                     slice_meta = self._run_record_meta(runtime_plugin_ctx)
                     failure_meta = {**slice_meta, "producer": producer}
                     if lost is not None:
                         failure_meta["lost_claim"] = lost.domain
-                    self._span_recorder.register_run_failure(
-                        run_id=run_id,
-                        product=product,
-                        output_path=str(runtime_ctx.target or ""),
-                        output_format=str(runtime_ctx.output_format or ""),
-                        slice_meta=failure_meta,
-                        error=str(exc),
-                    )
+                    try:
+                        self._span_recorder.register_run_failure(
+                            run_id=run_id,
+                            product=product,
+                            output_path=str(runtime_ctx.target or ""),
+                            output_format=str(runtime_ctx.output_format or ""),
+                            slice_meta=failure_meta,
+                            error=str(exc),
+                        )
+                    except RunCompletedFirstError as found:
+                        completed_first = found
                     execution_result.registered = True
+            if completed_first is not None:
+                # The run's completion took effect before the error: no failure is recorded (D22).
+                self._log.warning(
+                    "Run %s is complete by its ledger entry, but a step after it failed: %s. %s",
+                    run_id,
+                    exc,
+                    completed_first,
+                )
+                return execution_result
             if exc.__cause__ is None and lost is not None and lost is not exc:
                 # The run is recorded failed; name the lost claim as the root cause.
                 exc.__cause__ = lost

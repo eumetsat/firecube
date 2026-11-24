@@ -32,6 +32,7 @@ from firecube.cli.main import cli
 from firecube.core.errors import ConfigurationError, MissingProductNameError
 from firecube.core.product.identity import resolve_product_name
 from firecube.sdk import IngestContext, IngestResult, OutputPaths
+from tests.helpers.ledger import ledger_entries
 from tests.helpers.storage import make_test_context
 
 pytestmark = pytest.mark.contract
@@ -346,8 +347,9 @@ def test_manifest_records_the_class_output_format(tmp_path: Path) -> None:
     result = _ParquetProbe().run(ctx)
 
     assert result.manifest is not None and result.manifest["output_format"] == "parquet"
-    runs = tmp_path / "probe" / ".firecube" / "runs"
-    started = json.loads(next(runs.glob("*/events-00000.jsonl")).read_text().splitlines()[0])
+    (entry,) = ledger_entries(tmp_path / "probe")  # the entry names the run's segments
+    first = tmp_path / "probe" / ".firecube" / entry["run"]["dir"] / entry["run"]["segments"][0]
+    started = json.loads(first.read_text().splitlines()[0])
     assert started["record"]["run"]["output_format"] == "parquet"
 
 

@@ -27,6 +27,8 @@ deletion engine is asked to force-delete just one of them.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +36,8 @@ import pytest
 import zarr
 
 from firecube.core.controlplane import ChunkManager, SpanCoverage
+from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
+from tests.helpers.ledger import ledger_entries
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration
@@ -280,6 +284,149 @@ class TestCollateralGuard:
         }
         assert span_a.key not in active_keys
         assert span_b.key not in active_keys
+
+    @pytest.mark.parametrize(
+        ("collateral_slots", "expected_coverage"),
+        [([[2, 3]], {}), ([[2, 5]], {GROUP: ((4, 6),)})],
+        ids=["all_slots_in_removed_chunk", "slots_outside_removed_chunk"],
+    )
+    def test_symptom_p23_delete_trim_p23fix_e1b_collateral_keeps_slots_outside_removed_chunks(
+        self, tmp_path: Path, collateral_slots, expected_coverage
+    ) -> None:
+        manager = _build_store_and_manager(tmp_path)
+        for run_id, ranges, t_min, t_max in (
+            ("run-a", [[0, 1]], "2024-01-01T00:00:00", "2024-01-01T01:00:00"),
+            ("run-b", collateral_slots, "2024-01-01T02:00:00", "2024-01-01T03:00:00"),
+        ):
+            _record_span(
+                manager,
+                run_id=run_id,
+                batch_id=f"batch-{run_id}",
+                time_index_ranges=ranges,
+                time_min=t_min,
+                time_max=t_max,
+            )
+        span_a = _find_span_by_run(manager, "run-a")
+
+        result = manager.delete_spans(
+            [span_a], dry_run=False, force=True, yes_i_really_mean_it=True
+        )
+
+        assert not result.get("errors"), f"errors={result.get('errors')!r}"
+        assert manager.slot_coverage(product=PRODUCT, group=GROUP) == expected_coverage
+
+    def test_symptom_p23_delete_failed_p23fix_e1b_failed_payload_removal_changes_no_span(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager = _build_store_and_manager(tmp_path)
+        span_a, _span_b = _seed_shared_chunk_spans(manager)
+
+        def spans_and_coverage():
+            states = {
+                s.key: s.status
+                for s in manager.list_spans(product=PRODUCT, include_replaced=True)
+                if s.chunk_type == "span"
+            }
+            return states, manager.slot_coverage(product=PRODUCT)
+
+        before = spans_and_coverage()
+        real_rm = FsspecFilesystem.rm
+
+        def failing_rm(self, uri, recursive=False):
+            if "/counts/c/" in str(uri):
+                raise PermissionError("injected payload removal failure")
+            return real_rm(self, uri, recursive)
+
+        monkeypatch.setattr(FsspecFilesystem, "rm", failing_rm)
+
+        result = manager.delete_spans(
+            [span_a], dry_run=False, force=True, yes_i_really_mean_it=True
+        )
+
+        assert result["errors"], "the injected removal failure must be reported"
+        assert spans_and_coverage() == before
+
+    @pytest.mark.parametrize("when", ["interval_entry", "refused_create"])
+    def test_symptom_p23_stale_base_p23fix_e1b_a_delete_planned_again_does_not_reactivate_a_replaced_span(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+    ) -> None:
+        """Another entry replaces run-c before the delete of run-b commits: the trim of run-c that
+        the delete planned must not bring its slots 4 and 5 back, so only run-a's slots stay."""
+        manager = _build_store_and_manager(tmp_path)
+        binding = make_test_binding(tmp_path, product=PRODUCT)
+        other = ChunkManager(binding=binding, workspace=tmp_path)
+        for run_id, ranges in (("run-a", [[0, 1]]), ("run-c", [[2, 5]]), ("run-b", [[6, 7]])):
+            _record_span(manager, run_id=run_id, batch_id=run_id, time_index_ranges=ranges, time_min="2024-01-01T00:00:00", time_max="2024-01-01T01:00:00")  # fmt: skip
+        fired: list[bool] = []
+        # The removal of the delete is its own run: it plans, then starts (its marker), then
+        # commits. The rival lands after the plan, before its marker or before its first ledger create.
+        site = r"/attempts/maintenance-[0-9a-f]{32}~" if when == "interval_entry" else "/ledger/"
+        real = FsspecFilesystem.create_if_absent
+
+        def before_the_create(self, uri, *args, **kwargs):
+            if re.search(site, str(uri)) and not fired:
+                fired.append(True)
+                other.mark_chunks_replaced([_find_span_by_run(other, "run-c").key], PRODUCT, 1.0)
+            return real(self, uri, *args, **kwargs)
+
+        monkeypatch.setattr(FsspecFilesystem, "create_if_absent", before_the_create)
+
+        result = manager.delete_spans(
+            [_find_span_by_run(manager, "run-b")],
+            dry_run=False,
+            force=True,
+            yes_i_really_mean_it=True,
+        )
+
+        assert fired and not result.get("errors"), f"errors={result.get('errors')!r}"
+        fresh = ChunkManager(binding=binding, workspace=tmp_path)
+        assert fresh.slot_coverage(product=PRODUCT, group=GROUP) == {GROUP: ((0, 2),)}
+
+    @pytest.mark.parametrize("covered", [True, False], ids=["slots_covered", "slots_uncovered"])
+    def test_symptom_p23_stale_target_p23fix_e1b_a_target_without_an_active_record_is_skipped_only_if_covered(
+        self, tmp_path: Path, covered: bool
+    ) -> None:
+        manager = _build_store_and_manager(tmp_path)
+        times = ("2024-01-01T00:00:00", "2024-01-01T01:00:00")
+        _record_span(manager, run_id="run-a", batch_id="b-a", time_index_ranges=[[4, 5]], time_min=times[0], time_max=times[1])  # fmt: skip
+        stale = _find_span_by_run(manager, "run-a")
+        manager.mark_chunks_replaced([stale.key], PRODUCT, 1.0)
+        if covered:
+            _record_span(manager, run_id="run-c", batch_id="b-c", time_index_ranges=[[4, 5]], time_min=times[0], time_max=times[1])  # fmt: skip
+
+        result = manager.delete_spans([stale], dry_run=False, force=True, yes_i_really_mean_it=True)
+
+        chunk = tmp_path / PRODUCT / GROUP / "counts" / "c" / "1" / "0"
+        assert not result.get("errors"), f"errors={result.get('errors')!r}"
+        assert chunk.exists() == covered, "the payload stays if and only if a span covers the slots"
+        assert bool(stale.key in "\n".join(result.get("warnings") or [])) == covered
+        assert (result.get("deleted_keys", 0) == 0) == covered
+
+    @pytest.mark.parametrize("how", ["delete", "replace"])
+    def test_symptom_p23_kinds_p23fix_e1b_a_delete_and_a_replace_are_complete_runs_with_a_span_effect(
+        self, tmp_path: Path, how: str
+    ) -> None:
+        store = tmp_path / PRODUCT
+        manager = _build_store_and_manager(tmp_path)
+        span_a, _span_b = _seed_shared_chunk_spans(manager)
+        if how == "delete":
+            manager.delete_spans([span_a], dry_run=False, force=True, yes_i_really_mean_it=True)
+        else:
+            manager.mark_chunks_replaced([span_a.key], PRODUCT, 1.0)
+
+        fresh = ChunkManager(
+            binding=make_test_binding(tmp_path, product=PRODUCT), workspace=tmp_path
+        )
+        (entry,) = [e for e in ledger_entries(store) if e["kind"] in ("delete", "replace")]
+        run_id = entry["run_id"]
+        assert entry["kind"] == how
+        assert {r.status for r in fresh.list_runs(product=PRODUCT) if r.run_id == run_id} == {"complete"}  # fmt: skip
+        assert run_id not in [r.run_id for r in fresh.unfinished_runs(product=PRODUCT).runs]
+        assert run_id not in [r.run_id for r in fresh.stale_runs(product=PRODUCT)]
+        run_json = json.loads((store / ".firecube" / "runs" / run_id / "run.json").read_text())
+        assert run_json["status"] == "complete"
+        active = {s.key for s in fresh.list_spans(product=PRODUCT) if s.chunk_type == "span"}
+        assert span_a.key not in active
 
     def test_dry_run_reports_collateral_as_warning(self, tmp_path: Path) -> None:
         manager = _build_store_and_manager(tmp_path)

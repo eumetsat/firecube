@@ -53,8 +53,8 @@ class _FakeClaimsManager:
 
 
 class _FakeSnapshotManager:
-    def rebuild_compact(self, product):
-        return {"product": product, "generation": "123", "records": 4}
+    def write_checkpoint(self, product):
+        return {"product": product, "checkpoint": 123}
 
 
 class _FakeRunsManager:
@@ -130,7 +130,7 @@ def test_chunks_claims_clear(monkeypatch):
     assert manager.cleared == [("TEST_PRODUCT.zarr", "TEST_PRODUCT.zarr:zarr_group:F024", True)]
 
 
-def test_chunks_compact_rebuild_json(monkeypatch):
+def test_chunks_compact_rebuild_json_p23fix_e2(monkeypatch):
     runner = CliRunner()
     product_uri = "file:///tmp/TEST_PRODUCT.zarr"
     monkeypatch.setattr(
@@ -146,7 +146,7 @@ def test_chunks_compact_rebuild_json(monkeypatch):
 
     assert result.exit_code == 0
     payload = json.loads(result.output)
-    assert payload["generation"] == "123"
+    assert payload["checkpoint"] == 123
 
 
 def test_chunks_runs_list_json(monkeypatch):

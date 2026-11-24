@@ -33,6 +33,9 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.core.archive.tensogram.converter import zarr_to_tgm
+from firecube.core.controlplane import ChunkManager
+from tests.helpers.ledger import ledger_entries
+from tests.helpers.storage import make_test_binding
 
 
 def _local_env(tmp_path: str) -> dict[str, str]:
@@ -574,3 +577,56 @@ def test_repro_tgm_explicit_root_restore_keeps_control_plane(tmp_path):
 
     assert claim.exists()
     assert (rest / "zarr.json").exists()
+
+
+@pytest.mark.integration
+def test_symptom_p23_tensogram_order_restore_folds_the_history_as_the_source_did_p23fix_e5(
+    tmp_path, monkeypatch
+):
+    """A restore replays the runs of a history with a force_reingest and a delete in number order.
+
+    The ids sort against the order of the runs, so a restore that replays them in key order
+    numbers `aa-third` before `zz-first`.
+    """
+    plugin, src, rest = (
+        "direct_zarr_capable_test_plugin",
+        tmp_path / "src.zarr",
+        tmp_path / "rest.zarr",
+    )
+    store = [*_LOCAL_STORAGE_FLAGS, "--write-mode", "direct"]
+    target = ["--target", src.as_uri(), "--product-name", "p"]
+    runner = CliRunner()
+
+    def run(*args):
+        assert runner.invoke(cli, list(args), env=_local_env(tmp_path)).exit_code == 0
+
+    run("zarr", "preallocate", plugin, *target, *store)
+    ids = iter(["zz-first", "mm-second", "aa-third"])
+    monkeypatch.setattr("firecube.cli.main.ensure_run_id", lambda **_: next(ids))
+    ingest = ["ingest", plugin, "--input-data", "file:///tmp", "--option", "no_progress=true"]
+    for first, last, options in ((0, 100, []), (100, 200, []), (100, 200, ["force_reingest=true"])):
+        flags = [a for option in options for a in ("--option", option)]
+        run(*ingest, *flags, *target, "--slot-start", str(first), "--slot-end", str(last), *store)
+    deleted = _spans(src)[0].key
+    run(
+        "chunks", "delete", "--target", src.as_uri(), "--pattern", deleted, "--yes-i-really-mean-it"
+    )
+    tgm = (tmp_path / "a.tgm").as_uri()
+    _archive_cli(tmp_path, "create", "--target", src.as_uri(), "--archive", tgm)
+    run("archive", "restore", "--archive", tgm, "--target", rest.as_uri(), *_LOCAL_STORAGE_FLAGS)
+
+    def order(path):
+        return [e["run_id"] for e in ledger_entries(path) if e["kind"] == "complete"]
+
+    folded = [sorted(((s.meta or {})["run_id"], s.slot_ranges) for s in _spans(p)) for p in (src, rest)]  # fmt: skip
+    assert folded[1] == folded[0]
+    active = ["zz-first__slot=0-100", "aa-third__slot=100-200"]
+    assert {run_id for run_id, _ in folded[0]} == set(active)
+    assert [i for i in order(src) if i in active] == active
+    assert [i for i in order(rest) if i in active] == active
+
+
+def _spans(path):
+    binding = make_test_binding(path.parent, product=path.name, label="p")
+    manager = ChunkManager(binding=binding, workspace=path.parent / f"ws-{path.name}")
+    return manager.list_spans(product="p", chunk_type="span")

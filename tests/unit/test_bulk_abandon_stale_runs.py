@@ -50,6 +50,7 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.storage.uri import StorageUri
+from tests.helpers.ledger import attempt_markers
 from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.runs import write_intact_run
 from tests.helpers.storage import make_test_binding
@@ -900,14 +901,14 @@ def test_symptom_s6_sweep_reports_the_claim_of_an_owner_that_names_a_terminal_an
 
 
 @pytest.mark.parametrize("how", ["sweep", "abandon_command"])
-def test_symptom_s5_run_recorded_abandoned_by_another_process_loses_its_marker(
+def test_symptom_s5_run_abandoned_by_another_process_loses_or_tombstones_its_marker_p23fix_e1a(
     tmp_path: Path, how: str
 ) -> None:
-    """The stale sweep and `chunks runs abandon --run-id` remove the marker of the run they abandon.
+    """The sweep removes the marker of a stale run it abandons; the abandon command tombstones it.
 
     The marker is the one the run's own writer left, so the fixture holds a real marker before
-    the abandon. This row passes before the sweep fix: the abandoning writer's terminal record
-    already removes the marker of a run that is not terminal. It is a characterisation row.
+    the abandon, and its heartbeat is a long time old. Only the sweep, which retires the claims
+    of the attempt first, removes a marker that its own attempt does not remove.
     """
     store = tmp_path / "cube.zarr"
     for run_id in ("gone", "kept"):
@@ -915,12 +916,15 @@ def test_symptom_s5_run_recorded_abandoned_by_another_process_loses_its_marker(
     path = store / ".firecube/runs/gone/run.json"
     record = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps({**record, "updated_at": time.time() - 864000}), encoding="utf-8")
+    for marker in (store / ".firecube/attempts").glob("*.json"):
+        document = json.loads(marker.read_text(encoding="utf-8"))
+        if document["run_id"] == "gone":
+            marker.write_text(json.dumps({**document, "hb": 1.0}), encoding="utf-8")
 
-    def markers() -> list[str]:
-        found = (store / ".firecube/active").glob("*")
-        return sorted(p.name for p in found if p.name != "_mark.json")
+    def markers() -> dict[str, bool]:
+        return {m["run_id"]: bool(m["tomb"]) for m in attempt_markers(store)}
 
-    assert markers() == ["gone", "kept"], "the writer must have left both markers"
+    assert markers() == {"gone": False, "kept": False}, "the writer must have left both markers"
     if how == "sweep":
         manager = ChunkManager(
             binding=make_test_binding(tmp_path, product=store.name, label="p"),
@@ -940,7 +944,7 @@ def test_symptom_s5_run_recorded_abandoned_by_another_process_loses_its_marker(
         assert result.exit_code == 0, result.output
 
     assert json.loads(path.read_text(encoding="utf-8"))["status"] == "abandoned"
-    assert markers() == ["kept"]
+    assert markers() == ({"kept": False} if how == "sweep" else {"gone": True, "kept": False})
 
 
 def _live_maintenance_run(tmp_path: Path, stack: ExitStack) -> tuple[ChunkManager, ChunkManager]:
@@ -959,6 +963,9 @@ def _live_maintenance_run(tmp_path: Path, stack: ExitStack) -> tuple[ChunkManage
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["updated_at"] = time.time() - 7200
         path.write_text(json.dumps(payload), encoding="utf-8")
+        for marker in (tmp_path / _P / ".firecube" / "attempts").glob("rel-run~*.json"):
+            document = json.loads(marker.read_text(encoding="utf-8"))  # stale by its heartbeat
+            marker.write_text(json.dumps({**document, "hb": time.time() - 7200}), encoding="utf-8")
     except BaseException:
         stack.close()
         raise

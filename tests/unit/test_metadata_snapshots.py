@@ -170,7 +170,7 @@ def test_snapshot_holds_exactly_the_node_documents_and_blobs_equal_disk_bytes(
     assert _snap(manager).manifest == without  # an absent control kind adds nothing
     monkeypatch.undo()
     with hold_exclusive_maintenance(manager, PRODUCT, MAINT):
-        for rel in (*CONTROL, ".firecube/runs/r1/events.jsonl", ".firecube/wal/0.jsonl", ".firecube/compact/LATEST.json"):  # fmt: skip
+        for rel in (*CONTROL, ".firecube/runs/r1/events.jsonl", ".firecube/wal/0.jsonl", ".firecube/checkpoint/_hint.json", ".firecube/ledger/00000000/00000000000000000001.json"):  # fmt: skip
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text("{}")
         documents = manager.read_snapshot(PRODUCT, _snap(manager, MAINT).snapshot_id).documents

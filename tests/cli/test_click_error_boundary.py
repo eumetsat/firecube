@@ -167,8 +167,8 @@ def test_debug_flag_and_env_print_the_traceback_and_restore_the_environment(
     assert os.environ.get("FIRECUBE_DEBUG") == ("1" if how == "env" else None)
 
 
-def test_message_error_prints_the_cli_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
-    first, op = (err.Operation("rebuild_compact", target=n) for n in "qp")
+def test_message_error_prints_the_cli_rendering_p23fix_e2(monkeypatch: pytest.MonkeyPatch) -> None:
+    first, op = (err.Operation("write_checkpoint", target=n) for n in "qp")
     inner = err.Message(
         "{slot_window} {o} {first}", slot_window=(1, 5), o=err.Param("time_dim"), first=first
     )
@@ -272,7 +272,7 @@ U, R = "file:///a b", err.Placeholder('"<reason>"')
 SAMPLES = {
     "abandon_run": ({"target": "p", "reason": R}, f"--target p --reason {R}"),
     "clear_claim": ({"target": "p", "yes_i_really_mean_it": 1}, "--target p"),
-    "rebuild_compact": ({"target": "p"}, "--target p"),
+    "write_checkpoint": ({"target": "p"}, "--target p"),
     "delete_span": ({"target": "p", "force": 1, "dry_run": 0}, "--target p --force"),
     "preallocate": (
         {"target": U, "product_name": "n", "write_mode": "staged", "dry_run": 0},
@@ -305,7 +305,7 @@ _PARTS = [
 
 @pytest.mark.contract
 @pytest.mark.parametrize("name", SAMPLES)
-def test_operation_renders_command_that_parses_against_the_real_cli(name: str) -> None:
+def test_operation_renders_command_that_parses_against_the_real_cli_p23fix_e2(name: str) -> None:
     arguments, tail = SAMPLES[name]
     message = M("{op}", op=Op(name, **arguments))
     path = " ".join(OPERATIONS[name])
@@ -366,8 +366,8 @@ def test_every_part_kind_the_library_renders_has_a_case_here() -> None:
 
 @pytest.mark.contract
 @pytest.mark.parametrize("args", [(), ("more",)])
-def test_error_exposes_message_parts_facts_and_recovery(args) -> None:
-    first, op = (Op("rebuild_compact", target=n) for n in "qp")
+def test_error_exposes_message_parts_facts_and_recovery_p23fix_e2(args) -> None:
+    first, op = (Op("write_checkpoint", target=n) for n in "qp")
     inner = M("{slot_window} {o} {first}", slot_window=(1, 5), o=P("time_dim"), first=first)
     message = M("{group} {i} {run_id} {op}", group="g", i=inner, run_id="r", op=op)
     error = err.ConfigurationError(message, *args)

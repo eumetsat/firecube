@@ -22,6 +22,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 from firecube.core.storage.session import StorageSession
 from firecube.ingestor.runtime.zarr.staged_metadata import (
     StagedMetadataError,
@@ -29,6 +30,7 @@ from firecube.ingestor.runtime.zarr.staged_metadata import (
     seed_staged_store_metadata,
 )
 from tests.helpers.storage import assert_no_fsspec_bypass, make_local_session
+from tests.unit._helpers.counting_fs import count_driver_requests
 
 
 def _make_zarr_store(base: Path, group: str, array: str, shape: list[int]) -> None:
@@ -702,3 +704,28 @@ def test_concurrent_seed_never_replaces_a_document_a_writer_changed(tmp_path):
     assert stored["attributes"].get("firecube_static_written") is True, (
         "seeder A replaced the document the writer had stamped"
     )
+
+
+@pytest.mark.parametrize("groups", [None, [""]], ids=["discovery", "root_group_seed"])
+def test_symptom_p23_staged_list_p23fix_f2_staged_seed_lists_no_name_under_the_control_plane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, groups: list[str] | None
+) -> None:
+    """Staged group discovery and the seed of a root group do not list `.firecube/`."""
+    final = tmp_path / "final.zarr"
+    _make_zarr_store(final, "G", "val", [50, 3])
+    claims = final / ".firecube" / "claims"
+    claims.mkdir(parents=True)
+    for index in range(5):
+        (claims / f"{index:064x}.json").write_text("{}")
+    log = count_driver_requests(monkeypatch, FsspecFilesystem, FsspecAtomicWriter, root=tmp_path)
+
+    seed_staged_store_metadata(
+        temp_store_uri=str(tmp_path / "temp.zarr"),
+        final_target_uri=str(final),
+        groups=groups,
+        session=make_local_session(str(final)),
+    )
+
+    names = [name for _method, listed in log.listed for name in listed]
+    assert any(name.endswith("/G/val/zarr.json") for name in names), names
+    assert [name for name in names if "/.firecube/" in name] == []

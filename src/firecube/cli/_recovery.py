@@ -40,7 +40,7 @@ OPERATIONS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "adopt_product": ("adopt",),
         "abandon_run": ("chunks", "runs", "abandon"),
         "clear_claim": ("chunks", "claims", "clear"),
-        "rebuild_compact": ("chunks", "compact", "rebuild"),
+        "write_checkpoint": ("chunks", "compact", "rebuild"),
         "delete_span": ("chunks", "delete-span"),
         "preallocate": ("zarr", "preallocate"),
         "rebuild_index": ("zarr", "index", "rebuild"),

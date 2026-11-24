@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +33,9 @@ class _FakeSnapshotsManager:
     def __init__(self) -> None:
         self.rebuilt: list[str] = []
 
-    def rebuild_compact(self, product: str):
+    def write_checkpoint(self, product: str):
         self.rebuilt.append(product)
-        return {"generation": 1, "records": 0}
+        return {"checkpoint": 0}
 
 
 def test_rebuild_help_advertises_dry_run_only():
@@ -69,7 +70,7 @@ def test_rebuild_dry_run_does_not_invoke_manager(monkeypatch):
     assert manager.rebuilt == []
 
 
-def test_rebuild_without_dry_run_does_not_require_confirmation(monkeypatch):
+def test_rebuild_without_dry_run_does_not_require_confirmation_p23fix_e2(monkeypatch):
     manager = _FakeSnapshotsManager()
     monkeypatch.setattr(
         "firecube.cli.chunks._compact.target_product",
@@ -94,8 +95,11 @@ def test_rebuild_without_dry_run_does_not_require_confirmation(monkeypatch):
 
 @pytest.mark.contract
 @pytest.mark.parametrize("group", ["compact", "snapshots"])
-def test_compact_and_alias_rebuild_and_status_use_compact_dir(group, tmp_path):
-    uri = _product_with_a_completed_span(tmp_path)
+def test_symptom_p23_compact_checkpoint_rebuild_writes_one_at_the_ledger_head_and_status_reports_it_p23fix_e2(
+    group, tmp_path
+):
+    uri = _product_with_a_completed_span(tmp_path, runs=13)  # 13 is no multiple of the interval 10
+    control = tmp_path / "P.zarr" / ".firecube"
     base = ["chunks", group]
     opts = ["--target", uri, "--workspace", str(tmp_path / "ws"), "-f", "json"]
 
@@ -103,13 +107,54 @@ def test_compact_and_alias_rebuild_and_status_use_compact_dir(group, tmp_path):
     status = CliRunner().invoke(cli, [*base, "status", *opts])
 
     assert rebuilt.exit_code == 0 and status.exit_code == 0, (rebuilt.output, status.output)
-    rebuilt_json, status_json = json.loads(rebuilt.output), json.loads(status.output)
-    compact = tmp_path / "P.zarr" / ".firecube" / "compact"
-    assert Path(rebuilt_json["snapshot_path"].removeprefix("file://")).parent == compact
-    assert (compact / f"compact-{rebuilt_json['generation']}.jsonl").is_file()
-    assert (compact / "LATEST.json").is_file()
+    hint = control / "checkpoint" / "_hint.json"
+    assert hint.is_file(), "rebuild wrote no checkpoint/_hint.json"
+    head = max(int(path.stem) for path in control.glob("ledger/*/*.json"))
+    assert (head, json.loads(hint.read_text())["N"]) == (13, 13)
+    assert not (control / "compact").exists(), "rebuild wrote a key under .firecube/compact/"
+    status_json = json.loads(status.output)
     assert status_json["exists"] is True
-    assert status_json["generation"] == rebuilt_json["generation"]
+    assert 13 in [v for v in status_json.values() if v is not True], status_json
+
+
+@pytest.mark.contract
+def test_compact_rebuild_on_a_store_without_a_ledger_exits_0_and_writes_nothing_p23fix_e2(tmp_path):
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "stores" / "branch-211eca35"
+    store = tmp_path / "store.zarr"
+    shutil.copytree(fixture, store)
+    control = store / ".firecube"
+    for unfinished in ("run-started", "run-damaged"):  # a rebuild is refused while one exists
+        shutil.rmtree(control / "runs" / unfinished)
+    shutil.rmtree(control / "active")  # the marker files of those two runs and the store mark
+
+    def tree() -> dict[Path, bytes]:
+        return {p: p.read_bytes() for p in store.rglob("*") if p.is_file()}
+
+    before = tree()
+
+    rebuilt = _compact(StorageUri.from_local_path(store).to_str(), tmp_path, "rebuild")
+
+    assert rebuilt.exit_code == 0, rebuilt.output
+    assert tree() == before, "rebuild wrote into a store that has no ledger"
+
+
+@pytest.mark.contract
+def test_compact_status_reports_the_tail_after_the_checkpoint_p23fix_e2(tmp_path):
+    uri = _product_with_a_completed_span(tmp_path, runs=13)
+    assert _compact(uri, tmp_path, "rebuild").exit_code == 0
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product="P.zarr"))
+    for n in (14, 15):  # below the 2K tail that makes a writer checkpoint on its own
+        run: dict[str, Any] = {"product": "P.zarr", "run_id": f"r{n}", "output_path": "", "size": 0}
+        manager.record_run_started(**run, output_format="zarr", meta={})
+        manager.record_span("P.zarr", f"r{n}", "b1", "G", "active", meta={"group": "G"})
+        manager.record_run_terminal(**run, output_format="zarr", meta={}, status="complete")
+    manager.close()
+
+    status = _compact(uri, tmp_path, "status")
+
+    assert status.exit_code == 0, status.output
+    reported = json.loads(status.output)
+    assert (reported["checkpoint"], reported["head"], reported["tail"]) == (13, 15, 2), reported
 
 
 @pytest.mark.contract
@@ -119,12 +164,13 @@ def test_snapshots_alias_is_hidden_from_chunks_help():
     assert "compact" in listed and "snapshots" not in listed
 
 
-def _product_with_a_completed_span(tmp_path: Path) -> str:
+def _product_with_a_completed_span(tmp_path: Path, runs: int = 1) -> str:
     manager = ChunkManager(binding=make_test_binding(tmp_path, product="P.zarr"))
-    run: dict[str, Any] = {"product": "P.zarr", "run_id": "r1", "output_path": "", "size": 0}
-    manager.record_run_started(**run, output_format="zarr", meta={})
-    manager.record_span("P.zarr", "r1", "b1", "G", "active", meta={"group": "G"})
-    manager.record_run_terminal(**run, output_format="zarr", meta={}, status="complete")
+    for n in range(1, runs + 1):
+        run: dict[str, Any] = {"product": "P.zarr", "run_id": f"r{n}", "output_path": "", "size": 0}
+        manager.record_run_started(**run, output_format="zarr", meta={})
+        manager.record_span("P.zarr", f"r{n}", "b1", "G", "active", meta={"group": "G"})
+        manager.record_run_terminal(**run, output_format="zarr", meta={}, status="complete")
     manager.close()
     return StorageUri.from_local_path(tmp_path / "P.zarr").to_str()
 
@@ -135,24 +181,15 @@ def _compact(uri: str, tmp_path: Path, verb: str):
 
 
 @pytest.mark.contract
-def test_compact_status_reports_the_records_the_rebuild_wrote(tmp_path):
-    uri = _product_with_a_completed_span(tmp_path)
-
-    rebuilt = json.loads(_compact(uri, tmp_path, "rebuild").output)
-    status = _compact(uri, tmp_path, "status")
-
-    assert rebuilt["records"] > 0
-    assert status.exit_code == 0, status.output
-    assert json.loads(status.output)["records"] == rebuilt["records"]
-
-
-@pytest.mark.contract
 @pytest.mark.parametrize("damage", ["missing", "not-json"])
-def test_compact_status_refuses_a_cache_whose_meta_file_is_unreadable(tmp_path, damage):
+def test_compact_status_refuses_a_checkpoint_whose_manifest_is_unreadable_p23fix_e2(
+    tmp_path, damage
+):
     uri = _product_with_a_completed_span(tmp_path)
     _compact(uri, tmp_path, "rebuild")
-    latest = tmp_path / "P.zarr" / ".firecube" / "compact" / "LATEST.json"
-    meta = Path(json.loads(latest.read_text())["snapshot_meta_path"].removeprefix("file://"))
+    manifests = list((tmp_path / "P.zarr" / ".firecube" / "checkpoint").glob("manifests/*/*.json"))
+    assert len(manifests) == 1, "rebuild wrote no checkpoint manifest"
+    meta = manifests[0]
     if damage == "missing":
         meta.unlink()
     else:

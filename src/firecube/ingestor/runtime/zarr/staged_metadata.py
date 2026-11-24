@@ -65,6 +65,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+_CONTROL_PLANE_DIR = ".firecube"
+_GROUP_METADATA_NAMES = frozenset({"zarr.json", ".zgroup"})
+
 
 def seed_touched_data_chunks(
     *,
@@ -412,23 +415,53 @@ def _discover_zarr_groups(session: StorageSession, uri: str) -> list[str]:
     if not fs.exists(final_uri):
         return []
 
-    final_root = final_uri.path.rstrip("/")
     groups: set[str] = set()
-    for entry in fs.find(final_uri):
-        entry_path = entry.path.rstrip("/")
-        if not (entry_path.endswith("/zarr.json") or entry_path.endswith("/.zgroup")):
-            continue
-        rel = (
-            entry_path[len(final_root) + 1 :]
-            if entry_path.startswith(f"{final_root}/")
-            else entry_path.lstrip("/")
-        )
-        parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
-        if not parent:
-            continue
-        groups.add(parent.split("/", 1)[0])
+    for name, is_dir in _list_level(fs, final_uri, skip_control_plane=True):
+        if is_dir and _holds_group_metadata(fs, final_uri.join(name)):
+            groups.add(name)
 
     return sorted(groups)
+
+
+def _list_level(fs: Any, uri: StorageUri, *, skip_control_plane: bool) -> list[tuple[str, bool]]:
+    """List one directory level under ``uri`` as ``(name, is_directory)`` pairs.
+
+    With ``skip_control_plane`` the product-local ``.firecube`` entry is dropped
+    from the result, so nothing beneath it is listed or reached.
+    """
+    level: list[tuple[str, bool]] = []
+    for entry in fs.ls(uri, detail=True, refresh=True):
+        name = str(entry["name"]).rstrip("/").rpartition("/")[2]
+        if not name or (skip_control_plane and name == _CONTROL_PLANE_DIR):
+            continue
+        level.append((name, entry.get("type") == "directory"))
+    return level
+
+
+def _holds_group_metadata(fs: Any, uri: StorageUri) -> bool:
+    """Return True when a ``zarr.json`` or ``.zgroup`` file sits at or below ``uri``."""
+    level = _list_level(fs, uri, skip_control_plane=False)
+    if any(not is_dir and name in _GROUP_METADATA_NAMES for name, is_dir in level):
+        return True
+    return any(is_dir and _holds_group_metadata(fs, uri.join(name)) for name, is_dir in level)
+
+
+def _find_payload(fs: Any, uri: StorageUri, *, skip_control_plane: bool) -> list[StorageUri]:
+    """Return every file below ``uri`` with recursive listings.
+
+    With ``skip_control_plane`` the root is listed once, its ``.firecube`` entry
+    is dropped, and each remaining directory gets one recursive listing.
+    """
+    if not skip_control_plane:
+        return fs.find(uri)
+    files: list[StorageUri] = []
+    for name, is_dir in _list_level(fs, uri, skip_control_plane=True):
+        child = uri.join(name)
+        if is_dir:
+            files.extend(fs.find(child))
+        else:
+            files.append(child)
+    return files
 
 
 def _is_coordinate_chunk(path: str, coords: list[str] | None) -> bool:
@@ -509,7 +542,7 @@ def _seed_group_via_session(
     if not fs.exists(group_uri):
         return  # Fresh ingest — no final target yet
 
-    all_entries = fs.find(group_uri)
+    all_entries = _find_payload(fs, group_uri, skip_control_plane=not group.strip("/"))
     final_root = final_uri.path.rstrip("/")
     files_to_copy = [
         entry

@@ -44,17 +44,19 @@ A golden file stores, per document, the sha256 of its canonical normalised JSON 
 summary. A mismatch prints the normalised document.
 
 One difference from the recorded 36b4e660 cells is expected and stated here, not recorded:
-the first writer of this version on a store that holds no store mark creates it. After an
-append ingest or a release create the cube therefore holds the file ``.firecube/active/_mark.json``
-with the document ``{"schema_version": "v2"}``, and a release inventory lists that file as one
-more row (``objects=31`` instead of ``objects=30``). For those two commands the test first
-requires that the cube held no mark before the command, then removes exactly the mark (file,
-document, inventory row) from the observed state and compares what is left with the unchanged
-recorded cell. A second difference, or a mark that is missing, still fails. The other commands
-write no mark and are compared as recorded.
+the first writer of this version on a cube written before the ledger upgrades it to layout
+``ledger-v1``. After an append ingest, a release create or a stale sweep the cube therefore
+holds the keys ``ledger/``, ``checkpoint/`` and ``attempts/`` under ``.firecube/``, the fence run
+``ledger-upgrade``, a ``schema.json`` that names the layout, and the fields ``attempt`` and
+``ledger_number`` in the ``run.json`` of a run that this version wrote; the segments of such a run
+are named ``events-<attempt>-<NNNNN>.jsonl``, and a release inventory lists the new keys as
+more rows. For those commands the test first requires that the cube held none of the keys before
+the command, then removes exactly them from the observed state and compares what is left with the
+unchanged recorded cell. A second difference, or a key that is missing, still fails. The other
+commands write nothing of the layout and are compared as recorded.
 
 The ``main`` cube is written by the commit its golden file records as its writer, so a moving
-branch never changes the cube. To move to a tree that already writes the mark, recapture the
+branch never changes the cube. To move to a tree that already writes the ledger, recapture the
 ``main`` cells from that commit, change the pin and drop this exception for them.
 
 To recapture, run ``FIRECUBE_RECAPTURE_GOLDEN=<commit> uv run pytest <this module> -m
@@ -101,10 +103,16 @@ COMMANDS = (
 )
 STALE_COMMANDS = {"stale_runs_list_json", "stale_sweep"}
 CONTENT_ADDRESSED_PREFIXES = ("metadata/", "releases/inventories/")
-# The commands whose first run of this version on an unmarked store creates the store mark.
-MARKING_COMMANDS = {"append_ingest", "release_create"}
-STORE_MARK_FILE = "active/_mark.json"
-STORE_MARK_DOCUMENT = {"schema_version": "v2"}
+# The commands whose first run of this version on a cube written before the ledger upgrades it.
+UPGRADING_COMMANDS = {"append_ingest", "release_create", "stale_sweep"}
+LAYOUT_PREFIXES = ("ledger/", "checkpoint/", "attempts/", "runs/ledger-upgrade/")
+LAYOUT_RUN_FIELDS = ("attempt", "ledger_number")
+_LEDGER_ENTRY = re.compile(r"ledger/\d{8}/\d{20}\.json")
+_OLD_SEGMENT = re.compile(r".*/events-(\d{5})\.jsonl")
+_NEW_SEGMENT = re.compile(r"(runs/.+)/events-(.+)-\d{5}\.jsonl")
+TERMINAL = ("complete", "failed", "abandoned")
+FENCE_RUN = "ledger-upgrade"
+SCHEMA_PATH = ".firecube/schema.json"
 
 # One preallocate run and one ingest run, by shape, as the cubes are written.
 EXPECTED_RUNS = [
@@ -235,22 +243,110 @@ def _check_sizes(cube: Path, documents: dict[str, Any]) -> dict[str, Any]:
     return checked
 
 
-def _remove_store_mark(files: list[str], *document_sets: dict[str, Any]) -> None:
-    """Remove exactly the store mark from an observed state, failing when it is not all there.
+def _status(document: Any) -> Any:
+    return document.get("status") if isinstance(document, dict) else None
 
-    The mark is the file, the document and, in every release inventory, the one row for it.
+
+def _require_layout(
+    files: list[str], documents: dict[str, Any], before: dict[str, Any]
+) -> set[str]:
+    """Fail unless the observed cube holds the whole upgrade of layout ``ledger-v1``.
+
+    This runs before any allowed difference is projected away, so a state that lacks a part of the
+    upgrade is rejected instead of normalised into the recorded one. It returns the attempt values
+    that the state itself records, which the segment names are matched against.
     """
-    assert STORE_MARK_FILE in files, "the command wrote no store mark"
-    files.remove(STORE_MARK_FILE)
+    schema = documents["schema.json"]
+    assert (schema["schema_version"], schema["layout"]) == ("v3", "ledger-v1"), schema
+    entries = [d for n, d in documents.items() if _LEDGER_ENTRY.fullmatch(n)]
+    assert entries, "the command wrote no ledger entry"
+    fences = [e for e in entries if e.get("run_id") == FENCE_RUN]
+    assert [e.get("kind") for e in fences] == ["maintenance"], "no single numbered fence run"
+    ended = {
+        n.split("/")[1]
+        for n, d in before.items()
+        if n.startswith("runs/") and n.endswith("/run.json") and _status(d) in TERMINAL
+    }
+    assert ended <= {e.get("run_id") for e in entries}, "an ended run of the cube is not numbered"
+    assert "checkpoint/_hint.json" in files, "the upgrade wrote no checkpoint hint"
+    assert any(n.startswith("checkpoint/manifests/") for n in files), "no checkpoint manifest"
+    fresh = [n for n in documents if n.endswith("/run.json") and n.startswith("runs/")]
+    fresh = [n for n in fresh if n not in before]
+    assert f"runs/{FENCE_RUN}/run.json" in fresh, "the fence run left no run.json"
+    assert all("attempt" in documents[n] for n in fresh), "a run of this version has no attempt"
+    return {str(documents[n]["attempt"]) for n in fresh} | {
+        str(e["attempt"]) for e in entries if "attempt" in e
+    }
+
+
+def _project_schema_rows(files: list[str], schema: bytes, *document_sets: dict[str, Any]) -> None:
+    """Put back the rows that D21 leaves out, so the recorded cell of a release still matches.
+
+    A release snapshot and its inventory skip ``schema.json``. The recorded cells hold the document
+    in the manifest, its blob, and two inventory rows. The state must hold none of them, and the
+    projection adds them from the ``schema.json`` the cube held before the command.
+    """
+    digest = f"sha256:{hashlib.sha256(schema).hexdigest()}"
+    blob = f"metadata/blobs/sha256/{digest[7:9]}/{digest[7:]}"
+    manifests = [n for n in document_sets[0] if n.startswith("metadata/manifests/")]
+    stamped = "<SIZE>" if _RUNTIME_STAMP.search(schema) else len(schema)
     for documents in document_sets:
-        assert documents.pop(STORE_MARK_FILE) == STORE_MARK_DOCUMENT
+        size: int | str = len(schema) if documents is document_sets[0] else stamped
+        for name in manifests:
+            rows = documents[name]["documents"]
+            assert all(r["path"] != SCHEMA_PATH for r in rows), "a snapshot holds schema.json"
+            rows.append({"digest": digest, "kind": "firecube_schema", "path": SCHEMA_PATH} | {"size": size})  # fmt: skip
         for name, document in documents.items():
             if name.startswith("releases/inventories/"):
-                rows = [
-                    r for r in document["objects"] if r["key"] != f".firecube/{STORE_MARK_FILE}"
-                ]
-                assert len(rows) == len(document["objects"]) - 1, f"{name} lacks the mark row"
-                document["objects"] = rows
+                keys = {r["key"] for r in document["objects"]}
+                assert SCHEMA_PATH not in keys, "an inventory holds schema.json"
+                for key in (SCHEMA_PATH, f".firecube/{blob}"):
+                    document["objects"].append({"digest": digest, "key": key, "size": size})
+    if manifests:
+        files.append(blob)
+
+
+def _remove_ledger_layout(
+    files: list[str],
+    events: dict[str, list[str]],
+    before: dict[str, Any],
+    schema: bytes,
+    *document_sets: dict[str, Any],
+) -> None:
+    """Remove exactly the differences of layout ``ledger-v1`` from an observed state.
+
+    They are the files, documents and events under the layout prefixes and the fence run, the one
+    row each of them has in every release inventory, the layout name in ``schema.json`` (restored
+    to the document the cube held before), the run fields of the layout, the attempt in a segment
+    name, and the schema rows that D21 omits. ``_require_layout`` checks the state first.
+    """
+    attempts = _require_layout(files, document_sets[0], before)
+    del events[FENCE_RUN]
+    # A segment of an attempt is `events-<attempt>-<NNNNN>`; it continues the run's old numbering.
+    renamed: dict[str, str] = {}
+    by_run: dict[str, list[str]] = {}
+    for name in sorted(files):
+        found = _NEW_SEGMENT.fullmatch(name)
+        if found and found.group(2) in attempts:
+            by_run.setdefault(found.group(1), []).append(name)
+    for run, names in by_run.items():
+        old = [int(m.group(1)) for n in files if (m := _OLD_SEGMENT.fullmatch(n)) and n.startswith(run + "/")]  # fmt: skip
+        for position, name in enumerate(names, max(old, default=-1) + 1):
+            renamed[name] = f"{run}/events-{position:05d}.jsonl"
+    files[:] = [renamed.get(n, n) for n in files if not n.startswith(LAYOUT_PREFIXES)]
+    for documents in document_sets:
+        documents["schema.json"] = before["schema.json"]
+        for name in [n for n in documents if n.startswith(LAYOUT_PREFIXES)]:
+            del documents[name]
+        for name, document in documents.items():
+            if name.startswith("runs/") and name.endswith("/run.json"):
+                for field in LAYOUT_RUN_FIELDS:
+                    document.pop(field, None)
+            if name.startswith("releases/inventories/"):
+                keep = [r for r in document["objects"] if not r["key"].removeprefix(".firecube/").startswith(LAYOUT_PREFIXES)]  # fmt: skip
+                assert len(keep) < len(document["objects"]), f"{name} lacks the layout rows"
+                document["objects"] = keep
+    _project_schema_rows(files, schema, *document_sets)
 
 
 def _stale_the_ingest_run(cube: Path) -> None:
@@ -287,27 +383,28 @@ def _commands(cube: Path, tmp_path: Path) -> dict[str, list[str]]:
 
 
 def _observe(
-    original: Path, command: str, tmp_path: Path, expect_store_mark: bool = False
+    original: Path, command: str, tmp_path: Path, expect_upgrade: bool = False
 ) -> tuple[int, dict[str, Any], str]:
     """Run ``command`` on a copy of ``original``; return exit code, normalised state, stderr.
 
-    With ``expect_store_mark`` the cube must hold no mark before the command, and the state
-    returned is the observed one without the mark the command created.
+    With ``expect_upgrade`` the cube must hold no key of the layout before the command, and the
+    state returned is the observed one without the keys the command created.
     """
     copy = tmp_path / "cube.zarr"
     shutil.copytree(original, copy)
     if command in STALE_COMMANDS:
         _stale_the_ingest_run(copy)
     before_documents, before_files, _ = _read_state(copy)
-    if expect_store_mark:
-        assert STORE_MARK_FILE not in before_files, "the cube already holds a store mark"
+    before_schema = (copy / ".firecube" / "schema.json").read_bytes()
+    if expect_upgrade:
+        assert not [n for n in before_files if n.startswith(LAYOUT_PREFIXES)], "already upgraded"
 
     completed = run_cli(current_tree(), *_commands(copy, tmp_path)[command])
 
     documents, files, events = _read_state(copy)
     checked = _check_sizes(copy, documents)
-    if expect_store_mark:
-        _remove_store_mark(files, documents, checked)
+    if expect_upgrade:
+        _remove_ledger_layout(files, events, before_documents, before_schema, documents, checked)
     roots = {
         copy.as_uri(): "<CUBE_URI>",
         copy.as_posix(): "<CUBE>",
@@ -443,15 +540,15 @@ def cube(
 
 @pytest.mark.skipif(bool(RECAPTURE), reason="capture run: comparisons are not run")
 @pytest.mark.parametrize("command", COMMANDS)
-def test_command_on_existing_cube_matches_recorded_output_and_state(
+def test_command_on_existing_cube_matches_recorded_output_and_state_p23fix_e3(
     cube: tuple[str, Path], command: str, tmp_path: Path
 ) -> None:
     """The tree under test treats a cube written by an older tree as it did at 36b4e660.
 
-    The one stated exception is the store mark that a first ingest or release creates.
+    The one stated exception is the layout that a first ingest, release or sweep creates.
     """
     kind, original = cube
-    exit_code, state, stderr = _observe(original, command, tmp_path, command in MARKING_COMMANDS)
+    exit_code, state, stderr = _observe(original, command, tmp_path, command in UPGRADING_COMMANDS)
 
     golden = json.loads((GOLDEN_DIR / f"{kind}.json").read_text())
     recorded = golden["cells"][command]

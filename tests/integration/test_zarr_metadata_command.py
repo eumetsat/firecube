@@ -160,6 +160,17 @@ def _claim_files(store: Path) -> list[Path]:
     return [p for p in claims.iterdir() if p.name != GUARD_FILE_NAME]
 
 
+def _sweep_tombstones(store: Path) -> None:
+    """Run the stale sweep that removes the tombstone an abandon leaves (rule 8).
+
+    The admission refuses on every attempt marker until then. The sweep needs the marker's
+    `hb` stale, 120 s after the dead command's last beat, so the marker is aged here.
+    """
+    for marker in (store / ".firecube" / "attempts").glob("*.json"):
+        marker.write_text(json.dumps({**json.loads(marker.read_text()), "hb": 1.0}))
+    _cli(store, "chunks", "runs", "abandon", "--all-stale", "--reason", "swept", CONFIRM[0])
+
+
 def _runs(store: Path, prefix: str = "zarr-metadata-revision-") -> dict[str, dict]:
     """Run id to the meta of its last event, for the runs whose id starts with `prefix`."""
     found = {}
@@ -760,6 +771,7 @@ def test_hard_killed_ad_hoc_run_is_refused_until_abandoned_then_the_rerun_comple
     abandon = ["chunks", "runs", "abandon", "--run-id", run_id, "--reason", "test crash"]
     _cli(store, *abandon, "--yes-i-really-mean-it")
     assert _runs(store)[run_id]["status"] == "abandoned"
+    _sweep_tombstones(store)
     _set(store, *args)
     statuses = {k: v["status"] for k, v in _runs(store).items()}
     assert statuses.pop(run_id) == "abandoned" and list(statuses.values()) == ["complete"]
@@ -1103,6 +1115,7 @@ def test_adopt_after_a_failed_or_abandoned_adopt_run_adopts_the_store_symptom_l5
             control_uri=store.as_uri(), label="p.zarr",
         )  # fmt: skip
     assert [m["status"] for m in _runs(store, "adopt-").values()] == [end]
+    _sweep_tombstones(store)
 
     again = _cli(store, "adopt")
 
@@ -2299,6 +2312,7 @@ def test_killed_restore_is_recovered_by_runs_abandon_and_the_rerun_converges(tmp
     result = CliRunner().invoke(cli, [*abandon, "--reason", "killed", "--yes-i-really-mean-it"])
     assert result.exit_code == 0, result.output
     assert not _claim_files(store) and _runs(store, RESTORE_RUNS)[run_id]["status"] == "abandoned"
+    _sweep_tombstones(store)
 
     _snapshot_restore(store, before_id)
 

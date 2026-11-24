@@ -24,11 +24,13 @@ and finishes that run. v0.1.8 refuses a run event whose ``schema_version`` is no
 the refusal depends on the tree under test writing a newer event schema. The refusal rows
 fail until it does.
 
-Two rows are characterisation tests of a gap that is accepted behaviour: they pass on the
+One row is a characterisation test of a gap that is accepted behaviour: it passes on the
 tree captured at 36b4e660 and must keep passing. ``force_reingest`` with a slot range reads
-no run before its first write, so v0.1.8 writes a run and a chunk before it fails. A store
-whose only runs from the tree under test are failed is read by no v0.1.8 mode, so none
-refuses.
+no run before its first write, so v0.1.8 writes a run and a chunk before it fails.
+
+The gap of a store whose runs from the tree under test are all failed is closed: the upgrade
+records the fence run ``ledger-upgrade``, which v0.1.8 reads whatever the other runs say, and
+its v3 event is refused. The fenced row fails until it does.
 """
 
 from __future__ import annotations
@@ -103,7 +105,7 @@ def test_old_writer_is_refused_and_writes_nothing_on_upgraded_store(
     assert _snapshot(store) == before
 
 
-def test_old_writer_force_reingest_with_slots_writes_a_run_and_a_chunk_before_it_fails(
+def test_old_writer_force_reingest_with_slots_writes_a_run_and_a_chunk_before_it_fails_p23fix_e3(
     upgraded_store: Path, tmp_path: Path
 ) -> None:
     """Characterisation of a known gap: the parallel-pod path is not fenced before its first write.
@@ -137,10 +139,10 @@ def test_old_writer_force_reingest_with_slots_writes_a_run_and_a_chunk_before_it
 
 
 @pytest.mark.parametrize("mode", ["plain", "resume_existing"])
-def test_old_writer_is_not_refused_when_the_new_runs_are_failed(
+def test_symptom_p23_older_writer_fenced_by_the_upgrade_even_when_the_new_runs_are_failed_p23fix_e3(
     mode: str, upgraded_store: Path, tmp_path: Path
 ) -> None:
-    """Characterisation of a known gap: v0.1.8 reads no failed run, so it appends to the store."""
+    """v0.1.8 reads no failed run, so only the fence run of the upgrade can refuse it here."""
     store = tmp_path / "cube.zarr"
     shutil.copytree(upgraded_store, store, copy_function=shutil.copy2)
     new_runs = list((store / ".firecube" / "runs").glob("*slot=0-100/run.json"))
@@ -148,8 +150,10 @@ def test_old_writer_is_not_refused_when_the_new_runs_are_failed(
     record = json.loads(new_runs[0].read_text())
     record["status"] = "failed"
     new_runs[0].write_text(json.dumps(record, separators=(",", ":"), sort_keys=True))
+    before = _snapshot(store)
 
-    appended = _ingest(release_tree("v0.1.8"), store, *MODES[mode])
+    refused = _ingest(release_tree("v0.1.8"), store, *MODES[mode])
 
-    assert appended.returncode == 0, appended.stderr
-    assert any((store / ".firecube" / "runs").glob("*slot=100-200")), "no run was written"
+    assert refused.returncode != 0, f"v0.1.8 {mode} ingest was not refused:\n{refused.stdout}"
+    assert OLD_TREE_REFUSAL in refused.stderr + refused.stdout
+    assert _snapshot(store) == before

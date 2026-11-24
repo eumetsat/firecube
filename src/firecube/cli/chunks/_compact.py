@@ -26,9 +26,9 @@ from ._manager import target_product
 
 @click.group("compact")
 def compact_group() -> None:
-    """manage the chunk compact cache
+    """manage the checkpoint of the ledger
 
-    rebuild and inspect the derived compact cache of chunk records."""
+    write and inspect the checkpoint, the stored fold of the ledger that readers start from."""
 
 
 @click.group("snapshots", hidden=True)
@@ -40,11 +40,11 @@ def snapshots_alias_group() -> None:
     "rebuild",
     epilog="""\b
 Examples:
-  # preview a compact cache rebuild
+  # preview a checkpoint write
   firecube chunks compact rebuild --target file:///data/products/MY_PRODUCT.zarr --dry-run
 
 \b
-  # rebuild the compact cache for a product
+  # write the checkpoint at the head of the ledger
   firecube chunks compact rebuild --target file:///data/products/MY_PRODUCT.zarr
 
 \b
@@ -66,11 +66,12 @@ def rebuild_cmd(
     output_format: str,
     dry_run: bool,
 ) -> None:
-    """rebuild the compact cache
+    """write the checkpoint at the ledger head
 
-    rebuild the derived compact cache for a product from the chunk event log.
-    the compact cache is a cached read model; use after it is missing,
-    corrupt, or very stale to restore fast query performance for chunks list"""
+    write the checkpoint at the head of the product's ledger, reading every block
+    it names and rebuilding a damaged or missing one. readers start from the
+    checkpoint and read only the entries after it; use after a long tail of
+    entries or a damaged checkpoint"""
     product = target_product(ctx, workspace, target)
     product_name = product.label
 
@@ -78,22 +79,22 @@ def rebuild_cmd(
         click.echo(f"[dry-run] Would rebuild compact cache for product '{product_name}'")
         return
 
-    result = product.manager.rebuild_compact(product_name)
+    result = product.manager.write_checkpoint(product_name)
 
     if output_format == "json":
         click.echo(json.dumps(result, indent=2))
         return
 
-    if result.get("locked"):
+    repaired = result.get("repaired") or []
+    if not result.get("checkpoint"):
         click.echo(
-            f"Compact cache rebuild skipped for {product_name}: "
-            "another rebuild is already in progress."
+            f"Rebuilt compact cache for {product_name}: the ledger holds no entry yet, "
+            "so there is no checkpoint to write."
         )
         return
-
     click.echo(
-        f"Rebuilt compact cache for {product_name}: generation={result.get('generation')} "
-        f"records={result.get('records', 0)}"
+        f"Rebuilt compact cache for {product_name}: checkpoint={result.get('checkpoint')} "
+        f"head={result.get('head')} repaired_blocks={len(repaired)}"
     )
 
 
@@ -121,11 +122,11 @@ def status_cmd(
     workspace: Path | None,
     output_format: str,
 ) -> None:
-    """show compact cache age and status
+    """show the checkpoint and its tail
 
-    show compact cache age and status for a product's .firecube/ control plane.
-    reports whether the compact cache exists, how many records it holds, and
-    when it was last rebuilt. use to decide whether a rebuild is needed"""
+    show the checkpoint the hint names for a product's .firecube/ control plane:
+    its ledger number, the ledger head, the entries after it, and its age.
+    use to decide whether a rebuild is needed"""
     product = target_product(ctx, workspace, target)
     product_name = product.label
     result = product.manager.compact_status(product_name)
@@ -135,14 +136,15 @@ def status_cmd(
         return
 
     if not result.get("exists"):
-        click.echo(f"No compact cache found for {product_name}")
+        click.echo(f"No checkpoint found for {product_name}")
         return
 
     click.echo(f"Product:    {product_name}")
-    click.echo(f"Age:        {result['age_human']}")
-    click.echo(f"Cutoff:     {result.get('completed_before', 'unknown')}")
-    click.echo(f"Generation: {result.get('generation', 'unknown')}")
-    click.echo(f"Records:    {result.get('records', 'unknown')}")
+    click.echo(f"Checkpoint: {result.get('checkpoint')}")
+    click.echo(f"Head:       {result.get('head')}")
+    click.echo(f"Tail:       {result.get('tail')}")
+    click.echo(f"Age:        {result.get('age_human', 'unknown')}")
+    click.echo(f"Manifest:   {result.get('manifest')}")
 
 
 snapshots_alias_group.add_command(rebuild_cmd)

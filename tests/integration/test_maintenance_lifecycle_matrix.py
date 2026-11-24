@@ -41,8 +41,7 @@ from firecube.core.controlplane.types import WriteDomain
 from firecube.core.product.open import open_product
 from firecube.maintenance._run import MaintenanceRun
 from tests.helpers.kill import KILLED, WINDOWS, run_command
-from tests.helpers.runs import unmark_store
-from tests.helpers.storage import stamp_test_label
+from tests.helpers.runs import write_intact_run
 
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
 
@@ -337,8 +336,17 @@ def _claims_left(world: World) -> dict[str, list[str]]:
     return {str(store): domains for store in world.claimed if (domains := _claim_domains(store))}
 
 
+def _markers(store: Path) -> list[Path]:
+    return list((store / ".firecube" / "attempts").glob("*.json"))
+
+
 def _recover(world: World) -> None:
-    """The documented recovery: abandon each unfinished run, then clear each claim that is left."""
+    """The documented recovery: abandon each unfinished run, clear each claim that is left.
+
+    An abandon leaves its attempt marker as a tombstone, and the admission refuses on every
+    marker (rule 8). The stale sweep removes it once its `hb` is stale, 120 s after the killed
+    command's last beat; the marker is aged here instead of waited for.
+    """
     for store in world.claimed:
         for run_id, status in _runs(store).items():
             if status == "started":
@@ -347,6 +355,12 @@ def _recover(world: World) -> None:
         for domain in _claim_domains(store):
             clear = ["chunks", "claims", "clear", "--target", store.as_uri(), "--domain", domain]
             _fc(*clear, "--force", *CONFIRM)
+        if markers := _markers(store):
+            _fc(*world.real, code=1)  # the tombstone refuses a rerun until the sweep removes it
+            for marker in markers:
+                marker.write_text(json.dumps({**json.loads(marker.read_text()), "hb": 1.0}))
+            sweep = ["chunks", "runs", "abandon", "--target", store.as_uri(), "--all-stale"]
+            _fc(*sweep, "--reason", "killed", *CONFIRM)
 
 
 def _journals(store: Path) -> set[str]:
@@ -424,13 +438,11 @@ def test_killed_command_shows_its_true_state_refuses_a_rerun_and_converges_after
 def _stage_refusal(store: Path, label: str, state: str, stack) -> None:
     """Make `store` refuse admission: a held writer claim, a started run or a damaged run."""
     if state == "damaged_run":
-        # The hand-made run directory records no label, and a command refuses a store with none
-        # before it reaches admission, so record the label the way the first engine write does.
-        stamp_test_label(store, label)
-        run_dir = store / ".firecube" / "runs" / "damaged-run"
-        run_dir.mkdir(parents=True)
+        # Only a writer's run holds an attempt marker, and the marker is what the admission
+        # lists (rule 8). A hand-made run directory without one is invisible to it, so the
+        # damage is done to the record of a started run that holds its marker.
+        run_dir = write_intact_run(store, label=label, run_id="damaged-run", status="started")
         (run_dir / "run.json").write_text("{not json")
-        unmark_store(store)  # the full scan finds it; the markers cannot
         return
     product = stack.enter_context(
         open_product(store.as_uri(), format="zarr", product_name=label, require_label=False)
@@ -472,11 +484,11 @@ def test_dry_run_exits_with_the_code_of_the_real_run_on_an_admission_refusal(tmp
 def test_rechunk_never_marks_its_source_store_though_it_shares_the_target_label(tmp_path):
     world = ROWS["rechunk"].build(tmp_path)
     source = world.claimed[0]
-    unmark_store(source)
+    control_files = lambda: {p for p in (source / ".firecube").rglob("*") if p.is_file()}  # noqa: E731
+    before = control_files()
     result = CliRunner().invoke(cli, world.real)
     assert result.exit_code == 0, result.output
-    assert not (source / ".firecube/active/_mark.json").exists()
-    assert not list((source / ".firecube/active").glob("*"))
+    assert control_files() == before, "rechunk wrote a marker, run or entry into its source"
     assert _runs(world.control), "the target records its own run"
 
 

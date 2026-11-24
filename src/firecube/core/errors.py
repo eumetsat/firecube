@@ -34,7 +34,7 @@ OPERATION_FUNCTIONS: Mapping[str, str] = MappingProxyType(
         "adopt_product": "firecube.maintenance.zarr.metadata.adopt_product",
         "abandon_run": "firecube.core.controlplane.manager.ChunkManager.abandon_run",
         "clear_claim": "firecube.core.controlplane.manager.ChunkManager.clear_claim",
-        "rebuild_compact": "firecube.core.controlplane.manager.ChunkManager.rebuild_compact",
+        "write_checkpoint": "firecube.core.controlplane.manager.ChunkManager.write_checkpoint",
         "delete_span": "firecube.core.controlplane.manager.ChunkManager.delete_spans",
         "preallocate": "firecube.ingestor.runtime.preallocate.preallocate_product",
         "rebuild_index": "firecube.ingestor.runtime.index_record.rebuild_index_record",

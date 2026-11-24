@@ -14,8 +14,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.repo import ManifestRepository
 from firecube.core.controlplane.types import SpanCoverage
 from tests.helpers.storage import make_test_binding
@@ -95,15 +97,18 @@ def test_recorded_spans_are_projected_by_list_chunks(temp_workspace: Path) -> No
     assert chunks[0].timestamps_written == 3
 
 
-def test_compact_rebuild_writes_latest_pointer_readable_by_repo(temp_workspace: Path) -> None:
+def test_checkpoint_written_by_the_manager_is_readable_by_repo_p23fix_e2(
+    temp_workspace: Path,
+) -> None:
     repo = _repo(temp_workspace)
     _record_completed_run(repo, product="product", run_id="run-001", span=True)
+    before = [chunk.key for chunk in repo.list_chunks(product="product", chunk_type="span")]
 
-    rebuild = repo.rebuild_compact("product")
-    latest = repo._read_latest_pointer("product")
+    manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    manager.write_checkpoint("product")
+    manager.close()
 
-    assert rebuild["records"] == 2
-    assert latest is not None
-    assert latest["generation"] == rebuild["generation"]
-    assert latest["product"] == "product"
-    assert repo._read_compact_records(latest)
+    hint = temp_workspace / "product" / ".firecube" / "checkpoint" / "_hint.json"
+    assert json.loads(hint.read_text())["N"] == 1
+    after = [chunk.key for chunk in _repo(temp_workspace).list_chunks(product="product", chunk_type="span")]  # fmt: skip
+    assert before and after == before

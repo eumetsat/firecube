@@ -36,6 +36,7 @@ import xarray as xr
 import zarr
 
 from firecube.core.controlplane.claims import ClaimHandle, ClaimLossLatch
+from firecube.core.product import write_mode_policy
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
@@ -532,6 +533,12 @@ def _write_batch(
     """
     skipped_total = 0
     touched = touched_ref[0]
+    if (
+        pipeline_write_mode is not None
+        and write_mode_policy(pipeline_write_mode).seeds_staged_metadata
+    ):
+        # Staging copies final-target chunks into the workspace before each batch.
+        order.coordinates.forget()
     ds = dataset_for_batch(group, batch)
     if ds is None:
         return None, touched, skipped_total
@@ -627,6 +634,8 @@ def _write_batch(
                 touched_chunks=touched_data_chunks,
                 session=cast(StorageSession, session),
             )
+            # The seed can fill a missing coordinate chunk in place.
+            order.coordinates.forget()
 
     def _run_integrity_guard() -> None:
         if not staged_resume_active or not touched_data_chunks:
@@ -706,6 +715,7 @@ def _write_batch(
 
         if tail_count > 0:
             writer.execute(ds=ds_tail, group=group, mode="a")
+            order.record_append(ds_tail, group=group, time_dim=append_dim, write_store=zarr_store)
             start_i = resume_svc.advance_cursor(tail_count)
             _check_and_record(
                 writer=writer,
@@ -737,6 +747,8 @@ def _write_batch(
     writer.execute(ds=ds, group=group, mode=write_mode)
     if fresh_write:
         resume_svc.refresh_chunk_len_from_stored_array(ds, group, store)
+    else:
+        order.record_append(ds, group=group, time_dim=append_dim, write_store=zarr_store)
     start_i = resume_svc.advance_cursor(count)
     _check_and_record(
         writer=writer,
@@ -864,6 +876,7 @@ def append_time_groups(
         storage_config = None
 
     ts_state = AppendTimestampState(state_var_name, time_dim_name=append_dim)
+    order = order if order is not None else AppendOrder()
     resume_svc = AppendResumeService(
         read_source_uri=read_source_uri,
         read_storage_options=read_storage_options,
@@ -878,6 +891,7 @@ def append_time_groups(
         resume_session=resume_session,
         storage_config=storage_config,
         read_zarr_store=resume_zarr_store or zarr_store,
+        coordinates=order.coordinates,
     )
     writer = AppendWriteExecutor(
         zarr_store=zarr_store,
@@ -894,7 +908,6 @@ def append_time_groups(
         preflight_compare_zarr_store=preflight_compare_zarr_store,
         force_reingest=force_reingest,
     )
-    order = order if order is not None else AppendOrder()
     batches_attempted = ts_requested = 0
     written_counters = {"batches_written": 0, "ts_written": 0}
     ts_skipped_total = 0
@@ -976,6 +989,8 @@ def append_time_groups(
                 chunk_len_used=resume_svc.chunk_len,
             )
         except Exception as exc:
+            # A failed batch, and the repair below, leave arrays the copies no longer match.
+            order.coordinates.forget()
             touched = touched_ref[0]
             if touched is None and not coverage_entries:
                 # Nothing in this call reached the store: the typed refusal

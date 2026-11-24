@@ -21,21 +21,21 @@ gives an unstamped target the archive's stamp through the control plane's stamp 
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from firecube.core.controlplane.types import (
     ACTIVE_DIRNAME,
     ACTIVE_MARK_FILENAME,
+    ATTEMPTS_DIRNAME,
     CLAIMS_DIRNAME,
     CONTROL_DIRNAME,
     PRODUCT_LABEL_FILENAME,
     RUNS_DIRNAME,
     SCHEMA_FILENAME,
-    active_marker_name,
 )
 from firecube.core.errors import ConfigurationError
+from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 
 if TYPE_CHECKING:
     from firecube.core.filesystem import StorageFilesystemFull
@@ -88,8 +88,9 @@ def clear_target(target_path: Path, *, keep_run_id: str | None) -> None:
 
     The kept entries are ``.firecube/claims/``, ``.firecube/schema.json``,
     ``.firecube/product.json`` and, when ``keep_run_id`` is given,
-    ``.firecube/runs/<keep_run_id>/`` and its marker in ``.firecube/active/``. The store
-    mark ``.firecube/active/_mark.json`` goes, so the next writer scans every run.
+    ``.firecube/runs/<keep_run_id>/`` and the run's own attempt markers in
+    ``.firecube/attempts/``. Every guard file `.firecube-claims.lock` stays, with the
+    directory that holds it. Everything else goes, ``.firecube/active/`` included.
 
     Raises:
         ConfigurationError: If the target, a kept entry or a directory holding one
@@ -99,9 +100,23 @@ def clear_target(target_path: Path, *, keep_run_id: str | None) -> None:
     kept = {control / CLAIMS_DIRNAME, control / SCHEMA_FILENAME, control / PRODUCT_LABEL_FILENAME}
     if keep_run_id is not None:
         kept.add(control / RUNS_DIRNAME / keep_run_id)
-        kept.add(control / ACTIVE_DIRNAME / active_marker_name(keep_run_id))
+        kept.update(_own_attempt_markers(control, keep_run_id))
     _refuse_symlinked_kept_paths(target_path, kept)
     _remove_all_except(target_path, kept)
+
+
+def _own_attempt_markers(control: Path, run_id: str) -> set[Path]:
+    """Return the attempt markers of ``run_id`` in ``control``'s `attempts/` directory."""
+    # Call-time import: the control-plane modules stay out of the archive modules' import.
+    from firecube.core.controlplane._ledger import escape_run_id
+
+    attempts = control / ATTEMPTS_DIRNAME
+    prefix = f"{escape_run_id(run_id)}~"
+    try:
+        entries = list(attempts.iterdir())
+    except FileNotFoundError:
+        return set()
+    return {p for p in entries if p.name.startswith(prefix) and p.name.endswith(".json")}
 
 
 def is_active_run_key(key: str) -> bool:
@@ -140,14 +155,16 @@ def _refuse_symlinked_kept_paths(target_path: Path, kept: set[Path]) -> None:
 def _remove_all_except(directory: Path, kept: set[Path]) -> None:
     """Remove every entry under ``directory`` except the paths in ``kept`` and their ancestors.
 
-    A symlink is unlinked, never followed.
+    An entry named `.firecube-claims.lock` stays, whatever it is, and so does the directory
+    that holds it. Any other symlink is unlinked, never followed; any other directory left
+    empty goes.
     """
     for entry in directory.iterdir():
-        if entry in kept:
+        if entry in kept or entry.name == GUARD_FILE_NAME:
             continue
         if entry.is_symlink() or not entry.is_dir():
             entry.unlink()
-        elif any(entry in path.parents for path in kept):
-            _remove_all_except(entry, kept)
         else:
-            shutil.rmtree(entry)
+            _remove_all_except(entry, kept)
+            if not any(entry in path.parents for path in kept) and not any(entry.iterdir()):
+                entry.rmdir()

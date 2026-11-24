@@ -584,6 +584,13 @@ def _abandon_the_killed_run(store: Path) -> str:
     result = CliRunner().invoke(cli, [*abandon, "--reason", "killed", "--yes-i-really-mean-it"])
     assert result.exit_code == 0, result.output
     assert not [p for p in claims.iterdir() if p.name != GUARD_FILE_NAME]
+    # The abandon leaves its marker as a tombstone, which refuses every admission (rule 8) until
+    # the stale sweep removes it; the marker is aged past its 120 s heartbeat instead of awaited.
+    for marker in (store / ".firecube" / "attempts").glob("*.json"):
+        marker.write_text(json.dumps({**json.loads(marker.read_text()), "hb": 1.0}))
+    sweep = ["chunks", "runs", "abandon", "--target", store.as_uri(), "--all-stale"]
+    result = CliRunner().invoke(cli, [*sweep, "--reason", "killed", "--yes-i-really-mean-it"])
+    assert result.exit_code == 0, result.output
     return run_id
 
 
@@ -1163,14 +1170,12 @@ def retained(versioned: Any, monkeypatch) -> tuple[dict[str, tuple[str, bool]], 
 
     def spy(self: ChunkManager, product: str, inventory: Any) -> str:
         own = f".firecube/runs/{runs[0]}/"
-        marker = f".firecube/active/{runs[0]}"  # its terminal record removes it
+        marker = f".firecube/attempts/{runs[0]}~"  # its terminal record removes it
         cut.update(
             {
                 k: v
                 for k, v in _latest(versioned).items()
-                if not k.startswith((".firecube/claims/", own))
-                and k != marker
-                and not k.endswith(_TMP)
+                if not k.startswith((".firecube/claims/", own, marker)) and not k.endswith(_TMP)
             }
         )
         return real(self, product, inventory)
@@ -1187,8 +1192,9 @@ def retained(versioned: Any, monkeypatch) -> tuple[dict[str, tuple[str, bool]], 
     _put(versioned, f"c/{_TMP}")
     _s3_cli(versioned, "release", "create", "1.0", "--retain-versions")
     monkeypatch.setattr(ChunkManager, "write_inventory", real)
-    own_marker = _latest(versioned).get(f".firecube/active/{runs[0]}")
-    assert own_marker is None or own_marker[1], "the release run left its own marker live"
+    prefix = f".firecube/attempts/{runs[0]}~"
+    left = [gone for key, (_, gone) in _latest(versioned).items() if key.startswith(prefix)]
+    assert all(left), "the release run left its own marker live"
     return cut, superseded
 
 
@@ -1264,17 +1270,28 @@ def test_verify_reports_suspended_bucket_versioning_as_versioning_changed(versio
 
 
 def _verify_a_changed_inventory(client: Any, monkeypatch, change: Any) -> str:
-    """The output of `release verify` (exit 1) when `read_release` names an inventory `change` made."""
-    real = ChunkManager.read_release
+    """The output of `release verify` (exit 1) when the release read names an inventory `change` made.
 
-    def changed(self: ChunkManager, product: str, version: str) -> Any:
-        release = real(self, product, version)
+    A verify with no version reads the current release, one with a version reads that record,
+    so both reads are patched.
+    """
+    real_read, real_current = ChunkManager.read_release, ChunkManager.current_release
+
+    def tampered(self: ChunkManager, product: str, release: Any) -> Any:
         inventory = self.read_inventory(product, release.inventory)
         objects = tuple(change(o) for o in inventory.objects)
         stored = self.write_inventory(product, dataclasses.replace(inventory, objects=objects))
         return dataclasses.replace(release, inventory=stored)
 
-    monkeypatch.setattr(ChunkManager, "read_release", changed)
+    def read_changed(self: ChunkManager, product: str, version: str) -> Any:
+        return tampered(self, product, real_read(self, product, version))
+
+    def current_changed(self: ChunkManager, product: str) -> Any:
+        release = real_current(self, product)
+        return None if release is None else tampered(self, product, release)
+
+    monkeypatch.setattr(ChunkManager, "read_release", read_changed)
+    monkeypatch.setattr(ChunkManager, "current_release", current_changed)
     return _s3_cli(client, "release", "verify", exit_code=1).output
 
 
@@ -1747,7 +1764,9 @@ def test_inventory_built_in_blocks_equals_the_sha256_of_every_file_on_disk(
             "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
         )
         for path in sorted(store.rglob("*"))
-        if path.is_file() and ".firecube/claims/" not in path.as_posix()
+        if path.is_file()
+        and ".firecube/claims/" not in path.as_posix()
+        and path.name != GUARD_FILE_NAME  # the driver hides it and the inventory ignores it (D21)
     }
     assert {o.key: (o.size, o.digest) for o in got.objects} == expected
 

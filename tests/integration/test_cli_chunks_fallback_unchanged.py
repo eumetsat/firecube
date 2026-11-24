@@ -264,8 +264,8 @@ def _span_delete_counts(out: str) -> tuple[int, int]:
 
 
 def _pointer(status: dict) -> dict:
-    """Keep the fields that identify the cache a status names; the age moves with the clock."""
-    keep = ("exists", "generation", "records", "completed_before")
+    """Keep the fields that identify the checkpoint a status names; the age moves with the clock."""
+    keep = ("exists", "checkpoint", "head", "tail", "blocks", "active_spans")
     return {key: status.get(key) for key in keep}
 
 
@@ -346,8 +346,10 @@ _CASES = {
     ),
     "compact_rebuild": (
         ["compact", "rebuild", "--target", "{t}", "--format", "json"],
-        lambda out: {k: v for k, v in json.loads(out).items() if k in ("records", "locked")},
-        lambda m, p: {k: v for k, v in m.rebuild_compact(p).items() if k in ("records", "locked")},
+        lambda out: {k: v for k, v in json.loads(out).items() if k in ("checkpoint", "head")},
+        lambda m, p: {
+            k: v for k, v in m.write_checkpoint(p).items() if k in ("checkpoint", "head")
+        },
     ),
     "delete": (
         ["delete", "--target", "{t}", "--yes-i-really-mean-it"],
@@ -470,7 +472,7 @@ def test_chunks_subcommand_gives_what_product_manager_gives(
         )
         holder.record_run_terminal(**run, size=7, status="complete")
         if case == "compact_status":
-            holder.rebuild_compact(product)
+            holder.write_checkpoint(product)
     finally:
         holder.close()
     if case not in _NEEDS_NO_CLAIMS:
@@ -493,9 +495,11 @@ def test_chunks_subcommand_gives_what_product_manager_gives(
                     owner_id=owner,
                 )
             control = source / product / ".firecube"
-            for record in (control / "runs" / "stuck" / "run.json", *control.glob("claims/*.json")):
+            # A run is stale by the heartbeat of its attempt marker, not by run.json.
+            aged = (*control.glob("attempts/stuck~*.json"), *control.glob("claims/*.json"))
+            for record in (control / "runs" / "stuck" / "run.json", *aged):
                 document = json.loads(record.read_text(encoding="utf-8"))
-                for field in ("updated_at", "last_heartbeat_at"):
+                for field in ("updated_at", "last_heartbeat_at", "hb"):
                     if field in document:
                         document[field] = 1.0
                 record.write_text(json.dumps(document), encoding="utf-8")
@@ -544,7 +548,9 @@ def test_chunks_subcommand_gives_what_product_manager_gives(
     )
     assert expected, "the fixture must give the command something to report"
     if case == "compact_status":
-        assert expected["exists"] is True and expected["records"] > 0, expected
+        assert expected["exists"] is True and expected["checkpoint"] > 0, expected
+    if case == "compact_rebuild":
+        assert expected["checkpoint"] > 0, expected
     assert cli_view(out) == expected, out
     assert stored_state == expected_state
     assert list(scratch.iterdir()) == []

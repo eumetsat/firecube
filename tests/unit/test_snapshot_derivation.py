@@ -14,15 +14,11 @@
 
 from __future__ import annotations
 
-import json
 import logging
-from pathlib import Path
 from typing import Any
 
-from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane._event_processor import apply_events
 from firecube.core.controlplane.types import SCHEMA_VERSION, build_span_entry
-from tests.helpers.storage import make_test_binding
 
 
 def _run_event(*, event_type: str, run_id: str, timestamp: float, status: str) -> dict[str, Any]:
@@ -97,68 +93,6 @@ def _replacement_committed_event(
             "schema_version": SCHEMA_VERSION,
         },
     }
-
-
-def _chunk_manager(tmp_path: Path) -> ChunkManager:
-    return ChunkManager(make_test_binding(tmp_path))
-
-
-class _LocalSnapshotFS:
-    def open(self, uri, mode: str = "r"):
-        path = Path(getattr(uri, "path", uri))
-        return path.open(mode)
-
-    def exists(self, uri) -> bool:
-        path = Path(getattr(uri, "path", uri))
-        return path.exists()
-
-
-def _seed_snapshot_state(
-    manager: ChunkManager,
-    *,
-    product: str,
-    meta: dict[str, Any],
-) -> None:
-    snapshot_meta_path = manager.workspace / f"{product}-snapshot.meta.json"
-    snapshot_meta_path.write_text(json.dumps(meta))
-    manager.repo._ensure_bound = lambda: None
-    manager.repo._fs = _LocalSnapshotFS()
-    manager.repo._read_latest_pointer = lambda product: {
-        "schema_version": SCHEMA_VERSION,
-        "completed_before": 1.0,
-        "generation": 1,
-        "snapshot_meta_path": str(snapshot_meta_path),
-    }
-
-
-def test_compact_status_reads_records_field_canonical(tmp_path):
-    manager = _chunk_manager(tmp_path)
-    _seed_snapshot_state(manager, product="product", meta={"records": 2})
-
-    status = manager.compact_status("product")
-
-    assert status["exists"] is True
-    assert status["records"] == 2
-
-
-def test_compact_status_falls_back_to_record_count_legacy(tmp_path):
-    manager = _chunk_manager(tmp_path)
-    _seed_snapshot_state(manager, product="product", meta={"record_count": 3})
-
-    status = manager.compact_status("product")
-
-    assert status["exists"] is True
-    assert status["records"] == 3
-
-
-def test_compact_status_returns_zero_when_neither_field(tmp_path):
-    manager = _chunk_manager(tmp_path)
-    _seed_snapshot_state(manager, product="product", meta={})
-
-    status = manager.compact_status("product")
-
-    assert status["exists"] is True
-    assert status["records"] == 0
 
 
 def test_replacement_at_terminal():
