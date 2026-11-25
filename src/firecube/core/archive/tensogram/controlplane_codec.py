@@ -24,6 +24,7 @@ import contextlib
 import json
 import logging
 from collections import defaultdict
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -46,7 +47,7 @@ def serialize_controlplane(
     When *group* is specified only spans for that group are included.
     Claims (write locks) are always included in full — they have no group field.
     Released claims are left out. Run records are included only for runs referenced
-    by the result set.
+    by the result set, ordered by `ledger_number`, then by `completed_at` and run id.
 
     Returns:
         ``(descriptor_dict, uint8_array)`` suitable for ``TensogramFile.append()``.
@@ -74,7 +75,17 @@ def serialize_controlplane(
             }
         )
 
-    runs = manager.list_runs(product=product)
+    # The restore replays in this order: ledger number, then the order the upgrade numbers runs.
+    runs = sorted(
+        manager.list_runs(product=product),
+        key=lambda run: (
+            run.ledger_number is None,
+            run.ledger_number or 0,
+            run.completed_at is None,
+            run.completed_at or 0.0,
+            run.run_id,
+        ),
+    )
     run_records: list[dict[str, Any]] = []
     for run in runs:
         if run_ids_seen and run.run_id not in run_ids_seen:
@@ -89,6 +100,7 @@ def serialize_controlplane(
                 "events": run.events,
                 "parts": run.parts,
                 "product": run.product,
+                "ledger_number": run.ledger_number,
             }
         )
 
@@ -128,6 +140,55 @@ def deserialize_controlplane(data: np.ndarray) -> dict[str, Any]:
     return json.loads(data_bytes.decode("utf-8"))
 
 
+def replay_order(
+    spans_by_run: Mapping[str, object], runs_by_id: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """Return the ids of the runs with spans in the order a restore replays them.
+
+    A run the archive records with an integer `ledger_number` sorts by it, before every
+    other run. The others sort by `completed_at`, unknown last, then by run id.
+    """
+
+    def key(run_id: str) -> tuple[int, float, str]:
+        info = runs_by_id.get(run_id, {})
+        number = info.get("ledger_number")
+        if isinstance(number, int) and not isinstance(number, bool):
+            return 0, float(number), run_id
+        completed = info.get("completed_at")
+        if isinstance(completed, int | float) and not isinstance(completed, bool):
+            return 1, float(completed), run_id
+        return 2, 0.0, run_id
+
+    return sorted(spans_by_run, key=key)
+
+
+_ARCHIVED_TIMES = ("started_at", "updated_at", "completed_at")
+
+
+def _keep_archived_times(
+    fs: Any, control_uri: Any, run_id: str, attempt: str, run_info: Mapping[str, Any]
+) -> None:
+    """Give the replayed attempt's `run.json` the times the archive records for the run.
+
+    The record is rewritten by compare-and-swap while it names `attempt`; the ledger entry
+    decides the run, so a rewrite that does not land only warns. A storage error propagates.
+    """
+    from firecube.core.controlplane._ledger import rewrite_attempt_record
+
+    times = {
+        name: float(value)
+        for name in _ARCHIVED_TIMES
+        if isinstance(value := run_info.get(name), int | float) and not isinstance(value, bool)
+    }
+    if not times:
+        return
+    run_meta = control_uri.join("runs", run_id, "run.json")
+    if not rewrite_attempt_record(
+        fs, run_meta, run_id=run_id, attempt=attempt, change=lambda payload: {**payload, **times}
+    ):
+        _log.warning("The run record of %s keeps the time of its replay", run_id)
+
+
 def restore_controlplane(
     state: dict[str, Any],
     target_path: str,
@@ -136,15 +197,15 @@ def restore_controlplane(
 ) -> None:
     """Write .firecube/ control-plane state to a target path.
 
-    Replays run and span records as WAL events under
-    ``<target_path>/.firecube/`` using ``RunEventWriter``.
+    Replays run and span records as WAL events under ``<target_path>/.firecube/``, one run
+    after another, in `replay_order`. On a store of layout ``ledger-v1``, or a fresh one,
+    which then gets it, each run is a new attempt that numbers its ledger entry: a run the
+    archive records complete, failed or abandoned ends so, any other ends abandoned. Its
+    `run.json` then takes the archived `started_at`, `updated_at` and `completed_at`. On a
+    store written before the ledger, ``RunEventWriter`` writes runs of that layout.
 
     This is best-effort: individual run failures are logged as warnings
     and do not prevent other runs from being restored.
-
-    It first removes the store mark ``.firecube/active/_mark.json``, so the next writer scans
-    every restored run. Each restored run that is not terminal gets its active-run marker
-    from ``RunEventWriter``.
 
     Args:
         state: Deserialized control-plane state dict from
@@ -154,10 +215,17 @@ def restore_controlplane(
             filesystem with the configured endpoint and credentials. When
             ``None``, ambient defaults apply — required for remote
             ``target_path`` values such as ``s3://...``.
+
+    Raises:
+        ValueError: The target's ``schema.json`` names a layout this release does not write.
     """
-    from firecube.core.controlplane._run_state import classify_entry
+    from firecube.core.controlplane._ledger import (
+        LayoutMode,
+        LedgerRunWriter,
+        open_layout_for_writing,
+    )
+    from firecube.core.controlplane._run_state import RunState, classify_entry
     from firecube.core.controlplane.events import RunEventWriter
-    from firecube.core.controlplane.types import ACTIVE_DIRNAME, ACTIVE_MARK_FILENAME
     from firecube.core.filesystem import StorageFilesystemFull, create_filesystem
     from firecube.core.product.identity import ProductIdentity
     from firecube.core.storage.binding import StorageBinding
@@ -181,11 +249,6 @@ def restore_controlplane(
         ),
     )
 
-    # The restore's own run may have marked a store that had no mark; the runs replayed
-    # below were not there when it scanned.
-    with contextlib.suppress(FileNotFoundError):
-        fs.rm(control_uri.join(ACTIVE_DIRNAME).join(ACTIVE_MARK_FILENAME), recursive=False)
-
     product = state.get("product", "unknown")
     spans = state.get("spans", [])
     runs = state.get("runs", [])
@@ -194,6 +257,12 @@ def restore_controlplane(
         _log.info("No control-plane records to restore for %s", product)
         return
 
+    mode = open_layout_for_writing(fs, control_uri)
+    if mode is LayoutMode.UNKNOWN:
+        raise ValueError(
+            f"The control plane of {target_path} names a layout this release does not write, "
+            "so no run of the archive is restored into it"
+        )
     spans_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for span in spans:
         run_id = span.get("meta", {}).get("run_id", "unknown")
@@ -201,27 +270,38 @@ def restore_controlplane(
 
     runs_by_id = {r["run_id"]: r for r in runs}
 
-    for run_id, run_spans in spans_by_run.items():
+    for run_id in replay_order(spans_by_run, runs_by_id):
         run_info = runs_by_id.get(run_id, {})
+        # The classifier reads the archived status; a run without a valid one stays damaged.
+        record = classify_entry(run_info)
+        writer: RunEventWriter | None = None
+        ended: str | None = None
         try:
-            writer = RunEventWriter(
-                fs=fs,
-                control_uri=control_uri,
-                product=product,
-                run_id=run_id,
-                resume_meta=run_info if run_info else None,
-            )
-            for span in run_spans:
+            if mode is LayoutMode.LEDGER:
+                writer = LedgerRunWriter(
+                    fs=fs, control_uri=control_uri, product=product, run_id=run_id
+                )
+            else:
+                writer = RunEventWriter(
+                    fs=fs,
+                    control_uri=control_uri,
+                    product=product,
+                    run_id=run_id,
+                    resume_meta=run_info if run_info else None,
+                )
+            for span in spans_by_run[run_id]:
                 writer.append(
                     event_type="span_recorded",
                     record=span.get("record", {}),
                     meta=span.get("meta", {}),
                 )
-            # The classifier reads the archived status; a run without a valid one stays damaged.
-            record = classify_entry(run_info)
-            writer.finalize(
-                status=record.state.value, error=record.reason if record.is_damaged else None
-            )
+            status = record.state.value
+            if mode is LayoutMode.LEDGER and not record.is_terminal:
+                # No process runs the archived attempt: it ends, so no marker outlives the replay.
+                status = RunState.ABANDONED.value
+            writer.finalize(status=status, error=record.reason if record.is_damaged else None)
+            if isinstance(writer, LedgerRunWriter):
+                ended = writer.attempt
         except Exception as exc:
             _log.warning(
                 "Could not restore WAL events for run %s in %s: %s",
@@ -229,6 +309,12 @@ def restore_controlplane(
                 product,
                 exc,
             )
+        finally:
+            if writer is not None:
+                with contextlib.suppress(Exception):
+                    writer.close()
+        if ended is not None:
+            _keep_archived_times(fs, control_uri, run_id, ended, run_info)
 
     _log.info(
         "Restored .firecube/ state for %s: %d spans across %d runs",

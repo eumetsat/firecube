@@ -580,13 +580,16 @@ def test_repro_tgm_explicit_root_restore_keeps_control_plane(tmp_path):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("clock_skew", [False, True], ids=["clock-in-order", "clock-reversed"])
 def test_symptom_p23_tensogram_order_restore_folds_the_history_as_the_source_did_p23fix_e5(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, clock_skew
 ):
     """A restore replays the runs of a history with a force_reingest and a delete in number order.
 
     The ids sort against the order of the runs, so a restore that replays them in key order
-    numbers `aa-third` before `zz-first`.
+    numbers `aa-third` before `zz-first`. With `clock_skew` the `completed_at` of the three
+    runs is reversed (hosts with skewed clocks), so a restore that replays by time numbers
+    `aa-third` before `zz-first` as well.
     """
     plugin, src, rest = (
         "direct_zarr_capable_test_plugin",
@@ -611,6 +614,11 @@ def test_symptom_p23_tensogram_order_restore_folds_the_history_as_the_source_did
     run(
         "chunks", "delete", "--target", src.as_uri(), "--pattern", deleted, "--yes-i-really-mean-it"
     )
+    if clock_skew:
+        for rank, run_id in enumerate(["zz-first__slot=0-100", "mm-second__slot=100-200", "aa-third__slot=100-200"]):  # fmt: skip
+            meta_path = src / ".firecube" / "runs" / run_id / "run.json"
+            meta = json.loads(meta_path.read_text())
+            meta_path.write_text(json.dumps({**meta, "completed_at": 2e9 - 100 * rank}))
     tgm = (tmp_path / "a.tgm").as_uri()
     _archive_cli(tmp_path, "create", "--target", src.as_uri(), "--archive", tgm)
     run("archive", "restore", "--archive", tgm, "--target", rest.as_uri(), *_LOCAL_STORAGE_FLAGS)

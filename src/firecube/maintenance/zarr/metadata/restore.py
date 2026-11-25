@@ -450,7 +450,7 @@ def restore_snapshot_for_product(
         scope_meta={"run_kind": MAINTENANCE_OP_SNAPSHOT_RESTORE, "snapshot": resolved},
         warn=warn,
     )
-    run.admit()
+    run.admit(upgrade=not dry_run)
     # A restore killed after its writes leaves the snapshot's documents with no completed run
     # that records them; the rerun records them, so the undone state converges.
     interrupted = interrupted_restore_writes(manager, label)

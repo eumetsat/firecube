@@ -22,11 +22,13 @@ the readable data store and ChunkManager state.
 Zarr arrays, Parquet files, or a Tensogram `.tgm` file.
 
 **ChunkManager** — Firecube's product lifecycle surface. It records runs, spans,
-write claims, the compact cache, and cleanup state so products can be inspected,
-resumed, recovered, and cleaned up.
+write claims, and cleanup state so products can be inspected, resumed,
+recovered, and cleaned up. `ChunkManager` is the internal class behind the
+`firecube chunks` commands. Read the records from code through `product.records`
+of `firecube.operations`. See [Reading Records](../reference/operations.md#reading-records).
 
-**ChunkManager record** — A logical Firecube record about run, span, claim, or
-compact cache state. It is not a physical Zarr array chunk.
+**ChunkManager record** — A logical Firecube record about run, span, or claim
+state. It is not a physical Zarr array chunk.
 
 **Zarr chunk** — A physical storage chunk inside a Zarr array. Zarr chunks are
 controlled by output-format tuning options and affect read/write performance.
@@ -36,8 +38,20 @@ the same product area.
 
 **Span** — A record of what one run wrote, usually with group or time coverage.
 
-**Compact cache** — A derived ChunkManager view used by inspection and cleanup
-commands. It lives in `.firecube/compact/`.
+**Ledger** — The numbered record of how each run ended and of each change to
+the spans of a product. It lives in `.firecube/ledger/`. The ledger entry that
+takes effect decides the state of a run. See
+[Ledger](../reference/control-plane-spec.md#ledger).
+
+**Checkpoint** — The stored fold of the ledger in `.firecube/checkpoint/`. A
+reader starts from it and reads only the entries after it. It is derived data.
+If it is missing or damaged, a reader replays the ledger. See
+[Checkpoint](../operations/chunk-manager/compact.md).
+
+**Attempt marker** — A file in `.firecube/attempts/` that exists while an
+attempt of a run has not ended. The attempt renews its heartbeat every 30
+seconds. The marker is stale 120 seconds after the last heartbeat. See
+[Attempt markers](../reference/control-plane-spec.md#attempt-markers).
 
 **Storage driver** — The I/O implementation selected for a run, such as
 `fsspec` or `obstore`.

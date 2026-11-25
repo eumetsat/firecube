@@ -5,8 +5,10 @@ ChunkManager records Firecube uses to keep the product inspectable, retryable,
 and safe to operate.
 
 The data store is the Zarr store, Parquet dataset, or Tensogram file. ChunkManager
-records run history, spans, write claims, the compact cache, and cleanup state for that
-same product.
+records run history in a ledger, spans, write claims, a checkpoint of the ledger, and
+cleanup state for that same product. See
+[Ledger](../reference/control-plane-spec.md#ledger) and
+[Checkpoint](../operations/chunk-manager/compact.md).
 
 <figure markdown="span">
   ![A Firecube product root contains a readable data store and ChunkManager records.](../assets/images/firecube-storage-chunkmanager-flow.svg){ width="860" }
@@ -36,12 +38,12 @@ for the same run. Keep them together when you want Firecube to resume, inspect,
 recover, or clean up the product later.
 
 ChunkManager records are not physical Zarr chunks. A ChunkManager record is a
-Firecube lifecycle record about runs, spans, claims, or the compact cache. A Zarr chunk
+Firecube lifecycle record about runs, spans, claims, or the checkpoint. A Zarr chunk
 is a physical array shard inside a Zarr store.
 
 ## Next Steps
 
 - **[Product Storage](storage.md)** — choose local/S3 storage, driver, and write mode
-- **[ChunkManager Records](chunk-management.md)** — understand runs, spans, claims, and the compact cache
-- **[ChunkManager Operations](../operations/chunk-manager/index.md)** — inspect, recover, delete, rebuild the compact cache, or migrate a product
+- **[ChunkManager Records](chunk-management.md)** — understand runs, spans, claims, and the checkpoint
+- **[ChunkManager Operations](../operations/chunk-manager/index.md)** — inspect, recover, delete, rebuild the checkpoint, or migrate a product
 - **[Storage Drivers](../reference/storage-drivers.md)** — inspect driver values and capabilities

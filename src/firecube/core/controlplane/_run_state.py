@@ -412,6 +412,8 @@ class LedgerEntry:
         run_dir: The run directory relative to `.firecube/`, or None.
         segments: The event segment names whose events the entry puts in effect.
         replans: How often the entry was planned again; information only.
+        other: Whether those segments hold a keyed record that is neither a run record nor
+            a span; None means unknown.
     """
 
     n: int
@@ -425,6 +427,7 @@ class LedgerEntry:
     run_dir: str | None = None
     segments: tuple[str, ...] = ()
     replans: int = 0
+    other: bool | None = None
 
     @property
     def state(self) -> RunState | None:
@@ -447,10 +450,20 @@ class LedgerEntry:
         return (self.run_id, self.attempt)
 
     def touches(self, group: str, start: int, end: int) -> bool:
-        """Tell whether the footprint meets the half-open slots `[start, end)` of `group`."""
+        """Tell whether the footprint meets the half-open slots `[start, end)` of `group`.
+
+        A group the footprint names with no slots meets every slot of it: such an entry wrote
+        a span whose stored slots it does not record, such as a copy that readers saw with
+        every slot overwritten.
+        """
         if self.footprint is None:
             return True
-        return any(first < end and last >= start for first, last in self.footprint.get(group, ()))
+        ranges = self.footprint.get(group)
+        if ranges is None:
+            return False
+        if not ranges:
+            return True
+        return any(first < end and last >= start for first, last in ranges)
 
 
 def parse_ledger_entry(data: bytes, *, n: int) -> LedgerEntry:
@@ -485,6 +498,7 @@ def parse_ledger_entry(data: bytes, *, n: int) -> LedgerEntry:
         run_dir=run.get("dir") if isinstance(run.get("dir"), str) else None,
         segments=tuple(str(name) for name in names),
         replans=_optional_int(payload.get("replans")) or 0,
+        other=payload.get("other") if isinstance(payload.get("other"), bool) else None,
     )
 
 
@@ -520,17 +534,35 @@ def ledger_run_state(
     A damaged `run.json` takes the newest winning entry of the run. A record that names no
     attempt was written before the ledger, and `run.json` decides.
     """
-    if isinstance(attempt, str) and not record.is_damaged:
-        winner = winners.get((run_id, attempt))
-        if winner is not None and winner.state is not None:
-            return winner.state
+    if not isinstance(attempt, str) and not record.is_damaged:
+        return record.state
+    entry = deciding_entry(record, attempt, winners, run_id=run_id)
+    if entry is not None and entry.state is not None:
+        return entry.state
+    if not record.is_damaged:
         return RunState.STARTED if record.state is RunState.COMPLETE else record.state
+    return record.state
+
+
+def deciding_entry(
+    record: RunRecord,
+    attempt: object,
+    winners: Mapping[tuple[str, str | None], LedgerEntry],
+    *,
+    run_id: str,
+) -> LedgerEntry | None:
+    """Return the winning ledger entry that numbers the run, or None when none does.
+
+    It is the entry of the attempt `run.json` names, or the run's newest for a damaged
+    `run.json`. For a record without an attempt it is the entry the upgrade numbered.
+    """
     if record.is_damaged:
         own = [entry for (rid, _), entry in winners.items() if rid == run_id]
-        newest = max(own, key=lambda entry: entry.n).state if own else None
-        if newest is not None:
-            return newest
-    return record.state
+        newest = max(own, key=lambda entry: entry.n) if own else None
+        return newest if newest is not None and newest.state is not None else None
+    key = attempt if isinstance(attempt, str) else None
+    found = winners.get((run_id, key))
+    return found if found is not None and found.state is not None else None
 
 
 def _optional_int(value: object) -> int | None:

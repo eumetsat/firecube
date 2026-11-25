@@ -804,20 +804,23 @@ class DeletionEngine:
         """Create a plan for deleting chunks based on filters.
 
         With ``refuse_unparseable`` a time filter raises on a span whose bounds do not parse.
+        A current-state query records the ledger head it read each product at, so the
+        removal is planned on these records (`DeletionPlan.bases`).
         """
-        # Query repo
-        chunks = self.repo.list_chunks(
-            pattern=pattern,
-            product=product,
-            before=before,
-            after=after,
-            chunk_type=chunk_type,
-            status=status,
-            meta=meta,
-            filter_fn=filter_fn,
-            time_overlaps=time_overlaps,
-            refuse_unparseable=refuse_unparseable,
-        )
+        with self.repo.read_scope():
+            chunks = self.repo.list_chunks(
+                pattern=pattern,
+                product=product,
+                before=before,
+                after=after,
+                chunk_type=chunk_type,
+                status=status,
+                meta=meta,
+                filter_fn=filter_fn,
+                time_overlaps=time_overlaps,
+                refuse_unparseable=refuse_unparseable,
+            )
+            bases = self.repo.pinned_heads({c.product for c in chunks}) if status is None else {}
 
         if not include_metadata and chunk_type != "meta":
             chunks = [c for c in chunks if c.chunk_type != "meta"]
@@ -831,27 +834,35 @@ class DeletionEngine:
             total_size=total_size,
             products_affected=products,
             manifest_files=manifests,
+            bases=bases,
         )
 
     def _acquire_maintenance_claims(
-        self, *, products: Iterable[str], operation: str, holder_run_id: str | None = None
+        self,
+        *,
+        products: Iterable[str],
+        operation: str,
+        holder_run_id: str | None = None,
+        dry_run: bool = False,
     ) -> list[tuple[str, WriteDomain, Any]]:
-        """Acquire the maintenance claim of every product, refusing while any claim exists.
+        """Acquire the maintenance claim of every product, refusing while a writer may hold one.
 
-        Lists each product's claims first, then acquires, then checks the exclusive
-        maintenance claim under each acquired claim. With `holder_run_id`, each product's
-        exclusive maintenance claim must exist and be owned by it, and is the one claim the
-        listing lets through. Every refusal releases the claims this call acquired before
-        it raises.
+        A dry run's claim upgrades no store written before the ledger. Each product is
+        admitted first, as a maintenance run is (P8): every attempt marker refuses. Then the
+        admission reads its claims by key and never lists the claims directory. Then each
+        claim is acquired, and the exclusive maintenance claim is checked under it. With
+        `holder_run_id`, that run must own each product's exclusive maintenance claim. That
+        claim is the one the admission lets through, and the holder's marker never blocks.
+        Every refusal releases the claims this call acquired before it raises.
 
         Returns:
             `(product, domain, handle)` for each acquired claim; pass it to
             `_clear_maintenance_claims`.
 
         Raises:
-            ManifestError: A product has a claim, an acquisition conflicts, the product is
-                under exclusive maintenance, or `holder_run_id` does not own its exclusive
-                maintenance claim.
+            ManifestError: A product has a claim or an attempt marker, an acquisition
+                conflicts, the product is under exclusive maintenance, or `holder_run_id` does
+                not own its exclusive maintenance claim.
         """
         product_list = sorted({product for product in products if product})
         if not product_list:
@@ -859,6 +870,7 @@ class DeletionEngine:
 
         # Function-scope import: the manager module imports this one.
         from firecube.core.controlplane.manager import (
+            admission_refusal_message,
             check_exclusive_maintenance,
             exclusive_maintenance_holder_refusal,
             holder_absent_message,
@@ -871,7 +883,9 @@ class DeletionEngine:
         acquiring = product_list[0]
         try:
             for product in product_list:
-                active_claims = self.repo.list_claims(product=product)
+                exempt = {holder_run_id} if holder_run_id is not None else set()
+                found = self.manager.blocking_runs(product=product, exempt=exempt)
+                active_claims = self._admission_claims(product)
                 blocking_claims = [
                     claim
                     for claim in active_claims
@@ -879,17 +893,14 @@ class DeletionEngine:
                         claim, product=product, holder_run_id=holder_run_id
                     )
                 ]
-                if blocking_claims:
-                    details = ", ".join(
-                        f"{claim.domain} (owner={claim.owner_id})" for claim in blocking_claims
-                    )
+                if blocking_claims or found.runs or found.unreadable:
                     raise ManifestError(
-                        maintenance_refusal_message(
+                        admission_refusal_message(
                             manager=self.manager,
                             product=product,
                             operation=operation,
-                            detail=f"active write claim(s) exist: {details}",
                             claims=blocking_claims,
+                            found=found,
                         )
                     )
                 if holder_run_id is not None and not active_claims:
@@ -902,7 +913,7 @@ class DeletionEngine:
             for acquiring in product_list:
                 domain = WriteDomain(product=acquiring, category="maintenance", name=operation)
                 handle = self.repo.acquire_claim(
-                    product=acquiring, domain=domain, owner_id=owner_id
+                    product=acquiring, domain=domain, owner_id=owner_id, upgrade=not dry_run
                 )
                 acquired.append((acquiring, domain, handle))
                 # An exclusive claim taken, released or changed between the listing and the
@@ -928,7 +939,7 @@ class DeletionEngine:
             detail = _error_text(exc) or "write claim acquisition failed"
             blocking: list[ClaimInfo] = []
             with suppress(Exception):
-                blocking = self.repo.list_claims(product=acquiring)
+                blocking = self._admission_claims(acquiring)
             raise ManifestError(
                 maintenance_refusal_message(
                     manager=self.manager,
@@ -943,6 +954,17 @@ class DeletionEngine:
             self._clear_maintenance_claims(acquired)
             raise
         return acquired
+
+    def _admission_claims(self, product: str) -> list[ClaimInfo]:
+        """Read by key the held claims an admission reads; never list the claims directory.
+
+        One listing of the product root names the stored groups, then one read per key.
+        """
+        from firecube.core.controlplane.manager import admission_domain_ids
+
+        groups = self.manager.top_level_directories(product=product)
+        domain_ids = admission_domain_ids(product, groups)
+        return list(self.manager.find_claims(product=product, domain_ids=domain_ids))
 
     def _clear_maintenance_claims(self, claims: Iterable[tuple[str, WriteDomain, Any]]) -> None:
         """Release each acquired claim, newest first; releasing stops its heartbeat too.
@@ -1113,8 +1135,10 @@ class DeletionEngine:
                     by_manifest.setdefault(c.manifest_path, []).append(c)
 
                 for m_uri, chunks in by_manifest.items():
+                    base = plan.bases.get(chunks[0].product)
+                    planned = {} if base is None else {"base": base}
                     try:
-                        count, size = self.repo.remove_from_manifest(m_uri, chunks)
+                        count, size = self.repo.remove_from_manifest(m_uri, chunks, **planned)
                         deleted_chunks += count
                         deleted_size += size
                     except Exception as e:
@@ -1903,7 +1927,10 @@ class DeletionEngine:
             raise ManifestError("No base URI configured")
 
         claims = self._acquire_maintenance_claims(
-            products=[product], operation="delete_spans", holder_run_id=holder_run_id
+            products=[product],
+            operation="delete_spans",
+            holder_run_id=holder_run_id,
+            dry_run=dry_run,
         )
 
         run_id = f"maintenance-delete-spans-{uuid.uuid4().hex}"

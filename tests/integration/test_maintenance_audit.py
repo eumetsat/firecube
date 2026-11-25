@@ -207,7 +207,7 @@ def test_execute_deletion_manifest_errors_complete_with_error_details(tmp_path):
 
     original_remove = manager.repo.remove_from_manifest
 
-    def _boom(manifest_uri: str, chunks_to_remove):
+    def _boom(manifest_uri: str, chunks_to_remove, *, base=None):
         raise RuntimeError("simulated mutation failure")
 
     plan = DeletionPlan(

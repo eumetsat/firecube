@@ -54,6 +54,8 @@ def _store_plan(
     chunks: list[SpanInfo] = []
     manifests: set[str] = set()
     seen: set[str] = set()
+    # The earliest head any pattern's query read: every later entry is checked at commit.
+    bases: dict[str, int] = {}
     for p in patterns:
         plan = product.manager.create_deletion_plan(
             pattern=p,
@@ -63,6 +65,8 @@ def _store_plan(
             **selection,
         )
         manifests.update(plan.manifest_files)
+        for name, head in plan.bases.items():
+            bases[name] = min(head, bases.get(name, head))
         for chunk in plan.chunks:
             if chunk.key not in seen:
                 seen.add(chunk.key)
@@ -74,6 +78,7 @@ def _store_plan(
         total_size=sum(chunk.size for chunk in chunks),
         products_affected={product.label},
         manifest_files=manifests,
+        bases=bases,
     )
 
 

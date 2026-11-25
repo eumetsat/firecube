@@ -150,6 +150,8 @@ def consolidate_time_coords(
         manager.check_exclusive_maintenance(
             product=identity.product_name, owner_id=f"consolidate-{uuid.uuid4().hex}"
         )
+        # The rewrite below writes before its run record: read the layout first.
+        manager.open_for_writing(product=identity.product_name)
     handle = create_zarr_store(uri=target, storage_config=storage_config, mode="a")
     root = zarr.open_group(**handle.zarr_kwargs(), mode="a", zarr_format=3, use_consolidated=False)
     reference = _read_consolidate_reference_index(manager, identity.product_name)

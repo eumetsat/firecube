@@ -288,6 +288,7 @@ def create_archive(
         holder_run_id=holder_run_id,
         since=since,
         new_run=new_run,
+        upgrade=not dry_run,
     )
     if dry_run:
         if run is not None:

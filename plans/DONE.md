@@ -1,5 +1,37 @@
 # Done
 
+## 2026-11-25 — A numbered ledger and a checkpoint make command cost flat in the number of prior runs
+
+**Decision.** The decisions of 2026-11-22 and 2026-11-23 replace the read of every run record with a numbered ledger and a checkpoint. The same work makes the public surface of v0.1.9 final. The base is commit `211eca35`. The code of this work ends at commit `5e1d359b`.
+
+- Ledger: `.firecube/ledger/<shard>/<number>.json` holds one entry for each completion, failure, abandon, delete, replace and maintenance run. A writer takes a number by create-if-absent. A shard holds 1,000 entries, so one listing returns at most 1,000 names (commit `522f4773`).
+- Terminal authority: the ledger entry that takes effect decides that a run is complete. The first terminal entry of an attempt wins, and a later one is void. `run.json` follows the entry and is information only. The first steps of an attempt are `schema.json`, the marker, `run.json` and the first segment. The last steps are the entry, `run.json` and the marker removal. The claim release follows.
+- Markers: `.firecube/attempts/` holds one flat marker for each attempt. A thread of the attempt renews its `hb` field every 30 s. A marker is stale 120 s after `hb`. The markers replace `.firecube/active/` and the store mark `_mark.json` of 2026-11-22.
+- Checkpoint: `.firecube/checkpoint/` holds the fold of the ledger in blocks of 256 slots. The writer of every 10th number writes it (commit `590e40fa`). A reader that finds it damaged replays the ledger. `.firecube/compact/` is gone. `chunks compact rebuild` writes a checkpoint at the head of the ledger, and `chunks compact status` reports it.
+- Questions: `ChunkManager` answers each question about the history by a question method (commits `fcd486ee` and `cdcbcc1d`). The renames are `list_spans`, `unfinished_runs`, `stale_runs`, `stale_claims`, `held_claims`, `find_index_record`, `find_run_journal`, `latest_producer` and `write_checkpoint`. `ChunkInfo` is `SpanInfo`, with half-open `slot_ranges`. `ensure_slot_index_model` is deleted.
+- Upgrade: every writer reads `schema.json` first. The first writer upgrades a store of an older layout, once. It numbers a fence run `ledger-upgrade` and the fence token `upgrade-fence`. The upgrade scans `runs/` and lists the segments of each ended run. It replays the events of each complete run, numbers one entry for each ended run and writes a checkpoint. The first write costs more than one scan. The token differs from `upgrade:<run id>`, so a legacy run named `fence` cannot collide with it. A layout that this version does not know is refused with exit 1 (commit `8e4a9935`).
+- Restore: `archive restore` runs under the exclusive claim. It skips attempt markers, guard files, `schema.json` and `checkpoint/`. The next writer folds the checkpoint again from the restored ledger. It upgrades an archive of the old layout before its own run completes. A failed upgrade records the failure without a number, through `record_run_failed(numbered=False)`, and keeps the old layout (commit `5139897e`). That record suppresses its own error. If it fails too, the run context numbers the failure, and the next upgrade of that store stops at the foreign entry.
+- Admission: a maintenance run lists `.firecube/attempts/` and refuses on every marker. It then reads by computed key the claims of `ADMISSION_CLAIM_DOMAINS`. It never lists `claims/` (commit `f2218879`). `chunks delete`, `chunks delete-span` and `zarr scrub` admit the same way (commit `f5423adb`).
+- Delete: a delete whose payload change fails records nothing. A span that a delete only touches keeps the slots outside the deleted chunks.
+- Failed-run lookup: the checkpoint keeps a count of the failed attempts that may have left spans, with `SUMMARY_VERSION` 3. The count only grows. While it is above 0, a refused plain rerun lists the runs to find the failed ones, so its cost grows with the history. A failed attempt that wrote a span and then succeeded under the same run id keeps the count above 0. The gate records this as a named exception.
+- Resume guard: a plain `resume_existing` append reads no run record to decide. It no longer refuses on a damaged event segment of a complete run. A `force_reingest` with no slice keys refuses on such a segment only at the replacement query, after the payload writes (commit `202b4068`).
+- GenericZarr: a run reads the time coordinate once, and checks it against the live metadata and length at each use. A batch reads the state array fresh at the slots that it overlaps. A tail truncation bumps the attribute `firecube_tail_generation`. Staged group discovery and seeding list no key under `.firecube/` (commits `e2ac5500` and `aa78cc3d`).
+- Public surface: `firecube.operations` does not export `ChunkManager`. It exports `ProductRecords`, the read view `product.records`, and the record types `RunInfo`, `SpanInfo`, `ClaimInfo`, `RunProducer`, `UnfinishedRuns`, `ReleaseRecord` and `Snapshot`. `RunInfo.ledger_number` is public. It is `None` for a run of the old layout. `ReleaseListing`, `list_releases_for_product`, `read_release_for_product` and `list_applied_zarr_metadata_revisions` left the declared exports of the module. The last name stays importable from it as an attribute. `product.records.list_applied_metadata_revisions` replaces it. The CLI read commands read through `product.records` (commits `73987591` and `a9c061b3`).
+- Defects fixed: a Ceph answer 409 is a refused conditional write, as 412 is (commit `40ac1484`). A printed abandon command carries `--yes-i-really-mean-it` where it needs it. A storage error of obstore in a run record exits 4. A reserved root attribute exits 2 before any payload write in both Zarr templates (commit `3a86bf18`).
+- Gate: `tests/architecture/test_command_cost_rows.py` holds the rule that a command's storage requests do not grow with the number of prior runs. It has one row for each of the 57 commands, in five classes. The classes are `COST_TESTED`, `PERMANENT`, `DEFERRED_V020`, `NO_HISTORY_READ` and `NO_HISTORY_OBSERVED`. It also holds the allowlist of callers of the whole-history reads (commit `5e1d359b`).
+- Evidence (ran, 2026-11-25): the gate has 4 `COST_TESTED`, 11 `PERMANENT`, 18 `DEFERRED_V020`, 11 `NO_HISTORY_READ` and 13 `NO_HISTORY_OBSERVED` rows. They sum to 57 commands.
+- Evidence (measured, request count): one append ingest into a store with 1,000 prior runs, on moto S3 through a counting proxy. The store holds 1,000 ingest runs and 1 preallocate run, so the receipt counts 1,001 runs. It has the history of the entry of 2026-11-22. At commit `211eca35` the `fsspec` driver sent 4,125 requests in each of 3 runs. They were 3,058 GET, 1,015 LIST, 29 HEAD, 6 bucket HEAD, 16 PUT and 1 DELETE requests. After the reads that decide nothing went (commit `202b4068`), it sent 119 in 1 run. They were 55 GET, 13 LIST, 28 HEAD, 6 bucket HEAD, 16 PUT and 1 DELETE requests.
+- Evidence (measured, request count): the `obstore` driver sent 4,114 requests at commit `211eca35`.
+- Evidence (measured, wall time): the ingest alone took 66.1 s to 66.9 s in 6 runs at commit `211eca35`. It took 3.8 s in 1 run at commit `202b4068`. The store is local moto, so the times say nothing about Ceph.
+- Evidence (measured, LIST count): at 10,000 claim records, staged group discovery sent 13 LIST requests before and 7 after, on both drivers. The seed of the root group sent 12 before and 6 after on `fsspec`, and 14 before and 8 after on `obstore`. No LIST names a key under `.firecube/`.
+- Evidence (measured, driver calls): a `chunks delete` made 84 calls with 10 retained released claim records and 94 with 20. After the admission by key it made 100 at both sizes. The old admission was cheaper below about 26 records (calculated from the two old counts and the new constant, not measured at that population).
+- Evidence (ran, 2026-11-25): a filtered lane near commit `5e1d359b` fails one row, `test_abandon_by_id_recovers_a_damaged_run_and_ingest_then_succeeds[segment_garbage_line]`. The receipt is the final lane receipt of 2026-11-25. The lane covers the unit, architecture, CLI, ledger, release, archive and invariant tests. It is not the full suite. The receipt does not record the selection command, so that command is not checked. `ruff check`, `ruff format --check` and `pyright` over the whole repository report no finding in the same receipt.
+- Not run: the cost on a Ceph endpoint and the cost of the first write after an upgrade at 1,000 prior runs. The full gates of the end of the work and the parity run against `v0.1.8` did not run either. No request count for the `obstore` driver after the change exists.
+- Open: the failing row names a completed run with an unreadable event segment. That run has no recovery path. An abandon after a completion changes nothing, so the printed abandon command is a dead end.
+- Open: the `DEFERRED_V020` rows, the named exception of the failed-run lookup, and the pruning of `checkpoint/` and the ledger shards stay for v0.2.0. `plans/TODO.md` records the open items.
+
+---
+
 ## 2026-11-22 — The store mark joins the marker prefix, and the run lifecycle is closed
 
 **Decision.** The decision of 2026-11-21 moves the store mark into the marker prefix and drops the cache fill from the full scan. The same decision covers the open findings of the review of 2026-11-21. The base is commit `07c13eb4`. The code of this work ends at commit `d83ebc0c`.
@@ -2041,7 +2073,7 @@ Closed 4 bugs and one dead-code removal surfaced during a production plugin's mi
 
 **T3 — staged-seed marker strip** (`db4752f`): `_seed_group_via_session` in `staged_metadata.py` now strips `firecube_static_written` from seeded array `zarr.json` payloads before writing them into the workspace. All other attrs (`_ARRAY_DIMENSIONS`, `_FillValue`, codecs, shape, dtype) are preserved. The final published target still carries the marker after second-run commit, so write-once enforcement is unaffected.
 
-**T4 — ScratchManager deletion** (`ba5542f`): Deleted `src/firecube/ingestor/runtime/scratch.py` and `tests/unit/test_scratch_manager.py`. Added `tests/unit/test_scratch_module_deleted.py` as a negative guard. Rationale: (a) zero internal callers in `src/`; (b) stdlib `tempfile.TemporaryDirectory` + `zipfile.ZipFile.extractall` is equivalent; (c) the variety of product package formats rules out a generic helper; (d) continues the API minimization trajectory (see P1 entry above). External: one plugin's `_scratch.py` shim needs a follow-up inline stdlib replacement.
+**T4 — ScratchManager deletion** (`ba5542f`): Deleted `src/firecube/ingestor/runtime/scratch.py` and `tests/unit/test_scratch_manager.py`. Added `tests/unit/test_scratch_module_deleted.py` as a negative guard. Rationale: (a) zero internal callers in `src/`. (b) stdlib `tempfile.TemporaryDirectory` + `zipfile.ZipFile.extractall` is equivalent. (c) The variety of product package formats rules out a generic helper. (d) It continues the API minimization trajectory (see the entry on unused exports above). External: one plugin's `_scratch.py` shim needs a follow-up inline stdlib replacement.
 
 ### Files touched (summary)
 
@@ -2185,7 +2217,7 @@ Evidence: `tests/sdk/test_public_api_surface.py` `_KEPT_CORE_API`, `_KEPT_INGEST
 
 ---
 
-## 2026-06-11 — Audit finding dispositions (A1-A7, S4-S8, C1-C9, T1-T7, P1-P2)
+## 2026-06-11 — Audit finding dispositions (A1-A7, S4-S8, C1-C9, T1-T7, unused exports, output path)
 
 All open findings from the 2026-06-11 repository audit are closed. Resolved-same-day findings (S1, S2, S3, and the guideline-doc drift items) were already recorded in DONE.md on 2026-06-11. The entries below cover the remaining open findings.
 
@@ -2245,9 +2277,9 @@ All open findings from the 2026-06-11 repository audit are closed. Resolved-same
 
 **T7 — 4 concurrency integration tests added.** Covers shared-product contention, WAL write ordering, workspace materialization races, and OTel context propagation under concurrency. Evidence: `tests/integration/test_concurrent_same_product.py`, `tests/integration/test_wal_concurrent_ordering.py`, `tests/integration/test_workspace_materialization_race.py`, `tests/integration/test_otel_context_concurrency.py`.
 
-**P1 — 5 unused exports removed from public API.** `ScratchManager`, `CoverageTracker` removed from `ingestor/api.py`; `RegionZarrWriter`, `fs_kwargs_for_uri`, `open_fsspec_url` removed from `core/api.py`. `RuntimeIngestContext` is deliberately kept. Evidence: `tests/sdk/test_public_api_surface.py`.
+**Unused exports — 5 removed from public API.** `ScratchManager`, `CoverageTracker` removed from `ingestor/api.py`. `RegionZarrWriter`, `fs_kwargs_for_uri`, `open_fsspec_url` removed from `core/api.py`. `RuntimeIngestContext` is deliberately kept. Evidence: `tests/sdk/test_public_api_surface.py`.
 
-**P2 — Internal `.output_path` reads migrated.** All internal reads of `result.output_path` migrated to `outputs.primary`; the compatibility property remains for external readers. Evidence: `tests/architecture/test_no_internal_output_path_reads.py`.
+**Output path — internal `.output_path` reads migrated.** All internal reads of `result.output_path` migrated to `outputs.primary`. The compatibility property remains for external readers. Evidence: `tests/architecture/test_no_internal_output_path_reads.py`.
 
 ---
 

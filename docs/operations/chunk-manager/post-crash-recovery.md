@@ -7,8 +7,8 @@ runs and clearing claims one at a time.
 
 !!! warning "Stop all writers before the sweep"
     Stop every writer for the product before you run the sweep. The sweep
-    abandons only runs that are **currently stale**. A run is stale when its
-    age is at least the staleness threshold. The committed run sweep also
+    abandons only runs that are **currently stale**. A run is stale when no
+    heartbeat of its attempt marker came for 120 seconds. The committed run sweep also
     releases claims, but only claims that are stale. A claim is stale 120
     seconds after its last heartbeat. The sweep releases a stale claim when its
     owner is a run that the sweep abandons or a run that is already terminal.
@@ -214,10 +214,9 @@ No runs found for MY_PRODUCT.zarr.
 No claims found.
 ```
 
-## Step 5: Rebuild the Compact Cache
+## Step 5: Write The Checkpoint (Optional)
 
-After a bulk sweep, rebuild the compact cache to restore fast query
-performance:
+The sweep needs no rebuild. The ledger decides every answer, and a writer writes the [checkpoint](compact.md) at every 10th ledger number. To write it at once, run the rebuild after Step 4. The rebuild refuses while a claim or an unfinished run exists.
 
 ```bash
 firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
@@ -226,10 +225,12 @@ firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
 Expected output:
 
 ```text
-Rebuilt compact cache for MY_PRODUCT: generation=<n> records=<n>
+Rebuilt compact cache for MY_PRODUCT: checkpoint=<n> head=<n> repaired_blocks=<n>
 ```
 
-Preview first if you want to confirm what the rebuild will touch:
+The message keeps the old words "compact cache". It reports the checkpoint.
+
+Preview first if you want to see what the rebuild will do:
 
 ```bash
 firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr" --dry-run
@@ -305,7 +306,7 @@ firecube chunks claims clear \
 | Dry-run shows fewer runs than `runs list --status started` | Some runs are not yet stale. A damaged run shows only under `--status damaged`. | Wait, or use `--run-id` per run. |
 | `claims list` still shows entries after the sweep | A new writer started between steps. | Stop the writer and repeat the sweep. |
 | `runs abandon --all-stale` exits 1 with "could not be listed" | Firecube could not list the claims, so it abandoned no run. | Fix the listing error and run the sweep again. |
-| Compact cache rebuild fails | The event log is corrupt or missing. | If `chunks runs list --status damaged` shows a run, see [Abandon A Damaged Run](abandon-damaged-run.md). |
+| `chunks compact rebuild` exits 1 | A run has not ended, or an event segment of a run is corrupt. | If `chunks runs list --status damaged` shows a run, see [Abandon A Damaged Run](abandon-damaged-run.md). If the run is complete, see [A Completed Run With An Unreadable Segment](abandon-damaged-run.md#a-completed-run-with-an-unreadable-segment). |
 
 ## Resume Ingestion
 
@@ -326,4 +327,4 @@ firecube ingest <plugin> \
 
 - **[Recover Runs And Claims](recover.md)** — single-run and single-claim recovery
 - **[Inspect ChunkManager State](inspect.md)** — confirm state before and after recovery
-- **[Compact Cache](compact.md)** — rebuild the compact cache
+- **[Checkpoint](compact.md)** — write the checkpoint again

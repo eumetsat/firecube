@@ -398,6 +398,35 @@ def test_restore_copies_no_archived_attempt_marker_p23fix_e5(
     assert _ingest(target).exit_code == 0
 
 
+def test_restored_started_run_lists_started_is_not_unfinished_and_abandon_ends_it_p23fix_e5(
+    tmp_path: Path,
+) -> None:
+    """The archive holds a started run, its marker and an `active/` leftover; the restore keeps the run.json."""
+    archive, source = _archive_of(tmp_path), tmp_path / "cube.zarr"
+    live = _manager(tmp_path, "live")
+    live.record_run_started(**_rec(source, "live"))
+    (source / ".firecube/active").mkdir()
+    (source / ".firecube/active/live").write_text("{}")
+    kept = (".firecube/runs/live/", ".firecube/attempts/live~", ".firecube/active/live")
+    with zipfile.ZipFile(archive, "a") as zf:
+        for path in filter(Path.is_file, (source / ".firecube").rglob("*")):
+            if path.relative_to(source).as_posix().startswith(kept):
+                zf.write(path, path.relative_to(source).as_posix())
+    live.close()
+    target = tmp_path / "restored.zarr"
+    assert CliRunner().invoke(cli, _restore_args(archive, target, False)).exit_code == 0
+
+    assert _markers(target) == [] and not (target / ".firecube/active").exists()
+    restored = _manager(tmp_path, "restored", product="restored.zarr")
+    statuses = lambda: [r.status for r in restored.list_runs(product="p") if r.run_id == "live"]  # noqa: E731
+    assert statuses() == ["started"]
+    assert restored.unfinished_runs(product="p").runs == ()
+    restored.abandon_run(product="p", run_id="live", reason="restored without its attempt")
+    assert statuses() == ["abandoned"]
+    restored.close()
+    assert _ingest(target).exit_code == 0
+
+
 def test_restore_killed_after_clearing_the_target_keeps_its_marker_and_is_caught_p23fix_e5(
     tmp_path: Path,
 ) -> None:

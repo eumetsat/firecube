@@ -92,13 +92,15 @@ def _preflight_create(
     holder_run_id: str | None,
     since: str | None,
     new_run: Callable[[ChunkManager], MaintenanceRun],
+    upgrade: bool,
 ) -> tuple[ArchiveCreatePlan, _ArchiveBase | None, MaintenanceRun | None]:
     """Make each refusal of `create_archive` that reads can make, and return its plan.
 
-    Reads only: the call takes no claim and writes nothing. The order is the run's: the
-    options, the admission, the product's label, the archive path and the source, then
-    the base `since` names. A product's run is built by `new_run` on a control plane
-    the call opens.
+    The call takes no claim. It writes nothing, except that with `upgrade` the admission
+    first upgrades a product written before the ledger; a real run passes it. The order is
+    the run's: the options, the admission, the product's label, the archive path and the
+    source, then the base `since` names. A product's run is built by `new_run` on a control
+    plane the call opens.
 
     Returns:
         The plan, the base of an incremental archive or `None`, and the admitted run or
@@ -161,7 +163,7 @@ def _preflight_create(
             with _claim_refusals_as_archive_errors(
                 product=product.label, operation=MAINTENANCE_OP_ARCHIVE_CREATE
             ):
-                run.admit()
+                run.admit(upgrade=upgrade)
             # The run's claim refuses another label; a label stamped after this check refuses there.
             refuse_other_product_label(product.session, product.label)
         try:

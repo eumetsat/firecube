@@ -78,6 +78,7 @@ from typing import Any
 
 import pytest
 
+from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from tests.helpers.older_release import (
     assert_tree_is_commit,
     current_tree,
@@ -290,6 +291,8 @@ def _project_schema_rows(files: list[str], schema: bytes, *document_sets: dict[s
     blob = f"metadata/blobs/sha256/{digest[7:9]}/{digest[7:]}"
     manifests = [n for n in document_sets[0] if n.startswith("metadata/manifests/")]
     stamped = "<SIZE>" if _RUNTIME_STAMP.search(schema) else len(schema)
+    held = {"digest": digest, "kind": "firecube_schema", "path": SCHEMA_PATH, "size": len(schema)}
+    row_bytes = len(json.dumps(held, sort_keys=True, separators=(",", ":")))
     for documents in document_sets:
         size: int | str = len(schema) if documents is document_sets[0] else stamped
         for name in manifests:
@@ -300,6 +303,10 @@ def _project_schema_rows(files: list[str], schema: bytes, *document_sets: dict[s
             if name.startswith("releases/inventories/"):
                 keys = {r["key"] for r in document["objects"]}
                 assert SCHEMA_PATH not in keys, "an inventory holds schema.json"
+                for row in document["objects"]:
+                    if row["key"].startswith(".firecube/metadata/manifests/"):
+                        # The recorded manifest holds the schema row: one more compact JSON row.
+                        row["size"] += 1 + row_bytes
                 for key in (SCHEMA_PATH, f".firecube/{blob}"):
                     document["objects"].append({"digest": digest, "key": key, "size": size})
     if manifests:
@@ -402,6 +409,17 @@ def _observe(
     completed = run_cli(current_tree(), *_commands(copy, tmp_path)[command])
 
     documents, files, events = _read_state(copy)
+    # The local driver leaves a permanent guard file beside a key it writes conditionally. The
+    # recorded cells hold the one of `claims/`; the ones of the control root and of a run
+    # directory come from the conditional writes of this version, so one the cube did not hold
+    # before the command is no state.
+    files = [
+        n
+        for n in files
+        if n in before_files
+        or not n.endswith(GUARD_FILE_NAME)
+        or not (n == GUARD_FILE_NAME or n.startswith("runs/"))
+    ]
     checked = _check_sizes(copy, documents)
     if expect_upgrade:
         _remove_ledger_layout(files, events, before_documents, before_schema, documents, checked)
@@ -420,6 +438,13 @@ def _observe(
         stdout: Any = json.loads(completed.stdout)
     except json.JSONDecodeError:
         stdout = completed.stdout
+    if expect_upgrade and isinstance(stdout, dict) and "storage" in stdout.get("metrics", {}):
+        # The pointer to the newest control-plane state is the checkpoint hint now; the recorded
+        # cell named the compact cache's LATEST.json.
+        storage = stdout["metrics"]["storage"]
+        hint = f"{copy.as_uri()}/.firecube/checkpoint/_hint.json"
+        assert storage["latest_pointer"] == hint, storage
+        storage["latest_pointer"] = f"{copy.as_uri()}/.firecube/compact/LATEST.json"
     if isinstance(stdout, str) and stdout.startswith("Run ID"):
         header, *rows = stdout.splitlines()
         # The listing follows the directory order of the store, which is not part of the contract.

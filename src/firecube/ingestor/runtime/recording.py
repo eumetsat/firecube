@@ -188,10 +188,13 @@ class SpanRecorder:
         Raises:
             ManifestError: Prior spans exist and the new coverage is empty.
         """
-        base = self._chunk_manager.repo.ledger(product).head()
-        prior_spans = _list_prior_active_spans_for_replacement(
-            self._chunk_manager, product=product, run_id=run_id, slice_meta=meta
-        )
+        repo = self._chunk_manager.repo
+        # One head search serves the base and the view: the view holds every entry up to it.
+        with repo.run_entries_cache_scope():
+            base = repo.ledger_view(product).head
+            prior_spans = _list_prior_active_spans_for_replacement(
+                self._chunk_manager, product=product, run_id=run_id, slice_meta=meta
+            )
         if prior_spans and not coverage:
             product_uri = self._chunk_manager.get_product_root(product)
             raise ManifestError(

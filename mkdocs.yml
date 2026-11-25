@@ -196,7 +196,7 @@ nav:
       - Abandon A Damaged Run: operations/chunk-manager/abandon-damaged-run.md
       - Post-Crash Recovery: operations/chunk-manager/post-crash-recovery.md
       - Delete And Reingest: operations/chunk-manager/delete.md
-      - Compact Cache: operations/chunk-manager/compact.md
+      - Checkpoint: operations/chunk-manager/compact.md
     - Archive:
       - Overview: operations/archive/index.md
       - Create: operations/archive/create.md

@@ -6,7 +6,7 @@ be used for fast inspection and cleanup.
 
 Use this page for the concept. Use
 [ChunkManager Operations](../operations/chunk-manager/index.md) when you need to
-inspect, recover, delete, rebuild the compact cache, or migrate a product.
+inspect, recover, delete, rebuild the checkpoint, or migrate a product.
 
 !!! note
     In `firecube chunks`, "chunk" means a ChunkManager record about Firecube
@@ -25,8 +25,12 @@ inspect, recover, delete, rebuild the compact cache, or migrate a product.
   coverage information.
 - **Claims** coordinate write domains so conflicting work does not write the
   same product area at the same time.
-- **The compact cache** is a derived read model used by inspection and cleanup
-  commands. Firecube can rebuild it from the authoritative run history.
+- **The ledger** is the numbered record of how each run ended. The ledger entry
+  that takes effect decides the state of a run. See
+  [Ledger](../reference/control-plane-spec.md#ledger).
+- **The checkpoint** is the stored fold of the ledger. Readers start from it and
+  read only the entries after it. If it is missing or damaged, Firecube replays
+  the ledger. See [Checkpoint](../reference/control-plane-spec.md#checkpoint).
 
 ## Why It Matters
 
@@ -48,19 +52,19 @@ firecube chunks list \
 Then use the operation page that matches what you found:
 
 - **[Inspect](../operations/chunk-manager/inspect.md)** for detailed lists of
-  records, runs, claims, and the compact cache.
+  records, runs, claims, and the checkpoint.
 - **[Recover Runs And Claims](../operations/chunk-manager/recover.md)** when a
   run is stuck or a claim is stale.
 - **[Delete And Reingest](../operations/chunk-manager/delete.md)** when records
   or storage data need cleanup.
-- **[Compact Cache](../operations/chunk-manager/compact.md)**
-  when the compact cache is missing, stale, or needs rebuilding.
+- **[Checkpoint](../operations/chunk-manager/compact.md)**
+  when the checkpoint is missing or damaged, or you want to write it at once.
 
 Do not edit ChunkManager records by hand.
 
 ## Next Steps
 
-- **[ChunkManager Operations](../operations/chunk-manager/index.md)** — inspect, recover, delete, rebuild the compact cache, or migrate a product
+- **[ChunkManager Operations](../operations/chunk-manager/index.md)** — inspect, recover, delete, rebuild the checkpoint, or migrate a product
 - **[Product Storage](storage.md)** — understand targets, drivers, and write modes
 - **[Storage & ChunkManager](chunkmanager.md)** — return to the product storage model
-- **[Glossary](glossary.md)** — check related terms such as run, span, claim, and compact cache
+- **[Glossary](glossary.md)** — check related terms such as run, span, claim, and checkpoint

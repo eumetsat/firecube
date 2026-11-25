@@ -90,7 +90,13 @@ Confirm that its writer is stopped, then clear the claim. See
 [Clear A Blocking Claim](#clear-a-blocking-claim).
 
 If the run is already terminal, the command keeps its status. It still
-releases the claims that the run owns.
+releases the claims that the run owns. The abandon of a completed run does not
+undo the completion.
+
+The abandon by `--run-id` leaves the attempt marker of the run. Only the stale
+sweep deletes it. A maintenance command, such as `chunks delete`, refuses while
+the marker exists. See
+[A Marker Blocks The Deletion](delete.md#a-marker-blocks-the-deletion).
 
 Verify:
 

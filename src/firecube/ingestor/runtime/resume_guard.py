@@ -511,6 +511,12 @@ class ResumeGuard:
         plugin_filter: dict[str, Any],
         time_overlaps: tuple[Any, Any] | None = None,
     ) -> list[Any]:
+        """Return the active spans of the product's failed runs that `plugin_filter` admits.
+
+        The history is read only when a failed run may have left spans.
+        """
+        if not self.chunk_manager.failed_runs_may_hold_spans(product=product):
+            return []
         failed_run_ids = self._failed_run_ids(product=product)
         if not failed_run_ids:
             return []

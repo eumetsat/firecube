@@ -202,69 +202,29 @@ File upstream at `https://github.com/ecmwf/tensogram` if Phase 1 implementation 
 - **Architectural shape if pursued:** A small bookkeeping change in `IndexedRegionStrategy._dispatch_static_intent` (`src/firecube/ingestor/runtime/zarr/strategies/indexed_region.py`, lines 334-367) to handle `time_indexed=True + kind="static"` without assuming the array is non-time-indexed. `RegionZarrWriter.write_static` likely needs no change — the write-once marker logic is already array-content-agnostic.
 - **Cross-references:** DONE.md entry for "firecube zarr preallocate — typed-config and spec-attrs parity" (2026-06-25).
 
-### §16 — Wave 2: LSM active-run index + completed-slots bitmap for O(range) resume-guard
+### §16 — Index of active runs and completed slots for the resume guard — RESOLVED (2026-11-25)
 
-- UNDECIDED. The active-run markers exist since 2026-11-21. The rest is open.
+- RESOLVED (2026-11-25)
 
-- **Built (2026-11-22):** The markers `.firecube/active/<run_id>` and the store mark `.firecube/active/_mark.json` exist. The writer takes the order of the structural design below. The run events carry the `schema_version` `v3`. One listing of `.firecube/active/` answers whether the store is marked and which runs are marked. `ChunkManager.unfinished_runs` is that question. The question never creates `.firecube/`. The spec is `docs/reference/control-plane-spec.md`.
-- **The mark path (2026-11-22):** The store mark lives in the marker prefix, in the file `active/_mark.json`. An absent prefix and an emptied prefix both read as unmarked, on every driver. The first layout kept the mark in `.firecube/active.json`. On S3, an empty `active/` prefix does not exist, so the listing failed and the question scanned every run record. The mark inside the prefix keeps the prefix non-empty. A marker name escapes a leading `_`, so no marker equals the mark.
-- **The cost (measured, moto S3):** An append ingest after 1,000 prior runs sends 4,125 requests on the `fsspec` driver. It sends 4,114 on the `obstore` driver. The same ingest sent 8,133 on `fsspec` before the work of 2026-11-22. At 10 and 100 prior runs, `fsspec` sends 164 and 524, and `obstore` sends 153 and 513. The slope is approximately 4 requests for each prior run. The listing of `active/` does not grow with the size of the completed history. More active or leftover markers can need more LIST requests. The 4 requests are 1 LIST and 3 GET. The measurement counted 3,058 GET and 1,015 LIST at 1,000 runs.
-- **Dropped:** Filling the run-entry cache from the full scan. The marker layout makes the question cheap. The cache fill would not lower the 4 requests of each prior run.
-- **Left:** (1) The completed-slots bitmap and the span index. (2) A remover for a marker that stays beside a terminal run. It is in `plans/TODO.md`. Neither is built.
+- **Goal that was set:** A plain ingest decides on resume without reading every run record.
+- **What settled it:** The numbered ledger and its checkpoint answer the history questions by key. The attempt markers in `.firecube/attempts/` answer which runs are unfinished. The checkpoint holds the covered slots in blocks of 256 slots for each group, so a resume question reads only the blocks that it touches. An append ingest after 1,000 prior runs costs the same as after 10.
+- **Measured:** One append ingest after 1,000 prior runs sent 4,125 requests on the `fsspec` driver at the start of this work. The cost gate in `tests/architecture/test_command_cost_rows.py` now holds the flat cost.
+- **Dropped:** The fill of the run-entry cache from a full scan. No cache needs it.
+- **Record:** `plans/DONE.md`, 2026-11-25. The commands that still read the whole history are in `plans/TODO.md`, section "Due in v0.2.0".
 
-- **Goal:** Reduce `ResumeGuard.enforce()` from O(N) to O(range) by adding a derived read-model (per DESIGN §27) that captures active runs and completed slots without depending on full run-directory enumeration. Wave 1 (commit `7847254`) added memoization as a short-term fix; Wave 2 replaces the underlying scan with a purpose-built index.
+### §17 — Prune terminal runs and checkpoint versions
 
-- **Structural design (LSM-style):**
-  - **Active-run marker files** under `.firecube/active/<run_id>` — created BEFORE `EVENT_RUN_STARTED` WAL append, deleted AFTER terminal event append. Ordering ensures the marker overhangs both crash windows (prefer false blockers over missed conflicts).
-  - **Completed-slots bitmap:** immutable base per `(group, fixed_slot_block)` rebuilt at snapshot time, plus immutable per-completion delta shards. Sharded by STABLE `(group, fixed_slot_block)` — not pod-assigned ranges — so orchestration replay produces identical index layout.
-  - **Write-ordering rules:** prefer false blockers over missed conflicts at every crash window. A marker present with no WAL entry is a safe false-positive; a missing marker with a WAL entry is a missed conflict.
-  - **Rebuild-from-WAL protocol:** snapshot compaction rebuilds the base bitmap; delta shards can be discarded after inclusion in the next base.
+- UNDECIDED. The pruning is due in v0.2.0. The auto-rebuild part is resolved (2026-11-25).
 
-- **Code sites this design addresses:**
-  - `_snapshot.py:138` — second `list_run_entries` call that full-scans the run directory; Wave 2's active-run index eliminates this.
-  - `resume_guard.py:405-410` — completed-span check with no slot-range predicate; Wave 2's bitmap replaces the linear scan with a range lookup.
-
-- **Test gaps to cover before accepting:**
-  - Crash-window ordering: marker written but no WAL entry yet; WAL terminal written but marker delete failed; delta shard written but WAL append failed.
-  - Boundary correctness: adjacent inclusive vs half-open slot ranges in the bitmap.
-  - Corruption/missing bitmap fallback: must degrade gracefully to full WAL replay, not silent skip.
-
-- **Blocked on:** Wave 2 planning session confirming schema bump is acceptable and that the active-run marker directory does not conflict with any existing `.firecube/` layout invariants.
-
-- **Cross-links:**
-  - DONE.md entry closing Wave 1 (added by T16 of this plan).
-  - Wave 1 memoization foundation: commit `7847254` (`perf(resume-guard): memoize run-entry scan`).
-  - DESIGN.md §27 (derived read-model doctrine).
-
-- **Related work**: Issue #26 Wave 1.5 (DONE.md 2026-08-25) reduced sweep-time
-  enumeration cost in `abandon_stale_runs`, `clear_stale_claims`, and
-  `_get_run_entry` via targeted per-run/per-claim reads. The
-  `_snapshot.py:136` bullet above and the `resume_guard.py:405-410`
-  bitmap remain OPEN — the full remedy for the snapshot cost still
-  belongs to this Wave 2 design.
-
-### §17 — Wave 3: terminal run pruning + auto-rebuild triggers
-
-- UNDECIDED / DEFERRED (until Wave 2 lands)
-
-- **Goal:** Bound the growth of `.firecube/runs/` directory count and eliminate manual-rebuild-on-completion friction. Wave 2 makes reads cheap regardless of directory count, but doesn't shrink it. Wave 3 addresses the accumulation problem.
-
-- **Fix 4 — prune terminal run dirs past a cutoff:**
-  - Caveat: `_load_history_records` at `_projection.py:182-193` iterates ALL runs to reconstruct `chunks list --include-replaced` history. Pruning breaks that history for pruned generations.
-  - Safe options:
-    - (a) Prune only `complete` runs (not `failed` or `abandoned`) past the cutoff, accepting replaced-chunk-history loss for that generation.
-    - (b) Archive rather than delete: compress and move to `runs-archive/`, preserving history at the cost of a two-tier scan.
-  - Decision deferred: neither option is obviously correct without knowing how often `--include-replaced` history is queried in practice.
-
-- **Fix 5 — auto-rebuild snapshot on ingest completion:**
-  - Caveat: at K8s scale, "completion" is one pod ending out of potentially hundreds per campaign. Auto-rebuild on every pod exit would thrash and mostly fail (rebuild is blocked by non-terminal runs from concurrent pods).
-  - Need either a "quiet period" heuristic (rebuild only when no active runs remain) or a scheduled maintenance job decoupled from the ingest path.
-  - Decision deferred: the right trigger depends on operational topology (single-pod vs multi-pod campaigns) and is not yet known.
-
-- **Code sites this design addresses:**
-  - `_projection.py:182-193` — `_load_history_records` that iterates all runs; pruning must not silently break this.
-
-- **Blocked on:** Wave 2 landing (the active-run index and bitmap make it safe to reason about "no active runs" without a full scan, which is a prerequisite for the quiet-period heuristic in Fix 5).
+- **Goal:** Bound the growth of `.firecube/runs/` and `.firecube/checkpoint/`. The ledger makes reads flat in the number of runs. It does not shrink the store.
+- **Resolved part:** A checkpoint is written by the writer of every 10th ledger entry. No trigger and no quiet-period rule is needed. `chunks compact rebuild` writes one by hand.
+- **Open part:** Prune the run directories of terminal runs past a cutoff. A pruning job must also remove the old manifests and block versions under `checkpoint/`.
+- **Caveat:** `_load_history_records` in `src/firecube/core/controlplane/_projection.py` reads every run to answer `chunks list --include-replaced`. Pruning a run loses that history for its generation.
+- **Safe options:**
+  - Prune only `complete` runs past the cutoff, and accept the loss of replaced-chunk history for them.
+  - Move the runs to an archive prefix, and keep the history at the cost of a second tier.
+- **Constraint:** A pruning job bumps the layout version. Every v0.1.9 writer then refuses the store. Version 0.1.9 holds no pruning floor record.
+- **Blocked on:** A decision between the two options. It needs to know how often `--include-replaced` history is queried.
 
 ### §34 Gridding extensions — boundary correctness (grid/healpix binners)
 

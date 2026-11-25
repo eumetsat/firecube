@@ -229,7 +229,7 @@ def rechunk_product(
             sources=[(manager, label)],
             warn=warn,
         )
-        run.admit()
+        run.admit(upgrade=not dry_run)
         if dry_run:
             _report_plan(report, planned.plan)
             report(f"{state.describe()}; nothing is written")

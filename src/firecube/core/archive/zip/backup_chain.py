@@ -39,9 +39,15 @@ from typing import IO, TYPE_CHECKING, Any, BinaryIO, Final
 import zarr
 
 from firecube.core.archive._common import (
+    LEDGER_PHASE,
     PRODUCT_LABEL_KEY,
-    is_active_run_key,
+    holds_history,
+    is_run_marker_key,
+    refuse_damaged_ledger,
     refuse_other_product_label,
+    restore_order,
+    set_restored_layout,
+    skipped_on_restore,
 )
 from firecube.core.archive.zip.archive import (
     _dimension_names,
@@ -223,7 +229,7 @@ def _read_backup(path: Path, digest: str, archive: str) -> ChainBackup:
                     entries[info.filename] = entry_digest
             entries = {key: entries[key] for key in keys}
             _refuse_invalid_metadata(
-                zf, [key for key in keys if not is_active_run_key(key)], str(path)
+                zf, [key for key in keys if not is_run_marker_key(key)], str(path)
             )
             product_label = archived_product_label(zf, str(path))
     except (ValueError, zipfile.BadZipFile, OSError, ProductLabelConflictError) as exc:
@@ -347,7 +353,8 @@ def resolve_backup_chain(path: str) -> list[ChainBackup]:
     `previous_backup_digest` and name the marker's `previous_release`. Each backup must
     pass the zip restore's entry, CRC and metadata checks. Each of the `deleted_keys` must
     be a relative product key that the state before it holds. A backup that records a
-    product label must record the backup chain's label, `backup_chain_label`.
+    product label must record the backup chain's label, `backup_chain_label`. The keys the
+    chain leaves must pass `refuse_damaged_ledger`.
 
     Args:
         path: Local path or `file://` URI of the newest backup.
@@ -417,6 +424,10 @@ def resolve_backup_chain(path: str) -> list[ChainBackup]:
     backups = newest_first[::-1]
     _refuse_inconsistent_deletes(backups, archive)
     _refuse_other_labels(backups, archive)
+    try:
+        refuse_damaged_ledger(_final_keys(backups), archive)
+    except ValueError as exc:
+        raise _broken(archive, backups[-1].path, Message("{error}", error=str(exc))) from exc
     return backups
 
 
@@ -567,7 +578,7 @@ def refuse_symlinked_target(backups: Sequence[ChainBackup], session: StorageSess
     components: dict[str, tuple[ChainBackup, str]] = {}
     for backup in backups:
         for key in (*backup.entries, *backup.deleted_keys):
-            if is_active_run_key(key):
+            if is_run_marker_key(key):
                 continue
             parts = key.split("/")
             for end in range(1, len(parts) + 1):
@@ -621,15 +632,15 @@ def _put_entries(
     backup: ChainBackup,
     root: Path | None,
     archive: str,
-    kept: frozenset[str],
+    keys: Sequence[str],
 ) -> None:
-    """Put each product key of `backup` from `zf`; refuse an entry whose bytes differ.
+    """Put `keys` of `backup` from `zf`, in `restore_order`; refuse an entry whose bytes differ.
 
-    The keys are the ones `resolve_backup_chain` recorded, so an entry it did not see is
-    never put. A key in `kept` stays as the target holds it. An active-run key is never put.
+    Each key is one `resolve_backup_chain` recorded for `backup`, so an entry it did not see is
+    never put.
     """
     product_uri = session.product.product_uri
-    for key in sorted(k for k in backup.entries.keys() - kept if not is_active_run_key(k)):
+    for key in sorted(keys, key=restore_order):
         try:
             data = zf.read(key)
         except (KeyError, zipfile.BadZipFile, OSError) as exc:
@@ -652,17 +663,20 @@ def restore_backup_chain(
     overwrite: bool = False,
     keep_run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Restore a resolved backup chain into the session's product, the full backup first.
+    """Restore the state a resolved backup chain leaves into the session's product.
 
     Before any write, every backup must still have the digest `resolve_backup_chain`
     recorded, no symlink may lie on the local path of a restored key, and the target may
     record no other product label than the backup chain. No backup replaces or deletes a
-    target's label stamp. The full backup
-    then prepares the target as the zip restore does and puts its entries. Each incremental
-    backup first deletes its `deleted_keys`, one literal object each, with the local
-    directories that leaves empty. It then puts its entries. Every entry put must hash to
-    its recorded digest. Last, every restored object is read back against its archive
-    entry, and no object may remain at a deleted key.
+    target's label stamp. The restore then prepares the target as the zip restore does.
+    It puts each key the chain leaves once, from the newest backup that holds it: every
+    payload key first, then the control plane, then the ledger from the highest entry down,
+    newest backup first, so entry 1 goes last (`restore_order`). A key the
+    chain deletes is never put; one the target held is removed first, with the local
+    directories that leaves empty. Every entry put must hash to its recorded digest. Every
+    restored object is then read back against its archive entry, and no object may remain at
+    a deleted key. No key `skipped_on_restore` names is put or deleted. Last,
+    `set_restored_layout` sets the layout of the restored keys.
 
     Args:
         backups: The backup chain `resolve_backup_chain` returned, the full backup first.
@@ -678,8 +692,8 @@ def restore_backup_chain(
     Raises:
         ValueError: `backups` is empty or does not start with a full backup.
         BackupChainError: A backup or entry changed since `resolve_backup_chain`, a symlink
-            lies on a restored key's path, the target lacks a key an incremental backup
-            deletes, or a restored object does not match its archive entry.
+            lies on a restored key's path, or a restored object does not match its archive
+            entry.
         FileExistsError: `target` holds a Zarr store and `overwrite` is False.
         ProductLabelMismatchError: The target records another product label.
         ProductLabelConflictError: An unstamped target's records name several labels.
@@ -691,56 +705,72 @@ def restore_backup_chain(
     require_target_is_product(target, session.product.product_uri)
     archive = str(backups[-1].path)
     root = _local_root(session)
-    full_backup = backups[0]
-    expected: dict[str, tuple[ChainBackup, str]] = {
-        key: (full_backup, digest)
-        for key, digest in full_backup.entries.items()
-        if not is_active_run_key(key)
-    }
-    removed: dict[str, ChainBackup] = {}
-    for backup in backups[1:]:
+    for backup in backups:
         _open_unchanged(backup, archive).close()
     refuse_symlinked_target(backups, session)
     if (label := backup_chain_label(backups)) is not None:
         refuse_other_product_label(session, label)
     product_uri = session.product.product_uri
-    with _open_unchanged(full_backup, archive) as handle, zipfile.ZipFile(handle) as zf:
-        _prepare_target(
-            local_path_from_target(target), overwrite=overwrite, keep_run_id=keep_run_id
-        )
-        # A target stamp records the backup chain's label, checked above, and is
-        # create-only: no backup replaces or deletes it.
-        kept = frozenset(
-            {PRODUCT_LABEL_KEY} if session.exists(product_uri.join(PRODUCT_LABEL_KEY)) else ()
-        )
-        _put_entries(session, zf, full_backup, root, archive, kept)
-
-    for backup in backups[1:]:
-        # Deletes come first: a replacement key may sit where a deleted key, or its
-        # directory, was. `resolve_backup_chain` refused a backup that holds and deletes a key.
-        for key in backup.deleted_keys:
-            if key in kept or is_active_run_key(key):
-                continue
-            uri = product_uri.join(key)
-            if not session.exists(uri):
-                reason = Message(
-                    "the target does not hold {key!r}, which the incremental backup deletes",
-                    key=key,
-                )
-                raise _broken(archive, backup.path, reason)
-            _refuse_symlink(root, key, backup, archive)
-            session.delete_literal(uri)
+    supplier, deleted = _final_state(backups)
+    _prepare_target(
+        local_path_from_target(target),
+        overwrite=overwrite,
+        keep_run_id=keep_run_id,
+        history=holds_history(supplier),
+    )
+    # A target stamp records the backup chain's label, checked above, and is
+    # create-only: no backup replaces or deletes it.
+    kept = frozenset(
+        {PRODUCT_LABEL_KEY} if session.exists(product_uri.join(PRODUCT_LABEL_KEY)) else ()
+    )
+    final = {key: owner for key, owner in supplier.items() if not skipped_on_restore(key)}
+    removed = {key: owner for key, owner in deleted.items() if not skipped_on_restore(key)}
+    # A deleted key the target holds goes first: a final key may sit where it, or its
+    # directory, was.
+    for key, owner in removed.items():
+        if key not in kept and _holds_object(session, root, key):
+            _refuse_symlink(root, key, owner, archive)
+            session.delete_literal(product_uri.join(key))
             _remove_empty_parents(root, key)
-            expected.pop(key, None)
-            removed[key] = backup
-        with _open_unchanged(backup, archive) as handle, zipfile.ZipFile(handle) as zf:
-            _put_entries(session, zf, backup, root, archive, kept)
-        for key in backup.entries:
-            if is_active_run_key(key):
-                continue
-            expected[key] = (backup, backup.entries[key])
-            removed.pop(key, None)
+    # Every final payload key before any control key, every control key before the ledger,
+    # and the ledger from the newest backup down, so entry 1 of the full backup goes last.
+    for phase in sorted({restore_order(key)[0] for key in final}):
+        for backup in reversed(backups) if phase == LEDGER_PHASE else backups:
+            keys = [
+                key
+                for key, owner in final.items()
+                if owner is backup and key not in kept and restore_order(key)[0] == phase
+            ]
+            if keys:
+                with _open_unchanged(backup, archive) as handle, zipfile.ZipFile(handle) as zf:
+                    _put_entries(session, zf, backup, root, archive, keys)
 
+    expected = {key: (owner, owner.entries[key]) for key, owner in final.items()}
     written = {key: entry for key, entry in expected.items() if key not in kept}
     _verify_restored(session, written, removed, archive)
+    set_restored_layout(session, expected)
     return _summary(session, backups, target, sorted(expected))
+
+
+def _final_state(
+    backups: Sequence[ChainBackup],
+) -> tuple[dict[str, ChainBackup], dict[str, ChainBackup]]:
+    """Return the backup that supplies each key the chain leaves, and the keys it deletes.
+
+    Each deleted key maps to the backup that deletes it last.
+    """
+    supplier: dict[str, ChainBackup] = {}
+    deleted: dict[str, ChainBackup] = {}
+    for backup in backups:
+        for key in backup.deleted_keys:
+            supplier.pop(key, None)
+            deleted[key] = backup
+        for key in backup.entries:
+            supplier[key] = backup
+            deleted.pop(key, None)
+    return supplier, deleted
+
+
+def _final_keys(backups: Sequence[ChainBackup]) -> set[str]:
+    """Return the product keys the backup chain leaves, its deletes applied in order."""
+    return set(_final_state(backups)[0])

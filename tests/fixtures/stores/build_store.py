@@ -9,6 +9,10 @@ mark and a compact cache. The `v018` profile writes what firecube v0.1.8 writes:
 complete runs, one failed run and one started run, and no `.firecube/active/`.
 """
 
+# This script targets the 211eca35 tree, which still has `controlplane._active` and
+# `ChunkManager.rebuild_compact`; neither exists in the current source.
+# pyright: reportMissingImports=false, reportAttributeAccessIssue=false
+
 from __future__ import annotations
 
 import sys

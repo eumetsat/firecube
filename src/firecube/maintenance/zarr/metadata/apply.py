@@ -251,7 +251,7 @@ def consolidate_zarr_metadata(
         warn=warn,
     )
     # A claim held on a store that has no control plane yet, such as an adoption's, blocks too.
-    run.admit()
+    run.admit(upgrade=not dry_run)
     if planned is None:
         run.nothing_to_do()
         report(f"product {label} carries no consolidated metadata image; nothing is written")

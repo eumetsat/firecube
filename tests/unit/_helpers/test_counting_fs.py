@@ -20,7 +20,7 @@ import threading
 import time
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -168,7 +168,7 @@ def test_count_driver_requests_records_listed_names_symptom_p23_counter_names(
     }[driver]
     log = count_driver_requests(monkeypatch, *classes)
     binding = make_test_binding(tmp_path, product="store", driver=driver)  # type: ignore[arg-type]
-    fs = create_filesystem(binding)
+    fs = cast("FsspecFilesystem | ObstoreFilesystem", create_filesystem(binding))
     uri = StorageUri.from_local_path(store)
 
     fs.ls(uri)

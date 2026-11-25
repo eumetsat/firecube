@@ -168,27 +168,30 @@ Product                  State    Owner                    Domain
 MY_PRODUCT               active   run-123:F024             MY_PRODUCT:zarr_region:F024
 ```
 
-## Check The Compact Cache Status
+## Check The Checkpoint Status
 
 ```bash
 firecube chunks compact status --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
-If no compact cache exists:
+If no checkpoint exists:
 
 ```text
-No compact cache found for MY_PRODUCT
+No checkpoint found for MY_PRODUCT
 ```
 
-After a rebuild, expected output resembles:
+If a checkpoint exists, expected output resembles:
 
 ```text
 Product:    MY_PRODUCT
+Checkpoint: 1
+Head:       1
+Tail:       0
 Age:        33s
-Cutoff:     2026-11-06T19:45:40.069527+00:00
-Generation: 1793994372536316463
-Records:    3
+Manifest:   file:///data/products/MY_PRODUCT.zarr/.firecube/checkpoint/manifests/00000000/00000000000000000001.json
 ```
+
+`Tail` is the number of ledger entries after the checkpoint.
 
 Use JSON for automation:
 
@@ -202,4 +205,4 @@ firecube chunks compact status \
 
 - **[Recover Runs And Claims](recover.md)** — recover when a run or claim blocks ingestion
 - **[Delete And Reingest](delete.md)** — remove data identified by inspection output
-- **[Compact Cache](compact.md)** — fix a missing or stale compact cache
+- **[Checkpoint](compact.md)** — write a missing or damaged checkpoint again

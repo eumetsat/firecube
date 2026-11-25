@@ -576,7 +576,9 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory_p2
         return {
             f.relative_to(p).as_posix(): f"sha256:{hashlib.sha256(f.read_bytes()).hexdigest()}"
             for f in p.rglob("*")
-            if f.is_file() and not f.relative_to(p).as_posix().startswith(skipped)
+            if f.is_file()
+            and f.name != ".firecube-claims.lock"  # the permanent guard of a conditional write
+            and not f.relative_to(p).as_posix().startswith(skipped)
         }
 
     # The restore numbers its own run, so ledger/ and checkpoint/ hold more than the inventory

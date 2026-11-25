@@ -45,6 +45,7 @@ def hold_exclusive_maintenance(
         ExclusiveMaintenanceRefusedError: Another claim or an unfinished run blocks the product.
     """
     run = MaintenanceRun(manager, product=product, op=MAINTENANCE_OP_SCRUB, run_id=run_id)
-    run.admit()
+    # A real run takes a claim, so it upgrades a store of the old layout first.
+    run.admit(upgrade=True)
     with run.claimed():
         yield run.handles[-1]

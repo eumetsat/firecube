@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -115,8 +116,11 @@ def restore_archive(
 ) -> ArchiveRestoreResult | ArchiveRestorePlan:
     """Restore a local .zip or .tgm archive into the product.
 
-    The restore holds the product's maintenance claim and records its run as started
-    before it touches the target. On failure or interrupt it tries to record the run as
+    The restore holds the product's exclusive maintenance claim and records its run as
+    started before it touches the target, so a writer that starts meanwhile is refused.
+    A restored history of the layout before the ledger is upgraded under the claim, before
+    the run completes, so the store ends on layout `ledger-v1`.
+    On failure or interrupt it tries to record the run as
     failed, warns through `warn` if that fails, and raises the original error either way.
     The completion record refuses a run that another process abandoned. The call always
     releases the claim and closes the control plane.
@@ -200,7 +204,8 @@ def restore_archive(
             op=MAINTENANCE_OP_ARCHIVE_RESTORE,
             run_id=restore_run_id,
             scope_meta=slice_meta,
-            exclusive=False,
+            # No other writer may meet the target while its history is replaced.
+            exclusive=True,
             run_record=RunRecordFields(
                 target_uri=target_uri_str,
                 output_format="zarr",
@@ -217,6 +222,9 @@ def restore_archive(
         overwrite=overwrite,
         source=source,
         new_run=new_run,
+        # Without --overwrite an existing target is always refused and an absent one has
+        # nothing to upgrade, so only an overwrite may upgrade the target at admission.
+        upgrade=not dry_run and overwrite,
     )
     try:
         if claim_refusal is not None:
@@ -258,18 +266,13 @@ def _restore_under_run(
 ) -> ArchiveRestoreResult:
     """Restore the admitted archive under the run's claim and record the run."""
     is_zip = archive_format == "zip"
-    # Call-time imports: callers and tests replace these converters on their modules.
+    # Call-time import: callers and tests replace this function on its module.
     from firecube.core.archive._common import refuse_other_product_label
-    from firecube.core.archive.tensogram.restore import tgm_to_zarr
-    from firecube.core.archive.zip.archive import zip_to_zarr
-    from firecube.core.archive.zip.backup_chain import restore_backup_chain
 
     session = product.session
-    source = plan.source
     product_name = plan.label
     target_uri_str = plan.target
-    backup_chain = source.backup_chain
-    restore_source = source.archive_path
+    restore_source = plan.source.archive_path
     with (
         _claim_refusals_as_archive_errors(
             product=product_name, operation=MAINTENANCE_OP_ARCHIVE_RESTORE
@@ -288,33 +291,7 @@ def _restore_under_run(
         # The run is recorded before the restore touches the target.
         run.start()
         try:
-            if backup_chain is not None:
-                result = restore_backup_chain(
-                    backup_chain,
-                    target_uri_str,
-                    session=session,
-                    overwrite=overwrite,
-                    keep_run_id=run.run_id,
-                )
-            elif is_zip:
-                result = zip_to_zarr(
-                    restore_source,
-                    target_uri_str,
-                    session=session,
-                    overwrite=overwrite,
-                    keep_run_id=run.run_id,
-                )
-            else:
-                result = tgm_to_zarr(
-                    restore_source,
-                    target_uri_str,
-                    overwrite=overwrite,
-                    session=session,
-                    on_group_restored=lambda restored_group: report(
-                        f"restored group: {restored_group or '/'}"
-                    ),
-                    keep_run_id=run.run_id,
-                )
+            result = _convert(product, run, plan, report=report)
             if not result.get("variables") and not result.get("groups"):
                 raise ValueError(
                     f"Archive restore produced no output: {restore_source!r} "
@@ -325,3 +302,91 @@ def _restore_under_run(
             raise ArchiveConversionError(_error_text(exc), archive=archive) from exc
         run.complete()
     return ArchiveRestoreResult(run_id=run.run_id, summary=result)
+
+
+def _convert(
+    product: Product,
+    run: MaintenanceRun,
+    plan: ArchiveRestorePlan,
+    *,
+    report: Callable[[str], None],
+) -> Mapping[str, Any]:
+    """Restore the archive into the product, then make its control plane a ledger.
+
+    A restored history written before the ledger is upgraded here, under the run's
+    exclusive claim. Any failure ends the run's attempt failed without a ledger number and
+    leaves `schema.json` as it is, so the next writer resumes an interrupted upgrade.
+    """
+    # Call-time imports: callers and tests replace these converters on their modules.
+    from firecube.core.archive.tensogram.restore import tgm_to_zarr
+    from firecube.core.archive.zip.archive import zip_to_zarr
+    from firecube.core.archive.zip.backup_chain import restore_backup_chain
+
+    session = product.session
+    target_uri_str = plan.target
+    try:
+        if plan.source.backup_chain is not None:
+            result = restore_backup_chain(
+                plan.source.backup_chain,
+                target_uri_str,
+                session=session,
+                overwrite=plan.overwrite,
+                keep_run_id=run.run_id,
+            )
+        elif plan.source.archive_format == "zip":
+            result = zip_to_zarr(
+                plan.source.archive_path,
+                target_uri_str,
+                session=session,
+                overwrite=plan.overwrite,
+                keep_run_id=run.run_id,
+            )
+        else:
+            result = tgm_to_zarr(
+                plan.source.archive_path,
+                target_uri_str,
+                overwrite=plan.overwrite,
+                session=session,
+                on_group_restored=lambda restored_group: report(
+                    f"restored group: {restored_group or '/'}"
+                ),
+                keep_run_id=run.run_id,
+            )
+        _upgrade_restored_history(product, plan.label)
+    except BaseException as exc:
+        _record_unnumbered_failure(run, exc)
+        raise
+    return result
+
+
+def _record_unnumbered_failure(run: MaintenanceRun, exc: BaseException) -> None:
+    """End the run's attempt failed with no ledger number; never raise over `exc`.
+
+    A store left in the old layout then holds no entry of the ledger layout, which would stop
+    the next upgrade. The run's own failure record that follows changes nothing more.
+    """
+    record = run.run_record
+    assert record is not None  # the restore's run always writes run records
+    with contextlib.suppress(Exception):
+        run.manager.record_run_failed(
+            product=run.product,
+            run_id=run.run_id,
+            output_path=record.target_uri,
+            output_format=record.output_format,
+            size=0,
+            meta=dict(record.meta),
+            error=str(_error_text(exc)),
+            numbered=False,
+        )
+
+
+def _upgrade_restored_history(product: Product, label: str) -> None:
+    """Upgrade a restored history of the old layout to the ledger; a ledger store stays.
+
+    The run's own control plane keeps the layout it read, so a fresh one reads it again.
+    """
+    upgrader = product.session.control_plane()
+    try:
+        upgrader.open_for_writing(product=label)
+    finally:
+        upgrader.close()

@@ -30,6 +30,8 @@ export FIRECUBE_STORAGE_DRIVER=fsspec
 `--manifest-only` does not need this storage configuration because it keeps the
 product data.
 
+`chunks delete` and `chunks delete-span` refuse while any attempt marker exists under `.firecube/attempts/`. This includes the marker of an abandoned run. The marker of a run that ended stays until the stale sweep removes it. See [A Marker Blocks The Deletion](#a-marker-blocks-the-deletion).
+
 Confirm no writer is using the product, then inspect the tracked records:
 
 ```bash
@@ -197,6 +199,39 @@ firecube chunks delete-span \
   --yes-i-really-mean-it
 ```
 
+### Spans That Share A Chunk
+
+A forced delete can remove a chunk that another active span also covers. That other span is a collateral span.
+
+A dry run warns for each collateral span:
+
+```text
+WARNING: force-deleting <span key> will also destroy <collateral span>
+```
+
+A real run refuses without `--yes-i-really-mean-it`. The error names the collateral spans and exits 1.
+
+A collateral span keeps the slots that lie outside the removed chunks. The delete replaces a collateral span whole only when all its slots lay in removed chunks.
+
+### When The Payload Change Fails
+
+Firecube judges a failed payload change for each span. The delete records nothing for a span whose payload removal fails. It records nothing for the collateral spans of that span either. The command exits 1 and lists the failure under `Errors`.
+
+One command can select several spans. A span whose payload removal succeeded stays deleted, and its record goes, even when another span fails. The output then counts the successful spans and ends with the errors:
+
+```text
+Deleted 1 chunk keys from storage across 1 spans
+Errors: 1
+```
+
+The record of each failed span stays in the output of `chunks list`, even if the command removed some of its chunk keys. Before you rerun the delete or reingest, read the counts and list the remaining records:
+
+```bash
+firecube chunks list --target "file:///data/products/MY_PRODUCT.zarr"
+```
+
+Fix the cause and run the delete again for the remaining spans. A key that is already absent does not fail the rerun.
+
 ## Reingest A Range
 
 Two approaches are available. Choose based on whether the old values may stay
@@ -276,11 +311,23 @@ Reingesting in place refuses insert attempts (timestamps that would land in the 
 existing data), incoming or existing duplicates, and NaT values. State=2
 (deleted) and state=3 (failed_batch) slots are refilled.
 
-Rebuild the compact cache after a large cleanup or reingest:
+A cleanup or a reingest needs no rebuild. The ledger records each change, and a writer writes the [checkpoint](compact.md) at every 10th entry. To write it at once, run `firecube chunks compact rebuild`.
+
+## A Marker Blocks The Deletion
+
+A refused delete prints text that begins `Cannot run <operation> for product <product>:`. The text names each blocking claim and each run that holds a marker.
+
+If the marker belongs to an abandoned, ended or stale run, the text names the stale sweep. Run the sweep after you verify that no writer is active:
 
 ```bash
-firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
+firecube chunks runs abandon \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --all-stale \
+  --reason "cleanup before delete" \
+  --yes-i-really-mean-it
 ```
+
+The sweep removes a marker only when its heartbeat is stale and its claims are retired. A marker is stale 120 seconds after its last heartbeat. Do not delete a marker by hand.
 
 ## Failure Recovery
 
@@ -293,9 +340,11 @@ firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
 | `does not contain expected time dimension` | The cube uses a custom time dimension that older span records do not capture. | Re-run with `--time-dim <name>` matching the cube layout. |
 | `explicit time dimension ... contradicts` | `--time-dim` disagrees with the span record or cube metadata. | Drop `--time-dim`, or fix the span records if they are wrong. |
 | Active claim blocks deletion | Another writer owns a write domain. | Use [Recover Runs And Claims](recover.md) before deletion. |
+| `Cannot run ... for product ...` names a run that holds a marker | An attempt marker exists. An abandon by run id leaves the marker. | Follow [A Marker Blocks The Deletion](#a-marker-blocks-the-deletion). |
+| `chunks delete-span` exits 1 and lists `Errors` for a payload failure | The delete recorded nothing for each failed span. Other selected spans can stay deleted. | List the remaining records with `chunks list`. Fix the cause and run the command again. |
 
 ## Next Steps
 
 - **[Inspect ChunkManager State](inspect.md)** — find records before deletion
 - **[Recover Runs And Claims](recover.md)** — clear active runs or claims that block deletion
-- **[Compact Cache](compact.md)** — rebuild the read model after cleanup
+- **[Checkpoint](compact.md)** — write the checkpoint at once after cleanup

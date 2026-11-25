@@ -52,7 +52,7 @@ from typing import Any, Final, cast
 from urllib.parse import quote
 
 from firecube.core.controlplane._event_processor import record_from_event
-from firecube.core.controlplane._run_state import LEDGER_WINDOW, LedgerEntry
+from firecube.core.controlplane._run_state import LEDGER_WINDOW, LedgerEntry, LedgerKind
 from firecube.core.controlplane.ranges import normalize_index_ranges, subtract_index_ranges
 from firecube.core.controlplane.types import (
     CHECKPOINT_DIRNAME,
@@ -85,6 +85,15 @@ EMPTY_GROUP_FAMILY: Final = "~empty"
 UNSLOTTED: Final = "unslotted"
 NO_ATTEMPT: Final = "~"
 """The attempt key of a winning entry that names no attempt; an attempt id is hex."""
+SUMMARY_VERSION: Final = 3
+"""The meaning of a manifest's counts, cover and `failed` count.
+
+Counts and cover take the spans `is_listed_span` admits. `failed` counts as `may_hold_failed_spans`
+says. Version 2 left out a failed run whose spans another attempt recorded. A manifest without a
+version counts spans of status `active` only and records no `failed`.
+"""
+_UPGRADE_OP_PREFIX: Final = "upgrade:"
+"""The token prefix of an entry the upgrade numbers (`_upgrade.UPGRADE_TOKEN_PREFIX`)."""
 _GZIP_LEVEL: Final = 6
 _MAX_BLOCKS_PER_RECORD: Final = 100_000
 _CAS_RETRIES: Final = 8
@@ -137,6 +146,18 @@ def block_key(location: Location, version: int, digest: str) -> str:
     return f"{CHECKPOINT_DIRNAME}/blocks/{family}/{block}/{version:020d}-{digest[:12]}.json.gz"
 
 
+def is_bucket_family(family: str) -> bool:
+    """Tell whether `family` is a family of hash buckets, `~runs` or `~other`."""
+    return family in (RUNS_FAMILY, OTHER_FAMILY)
+
+
+def empty_bucket_key(location: Location) -> tuple[str, str]:
+    """Return the key and the digest the empty version of a bucket would have; none is stored."""
+    data = encode_block(Block().canonical(location))
+    digest = _sha(data)
+    return block_key(location, 0, digest), digest
+
+
 def hint_uri(control: StorageUri) -> StorageUri:
     """Return the hint below the control root."""
     return control.join(CHECKPOINT_DIRNAME, CHECKPOINT_HINT_FILENAME)
@@ -153,7 +174,8 @@ def record_location(record: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
     """Return the family and the blocks that hold `record`.
 
     Raises:
-        CheckpointUnavailableError: The record's slots meet more blocks than one record may.
+        CheckpointUnavailableError: The record's slots meet more blocks than one record may,
+            or it is a span the checkpoint cannot answer for exactly (see `_refuse_unplaceable`).
     """
     key = str(record.get("key", "") or "")
     kind = record.get("type")
@@ -161,6 +183,8 @@ def record_location(record: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
     assert isinstance(meta, dict)
     if kind == "run":
         return RUNS_FAMILY, (bucket_of(key),)
+    if kind == "span":
+        _refuse_unplaceable(key, record, meta)
     group = meta.get("group")
     if not isinstance(group, str):
         return OTHER_FAMILY, (bucket_of(key),)
@@ -179,6 +203,33 @@ def record_location(record: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
     if not blocks:
         return family, (UNSLOTTED,)
     return family, tuple(f"{b:08d}" for b in sorted(blocks))
+
+
+def _refuse_unplaceable(key: str, record: Mapping[str, Any], meta: Mapping[str, Any]) -> None:
+    """Refuse a span whose answers the blocks would not give as a span question reads them.
+
+    A span question reads span groups only, so a span needs a group. The cover of a listed
+    span must equal its `SpanInfo.slot_ranges`, so each of its pairs is two integers with
+    `0 <= first <= last`. A store holding another span keeps no new checkpoint; readers replay.
+
+    Raises:
+        CheckpointUnavailableError: The span is one of these.
+    """
+    if not isinstance(meta.get("group"), str):
+        raise CheckpointUnavailableError(f"Span {key} records no group")
+    if not is_listed_span(record):
+        return
+    payload = record.get("span")
+    ranges = payload.get("time_index_ranges") if isinstance(payload, dict) else None
+    for pair in ranges if isinstance(ranges, list | tuple) else ():
+        well_formed = (
+            isinstance(pair, list | tuple)
+            and len(pair) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in pair)
+            and 0 <= pair[0] <= pair[1]
+        )
+        if not well_formed:
+            raise CheckpointUnavailableError(f"Span {key} records the malformed slots {pair!r}")
 
 
 def _record_slots(record: Mapping[str, Any], meta: Mapping[str, Any]) -> list[list[int]]:
@@ -252,7 +303,20 @@ def _parse_time(value: Any) -> datetime | None:
 
 
 def _is_active_span(record: Mapping[str, Any] | None) -> bool:
+    """Tell whether `record` is a span whose status is `active`: an overwrite cuts only those."""
     return bool(record) and record.get("type") == "span" and record.get("status") == "active"  # type: ignore[union-attr]
+
+
+def is_listed_span(record: Mapping[str, Any] | None) -> bool:
+    """Tell whether a span question lists `record`: a span not replaced or deleted.
+
+    This is `SpanInfo.is_active`; a failed, skipped or unstated span counts.
+    """
+    return (
+        bool(record)
+        and record.get("type") == "span"  # type: ignore[union-attr]
+        and record.get("status") not in ("replaced", "deleted")  # type: ignore[union-attr]
+    )
 
 
 def _plugin_of(record: Mapping[str, Any]) -> str:
@@ -395,9 +459,13 @@ class Manifest:
         n: Its checkpoint number.
         refs: Every block it names.
         groups: The span group of each group family it names.
-        plugins: The active span records per plugin.
+        plugins: The listed span records per plugin (see `is_listed_span`).
         active_spans: Their total.
         raw: Its stored bytes.
+        failed: The winning entries up to `n` that may leave a failed run with spans
+            (`may_hold_failed_spans`), or None when the manifest does not say.
+        summary: The version of the meaning of `plugins`, `active_spans`, the cover and
+            `failed`; `SUMMARY_VERSION` or 1 for a manifest written before it.
     """
 
     n: int
@@ -406,6 +474,13 @@ class Manifest:
     plugins: dict[str, int]
     active_spans: int
     raw: bytes
+    failed: int | None = None
+    summary: int = 1
+
+    @property
+    def summary_current(self) -> bool:
+        """True when its counts, cover and `failed` mean what this release reads."""
+        return self.summary >= SUMMARY_VERSION and self.failed is not None
 
     @property
     def sha256(self) -> str:
@@ -420,8 +495,12 @@ def manifest_bytes(
     groups: Mapping[str, str],
     plugins: Mapping[str, int],
     active_spans: int,
+    failed: int,
 ) -> bytes:
-    """Return the stored bytes of a manifest; they follow from the arguments alone."""
+    """Return the stored bytes of a manifest; they follow from the arguments alone.
+
+    The manifest records `SUMMARY_VERSION`, the meaning of its counts and cover.
+    """
     by_group: dict[str, dict[str, Any]] = {}
     for family in sorted({f for f, _ in refs if is_group_family(f)}, key=lambda f: groups[f]):
         mine = sorted((block, ref) for (f, block), ref in refs.items() if f == family)
@@ -447,6 +526,8 @@ def manifest_bytes(
         "plugins": dict(sorted(plugins.items())),
         "active_spans": active_spans,
         "records": records,
+        "failed": failed,
+        "summary": SUMMARY_VERSION,
     }
     body["self"] = _sha(_dumps(body, sort=False))
     return _dumps(body, sort=False)
@@ -478,6 +559,10 @@ def parse_manifest(raw: bytes, n: int) -> Manifest:
                 refs[(family, str(block))] = _parse_ref((family, str(block)), ref, group=False)
         plugins = {str(k): int(v) for k, v in dict(document["plugins"]).items()}
         active = int(document["active_spans"])
+        found = document.get("failed")
+        assert found is None or (isinstance(found, int) and not isinstance(found, bool)), "failed"
+        summary = document.get("summary", 1)
+        assert isinstance(summary, int) and not isinstance(summary, bool), "summary"
     except (AssertionError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise CheckpointDamageError(f"The manifest of checkpoint {n} is damaged: {exc}") from exc
     return Manifest(
@@ -487,6 +572,8 @@ def parse_manifest(raw: bytes, n: int) -> Manifest:
         plugins=plugins,
         active_spans=active,
         raw=bytes(raw),
+        failed=found,
+        summary=summary,
     )
 
 
@@ -584,14 +671,22 @@ def decode_block(raw: bytes, location: Location, digest: str) -> Block:
 
 
 def block_cover(location: Location, block: Block) -> tuple[tuple[int, int], ...]:
-    """Return the merged half-open slots the active spans of a numbered block cover in it.
+    """Return the merged half-open slots the listed spans of a numbered block cover in it.
 
-    Readers leave out the overwritten slots of a later active span of another run, and so
-    does this. Such a span sits in every block its overwritten slots meet.
+    A listed span is one `is_listed_span` admits, as `slot_coverage` counts it. Readers
+    leave out of an active span the slots a later active span of another run overwrites,
+    and so does this. Such a span sits in every block its overwritten slots meet.
     """
     bounds = _block_range(location[1])
     if bounds is None:
         return ()
+    clip = [list(bounds)]
+    covered: list[list[int]] = []
+    for _, rec in block.records.values():
+        if is_listed_span(rec) and not _is_active_span(rec):
+            payload = rec.get("span")
+            ranges = payload.get("time_index_ranges") if isinstance(payload, dict) else None
+            covered.extend(_intersect(normalize_index_ranges(ranges), clip))
     spans = sorted(
         (
             (float(rec.get("timestamp", 0.0) or 0.0), key, rec)
@@ -600,8 +695,6 @@ def block_cover(location: Location, block: Block) -> tuple[tuple[int, int], ...]
         ),
         key=lambda item: (item[0], item[1]),
     )
-    clip = [list(bounds)]
-    covered: list[list[int]] = []
     for index, (_, _, rec) in enumerate(spans):
         payload = rec.get("span")
         ranges = payload.get("time_index_ranges") if isinstance(payload, dict) else None
@@ -726,6 +819,30 @@ class CheckpointStore:
             raise CheckpointDamageError(f"Block {ref.key} is missing") from exc
         return decode_block(raw, location, ref.sha256)
 
+    def read_bucket(self, refs: Mapping[Location, BlockRef], location: Location) -> Block:
+        """Read a `~runs` or `~other` bucket with one call, whether the checkpoint holds it or not.
+
+        Which buckets exist depends on how many records hashed into them, so on the prior
+        runs. A bucket the checkpoint does not name is read at its empty version's key
+        (`empty_bucket_key`), which no writer stores, and a miss there is the empty bucket.
+
+        Raises:
+            CheckpointDamageError: The named bucket is missing or damaged, or the empty
+                version's key holds bytes that are not the empty bucket.
+        """
+        ref = refs.get(location)
+        if ref is not None:
+            return self.read_block(ref, location)
+        key, digest = empty_bucket_key(location)
+        try:
+            raw = self.fs.read_bytes(self.uri(key))
+        except FileNotFoundError:
+            return Block()
+        block = decode_block(raw, location, digest)
+        if not block.is_empty():
+            raise CheckpointDamageError(f"Block {key} is not the empty bucket")
+        return block
+
     def put(self, key: str, data: bytes) -> None:
         """Store `data` at `key`; a stored object with other bytes is replaced by compare-and-swap."""
         uri = self.uri(key)
@@ -752,8 +869,8 @@ class CheckpointStore:
     def put_manifest(self, n: int, data: bytes) -> bytes:
         """Store the manifest of checkpoint `n` and return the bytes that stand there.
 
-        A stored manifest that verifies is kept, whoever wrote it; one that does not is
-        replaced by compare-and-swap.
+        A stored manifest that verifies and counts under the current summary is kept,
+        whoever wrote it. Any other is replaced by compare-and-swap.
         """
         uri = self.uri(manifest_key(n))
         writes = _conditional(self.fs)
@@ -771,8 +888,8 @@ class CheckpointStore:
             if stored == data:
                 return data
             try:
-                parse_manifest(stored, n)
-                return stored
+                if parse_manifest(stored, n).summary_current:
+                    return stored
             except CheckpointDamageError:
                 pass
             try:
@@ -802,6 +919,8 @@ class Fold:
     Blocks are read when an effect needs them. An upsert reads the blocks of its record, and
     for a run's own record the blocks the run's where map names. A replacement reads the
     blocks of its entry's footprint. Every other block stays as the base names it.
+    `read_entry` reads an earlier entry of a run with several attempts, for the `failed`
+    count; without it such an entry counts.
     """
 
     def __init__(
@@ -810,27 +929,39 @@ class Fold:
         base: Manifest | None,
         *,
         repair: Callable[[Location, BlockRef], Block] | None = None,
+        read_entry: ReadEntry | None = None,
     ) -> None:
         self._store = store
         self._base = base
         self._repair = repair
+        self._read_entry = read_entry
         self.n = base.n if base is not None else 0
         self._slots: dict[Location, _Slot] = {}
         self._index: dict[str, frozenset[Location]] = {}
         self._groups: dict[str, str] = dict(base.groups) if base is not None else {}
         self.plugins: dict[str, int] = dict(base.plugins) if base is not None else {}
         self.active_spans = base.active_spans if base is not None else 0
+        # A base whose counts mean something else cannot be carried forward (`result`).
+        self._summary_known = base is None or base.summary_current
+        self.failed = base.failed or 0 if base is not None else 0
         self._touched: set[Location] = set()
 
     # --- blocks ---------------------------------------------------------------------------
 
     def slot(self, location: Location) -> _Slot:
-        """Return the block at `location`, read from the base the first time."""
+        """Return the block at `location`, read from the base the first time.
+
+        A bucket costs one read from a base whether the base holds it or not, so the calls do
+        not depend on which buckets the prior runs filled. Without a base nothing is read.
+        """
         found = self._slots.get(location)
         if found is not None:
             return found
         ref = self._base.refs.get(location) if self._base is not None else None
-        if ref is None:
+        if ref is None and self._base is not None and is_bucket_family(location[0]):
+            self._store.read_bucket(self._base.refs, location)
+            found = _Slot(Block(), 0, None)
+        elif ref is None:
             found = _Slot(Block(), 0, None)
         else:
             try:
@@ -864,9 +995,29 @@ class Fold:
                 raise CheckpointUnavailableError(f"Ledger entry {self.n + 1} is missing")
             self.n = entry.n
             self._touched = set()
-            if self._wins(entry) and entry.puts_spans_in_effect:
+            won = self._wins(entry)
+            if won and entry.puts_spans_in_effect:
                 self._apply(entry, read_events(entry))
+            if won and self._counts_as_failed(entry):
+                self.failed += 1
             self._settle(entry.n)
+
+    def _counts_as_failed(self, entry: LedgerEntry) -> bool:
+        """Apply `may_hold_failed_spans` to a winning entry, its run's winners read from its bucket."""
+        winners = self._where_slot(entry.run_id).block.winners.get(entry.run_id, {})
+        own = NO_ATTEMPT if entry.attempt is None else entry.attempt
+        others = [n for attempt, n in winners.items() if attempt != own]
+        return may_hold_failed_spans(entry, others, self._kind_of)
+
+    def _kind_of(self, n: int) -> LedgerKind | None:
+        """The kind of entry `n`, or None when it cannot be read: the caller counts then."""
+        if self._read_entry is None:
+            return None
+        try:
+            found = self._read_entry(n)
+        except ManifestError:
+            return None
+        return None if found is None else found.kind
 
     def _wins(self, entry: LedgerEntry) -> bool:
         """Tell whether `entry` is the first terminal entry of its attempt, and record it.
@@ -990,7 +1141,7 @@ class Fold:
         self._count(record, +1)
 
     def _count(self, record: Mapping[str, Any] | None, delta: int) -> None:
-        if record is None or not _is_active_span(record):
+        if record is None or not is_listed_span(record):
             return
         plugin = _plugin_of(record)
         self.plugins[plugin] = self.plugins.get(plugin, 0) + delta
@@ -1019,7 +1170,13 @@ class Fold:
         return None if found is None or found.canonical is None else found.block
 
     def result(self) -> tuple[bytes, dict[str, bytes]]:
-        """Return the manifest of the folded checkpoint and the stored bytes of each new block."""
+        """Return the manifest of the folded checkpoint and the stored bytes of each new block.
+
+        Raises:
+            CheckpointUnavailableError: The base's counts and cover mean something else.
+        """
+        if not self._summary_known:
+            raise CheckpointUnavailableError("The base checkpoint counts under an older meaning")
         refs = dict(self._base.refs) if self._base is not None else {}
         objects: dict[str, bytes] = {}
         for location, current in self._slots.items():
@@ -1048,6 +1205,7 @@ class Fold:
             groups=groups,
             plugins=self.plugins,
             active_spans=self.active_spans,
+            failed=self.failed,
         )
         return manifest, objects
 
@@ -1101,9 +1259,13 @@ class CheckpointWriter:
         if not verify and hint is not None and hint.n >= target:
             return WriteResult(n=hint.n, written=False)
         base = self._store.base(target, hint)
+        if base is not None and not base.summary_current:
+            # Its counts and cover mean something else: fold every entry from 1, once.
+            _log.info("Checkpoint %d predates the current summary; folding from entry 1", base.n)
+            base = None
         if base is not None and base.n == target:
             return self._finish(base, verify=verify)
-        fold = Fold(self._store, base, repair=self._rebuild)
+        fold = Fold(self._store, base, repair=self._rebuild, read_entry=self._read_entry)
         fold.fold(self._entries((base.n if base else 0) + 1, target), self._read_events)
         manifest, objects = fold.result()
         for key, data in sorted(objects.items()):
@@ -1155,7 +1317,7 @@ class CheckpointWriter:
         for base in (predecessor, None):
             if base is not None and base.n >= ref.version:
                 continue
-            fold = Fold(self._store, base)
+            fold = Fold(self._store, base, read_entry=self._read_entry)
             try:
                 fold.slot(location)
                 fold.fold(
@@ -1189,12 +1351,15 @@ class Scope:
         group: The span group whose records the question lists.
         spans_only: True when the question lists span records only.
         runs: True when the question lists run records.
+        time: `(start, end)`: the question lists only spans whose time bounds meet it, so a
+            numbered block whose bounds miss it is not read.
     """
 
     touching: tuple[str, int, int] | None = None
     group: str | None = None
     spans_only: bool = False
     runs: bool = True
+    time: tuple[str, str] | None = None
 
 
 @dataclass(slots=True)
@@ -1205,11 +1370,32 @@ class LoadedState:
         n: The checkpoint's number.
         records: The records of the blocks the question needs, in the fold's insertion order.
         tail: The winning span-effect entries after the checkpoint the question needs.
+        skipped: The span-effect entries after the checkpoint left unread.
+        blocks: The blocks read.
+        refs: Every block the checkpoint names.
+        conditional: The numbers of the tail entries that `may_move`: the reader folds one
+            only when its events write a key it holds and its attempt did not win before.
+        prior: Tells whether an entry's attempt won at or before the checkpoint.
     """
 
     n: int
     records: dict[str, dict[str, Any]]
     tail: list[LedgerEntry]
+    skipped: list[LedgerEntry] = field(default_factory=list)
+    blocks: frozenset[Location] = frozenset()
+    refs: frozenset[Location] = frozenset()
+    conditional: frozenset[int] = frozenset()
+    prior: _PriorWinners | None = None
+
+    def folds(
+        self, entry: LedgerEntry, events: Iterable[Mapping[str, Any]], held: Mapping[str, Any]
+    ) -> bool:
+        """Tell whether the reader folds tail entry `entry`, whose events are `events`."""
+        if entry.n not in self.conditional:
+            return True
+        if not writes_a_held_key(events, held):
+            return False
+        return self.prior is None or not self.prior.won(entry)
 
 
 def load_state(
@@ -1219,25 +1405,186 @@ def load_state(
     hint: Hint | None,
     read_entry: ReadEntry,
     scope: Scope,
+    base: Manifest | None = None,
 ) -> LoadedState | None:
     """Load what `scope` needs from the checkpoint at or before `head`; None to replay instead.
 
-    Returns None when no checkpoint verifies, or a block or tail entry it needs is unreadable.
-    A missing or damaged checkpoint never means "no span".
+    `base` is that checkpoint when the caller read it already. Returns None when no
+    checkpoint verifies, or a block or tail entry it needs is unreadable. A missing or
+    damaged checkpoint never means "no span".
     """
     try:
-        base = store.base(head, hint)
+        base = base if base is not None else store.base(head, hint)
         if base is None:
             return None
         blocks, extents = _scope_blocks(store, base, scope)
         records = _merged(blocks)
         runs = {record_run(record) for record in records.values()} if scope.touching else set()
         prior = _PriorWinners(store, base, blocks)
-        tail = _tail(base, head, read_entry, scope, extents, runs, prior)
+        skipped: list[LedgerEntry] = []
+        conditional: set[int] = set()
+        tail = _tail(base, head, read_entry, scope, extents, runs, prior, skipped, conditional)
     except CheckpointDamageError as exc:
         _log.warning("Checkpoint not used; the question replays the ledger: %s", exc)
         return None
-    return LoadedState(n=base.n, records=records, tail=tail)
+    return LoadedState(
+        n=base.n,
+        records=records,
+        tail=tail,
+        skipped=skipped,
+        blocks=frozenset(blocks),
+        refs=frozenset(base.refs),
+        conditional=frozenset(conditional),
+        prior=prior,
+    )
+
+
+def touching_closed(
+    records: Mapping[str, Mapping[str, Any]],
+    touching: tuple[str, int, int],
+    skipped: Iterable[LedgerEntry],
+    loaded: LoadedState | None = None,
+) -> bool:
+    """Tell whether a touching question read everything that decides its spans.
+
+    Its spans are the records of the group whose slots meet the window; their whole
+    extent decides them. An unread entry whose footprint meets that extent may trim,
+    overwrite or move one of them, and so may an unread checkpoint block that meets it.
+    Then the question reads the whole group. Slots that do not parse close nothing.
+    """
+    group, start, end = touching
+    extent: list[list[int]] = []
+    for record in records.values():
+        meta = record.get("meta")
+        if record.get("type") != "span" or not isinstance(meta, dict) or meta.get("group") != group:
+            continue
+        payload = record.get("span")
+        try:
+            ranges = normalize_index_ranges(
+                payload.get("time_index_ranges") if isinstance(payload, dict) else None
+            )
+        except (TypeError, ValueError):
+            return False
+        if any(first < end and last >= start for first, last in ranges):
+            extent.extend(ranges)
+    extent = normalize_index_ranges(extent)
+    for entry in skipped:
+        if any(entry.touches(group, first, last + 1) for first, last in extent):
+            return False
+    if loaded is None:
+        return True
+    family = group_family(group)
+    for location in loaded.refs - loaded.blocks:
+        bounds = _block_range(location[1]) if location[0] == family else None
+        if bounds is not None and any(
+            first <= bounds[1] and last >= bounds[0] for first, last in extent
+        ):
+            return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """What the manifest and the tail tell a question without reading a block.
+
+    Attributes:
+        manifest: The checkpoint's manifest.
+        needed: True when a tail entry may change what the question asks; it reads blocks.
+        failed: True when a tail entry may leave a failed run with spans (`may_hold_failed_spans`).
+    """
+
+    manifest: Manifest
+    needed: bool
+    failed: bool
+
+
+def load_summary(
+    *,
+    head: int,
+    base: Manifest | None,
+    read_entry: ReadEntry,
+    scope: Scope,
+    store: CheckpointStore | None = None,
+) -> Summary | None:
+    """Read the tail after checkpoint `base` up to `head`; None when it cannot answer.
+
+    A tail entry counts as needed whether or not it takes effect, so a fast answer never
+    rests on the fold of the tail. None when there is no checkpoint, an entry is missing, or
+    a `~runs` bucket the failed count reads is damaged. Without `store`, a tail `failed` or
+    `abandon` entry whose run's other attempts are unknown counts as failed.
+    """
+    if base is None:
+        return None
+    needed = failed = False
+    attempts: dict[str, dict[str, int]] = {}
+    try:
+        for n in range(base.n + 1, head + 1):
+            entry = read_entry(n)
+            if entry is None:
+                _log.warning(
+                    "Ledger entry %d after the checkpoint is missing; the question replays", n
+                )
+                return None
+            failed = failed or _tail_counts_as_failed(entry, base, store, read_entry, attempts)
+            if entry.is_terminal:
+                own = NO_ATTEMPT if entry.attempt is None else entry.attempt
+                attempts.setdefault(entry.run_id, {}).setdefault(own, n)
+            needed = needed or (
+                entry.puts_spans_in_effect
+                and (entry_needed(entry, scope) or may_move(entry, scope))
+            )
+    except CheckpointDamageError as exc:
+        _log.warning("Checkpoint not used; the question reads the history: %s", exc)
+        return None
+    return Summary(manifest=base, needed=needed, failed=failed)
+
+
+def _tail_counts_as_failed(
+    entry: LedgerEntry,
+    base: Manifest,
+    store: CheckpointStore | None,
+    read_entry: ReadEntry,
+    attempts: Mapping[str, Mapping[str, int]],
+) -> bool:
+    """Apply `may_hold_failed_spans` to a tail entry.
+
+    The run's other attempts are its terminal tail entries before `entry` and the winners in
+    the base's `~runs` bucket of the run. The bucket is read only for a `failed` or `abandon`
+    entry that names no group.
+
+    Raises:
+        CheckpointDamageError: The run's bucket is damaged.
+    """
+    if failed_with_spans(entry):
+        return True
+    if entry.kind not in (LedgerKind.FAILED, LedgerKind.ABANDON):
+        return False
+    if store is None:
+        return True
+    own = NO_ATTEMPT if entry.attempt is None else entry.attempt
+    others = [n for attempt, n in attempts.get(entry.run_id, {}).items() if attempt != own]
+    bucket = store.read_bucket(base.refs, (RUNS_FAMILY, bucket_of(f"run_{entry.run_id}")))
+    others += [n for attempt, n in bucket.winners.get(entry.run_id, {}).items() if attempt != own]
+
+    def kind_of(n: int) -> LedgerKind | None:
+        try:
+            found = read_entry(n)
+        except ManifestError:
+            return None
+        return None if found is None else found.kind
+
+    return may_hold_failed_spans(entry, others, kind_of)
+
+
+def group_cover(manifest: Manifest, family: str) -> tuple[tuple[int, int], ...]:
+    """Return the merged half-open slots the listed spans of one group family cover."""
+    pairs = [
+        [first, stop - 1]
+        for (f, _), ref in manifest.refs.items()
+        if f == family
+        for first, stop in ref.slots
+    ]
+    return tuple((first, last + 1) for first, last in normalize_index_ranges(pairs))
 
 
 def _scope_blocks(
@@ -1268,16 +1615,35 @@ def _scope_blocks(
         return found, extents
     if scope.group is not None:
         family = group_family(scope.group)
-        wanted = {loc for loc in refs if loc[0] == family}
+        wanted = {loc for loc in refs if loc[0] == family and _meets_time(loc, refs, scope.time)}
         if scope.runs and not scope.spans_only:
             wanted |= {loc for loc in refs if loc[0] == RUNS_FAMILY}
         return _read_blocks(store, refs, wanted), []
-    wanted = {loc for loc in refs if is_group_family(loc[0])}
+    wanted = {loc for loc in refs if is_group_family(loc[0]) and _meets_time(loc, refs, scope.time)}
     if not scope.spans_only:
         wanted |= {loc for loc in refs if loc[0] == OTHER_FAMILY}
         if scope.runs:
             wanted |= {loc for loc in refs if loc[0] == RUNS_FAMILY}
     return _read_blocks(store, refs, wanted), []
+
+
+def _meets_time(
+    location: Location, refs: Mapping[Location, BlockRef], window: tuple[str, str] | None
+) -> bool:
+    """Tell whether a block may hold a record whose time bounds meet `window`.
+
+    Only a numbered block with recorded bounds can be left out. It holds spans only, and
+    each of them records bounds that parse, so none raises on a time filter. A window that
+    does not parse meets every block.
+    """
+    ref = refs[location]
+    if window is None or ref.time is None or _block_range(location[1]) is None:
+        return True
+    low, high = _parse_time(window[0]), _parse_time(window[1])
+    first, last = _parse_time(ref.time[0]), _parse_time(ref.time[1])
+    if low is None or high is None or first is None or last is None:
+        return True
+    return first <= high and last >= low
 
 
 def _read_blocks(
@@ -1308,13 +1674,17 @@ def _tail(
     extents: list[list[int]],
     runs: set[str],
     prior: _PriorWinners,
+    skipped: list[LedgerEntry],
+    conditional: set[int],
 ) -> list[LedgerEntry]:
     """The winning span-effect tail entries `scope` needs, in number order.
 
     `runs` holds the runs of the records loaded for a touching question. An entry of one of
     them, or of the run of an earlier needed entry, is needed too. It may move a record of
     its own run to other slots. A needed entry whose attempt won at or before the
-    checkpoint is void; `prior` reads that from the run's `~runs` bucket.
+    checkpoint is void; `prior` reads that from the run's `~runs` bucket. Each span-effect
+    entry left unread goes into `skipped`. The number of each entry `may_move` admits goes
+    into `conditional`: the caller decides it.
     """
     won: set[tuple[str, str | None]] = set()
     found: list[LedgerEntry] = []
@@ -1334,7 +1704,14 @@ def _tail(
         needed = entry_needed(entry, scope, extents) or (
             scope.touching is not None and entry.run_id in runs
         )
-        if needed and not prior.won(entry):
+        if may_move(entry, scope):
+            # Read by the caller, which folds it only when it writes a key the question
+            # holds; only then does its attempt's earlier winner matter.
+            found.append(entry)
+            conditional.add(entry.n)
+        elif not needed:
+            skipped.append(entry)
+        elif not prior.won(entry):
             found.append(entry)
             runs.add(entry.run_id)
     return found
@@ -1343,7 +1720,8 @@ def _tail(
 class _PriorWinners:
     """The attempts that won at or before a checkpoint, read from `~runs` buckets on demand.
 
-    A bucket the question loaded already is not read again; each other one is read once.
+    A bucket the question loaded already is not read again; each other one is read once,
+    with one call whether the checkpoint holds it or not (`CheckpointStore.read_bucket`).
     """
 
     def __init__(
@@ -1361,29 +1739,95 @@ class _PriorWinners:
         """
         location = (RUNS_FAMILY, bucket_of(f"run_{entry.run_id}"))
         if location not in self._blocks:
-            ref = self._base.refs.get(location)
-            self._blocks[location] = None if ref is None else self._store.read_block(ref, location)
+            self._blocks[location] = self._store.read_bucket(self._base.refs, location)
         block = self._blocks[location]
         return block is not None and block.winner(entry.key) is not None
+
+
+def failed_with_spans(entry: LedgerEntry) -> bool:
+    """Tell whether `entry` is a `failed` entry whose run may have recorded spans.
+
+    A writer of the ledger layout names in the footprint the group of every span it
+    recorded, so `{}` means none. The upgrade numbers an old failed run with `{}` whatever
+    its segments hold, so its entries count.
+    """
+    if entry.kind is not LedgerKind.FAILED:
+        return False
+    return entry.footprint != {} or entry.op.startswith(_UPGRADE_OP_PREFIX)
+
+
+def may_hold_failed_spans(
+    entry: LedgerEntry,
+    others: Iterable[int],
+    kind_of: Callable[[int], LedgerKind | None],
+) -> bool:
+    """Tell whether winning entry `entry` may leave a failed run whose directory holds spans.
+
+    `others` are the numbers of the run's winning entries of other attempts; `kind_of` reads
+    one's kind, None when unknown. A run's directory holds every attempt's segments, and the
+    history read lists their spans for the run. So a `failed` entry counts when another attempt
+    won too. An `abandon` entry counts when another attempt failed: a sweep can number the
+    abandon of an old attempt after its successor failed.
+    """
+    if failed_with_spans(entry):
+        return True
+    if entry.kind not in (LedgerKind.FAILED, LedgerKind.ABANDON):
+        return False
+    numbers = list(others)
+    if entry.kind is LedgerKind.FAILED:
+        return bool(numbers)
+    return any(kind_of(n) in (LedgerKind.FAILED, None) for n in numbers)
 
 
 def entry_needed(entry: LedgerEntry, scope: Scope, extents: Iterable[Iterable[int]] = ()) -> bool:
     """Tell whether an entry can change what `scope` asks for, from its footprint alone.
 
     A touching question needs an entry whose footprint meets its slots or the `extents` of
-    the records it found. A span question about one group needs an entry that names it. Any
-    other span question needs an entry whose footprint is unknown or names a group.
+    the records it found. A span question about one group needs an entry that names it;
+    one that names only other groups may still move a key out of it (`may_move`). Any other
+    span question needs an entry whose footprint is unknown or names a group. A question
+    that lists run records needs every entry. One that lists other records needs as well an
+    entry that may hold such a record (`LedgerEntry.other` not False).
     """
     if scope.touching is not None:
         group, start, end = scope.touching
         return entry.touches(group, start, end) or any(
             entry.touches(group, first, last + 1) for first, last in (tuple(p) for p in extents)
         )
-    if scope.spans_only:
-        if entry.footprint is None:
+    if scope.runs and not scope.spans_only:
+        return True
+    if entry.footprint is None:
+        return True
+    names = scope.group in entry.footprint if scope.group is not None else bool(entry.footprint)
+    return names or (not scope.spans_only and entry.other is not False)
+
+
+def may_move(entry: LedgerEntry, scope: Scope) -> bool:
+    """Tell whether an entry a group question does not need may still move a key out of it.
+
+    The footprint names only the groups an entry writes to. An upsert of a key the asked
+    group holds, under another group, takes the key out of it while naming the other group.
+    """
+    return (
+        scope.touching is None
+        and scope.group is not None
+        and entry.footprint is not None
+        and bool(entry.footprint)
+        and not entry_needed(entry, scope)
+    )
+
+
+def writes_a_held_key(events: Iterable[Mapping[str, Any]], held: Mapping[str, Any]) -> bool:
+    """Tell whether `events` upsert or replace a key of `held`."""
+    for event in events:
+        record = event.get("record") if isinstance(event.get("record"), dict) else {}
+        assert isinstance(record, dict)
+        if str(record.get("key", "") or "") in held:
             return True
-        return scope.group in entry.footprint if scope.group is not None else bool(entry.footprint)
-    return True
+        replaced = record.get("replaced_span_keys")
+        if isinstance(replaced, list) and any(str(key) in held for key in replaced):
+            return True
+    return False
 
 
 def stale_hours(hint: Hint | None, now: float | None = None) -> float | None:

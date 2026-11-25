@@ -36,7 +36,6 @@ from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     INDEX_CURRENT_FILENAME,
     INDEX_DIRNAME,
-    SCHEMA_FILENAME,
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
 )
@@ -143,8 +142,8 @@ _V2_ARRAY = ".zarray"
 _V2_ATTRS = ".zattrs"
 _V2_CONSOLIDATED = ".zmetadata"
 
+# `schema.json` is not captured: the upgrade to the ledger rewrites it.
 _CONTROL_DOCUMENTS: Final[tuple[tuple[str, MetadataDocumentKind], ...]] = (
-    (posixpath.join(CONTROL_DIRNAME, SCHEMA_FILENAME), MetadataDocumentKind.FIRECUBE_SCHEMA),
     (
         posixpath.join(CONTROL_DIRNAME, INDEX_DIRNAME, INDEX_CURRENT_FILENAME),
         MetadataDocumentKind.FIRECUBE_INDEX,
@@ -320,9 +319,9 @@ def enumerate_metadata_documents(
 
     The walk reads node documents by name and lists group directories only, one
     level at a time. It never lists an array directory and never takes membership
-    from a consolidated image. Under ``.firecube/`` it reads ``schema.json``,
-    ``index/current.json`` and ``slot_index/current.json`` when
-    present. An absent object is skipped; every other read or listing error propagates.
+    from a consolidated image. Under ``.firecube/`` it reads ``index/current.json`` and
+    ``slot_index/current.json`` when present; ``schema.json`` is not a captured document.
+    An absent object is skipped; every other read or listing error propagates.
 
     Args:
         fs: The driver bound to the store.

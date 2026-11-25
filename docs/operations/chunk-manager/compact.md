@@ -1,52 +1,46 @@
-# Compact Cache
+# Checkpoint
 
-The compact cache is a derived read model for the `.firecube/` control plane.
-It makes inspection and cleanup commands faster. The WAL under `.firecube/runs/`
-is the authoritative state.
+Use this page to check the checkpoint of one product and to write it again.
+The commands are `firecube chunks compact status` and `firecube chunks compact rebuild`.
 
-Use this page to check the compact cache of one product and to rebuild it.
+## What The Checkpoint Is
 
-## What The Cache Holds
+The checkpoint is the stored fold of the ledger in the `.firecube/checkpoint/` directory of the product. A reader starts from it and reads only the ledger entries after it. The ledger decides every answer. If the checkpoint is missing or damaged, a reader replays the ledger. The answer stays correct and the command takes longer.
 
-The cache lives in the `.firecube/compact/` directory of the product:
+A writer writes the checkpoint at every 10th ledger number. Rebuild it by hand in these cases:
 
-| File | Content |
-|---|---|
-| `compact-<generation>.jsonl` | The chunk records, one JSON object per line. |
-| `compact-<generation>.meta.json` | The generation, the record count and the creation time. |
-| `compact.lock` | The lock that exists while a local rebuild runs. A remote rebuild takes no lock. |
-| `LATEST.json` | The pointer to the current generation. |
+- The checkpoint is damaged.
+- You restored an archive and want the checkpoint now.
+- You upgrade a cube of Firecube 0.1.8 and want to pay the upgrade once.
 
-Each rebuild writes a new generation and moves the pointer to it. A rebuild does
-not delete the earlier generations.
+The files of the checkpoint are in [Checkpoint](../../reference/control-plane-spec.md#checkpoint).
 
-## Check The Cache Status
+## Check The Checkpoint Status
 
-Pass the product URI through `--target` to bind the command directly to the
-product without a storage configuration.
+Pass the product URI through `--target` to bind the command directly to the product without a storage configuration.
 
 ```bash
 firecube chunks compact status --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
-Expected output when no cache exists:
+Expected output when no checkpoint exists:
 
 ```text
-No compact cache found for MY_PRODUCT
+No checkpoint found for MY_PRODUCT
 ```
 
 Expected output after a rebuild resembles:
 
 ```text
 Product:    MY_PRODUCT
-Age:        3m
-Cutoff:     2026-06-03T15:54:27.100797+00:00
-Generation: 1780502101660654725
-Records:    0
+Checkpoint: 1
+Head:       1
+Tail:       0
+Age:        2s
+Manifest:   file:///data/products/MY_PRODUCT.zarr/.firecube/checkpoint/manifests/00000000/00000000000000000001.json
 ```
 
-The status command does not currently report the record count. The JSON output
-of the rebuild carries it.
+`Checkpoint` is the number of the ledger entry that the checkpoint folds up to. `Head` is the number of the newest ledger entry. `Tail` is `Head` minus `Checkpoint`. A reader reads this many entries after the checkpoint.
 
 If automation must branch on `exists`, use JSON:
 
@@ -56,48 +50,71 @@ firecube chunks compact status \
   --format json
 ```
 
-Expected output after a rebuild resembles:
+Expected output resembles:
 
 ```json
 {
   "exists": true,
-  "completed_before": "2026-06-03T15:54:27.100797+00:00",
-  "age_seconds": 180.0,
-  "age_human": "3m",
-  "generation": "1780502101660654725",
-  "records": 0
+  "checkpoint": 1,
+  "head": 1,
+  "tail": 0,
+  "manifest": "file:///data/products/MY_PRODUCT.zarr/.firecube/checkpoint/manifests/00000000/00000000000000000001.json",
+  "blocks": 1,
+  "active_spans": 0,
+  "written_at": "2026-11-25T20:11:23.288334+00:00",
+  "age_seconds": 1.7382678985595703,
+  "age_human": "2s"
 }
 ```
 
-## Rebuild The Cache
+The keys `blocks` and `active_spans` count the blocks of the checkpoint and the spans that are not replaced or deleted. If no checkpoint exists, the output is `{"exists": false}`.
 
-Preview the rebuild:
+## Rebuild The Checkpoint
 
-```bash
-firecube chunks compact rebuild \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --dry-run
-```
+1. Check that no claim and no unfinished run exists. The rebuild refuses while one exists.
 
-Expected output:
+   ```bash
+   firecube chunks claims list --target "file:///data/products/MY_PRODUCT.zarr"
+   firecube chunks runs list \
+     --target "file:///data/products/MY_PRODUCT.zarr" \
+     --status started
+   ```
+
+2. Preview the rebuild:
+
+   ```bash
+   firecube chunks compact rebuild \
+     --target "file:///data/products/MY_PRODUCT.zarr" \
+     --dry-run
+   ```
+
+   Expected output:
+
+   ```text
+   [dry-run] Would rebuild compact cache for product 'MY_PRODUCT'
+   ```
+
+3. Rebuild the checkpoint:
+
+   ```bash
+   firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
+   ```
+
+   Expected output:
+
+   ```text
+   Rebuilt compact cache for MY_PRODUCT: checkpoint=1 head=1 repaired_blocks=0
+   ```
+
+The message keeps the old words "compact cache". It reports the checkpoint. The command writes the checkpoint at the head of the ledger. It reads every block that the manifest names and rebuilds a block that is damaged or missing. `repaired_blocks` counts the rebuilt blocks.
+
+If the ledger holds no entry yet, the command writes no checkpoint and prints this line:
 
 ```text
-[dry-run] Would rebuild compact cache for product 'MY_PRODUCT'
+Rebuilt compact cache for MY_PRODUCT: the ledger holds no entry yet, so there is no checkpoint to write.
 ```
 
-Rebuild the cache:
-
-```bash
-firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
-```
-
-Expected output:
-
-```text
-Rebuilt compact cache for MY_PRODUCT: generation=1780502101660654725 records=4
-```
-
-If you need the path of the new generation, use JSON:
+To read the result in a script, use JSON:
 
 ```bash
 firecube chunks compact rebuild \
@@ -110,48 +127,46 @@ Expected output resembles:
 ```json
 {
   "product": "MY_PRODUCT",
-  "generation": "1780502101660654725",
-  "records": 4,
-  "snapshot_path": "file:///data/products/MY_PRODUCT.zarr/.firecube/compact/compact-1780502101660654725.jsonl",
-  "locked": false,
-  "remote": false
+  "checkpoint": 1,
+  "head": 1,
+  "written": false,
+  "manifest": "file:///data/products/MY_PRODUCT.zarr/.firecube/checkpoint/manifests/00000000/00000000000000000001.json",
+  "repaired": []
 }
 ```
 
-The key `snapshot_path` keeps its name. Its value names the file in `compact/`.
+The key `written` is `true` when this call stored its own manifest or moved the hint. It is `false` when a checkpoint at the head existed already. The key `repaired` lists the blocks that the call rebuilt, relative to `.firecube/`. If the ledger holds no entry, `checkpoint` and `head` are `0` and `manifest` is `null`.
 
-If you abandoned a damaged run, rebuild the cache. See [Abandon A Damaged Run](abandon-damaged-run.md).
+If you abandoned a damaged run, a rebuild is not required. See [Abandon A Damaged Run](abandon-damaged-run.md).
 
-## Upgrade From A Store With The Old Layout
+## Upgrade A Store Of The Old Layout
 
-Firecube 0.1.8 and earlier kept the cache in `.firecube/snapshots/` and the
-pointer in `.firecube/LATEST.json`. Firecube ignores both locations.
+The first writer of this version upgrades a store of the old layout, once. `firecube chunks compact rebuild` is such a writer. The upgrade scans the run history, numbers every run that ended and writes a checkpoint. A test measured 1,368 driver calls on `fsspec` and 1,408 on `obstore` at 100 prior runs. A campaign at 1,000 prior runs has not run.
 
-If a store has only the old layout, every read replays the WAL. The result is
-correct but slower. Run `firecube chunks compact rebuild` once to create the
-new cache.
+If many pods start on a cube of Firecube 0.1.8, each pod that starts before the upgrade ends pays this cost. Run one ingest or `firecube chunks compact rebuild` first. Then the pods find the new layout.
 
-Firecube does not delete the old files. After the rebuild succeeds, delete
-`.firecube/snapshots/` and `.firecube/LATEST.json` to free the space.
+The upgrade deletes the files of `.firecube/active/` and `.firecube/compact/`. Firecube ignores `.firecube/snapshots/` and `.firecube/LATEST.json`. Delete them to free the space.
+
+Stop every writer of Firecube 0.1.8 before the upgrade. An upgraded store refuses these 0.1.8 writers before any write: a plain ingest, a resume ingest and a `force_reingest` with no slot range. A `force_reingest` with a slot range is not refused first. It can write a run and a chunk before it fails. Going back to 0.1.8 on an upgraded store is not supported.
 
 ## Renamed Command
 
-The command group was `firecube chunks snapshots`. The old name stays as a hidden
-alias for one release. It accepts the same `rebuild` and `status` commands and
-options. Change your scripts to `firecube chunks compact` now.
+The command group was `firecube chunks snapshots`. The old name stays as a hidden alias for one release. It accepts the same `rebuild` and `status` commands and options. Change your scripts to `firecube chunks compact` now.
 
-The metric names, the summary keys and the keys of `--format json` output keep
-their names. They still use the word `snapshot`.
+The metric names keep their names. They still use the word `snapshot`.
+
+The JSON keys of both commands changed. In the output of `rebuild`, read `checkpoint` and `head` in place of `generation`, and `manifest` in place of `snapshot_path`. Stop reading `records`, `locked` and `remote`. In the output of `status`, read `checkpoint` in place of `generation`. Stop reading `records` and `completed_before`.
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `No compact cache found` | The store has no cache, or only the old layout. | Run `firecube chunks compact rebuild`. |
-| `Compact cache rebuild skipped ... another rebuild is already in progress` | The file `compact.lock` exists. | Wait for the other rebuild. If no rebuild runs, delete `.firecube/compact/compact.lock`. |
-| Rebuild fails | The event log is corrupt or missing. | If `chunks runs list --status damaged` shows a run, see [Abandon A Damaged Run](abandon-damaged-run.md). |
+| `No checkpoint found for MY_PRODUCT` | The store holds no checkpoint. A reader replays the ledger. | Run `firecube chunks compact rebuild`. |
+| `Error: The checkpoint hint ... is damaged ... Rebuild the checkpoint.` (exit 1) | The file `_hint.json` or the manifest that it names is damaged. | Run `firecube chunks compact rebuild`. |
+| `Cannot rebuild compact cache ... non-terminal runs exist` (exit 1) | A run has not ended or its record is damaged. | Wait for the run, or abandon it. See [Recover Runs And Claims](recover.md) and [Abandon A Damaged Run](abandon-damaged-run.md). |
+| `Run ... is damaged (...), and its spans cannot be judged, so nothing is read.` (exit 1) | A completed run has an event segment that does not parse. | See [Abandon A Damaged Run](abandon-damaged-run.md#a-completed-run-with-an-unreadable-segment). |
 
 ## Next Steps
 
-- **[Inspect ChunkManager State](inspect.md)** — check records after rebuild
+- **[Inspect ChunkManager State](inspect.md)** — check records after a rebuild
 - **[Delete And Reingest](delete.md)** — clean up after inspection

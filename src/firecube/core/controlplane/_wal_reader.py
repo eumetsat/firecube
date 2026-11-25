@@ -38,6 +38,7 @@ Thread safety:
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Final
 
@@ -74,9 +75,22 @@ _NESTED_RUN_DEPTH: Final = 4
 # The text of errno ENOTDIR in an obstore local-store error.
 _OS_ERROR_NOT_A_DIRECTORY: Final = "Not a directory (os error 20)"
 
+RECORDED_PRODUCT_KEY: Final = "recorded_product"
+"""Run-entry key: the label a `run.json` records, when it is not the label read under."""
+
 
 class RunReadError(Exception):
     """Storage could not read one run's `run.json` or list its directory."""
+
+
+def _keep_recorded_label(entry: dict[str, Any], payload: Any, product: str) -> None:
+    """Keep the label a `run.json` records under `RECORDED_PRODUCT_KEY` when it is not `product`.
+
+    The label check of an upgrade reads it, so it lists no run a second time.
+    """
+    recorded = payload.get("product") if isinstance(payload, Mapping) else None
+    if isinstance(recorded, str) and recorded and recorded != product:
+        entry[RECORDED_PRODUCT_KEY] = recorded
 
 
 class WalReader:
@@ -259,7 +273,7 @@ class WalReader:
                     timestamps = [run_ts]
             started_at = min(timestamps) if timestamps else 0.0
             updated_at = max(timestamps) if timestamps else 0.0
-        return {
+        damaged: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "product": product,
             "run_id": run_id,
@@ -273,6 +287,8 @@ class WalReader:
             "error": record.reason,
             "run_dir": run_dir.to_str(),
         }
+        _keep_recorded_label(damaged, record.payload, product)
+        return damaged
 
     def _entry_for(
         self,
@@ -312,6 +328,7 @@ class WalReader:
         entry = dict(record.payload)
         entry["run_dir"] = run_dir.to_str()
         entry["run_uri"] = str(entry.get("run_uri") or run_uri)
+        _keep_recorded_label(entry, record.payload, product)
         entry["product"] = product
         return entry
 

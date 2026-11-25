@@ -240,7 +240,7 @@ def create_release_for_product(
             scope_meta=scope_meta,
             warn=warn,
         )
-        run.admit()
+        run.admit(upgrade=not dry_run)
         if dry_run:
             report(f"would record release {version!r} and make it current; nothing is written")
             return new_plan(
@@ -414,7 +414,7 @@ def _existing(
         },
         warn=warn,
     )
-    run.admit()
+    run.admit(upgrade=not dry_run)
     if state == "already-current":
         run.nothing_to_do()
         report(f"release {version!r} is current already")

@@ -47,8 +47,6 @@ LEDGER_LAYOUT: Final = "ledger-v1"
 CONTROL_DIRNAME = ".firecube"
 ACTIVE_DIRNAME = "active"
 """The marker directory of a store written before the ledger; no ledger writer uses it."""
-ACTIVE_MARK_FILENAME = "_mark.json"
-"""The store mark's file name inside `ACTIVE_DIRNAME`, written before the ledger."""
 LEDGER_DIRNAME = "ledger"
 ATTEMPTS_DIRNAME = "attempts"
 CHECKPOINT_DIRNAME: Final = "checkpoint"
@@ -100,16 +98,6 @@ INDEX_ENSURED_OUTCOMES = frozenset(
 )
 
 STATE_DELETED_BY_FIRECUBE: Final[int] = 2
-
-
-def active_marker_name(run_id: str) -> str:
-    """Return the file name a writer before the ledger gave the marker of `run_id`.
-
-    `%` becomes `%25`, `/` becomes `%2F`, then a leading `_` becomes `%5F`. Archive code
-    uses it to keep or skip a leftover marker under `ACTIVE_DIRNAME`.
-    """
-    name = run_id.replace("%", "%25").replace("/", "%2F")
-    return "%5F" + name[1:] if name.startswith("_") else name
 
 
 # NOTE: legacy slot-index attrs live in core/slot_index.py alongside SlotIndexModel; resolved-index attrs live here alongside ResolvedIndexRecord. Both follow the pattern "co-locate reserved attr constants with the type that uses them".
@@ -519,6 +507,10 @@ class CommitOutcomeUnknownError(ManifestError):
     """
 
 
+class LayoutUnknownError(ManifestError):
+    """The store's `schema.json` names a layout this version does not write; nothing is written."""
+
+
 @dataclass(slots=True)
 class RunInfo:
     """Projected information for one ingestion run."""
@@ -543,6 +535,8 @@ class RunInfo:
     slot_group: str | None = None
     timestamps_skipped: int = 0
     """Number of timestamps skipped (already present) during this run, when known."""
+    ledger_number: int | None = None
+    """The number of the ledger entry that decides the run's state; None when no entry decides it."""
 
     @property
     def stale(self) -> bool:
@@ -790,12 +784,17 @@ class SpanInfo:
 
 @dataclass
 class DeletionPlan:
-    """Plan for chunk deletion operations."""
+    """Plan for chunk deletion operations.
+
+    `bases` maps a product to the ledger head its chunks were read at; its removal is
+    planned on those records and checks every later entry (P4).
+    """
 
     chunks: list[SpanInfo]
     total_size: int
     products_affected: set[str]
     manifest_files: set[str]
+    bases: dict[str, int] = field(default_factory=dict)
 
     @property
     def count(self) -> int:

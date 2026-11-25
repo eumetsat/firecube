@@ -14,7 +14,7 @@
 
 """Architectural gate for the CLI boundary, with a tagged allowlist of today's debt.
 
-Twelve checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operations``:
+Fourteen checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operations``:
 
 1. Click is imported only below ``src/firecube/cli/``.
 2. ``firecube.cli`` is imported only below ``src/firecube/cli/``.
@@ -40,6 +40,10 @@ Twelve checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operation
     (``_SURFACE_READ_VIEW_ROWS``, allowed until then, never required).
 12. Every ``WriteDomain`` category in ``src/firecube`` is in ``ADMISSION_CLAIM_DOMAINS`` or in
     the marker-covered set of ``maintenance/_run.py``, both read from its source.
+13. The marker-covered set of ``maintenance/_run.py`` equals the one of ``core/controlplane/repo.py``
+    (``core`` may not import ``maintenance``, so the set is written twice).
+14. Every maintenance claim name taken in ``src/firecube`` is in ``ADMISSION_CLAIM_DOMAINS``.
+    The admission table of ``core/controlplane/manager.py`` equals it.
 
 Existing debt is listed in the row tables below. Each row carries a tag,
 ``PERMANENT: <reason>`` or ``UNTIL <owner>: <reason>``. Rows only shrink by
@@ -804,6 +808,97 @@ def test_symptom_p23_domains_p23fix_f3_every_write_domain_category_is_admitted_o
             f"{where}: category {category!r} is in neither table of maintenance/_run.py"
             for category, where in categories.items()
             if category not in covered
+        ],
+        [],
+    )
+
+
+def test_symptom_p23_domains_p23fix_f3_marker_covered_sets_of_core_and_maintenance_agree() -> None:
+    """A category covered by the marker in one module and not in the other is a missed conflict."""
+    from firecube.core.controlplane import repo
+    from firecube.maintenance import _run
+
+    assert vars(repo)["_MARKER_COVERED_CATEGORIES"] == _run.MARKER_COVERED_CATEGORIES
+
+
+def test_symptom_p23_domains_p23fix_f3_admission_tables_of_core_and_maintenance_agree() -> None:
+    """The delete admits by the core table, a maintenance run by its own; a drift misses a claim."""
+    from firecube.core.controlplane import manager
+    from firecube.maintenance import _run
+
+    assert dict(vars(manager)["_ADMISSION_CLAIM_DOMAINS"]) == dict(_run.ADMISSION_CLAIM_DOMAINS)
+
+
+def _callee(call: ast.Call) -> str:
+    return getattr(call.func, "id", getattr(call.func, "attr", ""))
+
+
+def _maintenance_claim_names() -> set[str]:
+    """Return every name a ``category="maintenance"`` claim takes in ``src/firecube``.
+
+    A name is a literal, a constant of ``core/controlplane/types.py``, or a parameter of the
+    enclosing function (``__init__`` of a class is called by the class name); then it is the
+    literal or constant each call of that function passes for the parameter. The names of
+    ``MAINTENANCE_OPS`` count too.
+    """
+    from firecube.core.controlplane import types
+
+    constants = {key: value for key, value in vars(types).items() if isinstance(value, str)}
+
+    def resolve(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        return constants.get(node.id) if isinstance(node, ast.Name) else None
+
+    trees = [_parse(path) for path in _py_files(_SRC_ROOT)]
+    names: set[str] = set(types.MAINTENANCE_OPS)
+    for tree in trees:
+        for scope in ast.walk(tree):
+            if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            entries = {scope.name}
+            if scope.name == "__init__":
+                entries |= {
+                    cls.name
+                    for cls in ast.walk(tree)
+                    if isinstance(cls, ast.ClassDef) and scope in cls.body
+                }
+            params = {arg.arg for arg in [*scope.args.args, *scope.args.kwonlyargs]}
+            for call in ast.walk(scope):
+                if not (isinstance(call, ast.Call) and _callee(call) == "WriteDomain"):
+                    continue
+                keywords = {kw.arg: kw.value for kw in call.keywords}
+                category = keywords.get("category") or (call.args[1:2] or [None])[0]
+                name = keywords.get("name") or (call.args[2:3] or [None])[0]
+                if name is None or category is None or resolve(category) != "maintenance":
+                    continue
+                if isinstance(name, ast.Name) and name.id in params:
+                    names |= {
+                        value
+                        for other in trees
+                        for caller in ast.walk(other)
+                        if isinstance(caller, ast.Call) and _callee(caller) in entries
+                        for kw in caller.keywords
+                        if kw.arg == name.id and (value := resolve(kw.value)) is not None
+                    }
+                elif (value := resolve(name)) is not None:
+                    names.add(value)
+    return names
+
+
+def test_symptom_p23_domains_p23fix_f3_every_maintenance_claim_name_taken_in_src_is_admitted() -> (
+    None
+):
+    """A maintenance claim whose name the admission does not read is a conflict it would miss."""
+    from firecube.maintenance._run import ADMISSION_CLAIM_DOMAINS
+
+    names = _maintenance_claim_names()
+    assert {"exclusive", "delete_chunks", "delete_spans", "scrub"} <= names, names
+    _fail(
+        "every maintenance claim name is in ADMISSION_CLAIM_DOMAINS['maintenance']",
+        [
+            f"maintenance claim name {name!r} is not in ADMISSION_CLAIM_DOMAINS"
+            for name in names - set(ADMISSION_CLAIM_DOMAINS["maintenance"])
         ],
         [],
     )

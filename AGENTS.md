@@ -102,9 +102,9 @@ in `plans/TODO.md`.
 - Archive: commands in `src/firecube/cli/archive/` register with `@click.command`, not `@archive.command`. Operations are in `src/firecube/maintenance/archive/`: `create.py` and `restore.py`. ZIP code (`zip/`) and Tensogram code (`tensogram/`) are in `src/firecube/core/archive/`, with `clear_target` in `_common.py`. No Tensogram module imports a ZIP module.
 - Guarded layer: DirectZarr payload writes go through `guarded_write` or `guarded_publish` in `src/firecube/core/zarr/guard/guarded_write.py`. Do not write payloads to a DirectZarr store any other way. `zarr.json` changes only under a `MetadataAuthority`. Node locks are leaves. Rules: `plans/DESIGN.md`.
 - Staged runs: `StorageSession.plan_promotion` and `publish_plan` in `src/firecube/core/storage/session.py` publish a delta planned by `guard/promotion_plan.py`. GenericZarr keeps `upload_tree`. Rules: `plans/DESIGN.md`.
-- Control plane: the `ChunkManager` facade is `src/firecube/core/controlplane/manager.py`. Beside it: `repo.py`, `deletion.py`, `types.py`, `events.py`, `claims.py`. The migrate and release executors are in `src/firecube/maintenance/`.
-- Claims: `FilesystemClaimService` in `claims.py`. Mixed versions are not compatible: stop every older writer of a product before a new writer writes to it. Firecube never removes or replaces the guard file `.firecube-claims.lock`.
-- Exclusive maintenance claim: `MaintenanceRun` in `src/firecube/maintenance/_run.py`. It binds the recorded label, so a second spelling of the URI cannot bypass it. Plugin CLI commands and `ensure_slot_index_model` make no check.
+- Control plane: the internal `ChunkManager` facade is `src/firecube/core/controlplane/manager.py`. The public door is `firecube.operations` with `product.records`. Beside the facade: `repo.py`, `deletion.py`, `types.py`, `events.py`, `claims.py`, the ledger `_ledger.py`, the checkpoint `_checkpoint.py`, the upgrade `_upgrade.py`. The migrate and release executors are in `src/firecube/maintenance/`.
+- Claims: `FilesystemClaimService` in `claims.py`. Attempt markers under `.firecube/attempts/` cover region, Parquet, append and schema claims. Mixed versions are not compatible: stop every older writer of a product before a new writer writes to it. Firecube never removes or replaces the guard file `.firecube-claims.lock`.
+- Exclusive maintenance claim: `MaintenanceRun` in `src/firecube/maintenance/_run.py`. It binds the recorded label, so a second spelling of the URI cannot bypass it. Plugin CLI commands make no check.
 - Content-addressed helpers: `src/firecube/core/controlplane/_content_addressed.py`, internal. The snapshot store, the release records and the inventories import it. A module does not import another store's private helpers.
 - Version retention: `src/firecube/maintenance/release/versions.py`, internal, beside `verify.py`. It builds, preflights and verifies `--retain-versions`. `create.py` and `verify.py` import it at call time.
 - Zarr metadata revisions: no built-in metadata revision exists. `adhoc.py` in `src/firecube/maintenance/zarr/metadata/` applies an ad-hoc one. `load_zarr_metadata_revisions` in `src/firecube/ingestor/registry/loader.py` reads the entry-point group `firecube.zarr.metadata.revisions`. It imports no step.
@@ -126,8 +126,6 @@ Pythonic principles, GoF patterns, and named anti-patterns. → See [plans/STYLE
 ## Where to read more
 
 - [plans/DESIGN.md](plans/DESIGN.md) — architectural invariants, control-plane model, observability rules
-- [plans/STYLE.md](plans/STYLE.md) — Python style guide and named anti-patterns
-- [plans/TEST.md](plans/TEST.md) — test discipline and skip policy
 - [plans/TESTING_STANDARDS.md](plans/TESTING_STANDARDS.md) — behavior-first testing standards and suite overhaul plan
 - [plans/TODO.md](plans/TODO.md) — active open work
 - [plans/IDEAS.md](plans/IDEAS.md) — speculative ideas with status tags

@@ -25,7 +25,8 @@ import logging
 import random
 import shutil
 import time
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -33,13 +34,18 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from firecube.core.config import StorageConfig
+from firecube.core.controlplane._checkpoint import Scope, group_cover, group_family
 from firecube.core.controlplane._ledger import (
+    ATTEMPT_STALE_S,
     AbandonOutcome,
     EntryPlan,
     LayoutMode,
     MarkerView,
     attempt_record_change,
+    list_markers,
+    marker_uri,
     read_marker,
+    read_run_record,
     rewrite_attempt_record,
     settle_attempt,
 )
@@ -50,6 +56,7 @@ from firecube.core.controlplane._run_state import (
     describe_damage,
     is_damaged_status,
 )
+from firecube.core.controlplane._wal_reader import RunReadError
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.deletion import DeletionEngine
 from firecube.core.controlplane.events import ConsolidatedTimeCoord
@@ -59,8 +66,11 @@ from firecube.core.controlplane.repo import ClaimOwner, ManifestRepository, _own
 from firecube.core.controlplane.types import (
     ARCHIVE_CREATE_JOURNAL_KIND,
     ARCHIVE_CREATE_RUN_PREFIX,
+    CONTROL_DIRNAME,
+    EXCLUSIVE_MAINTENANCE_NAME,
     INDEX_CURRENT_FILENAME,
     INDEX_DIRNAME,
+    MAINTENANCE_OPS,
     METADATA_REVISION_RUN_PREFIX,
     RESOLVED_INDEX_ATTR,
     RESOLVED_INDEX_IDENTITY_HASH_ATTR,
@@ -446,6 +456,23 @@ def _format_resolved_index_diff(stored: dict[str, Any], incoming: dict[str, Any]
     return "\n".join(lines)
 
 
+@dataclass(frozen=True, slots=True)
+class BlockingRuns:
+    """The runs that refuse a maintenance admission, as `ChunkManager.blocking_runs` found them.
+
+    Attributes:
+        runs: Each blocking run, oldest run id first.
+        unreadable: `(run_id, error)` for each run or attempt marker storage could not read.
+        tombstoned: The run ids whose every attempt marker is a tombstone.
+        marked: True when the attempt markers answered; False when the run scan did.
+    """
+
+    runs: tuple[RunInfo, ...]
+    unreadable: tuple[tuple[str, str], ...]
+    tombstoned: frozenset[str] = frozenset()
+    marked: bool = False
+
+
 class ChunkManager:
     """Facade over the control plane of one product's chunk state."""
 
@@ -823,8 +850,12 @@ class ChunkManager:
         meta: dict[str, Any],
         error: str,
         refuse_ended: bool = True,
+        numbered: bool = True,
     ) -> None:
-        """Record a failed run; it raises what `record_run_terminal` raises."""
+        """Record a failed run; it raises what `record_run_terminal` raises.
+
+        `numbered` False ends the attempt without a ledger number, for a store not yet a ledger.
+        """
         self.repo._wal_writer.record_run_terminal(
             product=product,
             run_id=run_id,
@@ -835,6 +866,7 @@ class ChunkManager:
             status="failed",
             error=error,
             refuse_ended=refuse_ended,
+            numbered=numbered,
         )
 
     def record_span(
@@ -942,31 +974,43 @@ class ChunkManager:
         return self.repo.parse_manifest(manifest_uri)
 
     def _build_run_started_at_lookup(self, chunks: list[SpanInfo]) -> dict[tuple[str, str], float]:
-        """Return ``(product, run_id) -> started_at`` for products with active spans.
+        """Return ``(product, run_id) -> started_at`` for the runs of colliding active spans.
 
-        Only products that appear in an active span are queried, so the
-        common case (no active-span duplicates) pays at most one
-        ``list_runs`` call per distinct product in the result set. Callers
-        outside the dedupe path should not use this helper.
+        Only the runs whose active spans share a slice with another active span are read,
+        each by its record. A run that is not recorded gets no entry, as `list_runs` gives
+        it none. Callers outside the dedupe path should not use this helper.
 
         Emits a ``DEBUG`` log line on every invocation so operators (and
         tests) can observe the run-started lookup miss on the ``list_spans``
         hot path without patching the method itself. Line count == number of
-        WAL reads triggered by the dedupe path.
+        lookups the dedupe path builds.
         """
-        products_with_active_spans = {
-            chunk.product
-            for chunk in chunks
-            if chunk.chunk_type == "span" and chunk.status == "active"
-        }
+        by_slice: dict[tuple[Any, ...], set[tuple[str, str]]] = {}
+        for chunk in chunks:
+            if chunk.chunk_type != "span" or chunk.status != "active":
+                continue
+            meta = chunk.meta or {}
+            key = _slice_dedupe_key(chunk.product, meta, chunk.slot_ranges)
+            if key is not None:
+                by_slice.setdefault(key, set()).add((chunk.product, str(meta.get("run_id", ""))))
+        colliding = sorted({run for runs in by_slice.values() if len(runs) > 1 for run in runs})
         log.debug(
             "run-started cache miss: reading WAL for run_started_at lookup across %d product(s) with active-span slice collision",
-            len(products_with_active_spans),
+            len({product for product, _ in colliding}),
         )
         lookup: dict[tuple[str, str], float] = {}
-        for prod in products_with_active_spans:
-            for run in self.list_runs(product=prod):
-                lookup[(prod, run.run_id)] = run.started_at
+        for prod, run_id in colliding:
+            try:
+                started_at = self.repo.run_started_at(product=prod, run_id=run_id)
+            except ControlPlaneCorruptionError:
+                # The record cannot be read alone: take every run as the listing gives it.
+                return {
+                    (product, run.run_id): run.started_at
+                    for product in sorted({product for product, _ in colliding})
+                    for run in self.list_runs(product=product)
+                }
+            if started_at is not None:  # a run that is not recorded is not listed either
+                lookup[(prod, run_id)] = started_at
         return lookup
 
     def list_spans(
@@ -1036,8 +1080,31 @@ class ChunkManager:
         return tuple(_dedupe_active_spans(chunks, run_started_at_by_id=run_started_at_by_id))
 
     def has_active_spans(self, *, product: str, plugin: str | None = None) -> bool:
-        """Tell whether the product holds an active span, of `plugin` when it is given."""
-        return bool(self.list_spans(product=product, chunk_type="span", plugin=plugin))
+        """Tell whether the product holds an active span, of `plugin` when it is given.
+
+        On a ledger store the checkpoint's counts answer while no later entry can change
+        them; otherwise the spans are listed.
+        """
+        with self.repo.read_scope():
+            if plugin != "":
+                summary = self.repo.checkpoint_summary(product, Scope(spans_only=True))
+                if summary is not None and not summary.needed:
+                    counts = summary.manifest
+                    found = counts.active_spans if plugin is None else counts.plugins.get(plugin, 0)
+                    return found > 0
+            return bool(self.list_spans(product=product, chunk_type="span", plugin=plugin))
+
+    def failed_runs_may_hold_spans(self, *, product: str) -> bool:
+        """Tell whether a failed run may have left spans; False means that none did.
+
+        On a ledger store the checkpoint counts the entries that may leave a failed run with
+        spans, its own or another attempt's, and the tail entries are read. Any other store, or
+        a checkpoint that cannot tell, answers True, so the caller reads the history.
+        """
+        summary = self.repo.checkpoint_summary(product, Scope(spans_only=True), failed=True)
+        if summary is None or summary.manifest.failed is None:
+            return True
+        return summary.failed or summary.manifest.failed > 0
 
     def spans_overlapping(
         self, *, product: str, group: str, start: int, end: int
@@ -1076,10 +1143,25 @@ class ChunkManager:
     ) -> dict[str, tuple[tuple[int, int], ...]]:
         """Return, per group, the merged half-open slot ranges that active spans store.
 
-        With `group`, only that group is reported. A group without a span is absent.
+        With `group`, only that group is reported. A group without a span is absent. On a
+        ledger store the checkpoint's cover answers while no later entry can change it.
         """
+        with self.repo.read_scope():
+            summary = self.repo.checkpoint_summary(product, Scope(group=group, spans_only=True))
+            if summary is not None and not summary.needed:
+                manifest = summary.manifest
+                families = [group_family(group)] if group is not None else sorted(manifest.groups)
+                covers = {
+                    manifest.groups[family]: group_cover(manifest, family)
+                    for family in families
+                    if family in manifest.groups
+                }
+                # An empty cover cannot tell spans without slots from no span: list them.
+                if all(covers.values()):
+                    return covers
+            spans = self.list_spans(product=product, chunk_type="span", group=group)
         ranges: dict[str, list[list[int]]] = {}
-        for span in self.list_spans(product=product, chunk_type="span", group=group):
+        for span in spans:
             name = (span.meta or {}).get("group")
             if isinstance(name, str):
                 found = ranges.setdefault(name, [])
@@ -1602,8 +1684,10 @@ class ChunkManager:
 
         Raises:
             ProductLabelMismatchError: The store records another label. Nothing is written.
+            LayoutUnknownError: The store names a layout this version does not write.
             ManifestError: Claims or unfinished runs exist; nothing is written.
         """
+        self.repo.open_for_writing(product)
         self._stamp_label(product)
         return self.repo.write_checkpoint(product)
 
@@ -1740,8 +1824,111 @@ class ChunkManager:
         """
         return self.repo.read_claim_by_domain(product=product, domain=domain_id)
 
+    def find_claims(self, *, product: str, domain_ids: Iterable[str]) -> tuple[ClaimInfo, ...]:
+        """Read the claim on each of `domain_ids` by its key; return the held ones, in that order.
+
+        Reads the product label once and one record per distinct id; it never lists the claims.
+
+        Raises:
+            ControlPlaneCorruptionError: A claim record cannot be read or parsed.
+            ProductLabelMismatchError: The store records another product label.
+        """
+        if self.repo.claims is None:
+            self.repo._ensure_bound()
+        assert self.repo.claims is not None
+        return tuple(self.repo.claims.read_claims_by_domain(product=product, domains=domain_ids))
+
+    def top_level_directories(self, *, product: str) -> tuple[str, ...]:
+        """Return the directory names at the top of the product root, `.firecube` left out.
+
+        One fresh listing of the root; nothing below it is listed or read. An absent root
+        lists as none. The names are sorted.
+        """
+        fs, control = self.repo._control_fs(product)
+        try:
+            entries = fs.ls(control.parent(), detail=True, refresh=True)
+        except FileNotFoundError:
+            return ()
+        names = {
+            str(entry["name"]).rstrip("/").rpartition("/")[2]
+            for entry in entries
+            if isinstance(entry, Mapping) and entry.get("type") == "directory"
+        }
+        return tuple(sorted(name for name in names if name and name != CONTROL_DIRNAME))
+
+    def blocking_runs(self, *, product: str, exempt: Collection[str] = ()) -> BlockingRuns:
+        """Return the runs that refuse a maintenance admission of the product.
+
+        In the ledger layout every attempt marker refuses, tombstoned or not, stale or not,
+        whatever `run.json` says: one listing of `attempts/` and one read per marker, then a
+        fresh `run.json` read per blocking run for the refusal text. Any other layout answers
+        with the started and damaged runs of `unfinished_runs`. Runs in `exempt` never block,
+        and their markers are not read.
+
+        Raises:
+            ControlPlaneCorruptionError: The run scan of a store before the ledger fails.
+            OSError: `attempts/` cannot be listed; nothing is admitted.
+        """
+        if self.repo._layout(product) is not LayoutMode.LEDGER:
+            found = self.unfinished_runs(product=product, upgrade=False)
+            return BlockingRuns(
+                runs=tuple(run for run in found.runs if run.run_id not in exempt),
+                unreadable=tuple(item for item in found.unreadable if item[0] not in exempt),
+            )
+        fs, control = self.repo._control_fs(product)
+        views: dict[str, list[MarkerView]] = {}
+        unreadable: dict[str, str] = {}
+        for run_id, attempt in list_markers(fs, control):
+            if run_id in exempt:
+                continue
+            uri = marker_uri(control, run_id, attempt)
+            try:
+                marker = read_marker(fs, uri)
+            except ControlPlaneCorruptionError as exc:
+                unreadable.setdefault(run_id, f"attempt marker {attempt} not read: {exc}")
+                continue
+            if marker is not None:  # a marker gone since the listing: its attempt ended
+                views.setdefault(run_id, []).append(MarkerView(run_id, attempt, uri, *marker))
+        runs: list[RunInfo] = []
+        for run_id, marked in sorted(views.items()):
+            if run_id in unreadable:
+                continue
+            try:
+                runs.append(self._marked_run(product, run_id, marked))
+            except (RunReadError, ValueError) as exc:
+                unreadable[run_id] = str(exc)
+        return BlockingRuns(
+            runs=tuple(runs),
+            unreadable=tuple(sorted(unreadable.items())),
+            tombstoned=frozenset(
+                run_id for run_id, found in views.items() if all(v.tomb for v in found)
+            ),
+            marked=True,
+        )
+
+    def _marked_run(self, product: str, run_id: str, views: Sequence[MarkerView]) -> RunInfo:
+        """The run that holds `views`, read fresh; its age is the newest marker `hb`.
+
+        Raises:
+            RunReadError: Storage could not read the run.
+            ValueError: `run_id` is no valid run id.
+        """
+        repo = self.repo
+        assert repo._resolver is not None and repo._wal_reader is not None
+        run_dir, run_uri = run_dir_for(repo._resolver, product, run_id)
+        entry = repo._wal_reader.read_fresh_run_entry(
+            product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
+        )
+        base = entry if entry is not None else {"status": RunState.STARTED.value}
+        info = repo._run_info_from_entry(product, {**base, "run_id": run_id})
+        if info.is_damaged:
+            return info
+        heartbeat = max(view.heartbeat for view in views)
+        return replace(info, updated_at=heartbeat, stale_threshold_s=int(ATTEMPT_STALE_S))
+
     def clear_claim(self, *, product: str, domain_id: str, force: bool = False) -> bool:
         """Release a write claim by domain ID."""
+        self.repo.open_for_writing(product)
         return self.repo.clear_claim(product=product, domain_id=domain_id, force=force)
 
     def clear_stale_claims(self, *, product: str, dry_run: bool = True) -> ClearSweepResult:
@@ -1767,6 +1954,7 @@ class ChunkManager:
             self.repo._ensure_bound()
         assert self.repo.claims is not None
         if stale:
+            self.repo.open_for_writing(product)
             # Stamp before the first retire, so each re-check below reads the stamp only.
             self._stamp_label(product)
         for claim in stale:
@@ -2048,7 +2236,10 @@ class ChunkManager:
         abandons nothing.
 
         In the ledger layout the sweep goes by attempt marker instead; see `_sweep_attempts`.
+        A sweep that is no dry run upgrades a store written before the ledger first.
         """
+        if not dry_run:
+            self.repo.open_for_writing(product)
         if self.repo._layout(product) is LayoutMode.LEDGER:
             return self._sweep_attempts(product=product, reason=reason, dry_run=dry_run)
         result = AbandonSweepResult()
@@ -2140,7 +2331,10 @@ class ChunkManager:
         in that listing is retired, and only by a delete against the tombstoned version still
         stale. A claim that is fresh, changed or not retired keeps the marker and lands in
         `skipped_claims`; a marker that changed lands its run in `skipped_fresh`. A damaged
-        run is never swept. A dry run writes nothing and reports what it would do.
+        run is never swept: the abandon of each marker reads `run.json` again, and a record
+        damaged by then lands the run in `skipped_damaged` with no entry numbered. A marker
+        gone before its tombstone abandons nothing; another sweep or its attempt ended it.
+        A dry run writes nothing and reports what it would do.
 
         Raises:
             ManifestError: The markers or the claims cannot be listed; nothing is abandoned.
@@ -2202,17 +2396,40 @@ class ChunkManager:
                 continue
             result.previewed.append(run_id)
             ended_before = info is not None and info.is_terminal
-            abandoned = renewed = False
+            abandoned = renewed = damaged = False
             for view in stale:
                 settled = settle_attempt(fs, ledger, control, view)
+                if settled.outcome is AbandonOutcome.DAMAGED:
+                    # run.json turned damaged since the listing: the abandon numbers nothing.
+                    damaged = True
+                    break
                 if settled.outcome is AbandonOutcome.RENEWED:
                     renewed = True
                     continue
+                if settled.outcome is AbandonOutcome.NO_MARKER:
+                    continue  # whoever removed the marker ended the attempt
                 winner = settled.winner
-                if winner is not None and winner.state is not None:
+                run_meta = control.join(RUNS_DIRNAME, run_id, "run.json")
+                record = read_run_record(fs, run_meta, run_id)
+                if (
+                    settled.outcome is AbandonOutcome.ABANDONED
+                    and record is not None
+                    and not record.record.is_damaged
+                    and not record.record.is_terminal
+                    and record.attempt is None
+                ):
+                    # A run started before the ledger: its record follows as it did then.
+                    self.repo._wal_writer.record_legacy_abandon(
+                        product=product,
+                        run_id=run_id,
+                        reason=reason_text,
+                        found=record,
+                        attempt=view.attempt,
+                    )
+                elif winner is not None and winner.state is not None:
                     rewrite_attempt_record(
                         fs,
-                        control.join(RUNS_DIRNAME, run_id, "run.json"),
+                        run_meta,
                         run_id=run_id,
                         attempt=view.attempt,
                         change=attempt_record_change(
@@ -2226,6 +2443,11 @@ class ChunkManager:
                         ),
                     )
                 abandoned = abandoned or settled.outcome is AbandonOutcome.ABANDONED
+            if damaged:
+                result.skipped_damaged.append(run_id)
+                if abandoned and not ended_before:
+                    result.abandoned.append(run_id)
+                continue
             if renewed:
                 # A live attempt of the run renewed its marker: its claims and markers stay.
                 result.skipped_fresh.append(run_id)
@@ -2237,24 +2459,71 @@ class ChunkManager:
             else:
                 result.skipped_already_terminal.append(run_id)
             settled_runs.append((run_id, stale))
+        listed = claims
+        removed: set[str] = set()
         if settled_runs:
             # Listed after every tombstone of this sweep: a claim taken later finds its
             # attempt's tombstone at acquisition and is released (`acquire_claim`).
-            fresh = self._list_claims_to_release(
+            listed = self._list_claims_to_release(
                 product=product,
                 recovery=lambda: "The runs are abandoned; run the sweep again to remove markers.",
             )
             for run_id, stale in settled_runs:
-                released, kept = self._retire_attempt_claims(product, run_id, fresh, dry_run=False)
+                released, kept = self._retire_attempt_claims(product, run_id, listed, dry_run=False)
                 result.released_claims += released
                 result.skipped_claims += kept
                 if kept:
                     continue
-                if not all(self._remove_swept_marker(fs, view) for view in stale):
+                if all(self._remove_swept_marker(fs, view) for view in stale):
+                    removed.add(run_id)
+                else:
                     result.skipped_fresh.append(run_id)
+        ended = set(result.previewed) if dry_run else removed
+        self._release_ended_run_claims(
+            product=product,
+            result=result,
+            claims=listed,
+            live=set(by_run) - ended,
+            ended=ended,
+            dry_run=dry_run,
+        )
         result.released_claims.sort()
         result.skipped_claims.sort()
         return result
+
+    def _release_ended_run_claims(
+        self,
+        *,
+        product: str,
+        result: AbandonSweepResult,
+        claims: list[ClaimInfo],
+        live: set[str],
+        ended: set[str],
+        dry_run: bool,
+    ) -> None:
+        """Release the stale claims the sweep has not judged whose owner is one terminal run.
+
+        As the sweep did before the ledger: a claim whose owner resolves to one recorded run
+        that is terminal goes when it is still stale on a re-read; an owner that also names
+        another recorded run lands in `skipped_claims`. A run in `live` still holds a marker,
+        so a claim only it may own is never resolved or released here. `ended` holds the runs
+        this sweep ended, or in a dry run would end. Adds to the claim fields of `result`.
+        """
+        judged = set(result.released_claims) | set(result.skipped_claims)
+        rest = [claim for claim in claims if claim.domain not in judged]
+        if not rest:
+            return
+        found = AbandonSweepResult()
+        self._release_sweep_claims(
+            product=product,
+            result=found,
+            claims=rest,
+            unfinished=live,
+            ended=ended,
+            dry_run=dry_run,
+        )
+        result.released_claims += found.released_claims
+        result.skipped_claims += found.skipped_claims
 
     def _retire_attempt_claims(
         self, product: str, run_id: str, claims: list[ClaimInfo], *, dry_run: bool
@@ -2589,12 +2858,18 @@ class ChunkManager:
         return cast(StorageFilesystemFull, fs), product_root
 
     def _stamp_label(self, product: str) -> None:
-        """Stamp label `product` on a store without one; refuse a store that records another.
+        """Gate a control-plane write: read the layout, then stamp label `product` if none is.
+
+        It is the first step of every snapshot, blob, journal, inventory and release write:
+        a store written before the ledger is upgraded first. A store recording another label
+        is refused.
 
         Raises:
+            LayoutUnknownError: `schema.json` names a layout this version does not write.
             ProductLabelMismatchError: The store records another label; nothing is written.
             ProductLabelConflictError: The records of an unstamped store name several labels.
         """
+        self.repo.open_for_writing(product)
         self.repo._ensure_bound()
         assert self.repo._resolver is not None
         control_path, _control_uri = self.repo._resolver(product)
@@ -3012,9 +3287,10 @@ class ChunkManager:
 
     @contextlib.contextmanager
     def history_read_scope(self) -> Generator[None, None, None]:
-        """Read each product's run entries once inside the block, then drop the cache.
+        """Read each product's run entries and ledger head once inside the block, then drop them.
 
-        A nested block keeps its own cache and restores the outer one on exit.
+        Every question asked inside the block answers at that one head. A nested block keeps
+        its own cache and restores the outer one on exit.
         """
         with self.repo.run_entries_cache_scope():
             yield
@@ -3029,6 +3305,17 @@ class ChunkManager:
         """
         runs, unreadable = self.repo.unfinished_runs(product=product, upgrade=upgrade)
         return UnfinishedRuns(runs=tuple(runs), unreadable=tuple(unreadable))
+
+    def open_for_writing(self, *, product: str) -> None:
+        """Read `schema.json` before a command's first write; upgrade a store of the old layout.
+
+        A store written before the ledger is upgraded to it once. Call it before a write that
+        no claim or run record precedes.
+
+        Raises:
+            LayoutUnknownError: `schema.json` names a layout this version does not write.
+        """
+        self.repo.open_for_writing(product)
 
     def has_control_plane(self, product: str) -> bool:
         """Return whether the product has `.firecube/schema.json` or any run, from fresh reads."""
@@ -3381,6 +3668,140 @@ def maintenance_refusal_message(
             )
         )
     return Message.join("", lines)
+
+
+# The root group, as writers spell it in a per-group claim name.
+_ADMISSION_ROOT_GROUPS = ("", "/")
+
+# The claims an admission reads by key: category to claim names, `{group}` per stored group.
+# It equals `ADMISSION_CLAIM_DOMAINS` of `firecube.maintenance._run`; `core` may not import
+# `maintenance`, so the table is written twice, as the marker-covered set is in `repo.py`.
+_ADMISSION_CLAIM_DOMAINS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "maintenance": (
+            EXCLUSIVE_MAINTENANCE_NAME,
+            *sorted(MAINTENANCE_OPS),
+            "delete_chunks",
+            "delete_spans",
+        ),
+        "fresh_output": ("product",),
+        "resolved_index": ("current",),
+        "coord_materialization": ("all",),
+        "zarr_schema_global": ("{group}:setup",),
+        "zarr_append": ("{group}",),
+    }
+)
+
+
+def admission_domain_ids(product: str, groups: Sequence[str]) -> tuple[str, ...]:
+    """Return the domain id of every claim an admission reads for `product` and its `groups`.
+
+    The root group is always read, in both its spellings.
+    """
+    every = (*_ADMISSION_ROOT_GROUPS, *groups)
+    return tuple(
+        WriteDomain(product=product, category=category, name=name.format(group=group)).identifier
+        for category, names in _ADMISSION_CLAIM_DOMAINS.items()
+        for name in names
+        for group in (every if "{group}" in name else ("",))
+    )
+
+
+def admission_refusal_message(
+    *,
+    manager: ChunkManager,
+    product: str,
+    operation: str,
+    claims: Sequence[ClaimInfo],
+    found: BlockingRuns,
+) -> Message:
+    """Name each blocking claim and run, with the clear, abandon or sweep that removes it.
+
+    A marked run that is abandoned, ended or stale names the stale sweep: an abandon leaves
+    the marker, and only the sweep removes it.
+    """
+    from firecube.core.controlplane.repo import abandon_hint, abandon_needs_confirmation
+
+    runs, unread = found.runs, found.unreadable
+    details: list[str] = []
+    if claims:
+        named = ", ".join(f"{claim.domain} (owner={claim.owner_id})" for claim in claims)
+        details.append(f"active write claim(s) exist: {named}")
+    if runs or unread:
+        named = ", ".join(
+            [_blocking_run_text(run, tombstoned=run.run_id in found.tombstoned) for run in runs]
+            + [f"{run_id} (unreadable: {error})" for run_id, error in unread]
+        )
+        held = (
+            "run(s) hold an attempt marker"
+            if found.marked
+            else "non-terminal or unreadable run(s) exist"
+        )
+        details.append(f"{held}: {named}")
+    message = maintenance_refusal_message(
+        manager=manager,
+        product=product,
+        operation=operation,
+        detail="; ".join(details),
+        claims=claims,
+    )
+    # A claim line names the abandon of the run that owns the claim already. A damaged run with
+    # event segments needs the confirmation flag. An abandon leaves an ended, abandoned or stale
+    # attempt's marker, so those name the sweep, which skips damaged runs.
+    swept = [
+        run.run_id
+        for run in runs
+        if found.marked
+        and not run.is_damaged
+        and (run.run_id in found.tombstoned or run.is_terminal or run.stale)
+    ]
+    owners = {claim.owner_id for claim in claims}
+    confirm = {run.run_id: abandon_needs_confirmation(run) for run in runs}
+    uncovered = [
+        run_id
+        for run_id in [run.run_id for run in runs] + [run_id for run_id, _ in unread]
+        if run_id not in swept
+        and not any(owner == run_id or owner.startswith(f"{run_id}:") for owner in owners)
+    ]
+    try:
+        product_uri = manager.get_product_root(product)
+    except Exception:
+        return message
+    lines = [
+        abandon_hint(product_uri, run_id, confirm=confirm.get(run_id, False))
+        for run_id in uncovered
+    ]
+    if swept:
+        lines.append(_sweep_hint(product_uri, swept))
+    return Message.join("", [message, *lines]) if lines else message
+
+
+def _blocking_run_text(run: RunInfo, *, tombstoned: bool = False) -> str:
+    """Name a blocking run with its status, why it is damaged, and whether it is abandoned."""
+    if run.is_damaged:
+        return f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
+    if tombstoned:
+        return f"{run.run_id} (status={run.status}, attempt marker tombstoned)"
+    return f"{run.run_id} (status={run.status})"
+
+
+def _sweep_hint(product_uri: str, run_ids: Sequence[str]) -> Message:
+    """Name the stale sweep, which removes the markers of `run_ids` once they are stale."""
+    sweep = Operation(
+        "abandon_run",
+        target=product_uri,
+        all_stale=True,
+        reason=Placeholder('"<reason>"'),
+        yes_i_really_mean_it=True,
+    )
+    return Message(
+        "\nThe attempt marker of run(s) {run_ids} stays until its process exits. If no "
+        "process of the run is running, the stale sweep removes the marker once its "
+        "heartbeat is {stale_s} s old, after it retires the claims of the attempt:\n  {sweep}",
+        run_ids=", ".join(run_ids),
+        stale_s=int(ATTEMPT_STALE_S),
+        sweep=sweep,
+    )
 
 
 def check_exclusive_maintenance(*, repo: ManifestRepository, product: str, owner_id: str) -> None:

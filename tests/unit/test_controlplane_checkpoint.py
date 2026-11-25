@@ -30,6 +30,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import logging
 import random
 import re
 import shutil
@@ -48,6 +49,7 @@ from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 from firecube.core.filesystem.obstore_backend import ObstoreAtomicWriter, ObstoreFilesystem
 from firecube.ingestor.runtime.recording import SpanRecorder
+from firecube.ingestor.runtime.resume_guard import ResumeGuard
 from firecube.ingestor.types.context import IngestResult, OutputPaths, ResultMetrics
 from firecube.ingestor.types.result_metrics import PipelineMetrics, StorageMetrics
 from tests.helpers.storage import make_test_binding
@@ -775,3 +777,382 @@ def test_symptom_p23_equivalence_random_histories_answer_as_the_full_fold_at_eve
     assert _head(tmp_path) >= 200, "every one of the 200 steps takes a ledger number"
     _checkpoint_at_head(tmp_path)
     assert _verified_checkpoint(tmp_path, active) == _head(tmp_path)
+
+
+def _span(group: str | None, cell: int | None = None, width: int = 1, status: str = "active", cover: SpanCoverage | None = None, **meta: Any) -> dict[str, Any]:  # fmt: skip
+    """The keywords of one `record_span`: `cell` and `width` give the slots, `meta` adds to the plugin."""
+    cover = cover or (None if cell is None else _coverage(group or "g0", cell, width))
+    return {"group": group, "status": status, "coverage": cover, "meta": {"plugin": "p", **meta}}
+
+
+def _raw(ranges: list[list[int]]) -> SpanCoverage:
+    return SpanCoverage(group="g0", arrays=["g0/v"], time_index_ranges=ranges, time_min="2024-01-01T00:00:00Z", time_max="2024-01-01T23:00:00Z")  # fmt: skip
+
+
+def _run(tmp_path: Path, run_id: str, *spans: dict[str, Any], status: str = "complete") -> None:
+    """A run that records `spans` and ends as `status`, in a manager of its own."""
+    with closing(_manager(tmp_path)) as m:
+        _start(m, tmp_path, run_id)
+        for index, span in enumerate(spans):
+            m.record_span(PRODUCT, run_id, f"b{index}", **span)
+        error = "boom" if status == "failed" else None
+        m.record_run_terminal(product=PRODUCT, run_id=run_id, output_path="", output_format="zarr", size=0, meta={"plugin": "p"}, status=status, error=error)  # fmt: skip
+
+
+def _whole(tmp_path: Path, run_id: str, cell: int, width: int, *, force: bool = False) -> None:
+    with closing(_manager(tmp_path)) as m:
+        _complete(m, tmp_path, run_id, "g0", cell, force=force, width=width)
+
+
+def _remove(tmp_path: Path, key: str) -> None:
+    with closing(_manager(tmp_path)) as m:
+        m.mark_chunks_replaced([key], PRODUCT, time.time())
+
+
+def _asked(parent: Path, windows: tuple[tuple[int, int], ...]) -> dict[str, Any]:
+    with closing(_manager(parent)) as m:
+        view = lambda spans: sorted((s.key, s.slot_ranges) for s in spans)  # noqa: E731
+        return {
+            "all": view(m.list_spans(product=PRODUCT)),
+            "every": view(m.list_spans(product=PRODUCT, include_replaced=True)),
+            "spans": view(m.list_spans(product=PRODUCT, chunk_type="span")),
+            "of_run": view(m.spans_of_run(product=PRODUCT, run_id="rX")),
+            "windows": {
+                w: view(m.spans_overlapping(product=PRODUCT, group="g0", start=w[0], end=w[1]))
+                for w in windows
+            },
+            "coverage": m.slot_coverage(product=PRODUCT),
+            "active": [m.has_active_spans(product=PRODUCT, plugin=p) for p in (None, "p", "q")],
+        }
+
+
+_WIDE = (0, 31)  # cells 0 to 30: slots 0 to 247, one span of run rA
+Shape = tuple[list[Callable[[Path], None]], tuple[tuple[int, int], ...], Callable[[dict[str, Any]], bool]]  # fmt: skip
+SHAPES: dict[str, Shape] = {  # (the steps, the windows asked, what the answer must hold)
+    # No string group: the checkpoint cannot place the span, the readers must still list it.
+    "span_without_group": (
+        [lambda t: _whole(t, "rP", 0, 1), lambda t: _run(t, "rX", _span(None, 5))],
+        ((40, 48),),
+        lambda a: any(k.startswith("span_rX_") for k, _ in a["all"]) and a["active"][1],
+    ),
+    # A listed span that is failed or skipped is stored: cover and activity count it.
+    "failed_and_skipped_spans_are_covered": (
+        [
+            lambda t: _whole(t, "rP", 0, 1),
+            lambda t: _run(
+                t, "rF", _span("g0", 80, status="failed"), _span("g1", 80, status="skipped")
+            ),
+            lambda t: _run(t, "rQ", _span("g1", 3, status="failed", plugin="q")),
+        ],
+        ((640, 648),),
+        lambda a: (
+            a["coverage"] == {"g0": ((0, 8), (640, 648)), "g1": ((24, 32), (640, 648))}
+            and a["active"][2]
+        ),
+    ),
+    "inverted_slots": (
+        [
+            lambda t: _whole(t, "rP", 0, 1),
+            lambda t: _run(t, "rM", _span("g0", cover=_raw([[9, 3]]))),
+        ],
+        ((0, 8), (3, 9)),
+        lambda a: any(k.startswith("span_rM_") for k, _ in a["all"]),
+    ),
+    "negative_slots": (
+        [
+            lambda t: _whole(t, "rP", 0, 1),
+            lambda t: _run(t, "rM", _span("g0", cover=_raw([[-5, -1]]))),
+        ],
+        ((-5, 0), (0, 8)),
+        lambda a: any(k.startswith("span_rM_") for k, _ in a["all"]),
+    ),
+    # Entries outside the asked window (0, 8) change the span found inside it.
+    "entry_outside_the_window_trims_the_span": (
+        [lambda t: _whole(t, "rA", *_WIDE), lambda t: _whole(t, "rB", 10, 11, force=True)],
+        ((0, 8),),
+        lambda a: a["windows"][0, 8] == [("span_rA_single_g0", ((0, 80), (168, 248)))],
+    ),
+    "entry_outside_the_window_overwrites_the_span": (
+        [
+            lambda t: _whole(t, "rA", *_WIDE),
+            lambda t: _run(
+                t,
+                "rC",
+                _span(
+                    "g0", overwrites_index_ranges=[[200, 230]], replaces_index_ranges=[[200, 230]]
+                ),
+            ),
+        ],
+        ((0, 8),),
+        lambda a: a["windows"][0, 8] == [("span_rA_single_g0", ((0, 200), (231, 248)))],
+    ),
+    # The removal of an overwriter gives its slots back to the span it overwrote: the entry that
+    # removes it must reach those slots, so a question about them finds the span again.
+    "removing_an_overwriter_reaches_the_slots_it_overwrote": (
+        [
+            lambda t: _whole(t, "rA", 0, 75),
+            lambda t: _run(
+                t,
+                "rB",
+                _span(
+                    "g0",
+                    50,
+                    overwrites_index_ranges=[[100, 299]],
+                    replaces_index_ranges=[[100, 299]],
+                ),
+            ),
+            lambda t: _remove(t, "span_rB_b0_g0"),
+        ],
+        ((150, 160),),
+        lambda a: a["windows"][150, 160] == [("span_rA_single_g0", ((0, 600),))],
+    ),
+    # rB cuts every slot of rA. The removal of rA copies a span with no slot left (footprint
+    # {"g0": []}); removing rB later must not give rA its slots back: rA is replaced.
+    "an_overwriter_removed_after_the_span_it_cut_to_nothing_was_removed": (
+        [
+            lambda t: _whole(t, "rA", 0, 4),
+            lambda t: _run(
+                t,
+                "rB",
+                _span(
+                    "g0", None, overwrites_index_ranges=[[0, 31]], replaces_index_ranges=[[0, 31]]
+                ),
+            ),
+            lambda t: _remove(t, "span_rA_single_g0"),
+            lambda t: _remove(t, "span_rB_b0_g0"),
+        ],
+        ((0, 8),),
+        lambda a: a["all"] == [] and a["coverage"] == {} and a["windows"][0, 8] == [],
+    ),
+}
+
+
+@pytest.mark.parametrize("checkpoint_at", ["first", "penultimate", "last"])
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_symptom_p23_a_checkpoint_reader_answers_as_the_full_fold_for_each_shape_the_probe_found_p23fix_e4(
+    tmp_path: Path, shape: str, checkpoint_at: str
+) -> None:
+    """The questions answer as the fold of every entry, with the checkpoint after the first, the next to last or the last entry.
+
+    The oracle is a copy of the store without `checkpoint/`: the full fold. Each shape also states what
+    the answer must hold, so that two equal wrong answers do not pass.
+    """
+    steps, windows, holds = SHAPES[shape]
+    at = {"first": 1, "penultimate": max(len(steps) - 1, 1), "last": len(steps)}[checkpoint_at]
+    for number, step in enumerate(steps, 1):
+        step(tmp_path)
+        if number == at:
+            with suppress(Exception):  # a store with a span the checkpoint cannot place refuses one
+                _checkpoint_at_head(tmp_path)
+    shutil.copytree(tmp_path / PRODUCT, tmp_path / "fold" / PRODUCT)
+    shutil.rmtree(_control(tmp_path / "fold") / "checkpoint", ignore_errors=True)
+
+    through_checkpoint = _asked(tmp_path, windows)
+
+    assert through_checkpoint == _asked(tmp_path / "fold", windows)
+    assert holds(through_checkpoint), through_checkpoint
+
+
+def test_symptom_p23_footprint_of_the_entry_that_removes_an_overwriter_names_the_slots_it_overwrote_p23fix_e4(
+    tmp_path: Path,
+) -> None:
+    """Removing the span that overwrote slots 100 to 299 gives them back, so the entry's footprint holds them."""
+    for step in SHAPES["removing_an_overwriter_reaches_the_slots_it_overwrote"][0]:
+        step(tmp_path)
+
+    entry = json.loads(max((_control(tmp_path) / "ledger").glob("*/*.json")).read_text())
+
+    assert entry["kind"] == "replace"
+    assert any(first <= 100 and last >= 299 for first, last in entry["footprint"]["g0"]), entry
+
+
+@pytest.mark.parametrize(
+    ("where", "spans", "holds"),
+    [
+        ("none", False, False),
+        ("under", False, False),
+        ("under", True, True),
+        ("tail", False, False),
+        ("tail", True, True),
+        ("no_checkpoint", True, True),
+    ],
+    ids=lambda v: str(v),
+)
+def test_symptom_p23_failed_run_question_says_true_whenever_a_failed_run_recorded_spans_p23fix_e4(
+    tmp_path: Path, where: str, spans: bool, holds: bool
+) -> None:
+    """With a checkpoint the answer is False unless a failed run recorded spans; with none it is never False for one."""
+    active: Active = {}
+    failed = [_span("g0", 80)] if spans else []
+    if where == "no_checkpoint":
+        _grow(tmp_path, active, 3)
+        _run(tmp_path, "rF", *failed, status="failed")
+    elif where == "under":
+        _grow(tmp_path, active, 4)
+        _run(tmp_path, "rF", *failed, status="failed")
+        _grow(tmp_path, active, 5, start=4)
+    else:
+        _grow(tmp_path, active, 10)
+        if where == "tail":
+            _run(tmp_path, "rF", *failed, status="failed")
+    assert (_head(tmp_path) >= 10) == (where != "no_checkpoint")
+
+    with closing(_manager(tmp_path)) as m:
+        assert m.failed_runs_may_hold_spans(product=PRODUCT) is holds
+
+
+@pytest.mark.parametrize("rebuild", ["explicit", "automatic"])
+@pytest.mark.parametrize("stored", ["skipped_only", "active_and_skipped"])
+def test_symptom_p23_a_manifest_of_the_old_recorder_still_counts_skipped_spans_and_is_rebuilt_p23fix_e4(
+    tmp_path: Path, stored: str, rebuild: str
+) -> None:
+    """A manifest with no `summary` and no `failed` counted active spans only; readers answer as the fold, and a rebuild makes it current."""
+    mixed = stored == "active_and_skipped"
+    if mixed:
+        _run(tmp_path, "r0", _span("g0", 0))
+    _run(tmp_path, "r1", _span("g0", 3, status="skipped"))
+    _checkpoint_at_head(tmp_path)
+    path = _manifest_path(tmp_path, _head(tmp_path))
+    doc = json.loads(path.read_text())
+    for key in ("summary", "failed", "self"):
+        doc.pop(key)
+    cover = [[0, 8]] if mixed else []
+    doc["plugins"], doc["active_spans"] = ({"p": 1}, 1) if mixed else ({}, 0)
+    doc["groups"]["g0"]["cover"] = cover
+    for block in doc["groups"]["g0"]["blocks"].values():
+        block["slots"] = cover
+    doc["self"] = hashlib.sha256(json.dumps(doc, separators=(",", ":")).encode()).hexdigest()
+    path.write_text(json.dumps(doc, separators=(",", ":")))
+    hint_path = _control(tmp_path) / "checkpoint" / "_hint.json"
+    hint = json.loads(hint_path.read_text()) | {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}  # fmt: skip
+    hint_path.write_text(json.dumps(hint, separators=(",", ":")))
+
+    def by_the_fold(name: str) -> dict[str, Any]:
+        shutil.copytree(tmp_path / PRODUCT, tmp_path / name / PRODUCT)
+        shutil.rmtree(_control(tmp_path / name) / "checkpoint")
+        return _asked(tmp_path / name, ((0, 8),))
+
+    old = _asked(tmp_path, ((0, 8),))
+    assert old == by_the_fold("fold")
+    assert old["active"][1] and old["coverage"]["g0"] == (((0, 8), (24, 32)) if mixed else ((24, 32),))  # fmt: skip
+
+    if rebuild == "explicit":
+        _checkpoint_at_head(tmp_path)
+    else:
+        _grow(tmp_path, {}, 10 - _head(tmp_path), start=2)
+    current = json.loads(_manifest_path(tmp_path, _verified_checkpoint(tmp_path)).read_text())
+    assert "summary" in current and "failed" in current
+    assert _asked(tmp_path, ((0, 8),)) == by_the_fold("fold-after")
+
+
+def test_symptom_p23_a_key_moved_to_another_group_after_a_checkpoint_leaves_the_old_group_empty_p23fix_e4(
+    tmp_path: Path,
+) -> None:
+    """Run r records `span_r_b_x_g` in group g; after a checkpoint it records the same key in group x_g."""
+    for batch, group, ranges in (("b_x", "g", [[0, 9]]), ("b", "x_g", [[100, 109]])):
+        with closing(_manager(tmp_path)) as m:
+            _start(m, tmp_path, "r")
+            cover = SpanCoverage(group=group, arrays=["v"], time_index_ranges=ranges)
+            m.record_span(PRODUCT, "r", batch, group, "active", coverage=cover, meta={"plugin": "p"})  # fmt: skip
+            m.record_run_terminal(product=PRODUCT, run_id="r", output_path="", output_format="zarr", size=0, meta={"plugin": "p"}, status="complete")  # fmt: skip
+        if group == "g":
+            _checkpoint_at_head(tmp_path)
+    shutil.copytree(tmp_path / PRODUCT, tmp_path / "fold" / PRODUCT)
+    shutil.rmtree(_control(tmp_path / "fold") / "checkpoint")
+
+    def ask(parent: Path) -> dict[str, Any]:
+        with closing(_manager(parent)) as m:
+            return {g: sorted((s.key, s.slot_ranges) for s in m.list_spans(product=PRODUCT, group=g)) for g in ("g", "x_g")}  # fmt: skip
+
+    through_checkpoint = ask(tmp_path)
+
+    assert through_checkpoint == ask(tmp_path / "fold")
+    assert through_checkpoint == {"g": [], "x_g": [("span_r_b_x_g", ((100, 110),))]}
+
+
+@pytest.mark.parametrize("driver", sorted(DRIVERS))
+def test_symptom_p23_cost_an_absent_run_bucket_costs_the_calls_of_a_present_one_p23fix_e4(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str
+) -> None:
+    """A tail entry whose `~runs` bucket the checkpoint lacks costs a reader the same calls and names as one whose bucket it holds."""
+    from itertools import count
+
+    from firecube.core.controlplane._checkpoint import bucket_of
+
+    twin = next(f"u{i}" for i in count() if bucket_of(f"run_u{i}") == bucket_of("run_tail"))
+    log = count_driver_requests(monkeypatch, *DRIVERS[driver], root=tmp_path)
+    cost: dict[str, tuple[int, int]] = {}
+    for name, first in (("present", twin), ("absent", "p0")):
+        home = tmp_path / name
+        for cell, run_id in enumerate([first, *(f"p{i}" for i in range(1, 10)), "tail"]):
+            with closing(_manager(home, driver)) as m:
+                _complete(m, home, run_id, "g0", cell, force=False)
+        assert _head(home) - _verified_checkpoint(home) == 1, "the tail is not one entry"
+        held = (_control(home) / "checkpoint" / "blocks" / "~runs" / bucket_of("run_tail")).is_dir()
+        assert held == (name == "present"), f"the bucket of the tail run is held: {held}"
+        with closing(_manager(home, driver)) as reader:
+            log.clear()
+            found = reader.spans_overlapping(product=PRODUCT, group="g0", start=80, end=88)
+            cost[name] = (sum(log.values()), sum(len(names) for _, names in log.listed))
+        assert [(s.meta or {}).get("run_id") for s in found] == ["tail"]
+    assert cost["absent"] == cost["present"], cost
+
+
+def _two_attempts(tmp_path: Path, *, first_completes: bool) -> None:
+    """Attempt 1 of run id `r` records a span; attempt 2 restarts `r` and fails with none."""
+    with closing(_manager(tmp_path)) as first, closing(_manager(tmp_path)) as second:
+        _start(first, tmp_path, "r")
+        first.record_span(PRODUCT, "r", "b0", **_span("g0", 80))
+        if first_completes:
+            first.record_run_terminal(product=PRODUCT, run_id="r", output_path="", output_format="zarr", size=0, meta={"plugin": "p"}, status="complete")  # fmt: skip
+        else:  # the attempt dies after a flush put its span in storage
+            first.repo._writer(PRODUCT, "r").flush()
+        _start(second, tmp_path, "r")  # the restart abandons attempt 1
+        second.record_run_terminal(product=PRODUCT, run_id="r", output_path="", output_format="zarr", size=0, meta={"plugin": "p"}, status="failed", error="attempt 2")  # fmt: skip
+
+
+@pytest.mark.parametrize("case", ["abandoned_under", "abandoned_tail", "completed_then_failed"])
+def test_symptom_p23_failed_run_question_counts_a_run_id_whose_earlier_attempt_recorded_a_span_p23fix_e4(
+    tmp_path: Path, case: str
+) -> None:
+    """The run directory of `r` holds attempt 1's span, so the question says True, under a checkpoint or in the tail, and the guard names the span."""
+    active: Active = {}
+    if case == "abandoned_tail":
+        _grow(tmp_path, active, 10)
+    _two_attempts(tmp_path, first_completes=case == "completed_then_failed")
+    if case != "abandoned_tail":
+        _grow(tmp_path, active, 12)
+    assert _head(tmp_path) >= 10
+
+    with closing(_manager(tmp_path)) as m:
+        spans = m.list_spans(product=PRODUCT, chunk_type="span", status="active", include_replaced=True, meta={"plugin": "p"})  # fmt: skip
+        held = [s.key for s in spans if (s.meta or {}).get("run_id") == "r"]
+        guard = ResumeGuard(plugin_name="p", chunk_manager=m, log=logging.getLogger("g1"), slice_meta_keys=())  # fmt: skip
+        named = [s.key for s in guard._active_failed_run_spans(product=PRODUCT, plugin_filter={"plugin": "p"})]  # fmt: skip
+        assert held and named == held
+        assert m.failed_runs_may_hold_spans(product=PRODUCT) is True
+
+
+def test_symptom_p23_a_manifest_of_summary_2_is_not_trusted_and_the_next_writer_rebuilds_it_p23fix_e4(
+    tmp_path: Path,
+) -> None:
+    """Summary 2 counted a failed run by its own footprint, so its count says no span for `r`; a reader must read on, and the next checkpoint is summary 3."""
+    _two_attempts(tmp_path, first_completes=False)
+    _checkpoint_at_head(tmp_path)
+    path = _manifest_path(tmp_path, _head(tmp_path))
+    doc = json.loads(path.read_text())
+    doc.pop("self")
+    doc["summary"], doc["failed"] = 2, 0
+    doc["self"] = hashlib.sha256(json.dumps(doc, separators=(",", ":")).encode()).hexdigest()
+    path.write_text(json.dumps(doc, separators=(",", ":")))
+    hint_path = _control(tmp_path) / "checkpoint" / "_hint.json"
+    hint = json.loads(hint_path.read_text()) | {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}  # fmt: skip
+    hint_path.write_text(json.dumps(hint, separators=(",", ":")))
+
+    with closing(_manager(tmp_path)) as m:
+        assert m.failed_runs_may_hold_spans(product=PRODUCT) is True
+    _grow(tmp_path, {}, 10 - _head(tmp_path))
+    current = json.loads(_manifest_path(tmp_path, _verified_checkpoint(tmp_path)).read_text())
+    assert (current["summary"], current["failed"] > 0) == (3, True)
+    with closing(_manager(tmp_path)) as m:
+        assert m.failed_runs_may_hold_spans(product=PRODUCT) is True

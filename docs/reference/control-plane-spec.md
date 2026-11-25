@@ -7,14 +7,16 @@ specification, not a guide: a reader with no Firecube installation can parse
 normative.
 
 Each document type has its own format version. Every JSON document carries its
-own `schema_version` field, with two exceptions. The archive create journal
-and the active-run marker carry no version field.
+own `schema_version` field, with these exceptions. The archive create journal
+carries no version field. The attempt marker, the ledger entry, the checkpoint
+hint, the checkpoint manifest and the checkpoint block carry none either. The
+layout version in `schema.json` covers these five.
 
 | Surface | Version |
 |---|---|
-| Control-plane envelope: `schema.json`, run records, compact cache, `LATEST.json` | `v2` |
+| Layout descriptor: `schema.json` | `"v3"`, with the layout `"ledger-v1"` |
+| Run records | `"v2"` |
 | WAL events | `v3` written, `v2` and `v3` read |
-| Store mark: `active/_mark.json` | `v2` |
 | Index records: `index/current.json`, `slot_index/current.json` | `v1` |
 | Metadata snapshots: manifests, records and `metadata/refs/latest.json` | `v1` |
 | Release records and the release ref `releases/refs/current.json` | `v2` |
@@ -31,18 +33,17 @@ The control plane lives inside the product root, in a directory named
 
 ```text
 .firecube/
-    schema.json                  Control-plane format descriptor, written once
+    schema.json                  Layout descriptor
+    ledger/<shard>/<number>.json Ledger entry, one file per number
+    checkpoint/_hint.json        Pointer to the newest checkpoint
+    checkpoint/manifests/<shard>/<number>.json   Manifest of one checkpoint
+    checkpoint/blocks/<family>/<block>/<version>-<digest>.json.gz   One version of one block
+    attempts/<run>~<attempt>.json   Attempt marker, one file per attempt that has not ended
     runs/<run_id>/run.json       Run record, one directory per run
-    runs/<run_id>/events-NNNNN.jsonl   WAL segments for that run, NNNNN from 00000
+    runs/<run_id>/events-<attempt>-NNNNN.jsonl   WAL segments of one attempt, NNNNN from 00000
     runs/<run_id>/plan.json      Journal of a Zarr metadata revision run, an archive create run or a snapshot restore run
     runs/rechunked-<uuid>/plan.json    Completeness record of a rechunk run
-    active/_mark.json            Store mark, created once
-    active/<name>                Active-run marker, one file per run that is not terminal
     claims/<digest>.json         Write claims, one file per claimed write domain
-    compact/compact-<generation>.jsonl       Projected chunk records
-    compact/compact-<generation>.meta.json   Compact cache metadata
-    compact/compact.lock         Lock file of a local rebuild
-    compact/LATEST.json          Pointer to the newest compact cache generation
     index/current.json           Resolved-index record
     slot_index/current.json      Slot-index model record
     metadata/blobs/sha256/<aa>/<hex>   Bytes of one metadata document, <aa> the first two digits of <hex>
@@ -54,11 +55,9 @@ The control plane lives inside the product root, in a directory named
     releases/inventories/<hash>.json   Inventory of the objects of the product at one cut
 ```
 
-Only the directories a product has used exist. The presence of the `active/`
-directory does not tell whether the store is marked. The file
-`active/_mark.json` does. A serial ingest without a
-declared index has no `index/` directory. A product with no compact cache
-rebuild has no `compact/` directory. A product with no snapshot has no
+Only the directories a product has used exist. A serial ingest without a
+declared index has no `index/` directory. A product with no checkpoint has no
+`checkpoint/` directory. A product with no snapshot has no
 `metadata/` directory. A release run creates the `releases/` directory when it
 first writes a release file. A release run, an archive create run and a
 `snapshot take --inventory` run create the `releases/inventories/` directory
@@ -71,73 +70,123 @@ Earlier releases wrote `snapshots/snapshot-<generation>.jsonl`,
 `.firecube/`. Firecube writes none of them now. Firecube ignores them on read.
 A reader MUST NOT use them. An operator MAY delete them.
 
+A store of the layout before the ledger also holds `active/` and `compact/`.
+The first writer of this version removes both. See [Upgrade](#upgrade).
+
+A local conditional write leaves the guard file `.firecube-claims.lock` in the
+directory of its key. Firecube never removes or replaces a guard file. A reader
+MUST ignore it.
+
 ## Atomicity
 
-Writers publish every control-plane JSON document atomically, except the compact
-pointer. A reader that can see a file MUST be able to parse it as complete
-JSON. Writers publish through
+Writers publish every control-plane JSON document atomically. A reader that can
+see a file MUST be able to parse it as complete JSON. Writers publish through
 a temporary object followed by an atomic rename (local filesystems) or a
 conditional put (object stores).
 
-Some writes create a file and never replace it. `schema.json`, `active/_mark.json`,
-claim files, `index/current.json`, `slot_index/current.json` and release records
+Some writes create a file and never replace it. Ledger entries,
+`index/current.json`, `slot_index/current.json` and release records
 fail when the file already exists. The journal `plan.json` fails too, unless the existing
 file holds the same bytes.
+
+Other files start as a create-if-absent and change later by compare-and-swap.
+`schema.json` is one: only the upgrade replaces it. Attempt markers and claim
+files are others. A writer replaces a checkpoint manifest only when the stored
+one is damaged or has an older summary version.
+
+A conditional write that an object store refuses with HTTP 409 counts as
+refused, the same as HTTP 412. The fsspec driver and the obstore driver both
+apply this. An unconditional part of a multipart upload is not a conditional
+write, so a 409 on it is an error.
 
 The blobs, manifests and records under `metadata/` are content-addressed. A
 writer that finds one present leaves it as it is and does not fail. Two
 snapshots of unchanged metadata share one manifest. Inventories under
 `releases/inventories/` follow the same rule.
 
-`run.json` is replaced atomically in place because peer processes read it while
-the run is live. The pointers `metadata/refs/latest.json` and
-`releases/refs/current.json` are replaced atomically in place.
+The blocks and manifests under `checkpoint/` follow the same rule. A block
+version is named by the digest of its stored bytes. A manifest is created if
+absent.
 
-The compact pointer `compact/LATEST.json` is the exception. A rebuild writes it
-in place with a plain write. A reader can see an incomplete pointer during that
-write.
+`run.json` is replaced atomically in place because peer processes read it while
+the run is live. A writer replaces it only by compare-and-swap, and only while
+it names the attempt of that writer. The pointers `metadata/refs/latest.json`,
+`releases/refs/current.json` and `checkpoint/_hint.json` are replaced atomically
+in place. The hint moves forward only, by compare-and-swap.
 
 ## `schema.json`
 
-Written once, when the first run initializes the control plane. Never
-rewritten.
+A writer creates it if absent, before any marker or run directory, when the
+store is fresh. The upgrade replaces `v2` with `v3` by compare-and-swap.
+No other writer rewrites it.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema_version` | string | `"v2"` |
-| `layout` | string | `"chunkmanager-v2"` |
+| `schema_version` | string | `"v3"` |
+| `layout` | string | `"ledger-v1"` |
 | `created_at` | number | Unix timestamp (seconds) of first initialization |
+
+A store written before the ledger holds `"schema_version": "v2"` and the layout
+`"chunkmanager-v2"`. A v0.1.8 store can also hold neither key.
+
+### Layout check
+
+Every writing entry point reads `schema.json` before its first change to the
+store. This covers the run writer, the maintenance run, the claim writer and
+the writers of snapshots, journals, inventories and releases. The check has
+these outcomes:
+
+| `schema.json` | Outcome |
+|---|---|
+| `"v3"` with `"ledger-v1"` | The writer proceeds. |
+| `"v2"`, or neither key | The writer upgrades the store, then proceeds. See [Upgrade](#upgrade). |
+| Absent, and `runs/` holds a run | The writer upgrades the store, then proceeds. |
+| Absent, and `runs/` holds no run | The store is fresh. The writer creates `schema.json` v3, then proceeds. |
+| Any other layout or version | The writer refuses, changes nothing and exits with code 1. The message names the layout. |
+
+A writer MUST read `schema.json` before it creates a marker, a run directory
+or a claim. A writer MUST NOT write to a store whose layout it does not know.
+A driver without conditional writes keeps the layout before the ledger and does
+not upgrade. A dry run writes nothing and refuses an unknown layout the same
+way. A question method reads `schema.json` once for each manager. It answers by
+a full scan of `runs/` on a store written before the ledger.
 
 ## Run Records
 
 Each run owns the directory `runs/<run_id>/`. Its `run.json` is the run's
-liveness and resume record, heartbeat-refreshed while the run is active.
+resume record. It follows the ledger entry of the run and holds information only.
 
 | Key | Type | Meaning |
 |---|---|---|
 | `schema_version` | string | `"v2"` |
 | `product` | string | Logical product name |
 | `run_id` | string | Run identifier, equals the directory name |
-| `status` | string | Run status. A reader takes the terminal status from this key, see [Run states](#run-states). |
+| `attempt` | string | Present in the ledger layout: the attempt that owns the record |
+| `ledger_number` | integer | Present once the entry that ends the run is numbered. The reader reports the number of the entry that decides the run as `RunInfo.ledger_number`, and `None` when no entry decides it. |
+| `status` | string | Run status. It follows the ledger entry that takes effect, see [Run states](#run-states). |
 | `parts` | integer | Number of sealed WAL segments |
 | `events` | integer | Total WAL events written so far |
 | `started_at` | number | Unix timestamp (seconds) |
-| `updated_at` | number | Unix timestamp of the last heartbeat |
+| `updated_at` | number | Unix timestamp of the last write of the record |
 | `run_uri` | string | Absolute URI of the run directory |
-| `run_stale_threshold_s` | integer | Seconds after which a silent run counts as stale |
+| `run_stale_threshold_s` | integer | Seconds after which a silent run counts as stale. In the ledger layout this value is information only. |
 | `error` | string | Present only on failure |
 | `completed_at` | number | Present only after completion |
 | `slot_range` | array | Present only for slot-range parallel runs: `[start, end)` |
 | `slot_group` | string | Present only for slot-range parallel runs |
 
-A started run whose `updated_at` is older than `run_stale_threshold_s` MAY be
-treated as abandoned by recovery tooling. See
+In the ledger layout, the heartbeat of the attempt marker decides whether a
+run is stale. See [Attempt markers](#attempt-markers). A run record written
+before the ledger is stale when `updated_at` is older than
+`run_stale_threshold_s`. See
 [Recover a Product](../operations/chunk-manager/recover.md).
 
 ### Run states
 
-A run directory under `runs/` is in exactly one state. A reader derives the
-state from `run.json` and from the listing of the directory.
+A run directory under `runs/` is in exactly one state. In the ledger layout, a
+reader derives the state from the ledger entry that takes effect for the
+attempt that `run.json` names. Without such an entry, the reader derives it
+from `run.json` and from the listing of the directory.
 
 | State | Terminal | Meaning |
 |---|---|---|
@@ -147,8 +196,13 @@ state from `run.json` and from the listing of the directory.
 | `started` | No | The run began and has no terminal status. |
 | `damaged` | No | `run.json` cannot be read as a valid record. |
 
-In the normal lifecycle, a run never leaves a terminal state. A reader MUST read the terminal status from
-the key `status` of `run.json`. A reader MUST NOT read it from the WAL segments.
+In the normal lifecycle, a run never leaves a terminal state. A reader MUST
+take the terminal status from the ledger entry that takes effect. A `run.json`
+that records a completion with no entry that takes effect does not make the run
+complete. The reader then reads the run as `started`. A reader MUST NOT read the
+terminal status from the WAL segments. A store written before the ledger has no
+entry. A reader of such a store MUST read the terminal status from the key
+`status` of `run.json`.
 
 A run is `damaged` in these cases:
 
@@ -183,16 +237,20 @@ A `damaged` run has these effects:
 If a `damaged` run has event segments, it can have completed. The abandon needs
 `--yes-i-really-mean-it`. The data stays in the store.
 
-An abandoned run no longer counts as complete. A full replay of the WAL
-therefore leaves out its spans. A compact cache that already holds the spans of
-the run keeps them. They stay until a rebuild of the cache or removal of the
-`compact/` directory. `firecube chunks compact rebuild` projects the completed
-runs from the WAL into a new cache generation.
+An abandon of a run that already completed changes nothing. It writes no ledger
+entry, leaves the status `complete` and exits with code 0. This holds when the
+`run.json` of the run is readable and one of its segments is not. Such a run has
+no recovery path, and readers of its spans still refuse it. The maintainer has
+not yet decided its recovery.
+
+An abandoned run no longer counts as complete. The fold of the ledger
+therefore leaves out its spans. A checkpoint applies the same fold, so it
+holds none of them. See [Checkpoint](#checkpoint).
 
 ### Segment damage
 
 Firecube judges segment damage only where it reads segments: replay, abandon and
-compaction. `firecube chunks runs list` and the admission of a writer judge
+the fold of a checkpoint. `firecube chunks runs list` and the admission of a writer judge
 `run.json` only. Segment damage has these causes:
 
 - Its bytes are not UTF-8.
@@ -210,7 +268,9 @@ A torn tail in any other position is damage. A second torn tail in one run is
 damage.
 
 A reader that meets segment damage in a run refuses. The refusal names the run
-and prints the `chunks runs abandon` command. The command exits 1.
+and prints the `chunks runs abandon` command. The command exits 1. For a run
+that completed, the printed command does not repair the run. See the exception
+under [Run states](#run-states).
 
 ### Producer record: `meta.producer`
 
@@ -283,8 +343,11 @@ A `null` value means unknown. It never means false or absent. A `dirty` of
 
 The write-ahead log is the authoritative, append-only record of what happened
 to the product. Events are JSON objects, one per line, in segment files
-`events-00000.jsonl`, `events-00001.jsonl`, and so on under the run directory.
-Segments are immutable once sealed. Every event carries this envelope:
+`events-<attempt>-00000.jsonl`, `events-<attempt>-00001.jsonl`, and so on under
+the run directory. Segments are immutable once sealed. A writer creates each
+segment if absent, so no writer overwrites a segment of another attempt. A
+reader MUST also accept the names `events-NNNNN.jsonl` of runs written before
+the ledger. Every event carries this envelope:
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -330,151 +393,217 @@ sorted `axis_kinds` and `groups` of the declaration, an ISO 8601 `timestamp`,
 and an `outcome` that is one of `created`, `matched_existing`,
 `conflict_refused`, or `rebuilt`.
 
-## Active-run markers
+## Attempt markers
 
-The marker files let a reader ask whether any run is unfinished without reading
-every run record. The question is "is any run started or damaged?".
+An attempt is one execution of a run. A restart under the same run id is a new
+attempt. Each attempt that has not ended owns one marker under `attempts/`. A
+reader lists the markers to find the runs that are not finished. The listing
+does not grow with the number of runs that ever started.
 
-### Marker: `active/<name>`
+### Marker: `attempts/<run>~<attempt>.json`
 
-A marker names a run that can be unfinished. `<name>` is the run id after three
-changes, in this order:
+The file name joins two parts with a `~`. `<run>` is the run id as one path
+segment. Firecube percent-encodes the run id, and writes each `~` in it as
+`%7E`. `<attempt>` is the attempt id of 32 hexadecimal digits. A reader MUST
+take the run id from the part before the last `~`, decoded. All markers are
+flat names in one directory. One listing of `attempts/` returns every marker.
 
-1. `%` is written `%25`.
-2. `/` is written `%2F`.
-3. A leading `_` is written `%5F`.
+The marker is a JSON object with no `schema_version`:
 
-No marker name therefore starts with `_`, and no marker name equals the store
-mark. A reader MUST take the run id from the name by reversing the changes. The
-marker is the JSON object `{"run_id": "<run id>"}`. It has no `schema_version`.
-A writer replaces it atomically.
+| Key | Type | Meaning |
+|---|---|---|
+| `run_id` | string | The run of the attempt |
+| `attempt` | string | The attempt id |
+| `hb` | number | Unix timestamp (seconds) of the last heartbeat |
+| `seen` | integer or null | The ledger head that the attempt saw before it numbered its entry. It is `null` before that. |
+| `op` | string or null | The token of the entry that the attempt numbers. It is `null` before that. |
+| `tomb` | boolean | `true` when the attempt is abandoned |
+| `done` | integer | Present only when the entry took effect and `run.json` still lags. The value is the number of that entry. |
 
-The writer that records the terminal state of a run removes the marker after
-that record. The owner of the run does so when the run ends. The stale sweep and
-`firecube chunks runs abandon --run-id` record the terminal state, so they
-remove the marker the same way. A reader that only asks MUST NOT remove a
-marker, because a run id can start again.
+A writer creates a marker if absent. A writer replaces it only by
+compare-and-swap.
 
-### Store mark: `active/_mark.json`
+### Heartbeat
 
-The file holds `{"schema_version": "v2"}`. It states that every run directory
-that is not terminal has a marker. A directory that holds no run yet counts.
-The file lives in the marker prefix `active/`, apart from `product.json`. A
-writer creates it only if it is absent. It never replaces it.
-
-An older layout stored the mark in `.firecube/active.json`. Firecube neither
-reads nor writes that file. A store that the older layout wrote has no
-`active/_mark.json`, so it reads as unmarked once. The first writer of this
-version upgrades it.
-
-### Listing of `active/`
-
-One listing of `.firecube/active/` answers two questions. The questions are
-whether the store is marked and which runs are marked. A listing that holds the
-mark is a marked store. A listing without the mark is an unmarked store. An
-absent or emptied prefix reads as unmarked on every driver. The drivers differ
-in how they report it:
-
-- Local `fsspec` raises `FileNotFoundError` for a prefix that was never written. It lists an emptied prefix as empty.
-- S3 through `fsspec` raises an error for both.
-- `obstore` lists both as empty.
-
-### Write order
-
-A writer that starts a run takes these steps in this order:
-
-1. Stamp the product label in `product.json`. A store that records another label refuses the writer.
-2. If the listing of `active/` holds no mark, scan `runs/` once. Write a marker for each run that is started or damaged. Write one for each directory that holds no run yet. Then create `active/_mark.json`, last.
-3. Write the marker of the run.
-4. Create `schema.json` if it is absent.
-5. Write `run.json` with the status `started`.
-6. Write the events in segments.
-
-If a run cannot be read in step 2, the writer creates no mark. A crash before
-the mark leaves markers without the mark. That is an unmarked store, and the
-next writer scans and upgrades it again. A writer that resumes a run that is not terminal skips steps
-2 and 5.
-
-A writer that ends a run takes these steps:
-
-1. Write the last segment.
-2. Replace `run.json` with the terminal status.
-3. Remove the marker.
-
-If the removal fails, the writer logs a warning and leaves the marker.
+The attempt renews `hb` every 30 seconds. One thread of the attempt does this,
+from the creation of the marker until the attempt exits. The thread does not
+depend on claims. A marker is stale 120 seconds after its `hb`. The renewal
+keeps `tomb`, `seen` and `op`. A refused renewal is read back and tried again.
+Only a read-back that shows `tomb` set, or the marker gone, ends the heartbeat
+thread. The attempt then stops writing. An attempt that finds a tombstone when
+it completes exits with code 1.
 
 ### Crash windows
 
-A run of this version has its marker from before its first record until after
-its terminal record. A crash therefore leaves one of these states:
+A run has its marker from before its first record until after its terminal
+record. A crash therefore leaves one of these states:
 
-| The crash falls | The store holds | The question |
+| The crash falls | The store holds | The effect |
 |---|---|---|
-| Between steps 3 and 5 | A marker and no run record | Reports no unfinished run for that marker |
-| After step 5, before the terminal `run.json` | A marker and a `started` run | Reports the run as unfinished |
-| After the terminal `run.json`, before the removal | A marker and a terminal run | Reads the run and skips it |
+| After the marker, before `run.json` | A marker and no run record | The run is unfinished. The stale sweep abandons it. |
+| After `run.json`, before the entry | A marker and a `started` run | The run is unfinished. The stale sweep abandons it. |
+| After the entry, before the marker holds `done` | An entry that takes effect, a marker and a `started` run | The run is complete. Only the stale sweep writes `run.json` and removes the marker. |
+| After the entry and `done`, before `run.json` | An entry that takes effect, a marker with `done` and a `started` run | The run is complete. The next writer writes `run.json`. The marker stays until the stale sweep removes it. |
+| After `run.json`, before the marker removal | A marker and a terminal run | The run is complete. Only the stale sweep removes the marker. |
+| After the marker removal, before the claim release | A claim and no marker | The claim goes stale. See [Claims](#claims). |
 
-A crash never leaves a run that is not terminal without a marker. A writer
-that is older than this version leaves no marker. See
-[Stop the older writers](#stop-the-older-writers).
+A crash MAY leave a false refusal. A crash never leaves a missed conflict.
 
 ### The question
 
-On a marked store, the question lists `active/` once and reads the `run.json`
-of each listed marker. It answers from the marked runs that are not terminal.
-It reads the directory of a run only when `run.json` is absent, empty or
-damaged.
-
-The question runs the full scan of `runs/` instead in these cases:
-
-- The listing of `active/` does not hold the mark, so the store is unmarked.
-- The listing of `active/` fails with an error other than an absent prefix.
-- A marker name is no run id, or a marked run cannot be read.
-
-The control directory `.firecube/` can be absent. The question then answers
-that no run is unfinished. It writes nothing and never creates `.firecube/`.
-The first write of a run marks the store.
-
-These are design facts of the code, not measured numbers. On a marked store,
-one request of the question costs one LIST of `.firecube/active/` and one GET of
-`run.json` for each listed marker. When no marker is listed, the question reads
-nothing under `runs/`. A reader reads an intact run record with one GET and no
-HEAD. A record that is not intact can add requests. A listing of the run
-directory follows a missing, empty or damaged `run.json`. A request for the
-modification time of `run.json`, a HEAD on `obstore`, follows an empty one. A
-damaged record can add requests for the modification times of its segments and
-of the run directory. A `run.json` that the listing names but the first GET did
-not find costs a second GET.
-
-A writer that asks also repairs the store. After a full scan of an unmarked
-store, it writes the missing markers and creates `active/_mark.json`. After a
-fallback on a marked store, it writes the markers it found missing. A dry run
-and a read-only command write nothing.
-
-### Limits
-
-The design has two limits:
-
-- A marker stays when its writer dies after the terminal record and before the delete. Nothing removes it. Every later question then pays one read of the `run.json` of that run.
-- A marker that someone deletes by hand from a marked store is not detected. The run is missing from the answer until a full scan runs.
+A reader that asks whether any run is unfinished lists `attempts/` once and
+reads each marker. A store with no marker has no unfinished run. A store that
+holds no ledger entry and no marker has no run. A store written before the
+ledger answers by a full scan of `runs/`. A reader that only asks MUST NOT remove a
+marker, because a run id can start again.
 
 ### Stop the older writers
 
-A writer from before this version writes no marker and no `v3` event. Two
-writers that upgrade one store at the same time lose no run. Each upgrader
-writes its markers before it tries to create `active/_mark.json`. Stop every
-older writer before the first writer of this version starts.
+A writer from before this version writes no attempt marker and no ledger
+entry. Mixed versions are not compatible. An operator MUST stop every older
+writer of a product before the first writer of this version writes to it. An
+older writer refuses the event version `v3` that the upgrade writes into the
+history. See [Upgrade](#upgrade).
 
-### Restore
+## Ledger
 
-A restore of a ZIP archive or of an incremental ZIP chain copies neither the
-store mark nor a marker. The runs that it copies carry no markers. The restore
-removes `active/_mark.json` from its target, and keeps the marker of its own
-run. The next writer of the restored store scans every run and marks the store.
+The ledger is the ordered record of how each run ended and of each change to
+the spans of the product. The entry that takes effect is the terminal
+authority for a run. Entry numbers start at 1.
 
-A Tensogram restore removes `active/_mark.json`. It replays each run with archived
-spans through the event writer, and a replayed run that is not terminal gets a marker. The next writer
-scans every run and marks the store.
+### Entry: `ledger/<shard>/<number>.json`
+
+`<number>` is the entry number in 20 digits. `<shard>` is the number divided by
+1000, rounded down, in 8 digits. A shard holds at most 1000 entries. One listing
+of a shard therefore returns at most 1000 names on every driver. A writer takes a
+number by create-if-absent. Firecube never rewrites an entry. An entry holds no
+span record. It points to the run directory and names the segments that it puts
+in effect.
+
+An entry is a JSON object with no `schema_version`:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `n` | integer | The number of the entry, equal to the file name |
+| `kind` | string | `complete`, `failed`, `abandon`, `delete`, `replace` or `maintenance` |
+| `op` | string | The token of the writer. A writer reads back an entry with its own token as its own. |
+| `run_id` | string | The run of the entry |
+| `attempt` | string or null | The attempt of the entry. It is `null` for an entry of the upgrade that numbers a run of the old layout. |
+| `seen` | integer or null | The ledger head that the writer saw before it created the entry |
+| `base` | integer or null | The ledger position on which the entry was planned |
+| `footprint` | object or null | The merged inclusive slot ranges of every span that the entry adds, replaces or trims, by group. The whole extent of each span counts. The value `null` means unknown. |
+| `run` | object | `dir`, the run directory relative to `.firecube/`, and `segments`, the names of the segments that the entry puts in effect |
+| `producer` | object or null | The producer record of the run, for a completion |
+| `replans` | integer | How often the writer planned the entry again. It is information only. |
+| `other` | boolean or null | Whether the segments hold a keyed record that is neither a run record nor a span. The value `null` means unknown. |
+
+The kinds mean:
+
+- `complete`: the run ended and its spans take effect.
+- `failed`: the run ended with an error. The entry is terminal and puts no span in effect. The spans that the run wrote stay visible to the questions about failed runs.
+- `abandon`: the attempt was abandoned. The entry is terminal and has no effect on spans.
+- `delete`: a delete removed spans. The run counts as complete.
+- `replace`: a replacement changed spans. The run counts as complete.
+- `maintenance`: a maintenance run ended. The run counts as complete.
+
+A writer builds the token as `<kind>:<attempt>`. The entries of the upgrade
+use `upgrade:<run id>`. The fence entry uses `upgrade-fence`.
+
+### Fold
+
+A reader applies the entries in number order. The first terminal entry of an
+attempt wins. A later terminal entry of the same attempt is void. A terminal
+entry of any kind is void when its `seen` is not `null` and its number is more
+than 1000 above `seen`. The winning
+entry decides the state of the attempt. The head of the ledger is the highest
+number before the first gap.
+
+### Ledger rules
+
+1. A writer MUST take a number by create-if-absent. A refusal with HTTP 412 or HTTP 409 means that another entry took the number.
+2. A run is complete if and only if its completion entry exists and takes effect in the fold. `run.json` follows the entry and holds information only.
+3. A run starts in this order: `schema.json`, marker, `run.json`, first segment. A run ends in this order: ledger entry, `run.json`, marker removal, claim release. A crash between two steps MAY leave a false refusal. It MUST NOT leave a missed conflict.
+4. Each attempt MUST own one marker. A restart under a run id MUST first abandon the attempt that the marker of that run names.
+5. An abandon of one attempt MUST tombstone the marker of that attempt by compare-and-swap. Then it MUST number an abandon entry. The first terminal entry of an attempt wins. An abandon has no effect on spans. Three API boundaries apply. The sweep step that settles one attempt numbers nothing when the marker is gone. The abandon of one run by `--run-id` numbers an abandon when the attempt has no winning entry, even if no marker exists. The abandon of a damaged run tombstones every marker that it lists for the run.
+6. A completion MUST write `seen` and `op` into its marker by compare-and-swap. It MUST check that the marker is not a tombstone. Only then does it create its entry. A terminal entry of any kind is void when its `seen` is not `null` and its number is more than 1000 above `seen`.
+7. After the create, the completer MUST read back whether its entry takes effect. If the entry is void, the completer MUST write `run.json` as `abandoned` and exit with code 1. The message names the abandon and the command to run again.
+8. A marker stays until its own attempt exits or the stale sweep removes it. The sweep removes a marker only when its `hb` is stale and every claim of that attempt is retired. The maintenance admission refuses on every marker while it stays.
+9. An entry that depends on earlier state MUST record `base` and its footprint. Before its create, and after every refused create, the writer reads every entry from `base + 1` to the candidate number. If one of them touches the read set, the writer plans the entry again. A writer plans an entry again at most 8 times. After that the low-level writer stops without its planned entry. The caller then records the failure. The removal API numbers a `failed` entry and passes the error on. A plain completion depends on no state and is never planned again.
+10. A question MUST locate the blocks of every span that an entry touches from the footprint of that entry alone. A question reads no other block. An entry with the footprint `null` is read by every question.
+11. Recovery MUST NOT complete a run for another process. Recovery of an attempt that has an `op` searches the entries `seen + 1` to `seen + 1000` for that token. If it finds the entry, the entry finishes the attempt. Otherwise recovery abandons the attempt.
+12. Each create MUST carry a token. After an unknown outcome or a refusal, the writer reads the entry back. An entry with the own token is the own entry. After 5 failed reads, the writer stops with an error that says the outcome is unknown.
+13. A reader MUST trust a block only if its digest matches the manifest. A reader MUST trust a manifest only if its digest matches the hint. If the hint or the manifest is damaged or missing, the reader uses the newest manifest that verifies. It searches only the manifest shard of the head and the shard before it. If neither holds a usable manifest, the reader replays the ledger. A reader MUST NOT rebuild a block. The next checkpoint writer rebuilds a damaged or missing block from its predecessor and the entries between. The rebuilt block MUST reproduce the recorded digest.
+14. A block version is named by its digest. A manifest is created if absent. Two writers of one checkpoint therefore cannot damage it. A writer MAY repeat a block write or a hint swap after an unknown outcome.
+15. The hint MUST move forward only. The writer that takes every 10th number attempts a checkpoint after its own commit. A writer that sees more than 20 entries after the hint reads the hint again. It attempts a checkpoint if the tail is still longer than 20. A failed attempt gives a warning, and the entry stands. No checkpoint is then guaranteed. No read path writes.
+16. A question about a slice of one group MUST fold an entry whose footprint misses the slice without reading its run. An entry that can move a span that the question holds is the exception.
+17. If a listing shows number N+1 and not N, the reader MUST list again. A gap that stays ends the tail there. The next writer creates at the number of that gap. Create-if-absent decides who takes it.
+18. A reader MUST list the tail shard by shard, from the shard of the number after the checkpoint. No listing names an earlier shard.
+19. The upgrade MUST number only runs of the old layout and its own fence run. It MUST read `schema.json` again before it numbers, and it MUST replace `schema.json` by compare-and-swap.
+20. If the fast path cannot decide, the full replay MUST decide. A missing or damaged checkpoint MUST NOT mean that no conflict exists.
+21. The heartbeat of an attempt is the `hb` of its marker. One thread of the attempt MUST renew it every 30 seconds from the creation of the marker to the exit. The marker is stale 120 seconds after `hb`. A refused renewal is read back. Only a tombstone or a missing marker ends the heartbeat.
+22. A writer MUST write `run.json` only by compare-and-swap and only while it names the attempt of that writer. A restart takes `run.json` over after it abandoned the earlier attempt. The earlier attempt then stops.
+23. An abandoner MUST read back whether its abandon took effect. A void abandon changes nothing more. It reports that the run completed first and exits with code 1.
+24. Whoever removes a tombstoned marker MUST first make sure that its attempt has a terminal entry.
+25. After the entry of a completion takes effect, an error in a later step MUST NOT record a failure. The command exits with code 0 and prints a warning that names the step. The next writer or the stale sweep finishes the step.
+26. A run that is refused before its first payload write MUST take no ledger number. Its `run.json` records the failure and its marker is removed.
+27. Markers MUST be flat names in one directory. The listing of `attempts/` therefore does not grow with the runs that ever started.
+
+## Upgrade
+
+A store written before the ledger holds `schema.json` `"v2"`, or no
+`schema.json` beside a run. That layout keeps one marker file per unfinished run
+in `active/<name>`, a store mark in `active/_mark.json` and a cache in
+`compact/`. The first writer of this version upgrades the store. The upgrade
+takes these steps in this order:
+
+1. Scan `runs/` once. If a run cannot be read, write nothing and refuse.
+2. Read `schema.json` again. If it names the ledger layout, another upgrader finished, and this one stops.
+3. Number each ended run, in the order `(completed_at, run_id)`, with the token `upgrade:<run id>`. A complete run is numbered `complete`, a failed run `failed` and an abandoned run `abandon`. Skip a run whose `run.json` names an `attempt`. A refused create that carries the same token counts as done. A refused create that carries another token stops the upgrade.
+4. Read `schema.json` again. Then create, if absent, a marker for each run that is started or damaged and has no terminal entry. The attempt id is 32 `f` digits. The `hb` is the `updated_at` of the run record.
+5. Number the fence run with the token `upgrade-fence`, kind `maintenance`, once. The run id is `ledger-upgrade`. If a run of the old layout holds that name, the run id is `ledger-upgrade-<k>`. Here `<k>` is the lowest integer from 2 that no run holds. The fence run has a `v3` event and a `run.json` that names an attempt. It also records the slots that spans lost to overwrites in place. A create refused with the same token counts as done.
+6. Write a checkpoint at the head. Remove every other manifest. Read back the manifest and the hint.
+7. Read `schema.json` again. Then remove the markers and the mark under `active/`, then `compact/`. A directory that holds a guard file stays.
+8. Replace `schema.json` by compare-and-swap. A refused swap means that another upgrader won, and counts as success.
+
+Steps 5 and 6 run only if the store holds a run of the old layout. A failed
+fold or block write in step 6 gives a warning. The upgrade then removes every
+manifest, and readers replay the ledger. If the manifest at the head or the hint
+names other bytes after the write, the upgrade fails and `schema.json` stays
+`"v2"`.
+
+A crash at any step leaves a store that the next writer upgrades again from
+step 1. Each step is idempotent by its token or its key. Each upgrader that
+starts before the swap pays one full scan of `runs/`. An older writer that reads
+the history after step 5 refuses the event version `v3` of the fence run.
+
+A dry run and a read-only command do not upgrade the store. A maintenance run
+upgrades the store only when it is no dry run.
+
+## Restore and the layout
+
+A restore makes the `schema.json` of its target match the archive. These rules
+hold for a ZIP archive, an incremental ZIP chain and a Tensogram archive:
+
+- The restore MUST hold the exclusive maintenance claim of the product while it writes.
+- The restore MUST NOT copy an attempt marker, a key under `active/`, `schema.json`, a guard file or any key under `checkpoint/`.
+- The restore keeps the attempt marker of its own run.
+- A later writer folds a new checkpoint from the restored ledger when its commit meets the checkpoint rule.
+- A ZIP restore copies the payload first, then the other control files, then the ledger entries. It copies the entries from the highest number down, and entry 1 last. An incremental chain restore does the same over the final map of its keys. A killed restore leaves data without coverage. It never leaves coverage without data.
+- A ZIP restore refuses an archive whose ledger is damaged. It refuses a checkpoint key with no ledger entry, an entry outside its shard, and a manifest number above the first gap of the ledger. It refuses before it writes. A dry run refuses the same way.
+- An ingest that starts during the restore is refused and takes no ledger number.
+
+An archive that holds `ledger/` sets `schema.json` to `"v3"`. An archive taken
+before the ledger holds no `ledger/`. The restore then writes `schema.json`
+`"v2"`, runs the upgrade over the restored runs under its claim, and completes
+its own run as a ledger writer. If the upgrade inside the restore fails, the
+target keeps the layout before the ledger. The restore records its own failure
+without a ledger number. One exception exists. If that record also fails, the
+error is suppressed and the run context numbers the failure. The store then
+holds a foreign `failed` entry, and the next upgrade stops at it. This fails
+closed, and no automatic recovery exists. A Tensogram restore replays each run as a new attempt,
+in the order of the ledger numbers of the archived runs. It numbers a run that
+the archive records as not terminal as abandoned. A snapshot or an inventory
+leaves out `schema.json`.
 
 ## Claims
 
@@ -549,7 +678,7 @@ file. Its `owner_id` is the id of the maintenance run.
 - The writer records a run start that the check refuses. The run has a
   `run_started` event and one `run_failed` event with the refusal text, and no
   other terminal event. If the failure record cannot be written, the run has no `run_failed`
-  event.
+  event. The refused run takes no ledger number.
 - A Zarr metadata revision, a snapshot restore or a release repeats a stricter check before every
   document write. The check passes only while the claim file exists and its `owner_id` is
   the id of the writer. An absent claim fails the check, and the run stops.
@@ -560,33 +689,186 @@ file. Its `owner_id` is the id of the maintenance run.
   of the holder in the key `holder_run_id`. The key is in the `meta` object of
   the maintenance event record and in `maintenance.scope`.
 
+### Maintenance admission
+
+A maintenance run checks the store before it takes its claims. The check reads
+no listing of `claims/`. It takes these steps in this order:
+
+1. List `attempts/` and read each marker. Every marker refuses the run, tombstoned or not, stale or not, whatever its `run.json` says. The markers of the admitting run and of its holder do not refuse.
+2. List the top level of the product root, without `.firecube/`. Each name is a stored group. The root group is always read, under the spellings `""` and `"/"`.
+3. Read by computed key the claims of the domains in the table below. The key is `claims/<sha256(domain id)>.json`.
+
+The table holds these domains:
+
+- `maintenance`: the exclusive claim, the claim of each maintenance operation, `delete_chunks` and `delete_spans`.
+- `fresh_output:product`, `resolved_index:current` and `coord_materialization:all`.
+- `zarr_schema_global:<group>:setup` and `zarr_append:<group>`, for each stored group.
+
+The claim categories `zarr_region`, `parquet_path`, `zarr_append` and
+`zarr_schema_global` are marker-covered. An attempt takes such a claim after its
+run starts, so it holds a marker then. The manager creates the claim first. Then it
+reads the marker. It does so only for a ledger writer that the same manager
+caches and whose run id matches the owner of the claim. If that marker is a tombstone or gone,
+the manager releases the claim and refuses. The claim exists from its creation to
+that refusal. The accepted window never reaches the caller, so no payload write
+follows it. The fence does not check a claim of another manager. It does not check
+a claim made by hand. Inside this scope, the marker check in step 1 covers these
+claims on a group that the store does not hold yet.
+
+If the listing of `attempts/` fails, the admission fails. It does not fall back to
+a scan of `runs/`. The check writes nothing. A refused run leaves the store as it
+was.
+
+The refusal begins with the text `Cannot run <operation> for product
+<product>:`. It then names each blocking claim as `<domain> (owner=<owner>)`
+and each run that holds a marker. For each claim it prints the command that
+clears it, and the command that abandons the run that owns it. For a run
+whose marker is tombstoned, ended or stale, it prints the stale sweep
+`firecube chunks runs abandon --all-stale` in place of the abandon by run id.
+
+### Stale sweep
+
+The sweep `firecube chunks runs abandon --all-stale` works by marker in the
+ledger layout. It follows these rules:
+
+- A run whose markers are all fresh stays. If its `run.json` looks stale, the sweep reports it as skipped.
+- The sweep never abandons a damaged run. It reports the run as skipped.
+- The sweep tombstones a stale marker only while the `hb` of the marker still equals the stale `hb` that the sweep read. A marker that was renewed puts its run in the skipped list.
+- The sweep skips a run whose exclusive maintenance claim is fresh.
+- After the sweep tombstones every selected attempt, it lists the claims once more, with one fresh listing.
+- The sweep removes a marker only when every claim of that attempt is retired. A claim that is fresh, changed or not retired keeps the marker. The sweep reports the claim as skipped.
+- The sweep re-reads the marker before it removes it. A driver with compare-and-delete deletes against the version that it read. A driver without it removes the marker with a plain delete after the re-read. A change between that re-read and the delete is then not detected.
+- Before it removes a tombstoned marker, the sweep makes sure that the attempt has a terminal entry.
+- A dry run writes nothing and reports what the sweep would do.
+
+### Delete admission
+
+The commands `chunks delete`, `chunks delete-span` and the scrub admit like a
+maintenance run. Each marker refuses. The admission lists the root once and reads
+the claims by computed key. It does not list `claims/`. The command then takes its
+own claims. If a holder run is named, that run MUST own the exclusive
+maintenance claim.
+
+A delete whose payload removal fails records nothing. This holds for its
+target and for its collateral spans. Only a delete whose payload change
+succeeded is numbered. It numbers one entry for the removal run and one for its
+maintenance run. A collateral span keeps the slots outside the removed chunks.
+The delete replaces a collateral span whole only when all its slots were in
+removed chunks.
+
 See [Write Safety](../concepts/orchestration/write-safety.md) for how claims
 coordinate concurrent writers.
 
-## Compact cache
+## Checkpoint
 
-The compact cache is a projection of the WAL into one chunk record per line.
-Readers use it to avoid a replay of every run's events. A rebuild writes
-`compact/compact-<generation>.jsonl` with the records sorted by key. It then
-writes the sibling `compact/compact-<generation>.meta.json`. Last, it updates
-`compact/LATEST.json` to point at the new generation. `<generation>` is a
-nanosecond timestamp, so generations sort chronologically.
+The checkpoint is the fold of the ledger entries 1 to N, stored in blocks. A
+reader starts from the checkpoint and reads only the entries after it. The
+checkpoint is derived data. The ledger decides every answer. A reader that finds
+no usable checkpoint replays the ledger.
 
-`compact-<generation>.meta.json` and `compact/LATEST.json` both carry
-`schema_version` (`"v2"`), `generation`, `completed_before` and `product`.
-`completed_before` is a Unix timestamp. The cache folds in the runs that
-completed before this instant. The pointer adds `snapshot_path` and
-`snapshot_meta_path`. The meta file adds `created_at` and `records`, the line
-count. The keys keep their `snapshot_` names. Their values name files under
-`compact/`.
+### Hint: `checkpoint/_hint.json`
 
-A local rebuild holds `compact/compact.lock` while it writes. A rebuild on an
-object store takes no lock.
+The hint names the newest checkpoint. It is a JSON object with these keys:
 
-If the pointer is absent, a reader replays the WAL. A store that has only the
-earlier layout therefore reads from the WAL. The compact cache is derived data.
-An operator MAY delete the `compact/` directory at any time. A rebuild
-creates the cache again from the WAL.
+| Key | Type | Meaning |
+|---|---|---|
+| `N` | integer | The number of the checkpoint |
+| `manifest` | string | The manifest of that checkpoint, relative to `.firecube/` |
+| `sha256` | string | The SHA-256 hex digest of the stored bytes of the manifest |
+| `written_at` | number | Unix timestamp (seconds) of the write |
+
+A hint counts only while the ledger holds its entry N.
+
+### Manifest: `checkpoint/manifests/<shard>/<N>.json`
+
+`<N>` is the checkpoint number in 20 digits. `<shard>` is `N` divided by 10000,
+rounded down, in 8 digits. A writer creates the manifest if absent. Its bytes
+follow from the ledger alone. A listed span is a span whose status is neither
+`replaced` nor `deleted`. The manifest has these keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `N` | integer | The checkpoint number |
+| `groups` | object | For each span group: `cover`, the merged half-open slot ranges of its listed spans, and `blocks`. Each block has `key`, `sha256`, `slots`, `time` and `records`. `slots` are the half-open slots that its listed spans cover in the block. `time` is the earliest `time_min` and the latest `time_max`, or `null`. `records` is the count. |
+| `plugins` | object | The count of listed spans for each plugin |
+| `active_spans` | integer | The total of the counts in `plugins` |
+| `records` | object | For the families `~runs` and `~other`, each bucket with `key`, `sha256` and `records` |
+| `failed` | integer | The count of winning entries that can leave a failed run with spans |
+| `summary` | integer | The version of the meaning of the counts, the cover and `failed`. The value is `3`. |
+| `self` | string | The SHA-256 hex digest of the other keys |
+
+A reader MUST NOT trust the counts of a manifest whose `summary` is lower than
+`3`. It reads the blocks instead. The next writer folds from entry 1 once.
+
+### Blocks: `checkpoint/blocks/<family>/<block>/<version>-<digest>.json.gz`
+
+A block holds the records of one family in one range. `<version>` is the number
+of the entry that last changed the block, in 20 digits. `<digest>` is the first
+12 hex digits of the SHA-256 digest of the stored bytes. The manifest holds the
+full digest. The stored bytes are gzip, compression level 6 and modification time
+0, of canonical JSON. The canonical JSON has sorted keys and no spaces.
+
+A block has these keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `family` | string | The family of the block |
+| `block` | string | The block name |
+| `records` | array | One `[entry number, event index, key, record]` array for each record. The first two values say where the key was first inserted. |
+| `where` | object | Optional. In a `~runs` bucket: for each run id, the blocks that hold the group records of the run |
+| `winners` | object | Optional. In a `~runs` bucket: for each run id, the number of the winning terminal entry of each attempt. The key `~` stands for an entry with no attempt. |
+
+The families are:
+
+- A span group, as one path segment. Firecube percent-encodes the group and writes `~` as `%7E`. The empty group is `~empty`.
+- `~runs`: the run records.
+- `~other`: every other record that has no group.
+
+In a group family, `<block>` is the slot number divided by 256, rounded down, in
+8 digits. A span record sits in every block that its slots or its overwritten
+slots meet. A record of a group without slots sits in the block `unslotted`. In
+`~runs` and `~other`, `<block>` is a bucket. The bucket is the first 8 hex digits
+of the SHA-256 digest of the key, taken modulo 256, in 8 digits.
+
+### Commands
+
+`firecube chunks compact rebuild` writes a checkpoint at the head of the ledger.
+It reads every block that the manifest names and rebuilds a damaged or missing
+block. It upgrades a store written before the ledger first. It refuses while
+claims or unfinished runs exist. With `--dry-run` it writes nothing. A store that
+holds no ledger entry gets no checkpoint.
+
+`firecube chunks compact status` reports the checkpoint that the hint names. The
+report holds the checkpoint number, the head of the ledger and the tail. The tail
+is the head minus the checkpoint. The report also holds the manifest, the block
+count, the count of active spans and the age of the hint. A store without a hint
+reports that no checkpoint exists. If the hint or its manifest is damaged, the
+command fails and tells the operator to rebuild the checkpoint.
+
+## Cost rule
+
+The storage calls of a cost-tested command do not depend on the number of prior
+runs. The commands `ingest`, `zarr slots`, `chunks list` and `chunks delete` are
+cost-tested. A test counts the driver calls and the listed names of each command
+at 1010 and at 2010 prior runs, on both storage drivers. The counts MUST be equal.
+A listing of one ledger shard returns at most 1000 names.
+
+The cost grows with the number of entries after the newest checkpoint. A writer
+writes a checkpoint at every 10th number, so that tail stays short. The cost of
+`chunks list` also grows with the number of stored slots divided by 256. The
+cost of a question about the spans of one run grows with the tail.
+
+These exceptions hold:
+
+- A refused plain rerun reads the run history when the checkpoint count `failed` is above 0. It also reads it when the tail adds a failed entry that may hold spans. The count never decreases. It counts each winning entry that may leave a failed run with spans. After a failed attempt wrote a span, the lookup therefore reads the history from then on, even when the same run id later completes.
+- The first write after an upgrade pays one full scan of `runs/`, and one create for each run.
+- Some commands read the whole history by their job. These are `chunks runs list`, `release list` and `snapshot list`, and `archive create` without `--since`.
+- Some commands read the history through a full scan until a later release. These are:
+    - `zarr upgrade`, `zarr rechunk`, `zarr metadata apply`, `zarr metadata set` and `zarr metadata list`.
+    - `snapshot restore`, `snapshot take`, `release create` and `release diff`.
+    - `chunks claims list`, `chunks claims clear` and `chunks runs abandon`.
+    - `chunks compact rebuild`, `chunks compact status`, `chunks snapshots rebuild` and `chunks snapshots status`.
+    - `chunks delete-span` and `adopt`.
 
 ## Resolved Index: `index/current.json`
 
@@ -773,9 +1055,10 @@ A writer that stops before the last step leaves a valid record that
 
 A manifest lists the Zarr node documents (`zarr.json`, `.zgroup`, `.zarray`,
 `.zattrs`, `.zmetadata`) of every group and array. It also lists
-`.firecube/schema.json`, `.firecube/index/current.json` and
-`.firecube/slot_index/current.json`. A manifest lists no other path of
-`.firecube/`.
+`.firecube/index/current.json` and `.firecube/slot_index/current.json`. A
+manifest lists no other path of `.firecube/`. A manifest written before the
+ledger can also list `.firecube/schema.json`. The upgrade rewrites that file, so
+a new manifest leaves it out.
 
 A manifest has the key `documents`, an array sorted by `path`. Each entry has
 these keys:
@@ -968,9 +1251,11 @@ Each entry of `objects` has these keys:
 | `delete_marker` | boolean | Only for `s3-versions`, and only `true`: the current version of the key is a delete marker |
 
 A `digest` inventory lists every object below the product root, including the
-files below `.firecube/`. It leaves out `.firecube/claims/` and the temporary
+files below `.firecube/`. It leaves out `.firecube/claims/`, `.firecube/schema.json`,
+the guard files `.firecube-claims.lock` and the temporary
 objects of the writers of Firecube. An `s3-versions` inventory lists the current
-version of each key under the same exclusions. A key whose current version is a
+version of each key under the same exclusions, except that it lists
+`.firecube/schema.json`. A key whose current version is a
 delete marker has an entry with `delete_marker` set.
 
 The inventory records the product at the cut, before the run completes. The
@@ -1208,10 +1493,13 @@ each documented file names its version explicitly. The compatibility rule:
 - A change that would break a conforming reader (removing a key, changing a
   type or the canonical-bytes rule) increments the `schema_version` of the
   affected document.
-- The move of the cache to `compact/`, the key `meta.producer` and the
-  exclusive maintenance claim change no `schema_version`. The new keys are
-  additive. The compact cache is derived data, and a reader that finds no
-  pointer replays the WAL.
+- The key `meta.producer` and the exclusive maintenance claim change no
+  `schema_version`. The new keys are additive.
+- The ledger layout changes the layout descriptor. The `schema_version` of
+  `schema.json` moves from `"v2"` to `"v3"`, and the layout is `"ledger-v1"`. A
+  writer MUST refuse a layout that it does not know.
+- The ledger entry, the attempt marker and the checkpoint documents carry no
+  version field. The layout version covers them.
 - The directories `metadata/` and `releases/` and the file `plan.json` change
   no `schema_version` of an earlier document. The maintenance operations
   `zarr_metadata_revision`, `zarr_upgrade`, `zarr_rechunk`, `adopt`,

@@ -107,7 +107,8 @@ def test_enumeration_returns_node_and_control_documents_with_exact_bytes(
 
     paths = [d.path for d in documents]
     assert paths == sorted(paths)
-    assert set(paths) == nodes | set(CONTROL)
+    # schema.json is on disk (written by _build) and is not a document (D21).
+    assert set(paths) == nodes | (set(CONTROL) - {".firecube/schema.json"})
     for document in documents:
         with subtests.test(msg=document.path):
             on_disk = (root / document.path).read_bytes()

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Collection
 from contextlib import suppress
 from typing import Any
 
@@ -62,11 +63,16 @@ def recorded_product_label(fs: StorageFilesystemFull, root: StorageUri) -> str |
 
 
 def check_product_label(
-    fs: StorageFilesystemFull, control_root: StorageUri, product: str
+    fs: StorageFilesystemFull,
+    control_root: StorageUri,
+    product: str,
+    *,
+    run_labels: Collection[str] | None = None,
 ) -> str | None:
     """Refuse `product` unless the store under `control_root` records it or records no label.
 
-    Reads only. Returns the stamped label, or `None` when the store has no stamp.
+    Reads only. Returns the stamped label, or `None` when the store has no stamp. Pass
+    `run_labels`, the labels the run records name, when a scan has read them.
 
     Raises:
         ProductLabelMismatchError: The store records another label.
@@ -75,7 +81,7 @@ def check_product_label(
         ProductLabelConflictError: The run records and held claims name more than one label.
     """
     stamped = _read_stamp(fs, control_root)
-    recorded = stamped if stamped is not None else _label_from_records(fs, control_root)
+    recorded = stamped if stamped is not None else _label_from_records(fs, control_root, run_labels)
     if recorded is not None and recorded != product:
         raise _mismatch(control_root, given=product, recorded=recorded)
     return stamped
@@ -87,12 +93,14 @@ def stamp_product_label(
     product: str,
     *,
     content: bytes | None = None,
+    run_labels: Collection[str] | None = None,
 ) -> str:
     """Refuse a label the store does not record, then create the stamp if the store has none.
 
     With `content`, the stamp is those exact bytes, such as an archived stamp. A creator
     that loses the race re-reads the stamp and proceeds only when it records `product`.
-    Returns `product`, which the stamp now records.
+    `run_labels` is passed to `check_product_label`. Returns `product`, which the stamp now
+    records.
 
     Raises:
         ProductLabelMismatchError: The store records another label.
@@ -107,7 +115,7 @@ def stamp_product_label(
             f"product label stamp for {stamp_uri.to_str()} does not record {product!r}: "
             f"{content[:200]!r}"
         )
-    if check_product_label(fs, control_root, product) is not None:
+    if check_product_label(fs, control_root, product, run_labels=run_labels) is not None:
         return product
     if content is None:
         content = json.dumps({"product": product, "stamped_at": time.time()}).encode("utf-8")
@@ -164,14 +172,19 @@ def _stamp_label(raw: bytes, uri: StorageUri) -> str:
     return label
 
 
-def _label_from_records(fs: StorageFilesystemFull, control_root: StorageUri) -> str | None:
+def _label_from_records(
+    fs: StorageFilesystemFull, control_root: StorageUri, run_labels: Collection[str] | None = None
+) -> str | None:
     """Return the label every run record and held claim under `control_root` names, or `None`.
+
+    `run_labels` stands for the labels of the run records, read by the caller already.
 
     Raises:
         ManifestError: A run or claim record that exists, or its directory, cannot be read.
         ProductLabelConflictError: The records name more than one label.
     """
-    labels = _run_labels(fs, control_root) | _held_claim_labels(fs, control_root)
+    found = _run_labels(fs, control_root) if run_labels is None else set(run_labels)
+    labels = found | _held_claim_labels(fs, control_root)
     if len(labels) > 1:
         ordered = sorted(labels)
         raise ProductLabelConflictError(

@@ -2,7 +2,7 @@
 
 Use these pages to operate the `.firecube/` control plane for one product.
 ChunkManager commands inspect and change product-local run history, span
-records, write claims, the compact cache, and cleanup state.
+records, write claims, the checkpoint, and cleanup state.
 
 ## Command Groups
 
@@ -13,7 +13,7 @@ records, write claims, the compact cache, and cleanup state.
 | `firecube chunks claims` | Inspect or clear write-coordination claims. |
 | `firecube chunks delete` | Delete tracked records, and the storage objects of records that have them. |
 | `firecube chunks delete-span` | Delete storage chunks described by span records. |
-| `firecube chunks compact` | Check or rebuild the compact cache. |
+| `firecube chunks compact` | Check or rebuild the checkpoint. |
 
 ## Locate The Product
 
@@ -65,7 +65,7 @@ Every ChunkManager command needs a scope. A run with neither `--target` nor
 
 ## Next Steps
 
-- **[Inspect ChunkManager State](inspect.md)** — list records, runs, claims, or the compact cache
+- **[Inspect ChunkManager State](inspect.md)** — list records, runs, claims, or the checkpoint
 - **[Recover Runs And Claims](recover.md)** — recover a stuck run or stale claim
 - **[Delete And Reingest](delete.md)** — run cleanup or reingestion workflows
-- **[Compact Cache](compact.md)** — rebuild fast listings for chunk-manager commands
+- **[Checkpoint](compact.md)** — check or rebuild the checkpoint that readers start from

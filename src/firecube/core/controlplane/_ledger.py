@@ -103,6 +103,7 @@ _UNKNOWN_OUTCOME_RETRIES: Final = 5
 _CAS_RETRIES: Final = 8
 _SHARD_NAME = re.compile(r"^\d{8}$")
 _ENTRY_NAME = re.compile(r"^(\d{20})\.json$")
+_OLD_SEGMENT_NAME = re.compile(r"events-\d{5}\.jsonl")
 
 
 # --- layout ---------------------------------------------------------------------------------------
@@ -114,20 +115,31 @@ class LayoutMode(StrEnum):
     LEDGER = "ledger"
     LEGACY = "legacy"
     FRESH = "fresh"
+    UNKNOWN = "unknown"
+
+
+LEGACY_ATTEMPT: Final = "f" * 32
+"""The attempt of the marker the upgrade writes for a run of the old layout left open.
+
+Its segments sort after the run's old `events-<NNNNN>.jsonl` ones, as they were written after.
+"""
+LEGACY_SCHEMA_VERSION: Final = "v2"
+"""The `schema_version` of `schema.json` in a store written before the ledger."""
+LEGACY_LAYOUT: Final = "chunkmanager-v2"
+"""The `layout` of `schema.json` in a store written before the ledger."""
 
 
 def read_layout(fs: StorageFilesystemFull, control: StorageUri) -> LayoutMode:
     """Tell the layout `schema.json` of the control root names; one read, no write.
 
-    `ledger-v1` is the ledger layout, any other `schema.json` a store written before it,
-    and no `schema.json` is FRESH: a reader answers such a store as one written before the
-    ledger, and `writer_layout` tells a writer which it is.
+    A reader answers a store of the old, a fresh or an unknown layout as one written before
+    the ledger; `writer_layout` tells a writer which it is.
     """
     try:
         raw = fs.read_bytes(control.join(SCHEMA_FILENAME))
     except FileNotFoundError:
         return LayoutMode.FRESH
-    return _layout_of(raw)
+    return layout_of(raw)
 
 
 def writer_layout(fs: StorageFilesystemFull, control: StorageUri) -> LayoutMode:
@@ -139,7 +151,7 @@ def writer_layout(fs: StorageFilesystemFull, control: StorageUri) -> LayoutMode:
     mode = read_layout(fs, control)
     if mode is not LayoutMode.FRESH:
         return mode
-    if ConditionalWrite not in fs.capabilities() or _lists_a_run(fs, control):
+    if ConditionalWrite not in fs.capabilities() or lists_a_run(fs, control):
         return LayoutMode.LEGACY
     return LayoutMode.FRESH
 
@@ -153,34 +165,62 @@ def open_layout_for_writing(fs: StorageFilesystemFull, control: StorageUri) -> L
     mode = writer_layout(fs, control)
     if mode is not LayoutMode.FRESH:
         return mode
+    uri = control.join(SCHEMA_FILENAME)
+    try:
+        _conditional(fs).create_if_absent(uri, ledger_schema_bytes())
+    except FileExistsError:
+        return layout_of(fs.read_bytes(uri))
+    return LayoutMode.LEDGER
+
+
+def ledger_schema_bytes() -> bytes:
+    """Return the bytes of `schema.json` that name the layout `ledger-v1`."""
     document = {
         "schema_version": LAYOUT_SCHEMA_VERSION,
         "layout": LEDGER_LAYOUT,
         "created_at": time.time(),
     }
-    uri = control.join(SCHEMA_FILENAME)
-    try:
-        _conditional(fs).create_if_absent(uri, json.dumps(document).encode("utf-8"))
-    except FileExistsError:
-        return _layout_of(fs.read_bytes(uri))
-    return LayoutMode.LEDGER
+    return json.dumps(document).encode("utf-8")
 
 
-def _layout_of(raw: bytes) -> LayoutMode:
+def _schema_document(raw: bytes) -> dict[str, Any] | None:
     try:
         document = json.loads(bytes(raw).decode("utf-8"))
     except (ValueError, TypeError):
-        return LayoutMode.LEGACY
-    if (
-        isinstance(document, dict)
-        and document.get("schema_version") == LAYOUT_SCHEMA_VERSION
-        and document.get("layout") == LEDGER_LAYOUT
-    ):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def layout_of(raw: bytes) -> LayoutMode:
+    """Tell the layout the bytes of a `schema.json` name.
+
+    `v3` with `ledger-v1` is the ledger. `v2`, with no layout or `chunkmanager-v2`, is a store
+    written before it, and so is a document that names neither a version nor a layout: no
+    release before the ledger read `schema.json`. Anything else is UNKNOWN.
+    """
+    document = _schema_document(raw)
+    if document is None:
+        return LayoutMode.UNKNOWN
+    version, layout = document.get("schema_version"), document.get("layout")
+    if version == LAYOUT_SCHEMA_VERSION and layout == LEDGER_LAYOUT:
         return LayoutMode.LEDGER
-    return LayoutMode.LEGACY
+    if version == LEGACY_SCHEMA_VERSION and layout in (None, LEGACY_LAYOUT):
+        return LayoutMode.LEGACY
+    if version is None and layout is None:
+        return LayoutMode.LEGACY
+    return LayoutMode.UNKNOWN
 
 
-def _lists_a_run(fs: StorageFilesystemFull, control: StorageUri) -> bool:
+def describe_layout(raw: bytes) -> str:
+    """Name the layout and version the bytes of a `schema.json` record, for a refusal."""
+    document = _schema_document(raw)
+    if document is None:
+        return "bytes that are not a JSON object"
+    return f"layout {document.get('layout')!r}, schema version {document.get('schema_version')!r}"
+
+
+def lists_a_run(fs: StorageFilesystemFull, control: StorageUri) -> bool:
+    """Tell whether one fresh listing of `runs/` names anything; an absent `runs/` names nothing."""
     try:
         return bool(_listing(fs, control.join(RUNS_DIRNAME)))
     except FileNotFoundError:
@@ -640,6 +680,17 @@ class Ledger:
                 return self._contiguous(shard, numbers)[0]
         return 0
 
+    def holds_an_entry(self) -> bool:
+        """Tell whether the ledger holds any entry, from the hint and one shard listing.
+
+        The shard of the hint's number is listed. Without a hint, or when that shard lists
+        no entry, the shards are listed from the newest.
+        """
+        hint = read_hint(self._fs, self._control)
+        if hint is not None and self._numbers(hint.n // SHARD_SIZE):
+            return True
+        return any(self._numbers(shard) for shard in reversed(self._shards()))
+
     def _head_from(self, anchor: int) -> int | None:
         """The head searched from entry `anchor` on; None when entry `anchor` is not stored."""
         last = anchor
@@ -702,6 +753,20 @@ class Ledger:
             if entry.op == op:
                 return entry
         return None
+
+    def read_through(self, head: int) -> list[LedgerEntry]:
+        """Read entries 1 to `head` by key, in number order, up to the first one missing.
+
+        A reader that pinned `head` replays exactly what that head holds, whatever a writer
+        added since.
+        """
+        found: list[LedgerEntry] = []
+        for n in range(1, head + 1):
+            entry = self.read(n)
+            if entry is None:
+                break
+            found.append(entry)
+        return found
 
     def entries(self) -> list[LedgerEntry]:
         """Read every entry from 1 up to the first gap that stays, in number order."""
@@ -827,11 +892,16 @@ class Ledger:
 
 
 def footprint_of(ranges: Mapping[str, list[list[int]]]) -> dict[str, list[list[int]]]:
-    """Merge inclusive slot ranges per group, for an entry's footprint."""
+    """Merge inclusive slot ranges per group, for an entry's footprint.
+
+    An inverted pair counts as the slots between its ends. A reader's subtraction orders
+    the pair, so the footprint covers every slot a reader may give the span.
+    """
     merged: dict[str, list[list[int]]] = {}
     for group, pairs in ranges.items():
         out: list[list[int]] = []
-        for first, last in sorted((int(a), int(b)) for a, b in pairs):
+        ordered = ((int(a), int(b)) for a, b in pairs)
+        for first, last in sorted((min(a, b), max(a, b)) for a, b in ordered):
             if out and first <= out[-1][1] + 1:
                 out[-1][1] = max(out[-1][1], last)
             else:
@@ -899,6 +969,7 @@ class AbandonOutcome(StrEnum):
 
     ABANDONED = "abandoned"
     COMPLETED_FIRST = "completed_first"
+    DAMAGED = "damaged"
     NO_MARKER = "no_marker"
     RENEWED = "renewed"
 
@@ -992,19 +1063,26 @@ def settle_attempt(
 ) -> Settled:
     """Make sure a stale or tombstoned attempt has a terminal entry, and return the winner.
 
-    The marker is tombstoned first, only while its `hb` is the stale `hb` of `view`; a
-    renewed marker settles nothing and returns RENEWED. A marker with `op` is then searched
-    for from `seen + 1` to `seen + H`; a hit that is a terminal entry of the attempt settles
-    it. Otherwise the attempt's abandon is numbered. Recovery never completes a run: it only
-    finds a completion its own attempt numbered.
+    It reads the run's `run.json` first: a damaged record settles nothing and returns DAMAGED.
+    The marker is then tombstoned, only while its `hb` is the stale `hb` of `view`; a
+    renewed marker settles nothing and returns RENEWED, and a marker that is gone abandons
+    nothing and returns NO_MARKER: whoever removed it saw the attempt's terminal entry. A
+    marker with `op` is then searched for from `seen + 1` to `seen + H`; a hit that is a
+    terminal entry of the attempt settles it. Otherwise the attempt's abandon is numbered.
+    Recovery never completes a run: it only finds a completion its own attempt numbered.
     """
+    found = read_run_record(fs, control.join(RUNS_DIRNAME, view.run_id, "run.json"), view.run_id)
+    if found is not None and found.record.is_damaged:
+        return Settled(AbandonOutcome.DAMAGED, None)
     try:
         marked = tombstone(
             fs, ledger, control, view.run_id, view.attempt, observed_hb=view.heartbeat
         )
     except MarkerRenewedError:
         return Settled(AbandonOutcome.RENEWED, None)
-    current = marked or view
+    if marked is None:
+        return Settled(AbandonOutcome.NO_MARKER, None)
+    current = marked
     if current.op is not None and current.seen is not None:
         found = ledger.find(current.op, current.seen + 1, current.seen + LEDGER_WINDOW)
         if found is not None:
@@ -1062,6 +1140,8 @@ class LedgerRunWriter(RunEventWriter):
         # declares them under REPLACES_INDEX_RANGES.
         self._replacing = False
         self._declared = False
+        # Whether an event holds a keyed record that is neither a run record nor a span.
+        self._other = False
         # Segments of a joined attempt written before the join; their footprint is added
         # at the commit.
         self._inherited: list[str] = []
@@ -1260,6 +1340,10 @@ class LedgerRunWriter(RunEventWriter):
             return 0
         found = [int(m.group(1)) for name in names if (m := pattern.search(name))]
         self._segments = sorted(name for name in names if pattern.search(name))
+        if self._attempt == LEGACY_ATTEMPT:
+            # The upgrade's attempt of a run started before the ledger owns its old segments.
+            older = sorted(name for name in names if _OLD_SEGMENT_NAME.fullmatch(name))
+            self._segments = older + self._segments
         return max(found, default=-1) + 1
 
     # --- writes -----------------------------------------------------------------------------
@@ -1337,7 +1421,15 @@ class LedgerRunWriter(RunEventWriter):
                         continue
                     self._last_meta_write = time.time()
                     return
-                if found.attempt != self._attempt:
+                # The upgrade's attempt takes over the record of a run started before the
+                # ledger, which names no attempt.
+                adopts = (
+                    found.attempt is None
+                    and self._attempt == LEGACY_ATTEMPT
+                    and found.record.payload is not None
+                    and not found.record.is_damaged
+                )
+                if found.attempt != self._attempt and not adopts:
                     self._abandoned = True
                     raise self._ended_error("its run.json names another attempt or is gone")
                 if found.record.is_terminal:
@@ -1360,10 +1452,14 @@ class LedgerRunWriter(RunEventWriter):
     def _note_footprint(self, event_type: str, record: Mapping[str, Any]) -> None:
         """Add the slot ranges an event touches to the footprint; unknown extents make it None.
 
-        A span record of another run is a copy a removal writes, so its ranges count. An own
-        span counts its ranges and the ranges it declares under REPLACES_INDEX_RANGES; one
-        that overwrites earlier spans without that declaration makes the footprint unknown.
+        A span record of another run is a copy a removal writes, so its ranges count, and so
+        do the ranges it overwrites. An own span counts its ranges and the ranges it declares
+        under REPLACES_INDEX_RANGES; one that overwrites earlier spans without that
+        declaration makes the footprint unknown.
+        A keyed record that is neither a run record nor a span sets `other`.
         """
+        if record.get("key") and record.get("type") not in ("run", "span"):
+            self._other = True
         if self._footprint is None:
             return
         if event_type == EVENT_REPLACEMENT_COMMITTED:
@@ -1384,6 +1480,11 @@ class LedgerRunWriter(RunEventWriter):
         if isinstance(declared, list):
             self._declared = True
             self._add_footprint({group: declared})
+        # The slots a span overwrites are part of its extent: a copy that ends or trims an
+        # overwriting span changes what readers subtract there.
+        overwrites = meta.get("overwrites_index_ranges")
+        if isinstance(overwrites, list):
+            self._add_footprint({group: overwrites})
         payload = record.get("span") if isinstance(record.get("span"), dict) else {}
         assert isinstance(payload, dict)
         ranges = payload.get("time_index_ranges") or []
@@ -1572,6 +1673,7 @@ class LedgerRunWriter(RunEventWriter):
                         "seen": seen,
                         "base": seen if plan is None else plan.base,
                         "footprint": self._entry_footprint(),
+                        "other": self._other,
                         "run": {"dir": run_dir_key(self._run_id), "segments": list(self._segments)},
                         "producer": self._producer,
                         "replans": replans,

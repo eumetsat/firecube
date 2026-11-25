@@ -769,7 +769,7 @@ def upgrade_product(
         scope_meta=scope_meta,
         warn=warn,
     )
-    run.admit()
+    run.admit(upgrade=not dry_run)
     if not survey.upgrade:
         return _nothing_to_do(run, report)
     if dry_run:

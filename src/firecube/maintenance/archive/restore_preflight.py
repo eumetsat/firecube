@@ -67,11 +67,14 @@ def _preflight_restore(
     overwrite: bool,
     source: ArchiveRestoreSource | None,
     new_run: Callable[[ChunkManager, str], MaintenanceRun],
+    upgrade: bool,
 ) -> tuple[ArchiveRestorePlan, ArchiveClaimError | None, MaintenanceRun]:
     """Make each refusal of `restore_archive` that reads can make, and return its plan.
 
-    Reads only: the call takes no claim and writes nothing. In the run's order, it checks
-    the labels, the target's key paths, the admission, the archive, then the target store.
+    The call takes no claim. It writes nothing, except that with `upgrade` the admission
+    first upgrades a target written before the ledger; a real run passes it. In the run's
+    order, it checks the labels, the target's key paths, the admission, the archive, then
+    the target store.
     An admission refusal is returned with the plan, unraised, and ends the checks.
     `new_run` builds the run from a control plane the call opens and the label.
 
@@ -117,7 +120,7 @@ def _preflight_restore(
         with _claim_refusals_as_archive_errors(
             product=label, operation=MAINTENANCE_OP_ARCHIVE_RESTORE
         ):
-            run.admit()
+            run.admit(upgrade=upgrade)
     except ArchiveClaimError as exc:
         return plan, exc, run
     except BaseException:
@@ -145,8 +148,9 @@ def _admit_restore_archive(source: ArchiveRestoreSource) -> None:
 
     Raises:
         FileNotFoundError: The archive file does not exist.
-        ValueError: The zip archive has an unsafe entry name, no root `zarr.json` or invalid
-            Zarr metadata; or the .tgm archive is empty, has another archive version, or
+        ValueError: The zip archive has an unsafe entry name, no root `zarr.json`, invalid
+            Zarr metadata or a damaged ledger; or the .tgm archive is empty, has another
+            archive version, or
             fails the quick structural check.
         OptionalExtraMissingError: A .tgm archive lacks the tensogram extras.
     """
@@ -159,6 +163,7 @@ def _admit_restore_archive(source: ArchiveRestoreSource) -> None:
     if source.archive_format == "zip":
         import zipfile
 
+        from firecube.core.archive._common import refuse_damaged_ledger
         from firecube.core.archive.zip.archive import (
             _CLAIMS_PREFIX,
             _refuse_invalid_metadata,
@@ -180,6 +185,7 @@ def _admit_restore_archive(source: ArchiveRestoreSource) -> None:
             if "zarr.json" not in keys:
                 raise ValueError(f"No Zarr v3 root metadata found in archive: {archive_path}")
             _refuse_invalid_metadata(zf, keys, archive_path)
+            refuse_damaged_ledger(keys, archive_path)
         return
     from firecube.core.archive.tensogram._compat import require_tensogram
     from firecube.core.archive.tensogram.restore import _refuse_structural_issues

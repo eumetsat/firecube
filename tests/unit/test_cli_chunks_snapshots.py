@@ -118,7 +118,9 @@ def test_symptom_p23_compact_checkpoint_rebuild_writes_one_at_the_ledger_head_an
 
 
 @pytest.mark.contract
-def test_compact_rebuild_on_a_store_without_a_ledger_exits_0_and_writes_nothing_p23fix_e2(tmp_path):
+def test_compact_rebuild_on_a_store_of_the_old_layout_upgrades_it_and_changes_nothing_else_p23fix_e3(
+    tmp_path,
+):
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "stores" / "branch-211eca35"
     store = tmp_path / "store.zarr"
     shutil.copytree(fixture, store)
@@ -128,14 +130,37 @@ def test_compact_rebuild_on_a_store_without_a_ledger_exits_0_and_writes_nothing_
     shutil.rmtree(control / "active")  # the marker files of those two runs and the store mark
 
     def tree() -> dict[Path, bytes]:
-        return {p: p.read_bytes() for p in store.rglob("*") if p.is_file()}
+        # The local driver leaves a permanent guard file beside every conditional write.
+        return {
+            p: p.read_bytes()
+            for p in store.rglob("*")
+            if p.is_file() and p.name != ".firecube-claims.lock"
+        }
 
     before = tree()
 
     rebuilt = _compact(StorageUri.from_local_path(store).to_str(), tmp_path, "rebuild")
 
     assert rebuilt.exit_code == 0, rebuilt.output
-    assert tree() == before, "rebuild wrote into a store that has no ledger"
+    schema = json.loads((control / "schema.json").read_text())
+    assert (schema["schema_version"], schema["layout"]) == ("v3", "ledger-v1")
+    after = tree()
+    changed = {
+        p.relative_to(store).parts[:2] for p in {*before, *after} if before.get(p) != after.get(p)
+    }
+    documented = {
+        (".firecube", "schema.json"),  # replaced last by the upgrade
+        (".firecube", "compact"),  # removed once the checkpoint exists
+        (".firecube", "ledger"),
+        (".firecube", "checkpoint"),
+        (".firecube", "runs"),  # only the fence run directory, checked below
+    }
+    assert changed <= documented, changed - documented
+    old_runs = {p: b for p, b in before.items() if "runs" in p.relative_to(store).parts[:2]}
+    assert old_runs and all(after[p] == b for p, b in old_runs.items()), "an old run was rewritten"
+    hint = json.loads((control / "checkpoint" / "_hint.json").read_text())
+    head = max(int(p.stem) for p in control.glob("ledger/*/*.json"))
+    assert hint["N"] == head == 4, "the upgrade numbers three old runs and its fence run"
 
 
 @pytest.mark.contract

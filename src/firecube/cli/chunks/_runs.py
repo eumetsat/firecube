@@ -51,9 +51,7 @@ def _projection_leave_text(run: RunInfo) -> str | None:
         return None
     return (
         f"Run '{run.run_id}' is damaged ({run.error}). It has "
-        f"{run.parts} event segment(s). Abandoning it makes its spans leave the projection on "
-        "a full replay of the log; a compact cache that holds them keeps them until it is "
-        "rebuilt."
+        f"{run.parts} event segment(s). Abandoning it makes its spans leave the projection."
     )
 
 

@@ -1083,9 +1083,13 @@ def moto_endpoint() -> Iterator[str]:
 def s3_client(moto_endpoint: str) -> Iterator[Any]:
     """An unversioned bucket; teardown deletes every version and delete marker first."""
     import boto3
+    import s3fs
 
     keys = {"aws_access_key_id": "testing", "aws_secret_access_key": "testing"}
     client = boto3.client("s3", endpoint_url=moto_endpoint, region_name="us-east-1", **keys)
+    # An s3fs instance outlives a test with its listing cache, and the bucket is recreated under
+    # the same name: a manifest id that is equal in every test would be listed from the last one.
+    s3fs.S3FileSystem.clear_instance_cache()
     client.create_bucket(Bucket=_BUCKET)
     try:
         yield client
@@ -1094,6 +1098,7 @@ def s3_client(moto_endpoint: str) -> Iterator[Any]:
         resource: Any = boto3.resource("s3", endpoint_url=moto_endpoint, **keys)
         resource.Bucket(_BUCKET).object_versions.delete()
         client.delete_bucket(Bucket=_BUCKET)
+        s3fs.S3FileSystem.clear_instance_cache()
 
 
 @pytest.fixture
@@ -1767,6 +1772,7 @@ def test_inventory_built_in_blocks_equals_the_sha256_of_every_file_on_disk(
         if path.is_file()
         and ".firecube/claims/" not in path.as_posix()
         and path.name != GUARD_FILE_NAME  # the driver hides it and the inventory ignores it (D21)
+        and path != store / ".firecube/schema.json"  # the inventory skips it (D21)
     }
     assert {o.key: (o.size, o.digest) for o in got.objects} == expected
 

@@ -46,7 +46,7 @@ When changing the engine, identify the runtime area first:
   packaging;
 - storage and filesystem drivers: local/S3 behavior, fsspec, obstore, and URI
   handling;
-- ChunkManager: run records, spans, claims, the compact cache, recovery, and cleanup;
+- ChunkManager: run records, the ledger and its checkpoint, spans, claims, recovery, and cleanup
 - observability: structured logs, OpenTelemetry traces, Pushgateway metrics, and
   plugin telemetry boundaries;
 - CLI: command groups, required flags, safety gates, and output formatting.
@@ -77,6 +77,22 @@ observability helpers. Plugin code gets telemetry through `ctx.telemetry`.
 Do not add raw OpenTelemetry or Prometheus usage to plugin-facing code paths.
 When adding new engine metrics, update the canonical metric schema and generated
 reference output together.
+
+## Control-Plane Changes
+
+The ledger in `.firecube/ledger/` decides the state of every run. The checkpoint in `.firecube/checkpoint/` is derived from the ledger. The code is in `src/firecube/core/controlplane/`. `_ledger.py` holds the ledger and the attempt markers. `_checkpoint.py` holds the checkpoint. `_upgrade.py` holds the upgrade of an older layout. The layout of the files is in the [Control-Plane Specification](../reference/control-plane-spec.md).
+
+`ChunkManager` is the internal facade of that package. Code outside the package reads records through `product.records` of `firecube.operations`. Do not export `ChunkManager` from `firecube.operations`.
+
+The storage requests of a command must not grow with the number of prior runs. The gate `tests/architecture/test_command_cost_rows.py` enforces this rule. It has one row for each CLI command. The row names one of five classes:
+
+- `COST_TESTED`: a named test shows that the cost does not change with the history size.
+- `PERMANENT`: the command reads the whole history or the whole payload by its job.
+- `DEFERRED_V020`: the command reads the whole history through a full scan until v0.2.0.
+- `NO_HISTORY_READ`: a call graph shows no path from the command to a whole-history read.
+- `NO_HISTORY_OBSERVED`: a run on a small cube calls no whole-history read. The run observes this and does not prove it.
+
+A new command with no row fails the gate. The gate also lists the callers of the whole-history reads. A new caller fails the gate. Choose the class of a new command from what the command reads.
 
 ## Test Discipline
 
@@ -148,5 +164,5 @@ the matching unit and integration tests rather than only the changed file.
 
 - **[Plugin Templates](../reference/templates.md)** — standard plugin authoring surface
 - **[Hooks & Lifecycle](../reference/hooks.md)** — custom pipeline types
-- **[ChunkManager Records](../concepts/chunk-management.md)** — product state, runs, spans, claims, and the compact cache
+- **[ChunkManager Records](../concepts/chunk-management.md)** — product state, runs, spans, claims, and the checkpoint
 - **[Plugin Development](../guides/plugins/index.md)** — external plugin guides

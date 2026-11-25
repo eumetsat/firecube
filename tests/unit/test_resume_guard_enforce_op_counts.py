@@ -36,7 +36,7 @@ from firecube.cli.main import cli
 from firecube.core.controlplane.claims import FilesystemClaimService
 from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.controlplane.manager import ChunkManager
-from firecube.core.controlplane.types import SpanCoverage
+from firecube.core.controlplane.types import SpanCoverage, WriteDomain
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 from firecube.core.filesystem.obstore_backend import ObstoreAtomicWriter, ObstoreFilesystem
 from firecube.core.storage.uri import StorageUri
@@ -618,13 +618,21 @@ SHARD_NAMES = 1000
 CHECKPOINT_EVERY = 10
 PRIOR_HEADS = (1010, 2010)
 TAILS = (0, 2 * CHECKPOINT_EVERY)
+# A delete is a maintenance run and a delete entry: two commits (e1a, e1b). Rule 15 has a writer
+# write a checkpoint when it takes a multiple of K or sees a tail longer than 2K. After a
+# checkpoint at a multiple of K, a tail of 17 makes the two numbers 18 and 19 past it: neither is a
+# multiple of K and the tail stays under 2K, so a delete row on it pays for no checkpoint write.
+TWO_ENTRY_TAIL = 2 * CHECKPOINT_EVERY - 3
 SCHEMA_READ = 1  # schema.json, read once per ChunkManager before the first question
 # The first write on a v2 store: one full scan (about 4 calls per run) and one create per run, plus
 # the constant calls the formula leaves out: the fence run, the checkpoint at the head, the
 # schema.json reads and swap, and the removal of the old markers.
+# The checkpoint the upgrade writes holds its `~runs` family in up to 256 buckets, and each bucket
+# is one more PUT: min(R, 256) calls on top of the formula of the bounds table.
 FULL_SCAN_PER_RUN = 4
 CREATE_PER_RUN = 1
 UPGRADE_FIXED_CALLS = 60
+CHECKPOINT_RUNS_BUCKETS = 256
 
 Op = Callable[[Path, str, RequestLog], None]
 
@@ -724,15 +732,18 @@ def _build_histories(root: Path, driver: str) -> dict[tuple[int | str, int], Pat
     (root / "work").mkdir()
     work = _seed_cube(root / "work", driver)
     built: dict[tuple[int | str, int], Path] = {(0, 0): _copy(work, root / "empty")}
-    tail = TAILS[1]
+    tails = (TAILS[1], TWO_ENTRY_TAIL)
     _add_runs(work, driver, max(PRIOR_HEADS[0] - _head(work), 0))
     built[PRIOR_HEADS[0], 0] = _copy(work, root / "first")
-    built[PRIOR_HEADS[0], tail] = _with_tail(work, driver, tail, root / "first-tail")
-    _add_runs(work, driver, max(PRIOR_HEADS[1] - tail - _head(work), 0))
-    built["cross", tail] = _with_tail(work, driver, tail, root / "cross")
+    for tail in tails:
+        built[PRIOR_HEADS[0], tail] = _with_tail(work, driver, tail, root / f"first-tail{tail}")
+    _add_runs(work, driver, max(PRIOR_HEADS[1] - TAILS[1] - _head(work), 0))
+    for tail in tails:
+        built["cross", tail] = _with_tail(work, driver, tail, root / f"cross{tail}")
     _add_runs(work, driver, max(PRIOR_HEADS[1] - _head(work), 0))
     built[PRIOR_HEADS[1], 0] = work
-    built[PRIOR_HEADS[1], tail] = _with_tail(work, driver, tail, root / "second-tail")
+    for tail in tails:
+        built[PRIOR_HEADS[1], tail] = _with_tail(work, driver, tail, root / f"second-tail{tail}")
     return built
 
 
@@ -826,6 +837,7 @@ _SLOT_RANGE = ("--slot-start", "100", "--slot-end", "200")
 _FORCE_REINGEST = ("--slot-start", "0", "--slot-end", "100", "--option", "force_reingest=true")
 _ZARR_SLOTS = ("zarr", "slots", DIRECT_PLUGIN, "--input-data", "file:///tmp")
 _DELETE_APRIL = ("delete", "--time-range", "2024-04-01:2024-04-01", "--manifest-only")
+_DELETE_OP = _cli_op(*_DELETE_APRIL, "--yes-i-really-mean-it", chunks=True)
 COST_ROWS = [
     pytest.param(
         _ingest_op(*_SLOT_RANGE),
@@ -863,10 +875,10 @@ COST_ROWS = [
         id="symptom_p23_cost_chunks_list_p23fix_e4",
     ),
     pytest.param(
-        _cli_op(*_DELETE_APRIL, "--yes-i-really-mean-it", chunks=True),
-        lambda t, s: SCHEMA_READ + _question(t, s, 2) + _commit(s),
+        _DELETE_OP,
+        lambda t, s: SCHEMA_READ + _question(t, s, 2) + 2 * _commit(s),
         True,
-        2,
+        3,  # one question, then the commits of the maintenance run and of the delete
         id="symptom_p23_cost_chunks_delete_p23fix_e4",
     ),
     pytest.param(_commit_op, lambda t, s: s - 1, True, 1, id="symptom_p23_cost_commit_p23fix_e2"),
@@ -891,13 +903,13 @@ COST_ROWS = [
             (
                 "spans_of_run",
                 lambda m: m.spans_of_run(product="p", run_id="seed-span"),
-                lambda t, s: 6,
+                lambda t, s: _question(t, s, 3),
             ),
             ("slot_coverage", lambda m: m.slot_coverage(product="p"), _question),
             (
                 "list_spans",
                 lambda m: m.list_spans(product="p"),
-                lambda t, s: _question(t, s, 3),
+                lambda t, s: _question(t, s, 4),  # the three span blocks and the `~other` bucket
             ),
         ]
     ],
@@ -988,6 +1000,7 @@ def test_cost_of_a_path_is_the_same_at_any_ledger_shard_and_within_its_formula(
     tail: int,
 ) -> None:
     """Driver calls and listed names at ledger head 2010 equal those at 1010, and fit the formula."""
+    tail = TWO_ENTRY_TAIL if tail and op is _DELETE_OP else tail
     log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
     cost = {
         head: _cost_of(op, ledger_histories(driver, head, tail), tmp_path / str(head), log, driver)
@@ -1021,7 +1034,7 @@ def test_cost_of_a_tail_across_a_shard_boundary_lists_at_most_two_shards(
     driver: str,
 ) -> None:
     """A checkpoint at 1990 and a head at 2010: each tail traversal lists at most 2 x 1000 names."""
-    tail = TAILS[1]
+    tail = TWO_ENTRY_TAIL if op is _DELETE_OP else TAILS[1]
     log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
     met = _cost_of(op, ledger_histories(driver, "cross", tail), tmp_path / "x", log, driver)
     empty = _cost_of(op, ledger_histories(driver, 0, 0), tmp_path / "empty", log, driver)
@@ -1029,6 +1042,41 @@ def test_cost_of_a_tail_across_a_shard_boundary_lists_at_most_two_shards(
     assert met.calls <= own + extra(tail, 2), (met.calls, own, extra(tail, 2))
     assert met.tail == tail, "the history holds no ledger with this checkpoint tail"
     _assert_ledger_listings(met, traversals)
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pinned_heartbeats")
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+def test_symptom_p23_cost_long_tail_checkpoint_write_is_the_same_at_any_ledger_shard_p23fix_e4(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ledger_histories: Callable[[str, int | str, int], Path],
+    driver: str,
+) -> None:
+    """The writer that sees a tail longer than 2K writes a checkpoint (rule 15) for the same calls and names at head 2030 as at 1030 (the bounds table: constant in R)."""
+    tail = TAILS[1]
+
+    def commit_twice(cube: Path, driver: str, log: RequestLog) -> None:
+        hint = cube / ".firecube" / "checkpoint" / "_hint.json"
+        before = json.loads(hint.read_text())["N"]
+        manager = _open_manager(cube, driver)
+        try:
+            log.clear()
+            for run_id in ("probe-1", "probe-2"):
+                manager.record_run_started(**_run_record(run_id))
+                manager.record_run_terminal(**_run_record(run_id), status="complete")
+        finally:
+            manager.close()
+        assert json.loads(hint.read_text())["N"] > before, "no checkpoint was written"
+
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
+    low, high = (
+        _cost_of(
+            commit_twice, ledger_histories(driver, head, tail), tmp_path / str(head), log, driver
+        )
+        for head in PRIOR_HEADS
+    )
+    assert (high.calls, high.names) == (low.calls, low.names), (low[:3], high[:3])
 
 
 def _as_v2(cube: Path) -> None:
@@ -1062,10 +1110,38 @@ def test_symptom_p23_cost_first_write_p23fix_e3_numbers_every_prior_run_within_o
         _as_v2(cube)
         write(cube, driver, log)
         calls[runs] = sum(log.values())
-    bound = calls[0] + (FULL_SCAN_PER_RUN + CREATE_PER_RUN) * prior_runs + UPGRADE_FIXED_CALLS
+    bound = (
+        calls[0]
+        + (FULL_SCAN_PER_RUN + CREATE_PER_RUN) * prior_runs
+        + UPGRADE_FIXED_CALLS
+        + min(prior_runs, CHECKPOINT_RUNS_BUCKETS)
+    )
     assert calls[prior_runs] <= bound, (calls, bound)
     firecube = cube / ".firecube"
     schema = json.loads((firecube / "schema.json").read_text())
     numbered = {json.loads(p.read_text())["run_id"] for p in (firecube / "ledger").rglob("*.json")}
     assert (schema.get("schema_version"), schema.get("layout")) == ("v3", "ledger-v1"), schema
     assert {f"prior-{i:04d}" for i in range(prior_runs)} <= numbered
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pinned_heartbeats")
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+def test_symptom_p23_cost_delete_admits_without_reading_retained_released_claims_p23fix_f3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str
+) -> None:
+    """`chunks delete` makes the same driver calls with 10 and with 20 retained released claim records, which S3 keeps after a release."""
+    source = _seed_cube(tmp_path, driver)
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
+    calls = {}
+    for retained in (10, 20):
+        cube = _copy(source, tmp_path / f"retained-{retained}")
+        claims = cube / ".firecube" / "claims"
+        claims.mkdir(exist_ok=True)
+        for index in range(retained):
+            domain = WriteDomain("p", "zarr_region", f"data:slot={index}")
+            record = {"domain": domain.identifier, "owner_id": f"released-{index}", "state": "released", "acquired_at": 1.0, "last_heartbeat_at": 2.0, "revision": f"r{index}"}  # fmt: skip
+            (claims / domain.claim_name).write_text(json.dumps(record))
+        _DELETE_OP(cube, driver, log)
+        calls[retained] = sum(log.values())
+    assert calls[20] == calls[10], calls

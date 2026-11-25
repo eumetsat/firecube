@@ -242,7 +242,7 @@ def _apply_step(
         warn=warn,
     )
     # A claim held on a store that has no control plane yet, such as an adoption's, blocks too.
-    run.admit()
+    run.admit(upgrade=not dry_run)
     if not is_product:
         if not dry_run:
             raise MigrationRefusedError(

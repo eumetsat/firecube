@@ -93,12 +93,14 @@ def test_delete_command_passes_no_storage_config_to_manager(monkeypatch: Any) ->
                     total_size=12,
                     products_affected={"product"},
                     manifest_files=set(),
+                    bases={},
                 )
             return SimpleNamespace(
                 chunks=[],
                 total_size=0,
                 products_affected=set(),
                 manifest_files=set(),
+                bases={},
             )
 
         def execute_deletion(

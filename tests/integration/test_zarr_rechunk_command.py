@@ -1149,7 +1149,7 @@ def test_adopt_release_and_snapshot_still_work_on_a_v2_export(v2cube, tmp_path):
     shown = json.loads(_cli(f"snapshot show {new} -t {uri} -f json", driver="").stdout)
     digests = {d["path"]: d["digest"] for d in shown["documents"]}
     names = {".zarray", ".zgroup", ".zattrs", ".zmetadata"}
-    files = [p for p in store.rglob("*") if p.name in names or p == store / ".firecube/schema.json"]
+    files = [p for p in store.rglob("*") if p.name in names]  # the snapshot skips schema.json (D21)
     expected = {
         p.relative_to(store).as_posix(): "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
         for p in files

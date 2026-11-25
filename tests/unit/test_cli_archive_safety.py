@@ -450,7 +450,10 @@ def test_incremental_backup_restore_fails_when_a_key_delete_fails(tmp_path, monk
         raise OSError("delete refused")
 
     monkeypatch.setattr(StorageSession, "delete_literal", refuse)
-    r = _restore(_release_backup_chain(tmp_path)[1], tmp_path / "t.zarr")
+    incremental = _release_backup_chain(tmp_path)[1]
+    (tmp_path / "t.zarr").mkdir()
+    (tmp_path / "t.zarr" / "a*b").write_text("star")  # a key the delta deletes, now in the target
+    r = _restore(incremental, tmp_path / "t.zarr")
     assert r.exit_code != 0 and "delete refused" in r.output + str(r.exception), r.output
 
 

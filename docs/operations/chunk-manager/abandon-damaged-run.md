@@ -23,11 +23,11 @@ Expected output resembles:
 ```text
 Run ID                               Status     State    Parts Events
 --------------------------------------------------------------------------------
-run-20260710-abc123                  damaged    active   2     0
+run-20260710-abc123                  damaged    -        2     0
   damaged: unreadable_run_meta
 ```
 
-The `Status` column reads `damaged`. The `State` column does not mark the run as stale, because a damaged run is never stale. The line below the row names the reason. The JSON output carries the same reason in the key `error`.
+The `Status` column reads `damaged`. The `State` column shows `-`, because a damaged run is never stale or active. The line below the row names the reason. The JSON output carries the same reason in the key `error`.
 
 | Reason | Meaning |
 |---|---|
@@ -110,20 +110,30 @@ If the `Parts` column of the damaged run is above 0, the run has event segments.
 The command refuses to abandon such a run without `--yes-i-really-mean-it`. It refuses in a terminal too. It exits 2 and prints this message:
 
 ```text
-Error: Run 'run-20260710-abc123' is damaged (unreadable_run_meta). It has 2 event segment(s). Abandoning it makes its spans leave the projection on a full replay of the log; a compact cache that holds them keeps them until it is rebuilt. Re-run with --yes-i-really-mean-it to abandon it.
+Error: Run 'run-20260710-abc123' is damaged (unreadable_run_meta). It has 2 event segment(s). Abandoning it makes its spans leave the projection. Re-run with --yes-i-really-mean-it to abandon it.
 ```
 
 The refusal writes nothing to the run directory.
 
-## Rebuild The Compact Cache
+## What The Abandon Changes For Readers
 
-The abandon does not change the [compact cache](compact.md). If the cache holds the spans of the run, they stay in the output of `firecube chunks list` after the abandon.
+The ledger decides which spans a reader sees. The abandon records an entry in the ledger, and the spans of the run leave the answers of `firecube chunks list`. The [checkpoint](compact.md) applies the same fold. You do not rebuild it after the abandon.
 
-Rebuild the cache to remove them:
+## A Completed Run With An Unreadable Segment
 
-```bash
-firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
+A run can be complete and still hold an event segment that does not parse. `firecube chunks runs list` shows it with the status `complete`. The filter `--status damaged` does not list it.
+
+A command that reads the damaged segment refuses such a run. `chunks list` and `chunks compact rebuild` do this. The command exits 1 and prints the abandon command of the run.
+
+A command that does not read the segment does not refuse. After a checkpoint covers the run, `chunks list` and `chunks compact rebuild` can read from the checkpoint. Both commands can exit 0. `chunks list` still lists the spans.
+
+The abandon does not repair this run. Without `--yes-i-really-mean-it`, it exits 2 with the message above. With the flag, it exits 0, writes no ledger entry and leaves the run complete:
+
+```text
+Run run-20260710-abc123 already terminal with status=complete
 ```
+
+This version has no command that repairs such a run. Do not expect the printed abandon command to repair it.
 
 ## Failure Recovery
 
@@ -131,5 +141,5 @@ firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
 |---|---|---|
 | The abandon exits 2 and names `--yes-i-really-mean-it`. | The command got no confirmation. A message about event segments shows that the run has them. | Run the abandon again with the flag. |
 | The abandon exits 1 and says that the claims could not be listed. | Firecube recorded the abandon but did not release the claims. | Run the abandon again. |
-| `chunks list` still shows spans of the run. | The compact cache holds them. | Run `firecube chunks compact rebuild`. |
+| `chunks list` or `chunks compact rebuild` exits 1 and names a run that is complete. | The run has an event segment that does not parse. The abandon changes nothing for it. | See [A Completed Run With An Unreadable Segment](#a-completed-run-with-an-unreadable-segment). |
 | Many runs are stuck after a crash. | A cluster failure left stale runs and claims. | See [Post-Crash Recovery](post-crash-recovery.md). |

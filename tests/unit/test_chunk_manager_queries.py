@@ -289,13 +289,17 @@ def feb_30_cli_args(monkeypatch, root: Path, command: str, *args: str, recorded_
     [
         (("2024-02-28T00:00:00", FEB_30), {"time_overlaps": ("2024-01-01", "2024-12-31")}),
         (("2024-02-28T00:00:00", FEB_30), {"time_max_before": "2025-01-01"}),
+        (("2024-02-28T00:00:00", FEB_30), {"time_overlaps": ("2024-01-01", "2024-01-31")}),
         ((FEB_30, "2024-03-01T00:00:00"), {"time_min_after": "2023-01-01"}),
     ],
 )
-def test_time_filter_refuses_span_with_unparseable_bound(tmp_path: Path, bounds, query) -> None:
+@pytest.mark.parametrize("checkpointed", [False, True], ids=["by_replay", "through_checkpoint_p23fix_e4"])  # fmt: skip
+def test_time_filter_refuses_span_with_unparseable_bound(tmp_path: Path, bounds, query, checkpointed) -> None:  # fmt: skip
     from firecube.core.controlplane.repo import UnparseableSpanBoundsError
 
     manager = record_feb_30_spans(tmp_path, bounds)
+    if checkpointed:  # a block whose time bounds miss the query must still be read for it
+        manager.write_checkpoint("cal")
     with pytest.raises(UnparseableSpanBoundsError) as exc:
         manager.list_spans(product="cal", chunk_type="span", refuse_unparseable=True, **query)
     default = manager.list_spans(product="cal", chunk_type="span", **query)

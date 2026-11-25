@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
-from firecube.core.controlplane._checkpoint import Scope
+from firecube.core.controlplane._checkpoint import CheckpointDamageError, Scope, touching_closed
 from firecube.core.controlplane._event_processor import (
     apply_events,
     record_from_event,
@@ -34,6 +34,7 @@ from firecube.core.controlplane._run_state import (
     LedgerEntry,
     RunState,
     classify_entry,
+    deciding_entry,
     ledger_run_state,
 )
 from firecube.core.controlplane.ranges import (
@@ -96,6 +97,12 @@ def _subtract_from_span_payload(record: dict[str, Any], overwrites: list[list[in
         return
     payload["time_index_ranges"] = remaining
     payload["timestamps_written"] = sum(end - start + 1 for start, end in remaining)
+
+
+def _group_scope(scope: Scope) -> Scope:
+    """The scope of every span of the group a touching scope asks about."""
+    assert scope.touching is not None
+    return Scope(group=scope.touching[0], spans_only=True, runs=False)
 
 
 def _run_entry_wal_order(entry: dict[str, Any]) -> tuple[float, str]:
@@ -189,6 +196,7 @@ class ManifestProjection:
                     group=group if isinstance(group, str) and touching is None else None,
                     spans_only=chunk_type == "span",
                     runs=chunk_type == "run",
+                    time=time_overlaps,
                 )
                 records = list(self._load_current_state(item, scope=scope).values())
             else:
@@ -295,29 +303,56 @@ class ManifestProjection:
         A ledger store with a checkpoint starts from the blocks `scope` needs. It then folds
         the entries after the checkpoint that `scope` needs. Without a checkpoint it folds
         every entry, with `scope.touching` only those it needs. A store written before the
-        ledger replays every completed run.
+        ledger replays every completed run. A ledger store's `schema.json` shows that
+        `.firecube/` exists, so only another store checks it.
         """
         self._repo._ensure_bound()
         assert self._repo._fs is not None
         scope = scope or Scope()
+        if self._is_ledger(product):
+            # A touching question that falls back to its group reads at the same head.
+            with self._repo.read_scope():
+                return self._load_ledger_state(product, scope)
         if not self._repo._product_control_exists(product):
             return {}
-        if self._is_ledger(product):
-            loaded = self._repo.checkpoint_state(product, scope)
-            if loaded is not None:
-                folded = loaded.records
-                for entry in loaded.tail:
-                    apply_events(
-                        folded, self._repo._read_entry_events(product, entry), self._repo.log
-                    )
-                return _apply_overwrite_ranges_to_active_coverage(folded)
-            folded = {}
-            for run_entry in self._repo._effective_run_entries(product, scope.touching):
-                apply_events(
-                    folded, self._repo._read_run_events(product, run_entry), self._repo.log
-                )
-            return _apply_overwrite_ranges_to_active_coverage(folded)
         return _apply_overwrite_ranges_to_active_coverage(self._replay_completed_runs(product))
+
+    def _load_ledger_state(self, product: str, scope: Scope) -> dict[str, dict[str, Any]]:
+        """Project the current state of a ledger store for `scope`.
+
+        A touching question whose spans an unread entry or block may change reads every
+        span of its group instead (rule 20). A bucket that turns out damaged while the tail
+        is folded makes the question replay.
+        """
+        loaded = self._repo.checkpoint_state(product, scope)
+        if loaded is not None:
+            folded = loaded.records
+            try:
+                for entry in loaded.tail:
+                    events = self._repo._read_entry_events(product, entry)
+                    if loaded.folds(entry, events, folded):
+                        apply_events(folded, events, self._repo.log)
+            except CheckpointDamageError as exc:
+                self._repo.log.warning("Checkpoint not used; the question replays: %s", exc)
+                return self._replay_ledger_state(product, scope)
+            if scope.touching is not None and not touching_closed(
+                folded, scope.touching, loaded.skipped, loaded
+            ):
+                return self._load_ledger_state(product, _group_scope(scope))
+            return _apply_overwrite_ranges_to_active_coverage(folded)
+        return self._replay_ledger_state(product, scope)
+
+    def _replay_ledger_state(self, product: str, scope: Scope) -> dict[str, dict[str, Any]]:
+        """Fold the entries in effect up to the head, with `scope.touching` those it needs."""
+        folded: dict[str, dict[str, Any]] = {}
+        skipped: list[LedgerEntry] = []
+        for run_entry in self._repo._effective_run_entries(
+            product, scope.touching, skipped=skipped
+        ):
+            apply_events(folded, self._repo._read_run_events(product, run_entry), self._repo.log)
+        if scope.touching is not None and not touching_closed(folded, scope.touching, skipped):
+            return self._replay_ledger_state(product, _group_scope(scope))
+        return _apply_overwrite_ranges_to_active_coverage(folded)
 
     def _replay_completed_runs(self, product: str) -> dict[str, dict[str, Any]]:
         """Fold every completed run of a store written before the ledger.
@@ -397,13 +432,18 @@ class ManifestProjection:
     ) -> RunInfo:
         """Project a run entry through the classifier; a damaged entry gives a damaged run.
 
-        With `winning`, the winning ledger entries, the ledger decides the state.
+        With `winning`, the winning ledger entries, the ledger decides the state and
+        `ledger_number` names the entry that numbers the run; without, it is None.
         """
         record = classify_entry(payload)
         run_id = str(payload.get("run_id", ""))
         state = record.state
+        ledger_number: int | None = None
         if winning is not None:
-            state = ledger_run_state(record, payload.get("attempt"), winning, run_id=run_id)
+            attempt = payload.get("attempt")
+            state = ledger_run_state(record, attempt, winning, run_id=run_id)
+            entry = deciding_entry(record, attempt, winning, run_id=run_id)
+            ledger_number = entry.n if entry is not None else None
         slot_range, slot_group = record.slot_range, record.slot_group
         if slot_range is None or slot_group is None:
             parsed_range, parsed_group = parse_pod_run_id_slot(run_id)
@@ -432,4 +472,5 @@ class ManifestProjection:
             slot_range=slot_range,
             slot_group=slot_group,
             timestamps_skipped=record.timestamps_skipped,
+            ledger_number=ledger_number,
         )

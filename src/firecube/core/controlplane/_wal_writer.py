@@ -26,11 +26,13 @@ from typing import Any, Final, cast
 
 from firecube.core.controlplane import types
 from firecube.core.controlplane._ledger import (
+    LEGACY_ATTEMPT,
     AbandonOutcome,
     EntryPlan,
     LayoutMode,
     LedgerRunWriter,
     ReplanLimitError,
+    RunRecordSnapshot,
     append_ended_attempt_event,
     attempt_record_change,
     footprint_of,
@@ -41,7 +43,6 @@ from firecube.core.controlplane._ledger import (
     rewrite_attempt_record,
     tombstone,
     winners,
-    writer_layout,
 )
 from firecube.core.controlplane._run_state import (
     LedgerKind,
@@ -94,8 +95,11 @@ class _RemovalPlanner:
         removals: Mapping[str, Sequence[Sequence[int]] | None],
         replacement_timestamp: float,
         meta_updates_by_key: Mapping[str, Mapping[str, Any]],
+        view: tuple[int, list[Any]] | None = None,
     ) -> None:
         self._wal = wal
+        # A head and the records read at it, for the first plan only.
+        self._view = view
         self._product = product
         self._removals = dict(removals)
         self._timestamp = replacement_timestamp
@@ -110,15 +114,21 @@ class _RemovalPlanner:
         return bool(self._records)
 
     def plan(self) -> EntryPlan:
-        """Decide every key on a new view."""
+        """Decide every key on a new view, read at the head the plan is based on.
+
+        The first plan takes the view the planner was given, when it was given one.
+        """
         repo = self._wal._repo
         ledger = repo._layout(self._product) is LayoutMode.LEDGER
-        base = repo.ledger(self._product).head() if ledger else 0
-        active = {
-            chunk.key: chunk
-            for chunk in repo.list_chunks(product=self._product, include_replaced=False)
-            if chunk.is_active
-        }
+        given, self._view = self._view, None
+        if given is not None and ledger:
+            base, chunks = given
+        else:
+            # One head search serves the base and the view: it holds every entry up to it.
+            with repo.run_entries_cache_scope():
+                base = repo.ledger_view(self._product).head if ledger else 0
+                chunks = repo.list_chunks(product=self._product, include_replaced=False)
+        active = {chunk.key: chunk for chunk in chunks if chunk.is_active}
         records: list[tuple[str, dict[str, Any]]] = []
         footprint: dict[str, list[list[int]]] = {}
         counts = {"marked_count": 0, "trimmed_count": 0}
@@ -830,7 +840,7 @@ class ManifestWalWriter:
             return self._abandon_result(product, run_id, found.record.state, abandoned=False)
         if attempt is None:
             # A record without an attempt was written before the ledger layout.
-            return self._abandon_damaged(product, run_id, reason, entry, found)
+            return self._abandon_legacy(product, run_id, reason, found)
         control_fs = cast(Any, fs)
         view = tombstone(control_fs, ledger, control, run_id, attempt)
         if view is None:
@@ -902,6 +912,92 @@ class ManifestWalWriter:
         except Exception as exc:
             self._repo.log.warning("Abandon segment of run %s not written: %s", run_id, exc)
 
+    def _abandon_legacy(
+        self, product: str, run_id: str, reason: str, found: RunRecordSnapshot
+    ) -> dict[str, Any]:
+        """Abandon a started run whose intact `run.json` was written before the ledger layout.
+
+        Each marker of the run is tombstoned and its abandon numbered; then the record
+        follows, as `record_legacy_abandon` writes it.
+        """
+        fs, control = self._repo._control_fs(product)
+        ledger = self._repo.ledger(product)
+        attempts = [attempt for rid, attempt in list_markers(fs, control) if rid == run_id]
+        for attempt in attempts:
+            view = tombstone(fs, ledger, control, run_id, attempt)
+            if view is not None:
+                number_abandon(ledger, view, run_id, attempt)
+        self.record_legacy_abandon(
+            product=product,
+            run_id=run_id,
+            reason=reason,
+            found=found,
+            attempt=attempts[-1] if attempts else LEGACY_ATTEMPT,
+        )
+        return self._abandon_result(product, run_id, RunState.ABANDONED, abandoned=True)
+
+    def record_legacy_abandon(
+        self,
+        *,
+        product: str,
+        run_id: str,
+        reason: str,
+        found: RunRecordSnapshot,
+        attempt: str,
+    ) -> None:
+        """Record in `run.json` and the segments the abandon of a run started before the ledger.
+
+        As an abandon did before the ledger: one more segment holds the `run_abandoned` event,
+        now named for `attempt`, and `run.json` records the run abandoned, by compare-and-swap
+        against `found`, naming `attempt`. The abandon's ledger entry is the caller's.
+
+        Raises:
+            PreconditionFailed: `run.json` changed since `found` was read; it keeps its bytes.
+        """
+        fs, control = self._repo._control_fs(product)
+        payload = dict(found.record.payload or {})
+        self._append_abandon_event(product, run_id, reason, found.record.size, attempt)
+        now = time.time()
+        payload.update(
+            status=RunState.ABANDONED.value,
+            parts=found.record.parts + 1,
+            events=found.record.events + 1,
+            updated_at=now,
+            completed_at=now,
+            error=reason,
+            timestamps_skipped=found.record.timestamps_skipped,
+            run_uri=self._repo._resolver_uri(product, run_id),
+            run_stale_threshold_s=self._repo.run_stale_threshold_s,
+            attempt=attempt,
+        )
+        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        run_meta = control.join(types.RUNS_DIRNAME, run_id, "run.json")
+        cast(Any, fs).compare_replace(run_meta, found.validator, data)
+
+    def _append_abandon_event(
+        self, product: str, run_id: str, reason: str, size: int, attempt: str
+    ) -> None:
+        """Append the `run_abandoned` event of an abandon as the next segment of `attempt`."""
+        fs, control = self._repo._control_fs(product)
+        record = self._build_run_record(
+            run_id=run_id,
+            output_path=self._repo.get_product_root_uri(product),
+            output_format="control",
+            status=RunState.ABANDONED.value,
+            size=size,
+            meta={"operation": "abandon_run", "reason": reason},
+            error=reason,
+        )
+        append_ended_attempt_event(
+            fs,
+            control,
+            product=product,
+            run_id=run_id,
+            attempt=attempt,
+            event_type=types.EVENT_RUN_ABANDONED,
+            record=record,
+        )
+
     def _abandon_damaged(
         self,
         product: str,
@@ -910,7 +1006,11 @@ class ManifestWalWriter:
         entry: dict[str, Any],
         found: Any,
     ) -> dict[str, Any]:
-        """Abandon a run whose record is damaged: each marker of it, then a fresh `run.json`."""
+        """Abandon a run whose record is damaged: each marker, the event, then a fresh `run.json`.
+
+        The `run_abandoned` event goes in one more segment of the run's last attempt, as
+        `record_legacy_abandon` writes it, so every abandon of an old run leaves that event.
+        """
         fs, control = self._repo._control_fs(product)
         ledger = self._repo.ledger(product)
         attempts = [attempt for rid, attempt in list_markers(fs, control) if rid == run_id]
@@ -918,15 +1018,17 @@ class ManifestWalWriter:
             view = tombstone(fs, ledger, control, run_id, attempt)
             if view is not None:
                 number_abandon(ledger, view, run_id, attempt)
-        now = time.time()
         record = classify_entry(entry)
+        last = attempts[-1] if attempts else LEGACY_ATTEMPT
+        self._append_abandon_event(product, run_id, reason, record.size, last)
+        now = time.time()
         payload: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "product": product,
             "run_id": run_id,
             "status": RunState.ABANDONED.value,
-            "parts": record.parts,
-            "events": 0,
+            "parts": record.parts + 1,
+            "events": record.events + 1,
             "started_at": record.started_at or now,
             "updated_at": now,
             "completed_at": now,
@@ -934,8 +1036,7 @@ class ManifestWalWriter:
             "run_stale_threshold_s": self._repo.run_stale_threshold_s,
             "error": reason,
         }
-        if attempts:
-            payload["attempt"] = attempts[-1]
+        payload["attempt"] = last
         data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         run_meta = control.join(types.RUNS_DIRNAME, run_id, "run.json")
         writes = cast(Any, fs)
@@ -975,6 +1076,7 @@ class ManifestWalWriter:
         replacement_timestamp: float,
         meta_updates_by_key: Mapping[str, Mapping[str, Any]] | None = None,
         kind: LedgerKind = LedgerKind.REPLACE,
+        view: tuple[int, list[Any]] | None = None,
     ) -> dict[str, Any]:
         """Record the removal of slots from active records, in one maintenance run.
 
@@ -983,17 +1085,22 @@ class ManifestWalWriter:
         replaced, with `meta_updates_by_key` merged into its meta. A key that is not active
         is left. In the ledger layout the run's entry, of `kind`, depends on the records it
         read (P4): it is planned on the head read before them and planned again when a newer
-        entry changes one of the spans. Returns `marked_count` (replaced) and `trimmed_count`.
+        entry changes one of the spans. `view`, a head and the records read at it, serves the
+        first plan instead of a new read. Returns `marked_count` (replaced) and
+        `trimmed_count`.
 
         Raises:
             ManifestError: The entry was planned again too often; the run is recorded failed.
         """
+        # The plan reads the view of the layout the run writes in: upgrade before it.
+        self._repo.open_for_writing(product)
         removal = _RemovalPlanner(
             self,
             product=product,
             removals=removals,
             replacement_timestamp=float(replacement_timestamp),
             meta_updates_by_key=meta_updates_by_key or {},
+            view=view,
         )
         first = removal.plan()
         if not removal.writes:
@@ -1022,13 +1129,28 @@ class ManifestWalWriter:
             raise
         return removal.counts()
 
-    def remove_from_manifest(self, chunks_to_remove: list[Any]) -> tuple[int, int]:
+    def remove_from_manifest(
+        self, chunks_to_remove: list[Any], *, base: int | None = None
+    ) -> tuple[int, int]:
+        """Record each chunk replaced; with `base`, the chunks are the view read at that head.
+
+        A first plan on that view reads no state again; the commit still reads every entry
+        after `base` and plans again when one changes these spans (P4).
+        """
         if not chunks_to_remove:
             return 0, 0
         product = chunks_to_remove[0].product
         marker_timestamp = time.time()
         chunk_keys = [chunk.key for chunk in chunks_to_remove]
-        result = self.mark_chunks_replaced(chunk_keys, product, marker_timestamp)
+        if base is None:
+            result = self.mark_chunks_replaced(chunk_keys, product, marker_timestamp)
+        else:
+            result = self.record_span_removals(
+                product=product,
+                removals=dict.fromkeys(chunk_keys),
+                replacement_timestamp=marker_timestamp,
+                view=(base, list(chunks_to_remove)),
+            )
         removed_size = sum(int(chunk.size or 0) for chunk in chunks_to_remove)
         return result.get("marked_count", 0), removed_size
 
@@ -1052,6 +1174,8 @@ class ManifestWalWriter:
         if self._repo._fs is None:
             raise ManifestError("Repository not bound — call bind() first")
         control_path_uri, control_uri = self._repo._resolver(product)
+        # Before the run's first write: a store written before the ledger is upgraded first.
+        layout = self._repo.open_for_writing(product)
         resume_meta = None
         if resume_existing:
             resume_meta = self._resume_meta_for_run(
@@ -1060,16 +1184,6 @@ class ManifestWalWriter:
                 control_path=control_path_uri,
                 control_uri=control_uri,
             )
-        layout = self._repo._layout(product)
-        if layout is LayoutMode.FRESH:
-            # No schema.json: a run that exists already says the store predates the ledger.
-            layout = (
-                LayoutMode.LEGACY
-                if resume_meta is not None
-                else writer_layout(cast(Any, self._repo._fs), control_path_uri)
-            )
-            if layout is LayoutMode.LEGACY:
-                self._repo._layouts[product] = layout
         if layout is LayoutMode.LEGACY:
             writer: RunEventWriter = RunEventWriter(
                 fs=self._repo._fs,

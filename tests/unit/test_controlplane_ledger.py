@@ -56,6 +56,7 @@ from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.controlplane.claims import FilesystemClaimService
 from firecube.core.controlplane.events import RunEventWriter
+from firecube.core.controlplane.repo import ManifestRepository
 from firecube.core.controlplane.types import (
     MAINTENANCE_OP_SCRUB,
     CommitOutcomeUnknownError,
@@ -65,6 +66,7 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.credentials import Credentials
 from firecube.core.errors import (
+    ControlPlaneCorruptionError,
     ExclusiveMaintenanceRefusedError,
     FirecubeError,
     ManifestError,
@@ -72,6 +74,7 @@ from firecube.core.errors import (
 )
 from firecube.core.filesystem import create_filesystem
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
+from firecube.core.filesystem.protocol import PreconditionFailed
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
@@ -80,7 +83,7 @@ from firecube.ingestor.runtime.recording import SpanRecorder
 from firecube.ingestor.types.context import IngestResult, OutputPaths, ResultMetrics
 from firecube.ingestor.types.result_metrics import PipelineMetrics, StorageMetrics
 from firecube.maintenance._run import MaintenanceRun
-from firecube.sdk import ExecutionParams, GenericParquetIngestor
+from firecube.sdk import ExecutionParams, GenericParquetIngestor, GenericZarrIngestor
 from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_binding, make_test_context
 from tests.unit._helpers.counting_fs import count_driver_requests
@@ -1012,6 +1015,133 @@ def test_symptom_p23_rule17_p23fix_e1a_a_gap_ends_the_tail_and_a_lagging_listing
         assert lagged and coverage == {"g": ((0, 40),)}
 
 
+def test_symptom_p23_rule17_p23fix_e4_has_runs_is_true_when_entry_1_is_missing(
+    tmp_path: Path,
+) -> None:
+    """Entries 2 and 3 name numbered runs, so a gap at entry 1 never reads as a store with no run (rule 20)."""
+    m = open_manager(tmp_path)
+    for name in "abc":
+        run(m, name, "g")
+    m.close()
+    (fc(tmp_path / STORE) / "ledger/00000000" / f"{1:020d}.json").unlink()
+
+    with contextlib.closing(open_manager(tmp_path)) as reader:
+        assert reader.has_runs(product=PRODUCT)
+
+
+def test_symptom_p23_p23fix_e4_a_history_read_scope_belongs_to_the_thread_that_opened_it(
+    tmp_path: Path,
+) -> None:
+    """A scope answers at the head its own thread first read, whatever another thread's scope read."""
+    m = open_manager(tmp_path)
+    run(m, "a", "g")
+    opened, written, asked = threading.Event(), threading.Event(), threading.Event()
+    runs: dict[str, int] = {}
+
+    def ask() -> int:
+        return len(m.list_runs(product=PRODUCT))
+
+    def scoped() -> None:
+        with m.history_read_scope():
+            runs["first thread, before"] = ask()
+            opened.set()
+            written.wait(30)
+            runs["first thread, after"] = ask()
+            asked.set()
+
+    thread = threading.Thread(target=scoped)
+    thread.start()
+    assert opened.wait(30)
+    writer = open_manager(tmp_path)
+    run(writer, "b", "g", (20, 30))
+    writer.close()
+    with m.history_read_scope():  # opened while the first thread's scope is still open
+        runs["second thread"] = ask()
+        written.set()
+        assert asked.wait(30)
+    thread.join(30)
+
+    assert runs == {"first thread, before": 1, "first thread, after": 1, "second thread": 2}
+    m.close()
+
+
+QUESTIONS: dict[str, Callable[[ChunkManager], Any]] = {
+    "list_spans": lambda m: [(s.key, s.slot_ranges) for s in m.list_spans(product=PRODUCT)],
+    "spans_overlapping": lambda m: [
+        s.key for s in m.spans_overlapping(product=PRODUCT, group="g", start=0, end=100)
+    ],
+    "list_spans_of_a_group": lambda m: [s.key for s in m.list_spans(product=PRODUCT, group="g")],
+    "list_spans_in_a_time_window": lambda m: [
+        s.key
+        for s in m.list_spans(
+            product=PRODUCT, time_overlaps=("2024-01-01T00:00:00", "2024-01-03T00:00:00")
+        )
+    ],
+    "slot_coverage": lambda m: m.slot_coverage(product=PRODUCT),
+    "spans_of_run": lambda m: [s.key for s in m.spans_of_run(product=PRODUCT, run_id="b")],
+    "has_active_spans": lambda m: m.has_active_spans(product=PRODUCT, plugin="t"),
+    "list_runs": lambda m: [r.run_id for r in m.list_runs(product=PRODUCT)],
+}
+
+
+@pytest.mark.parametrize("checkpointed", [False, True], ids=["by_replay", "through_checkpoint"])
+@pytest.mark.parametrize("question", sorted(QUESTIONS))
+def test_symptom_p23_p23fix_e4_every_question_in_a_scope_answers_at_the_pinned_head(
+    tmp_path: Path, question: str, checkpointed: bool
+) -> None:
+    """A run another manager completes between two questions of one scope changes neither answer."""
+    ask = QUESTIONS[question]
+    with (
+        contextlib.closing(open_manager(tmp_path)) as writer,
+        contextlib.closing(open_manager(tmp_path)) as m,
+    ):
+        run(writer, "a")
+        if checkpointed:
+            writer.write_checkpoint(PRODUCT)
+        with m.history_read_scope():
+            before = ask(m)
+            run(writer, "b", "g", (20, 30))
+            assert ask(m) == before
+        assert ask(m) != before, "the run that b recorded is not visible to this question"
+
+
+def test_symptom_p23_p23fix_e4_a_scope_pinned_at_a_checkpoint_keeps_its_head_when_the_block_is_lost(
+    tmp_path: Path,
+) -> None:
+    """Replacing the span at the next entry and losing the pinned block leaves the scope's answer as it was."""
+    with (
+        contextlib.closing(open_manager(tmp_path)) as writer,
+        contextlib.closing(open_manager(tmp_path)) as m,
+    ):
+        run(writer, "one", "g", (0, 10))
+        writer.write_checkpoint(PRODUCT)
+        with m.history_read_scope():
+            pinned = m.spans_overlapping(product=PRODUCT, group="g", start=0, end=10)
+            assert [s.slot_ranges for s in pinned] == [((0, 10),)]
+            writer.mark_chunks_replaced([pinned[0].key], PRODUCT, time.time())
+            for block in fc(tmp_path / STORE).glob("checkpoint/blocks/g/*/*.json.gz"):
+                block.unlink()
+
+            after = m.spans_overlapping(product=PRODUCT, group="g", start=0, end=10)
+
+            assert [(s.key, s.slot_ranges) for s in after] == [(pinned[0].key, ((0, 10),))]
+
+
+def test_symptom_p23_p23fix_e4_a_scope_that_found_no_store_keeps_that_view_when_a_writer_creates_one(
+    tmp_path: Path,
+) -> None:
+    """A scope opened on a product with no `schema.json` still finds no run after a writer creates the store."""
+    with (
+        contextlib.closing(open_manager(tmp_path)) as writer,
+        contextlib.closing(open_manager(tmp_path)) as m,
+    ):
+        with m.history_read_scope():
+            assert not m.has_runs(product=PRODUCT)
+            run(writer, "a", "g")
+            assert not m.has_runs(product=PRODUCT)
+        assert m.has_runs(product=PRODUCT)
+
+
 def test_symptom_p23_rule18_p23fix_e1a_a_commit_lists_only_the_newest_shard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, history: Callable[[int, Path], Path]
 ) -> None:
@@ -1080,7 +1210,9 @@ def test_symptom_p23_rule19_p23fix_e3_the_upgrade_swaps_schema_json_by_compare_a
     assert json.loads((fc(store) / "schema.json").read_text()) == other
 
 
-def _first_ingest_of_an_old_store(tmp_path: Path, name: str, ended: set[str]) -> tuple[Path, Any]:
+def _first_ingest_of_an_old_store(
+    tmp_path: Path, name: str, ended: set[str], last: tuple[int, int]
+) -> tuple[Path, Any]:
     """Run one ingest on a copy of fixture ``name``; check what both old layouts share."""
     store = fixture_store(tmp_path, name)
     docs = {rid: run_json(store, rid) for rid in ended}
@@ -1096,7 +1228,7 @@ def _first_ingest_of_an_old_store(tmp_path: Path, name: str, ended: set[str]) ->
     assert m.has_runs(product=PRODUCT)
     assert len(markers(store, "run-started")) == 1
     assert "run-started" in [r.run_id for r in m.unfinished_runs(product=PRODUCT).runs]
-    assert m.slot_coverage(product=PRODUCT)["grp"][-1] == (30, 40)
+    assert m.slot_coverage(product=PRODUCT)["grp"][-1] == last
     return store, m
 
 
@@ -1104,7 +1236,7 @@ def test_symptom_p23_upgrade_v018_p23fix_e3_a_v018_store_is_correct_on_its_first
     tmp_path: Path,
 ) -> None:
     """Every ended run of a v0.1.8 store is numbered once, its failed run still counts as a run."""
-    _, m = _first_ingest_of_an_old_store(tmp_path, "v018-minimal", set(OLD_RUNS))
+    _, m = _first_ingest_of_an_old_store(tmp_path, "v018-minimal", set(OLD_RUNS), (0, 40))
     assert m.slot_coverage(product=PRODUCT) == {"grp": ((0, 40),)}
     assert [r.status for r in m.list_runs(product=PRODUCT) if r.run_id == "run-failed"] == [
         "failed"
@@ -1116,7 +1248,7 @@ def test_symptom_p23_upgrade_branch_p23fix_e3_a_store_of_the_branch_is_correct_o
 ) -> None:
     """Ended runs of a pre-ledger store of this branch are numbered once; active/ and compact/ go."""
     ended = {"run-complete", "run-failed", "run-abandoned"}
-    store, _ = _first_ingest_of_an_old_store(tmp_path, "branch-211eca35", ended)
+    store, _ = _first_ingest_of_an_old_store(tmp_path, "branch-211eca35", ended, (30, 40))
     assert len(markers(store, "run-damaged")) == 1
     assert not (fc(store) / "active").exists() and not (fc(store) / "compact").exists()
 
@@ -1250,11 +1382,33 @@ def test_symptom_p23_fresh_store_p23fix_e3_two_writers_on_an_empty_target_start_
     assert not (fc(store) / "runs" / "ledger-upgrade").exists()
 
 
-@pytest.mark.parametrize("command", ["ingest", "preallocate", "consolidate", "delete", "compact"])
+@pytest.mark.parametrize(
+    ("schema", "named"),
+    [
+        (json.dumps({"schema_version": "v9", "layout": "ledger-v9", "created_at": 0}), "ledger-v9"),
+        # A damaged document names no layout, so it is not the old one.
+        ("{not json", "schema.json"),
+    ],
+    ids=["unknown", "damaged"],
+)
+@pytest.mark.parametrize(
+    "command",
+    [
+        *("ingest", "preallocate", "consolidate", "delete", "compact"),
+        *("snapshot", "snapshot-inventory", "multires"),
+        *("snapshot-dry", "snapshot-inventory-dry", "multires-dry"),
+    ],
+)
 def test_symptom_p23_upgrade_unknown_layout_p23fix_e3_a_writer_refuses_a_layout_it_does_not_know(
-    tmp_path: Path, command: str
+    tmp_path: Path, command: str, schema: str, named: str
 ) -> None:
-    """Every writing entry point exits 1, names the layout and leaves every byte of the target as it was."""
+    """Every writing entry point exits 1, names the layout and leaves every byte of the target as it was.
+
+    A dry run writes nothing and so needs no layout: it exits 0 and leaves every byte as it was.
+    """
+    import numpy as np
+    import xarray as xr
+
     plugin, store = "direct_zarr_capable_test_plugin", tmp_path / "cube.zarr"
     uri = store.as_uri()
     flags = ["--target", uri, "--product-name", "p", "--storage-type", "local"]
@@ -1267,25 +1421,84 @@ def test_symptom_p23_upgrade_unknown_layout_p23fix_e3_a_writer_refuses_a_layout_
     ):
         prepared = CliRunner().invoke(cli, [*first, *flags])
         assert prepared.exit_code == 0, prepared.output
+    # A gridded group that multires can reduce.
+    grid = xr.Dataset({"v": (["lat", "lon"], np.ones((4, 4)))}, coords={"lat": range(4), "lon": range(4)})  # fmt: skip
+    grid.to_zarr(store, group="geo", mode="a", zarr_format=3, consolidated=False)
     # A stale consolidated image, so that a refresh has a document to write.
     zarr.consolidate_metadata(str(store))
     zarr.open_array(str(store / "data" / "data"), mode="r+").attrs["note"] = "after the image"
-    (store / ".firecube" / "schema.json").write_text(
-        json.dumps({"schema_version": "v9", "layout": "ledger-v9", "created_at": 0})
-    )
+    (store / ".firecube" / "schema.json").write_text(schema)
+    multires = ["zarr", "multires", "--group", "geo", "--resolutions", "2"]
     argv = {
         "ingest": [*ingest, *flags, "--slot-start", "100", "--slot-end", "200"],
         "preallocate": ["zarr", "preallocate", plugin, *flags],
         "consolidate": ["zarr", "metadata", "consolidate", "--target", uri],
         "delete": ["chunks", "delete", "--target", uri, "--yes-i-really-mean-it"],
         "compact": ["chunks", "compact", "rebuild", "--target", uri],
+        "snapshot": ["snapshot", "take", "--target", uri],
+        "snapshot-inventory": ["snapshot", "take", "--inventory", "--target", uri],
+        "multires": [*multires, "--target", uri],
+        "snapshot-dry": ["snapshot", "take", "--dry-run", "--target", uri],
+        "snapshot-inventory-dry": ["snapshot", "take", "--inventory", "--dry-run", "--target", uri],
+        "multires-dry": [*multires, "--dry-run", "--target", uri],
     }[command]
     before = {p: p.read_bytes() for p in store.rglob("*") if p.is_file()}
 
     result = CliRunner().invoke(cli, argv)
 
-    assert result.exit_code == 1 and "ledger-v9" in result.output, result.output
+    if command.endswith("-dry"):
+        assert result.exit_code == 0, result.output
+    else:
+        assert result.exit_code == 1 and named in result.output, result.output
     assert {p: p.read_bytes() for p in store.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize(
+    "call", ["blob", "journal", "inventory", "release", "current"],
+)  # fmt: skip
+def test_symptom_p23_upgrade_unknown_layout_p23fix_e3_a_control_plane_writer_refuses_a_layout_it_does_not_know(
+    tmp_path: Path, call: str
+) -> None:
+    """A blob, journal, inventory or release write names the layout and changes no byte of the store.
+
+    The layout changes while the maintenance run holds its claim, so the manager that writes
+    meets it at its first write; a release write passes the claim check first.
+    """
+    from firecube.core.controlplane.releases import StoredRelease
+    from firecube.core.controlplane.types import Inventory, InventoryObject
+
+    store = tmp_path / STORE
+    holder = open_manager(tmp_path)
+    run(holder, "a", "g", (0, 10))
+    release = StoredRelease("1.0", 0.0, "copied", "s" * 64, "i" * 64, None, (), None, "maint")
+    objects = (InventoryObject(key="zarr.json", size=1, digest="sha256:" + "0" * 64),)
+    writes = {
+        "blob": lambda m: m.write_metadata_blob(PRODUCT, b"payload"),
+        "journal": lambda m: m.write_run_journal(PRODUCT, "journal-run", b"{}"),
+        "inventory": lambda m: m.write_inventory(
+            PRODUCT, Inventory(kind="digest", objects=objects)
+        ),
+        "release": lambda m: m.create_release(PRODUCT, release),
+        "current": lambda m: m.publish_current_release(PRODUCT, "1.0", run_id="maint"),
+    }
+    with hold_exclusive_maintenance(holder, PRODUCT, "maint"):
+        doc = {"schema_version": "v9", "layout": "ledger-v9", "created_at": 0}
+        (fc(store) / "schema.json").write_text(json.dumps(doc))
+
+        def tree() -> dict[Path, bytes]:  # the claim's own heartbeat rewrites claims/
+            return {
+                p: p.read_bytes()
+                for p in store.rglob("*")
+                if p.is_file() and "claims" not in p.parts
+            }
+
+        before = tree()
+        writer = open_manager(tmp_path)
+
+        with pytest.raises(ManifestError, match="ledger-v9"):
+            writes[call](writer)
+
+        assert tree() == before
 
 
 def test_symptom_p23_a6_p23fix_e3_the_first_maintenance_run_on_a_v2_store_scans_runs_once(
@@ -1322,6 +1535,362 @@ def test_symptom_p23_inventory_schema_p23fix_e3_documents_before_and_after_an_up
     after = (paths(), objects())
     assert [n for names in (*before, *after) for n in names if n.endswith("schema.json")] == []
     assert after[0] == before[0], (before[0], after[0])
+
+
+def _v018_run(store: Path, source: str, run_id: str, *edits: tuple[str, str]) -> None:
+    """Copy the fixture run ``source`` as ``run_id`` with text ``edits``; its times follow the others."""
+    runs = fc(store) / "runs"
+    shutil.copytree(runs / source, runs / run_id)
+    for path in (runs / run_id).iterdir():
+        text = path.read_text().replace(source, run_id).replace("1795436628.", "1795436700.")
+        for old, new in edits:
+            text = text.replace(old, new)
+        path.write_text(text)
+
+
+def _carrier_retired(tmp_path: Path, replaced: bool) -> ChunkManager:
+    """A v0.1.8 partial replacement, then its carrier is removed, or replaced and that removed.
+
+    The carrier of a v0.1.8 partial replacement only records overwrites_index_ranges over an old
+    span: run-complete-0 holds slots [0, 10) and the carrier took [4, 6) from it.
+    """
+    store = fixture_store(tmp_path, "v018-minimal")
+    for gone in ("run-complete-1", "run-complete-2", "run-failed", "run-started"):
+        shutil.rmtree(fc(store) / "runs" / gone)
+    # The v0.1.8 recorder copies the slice meta, plugin included, into every span it writes; the
+    # fixture builder gave its spans none, and a force_reingest finds prior spans by plugin.
+    segment = fc(store) / "runs/run-complete-0/events-00001.jsonl"
+    segment.write_text(segment.read_text().replace('"group":"grp",', '"group":"grp","plugin":"t",'))
+    carrier = (('"time_index_ranges":[[0,9]]', '"time_index_ranges":[[4,5]]'), ('"batch_id":"batch-0"', '"batch_id":"batch-0","overwrites_index_ranges":[[4,5]],"time_min":"2024-01-01T00:00:00","time_max":"2024-01-02T00:00:00"'))  # fmt: skip
+    _v018_run(store, "run-complete-0", "run-carrier", *carrier)
+    m = open_manager(tmp_path)
+    old = lambda: [s.slot_ranges for s in m.spans_of_run(product=PRODUCT, run_id="run-complete-0")]  # noqa: E731
+    assert old() == [((0, 4), (6, 10))], "the carrier does not trim the old span as v0.1.8 read it"
+    target = "span_run-carrier_batch-0_grp"
+    if replaced:
+        start(m, "later")
+        cover = SpanCoverage(group="grp", arrays=["grp/v"], time_index_ranges=[[4, 5]], time_min="2024-01-01T00:00:00", time_max="2024-01-02T00:00:00")  # fmt: skip
+        metrics = ResultMetrics(storage=StorageMetrics(bytes=1), pipeline=PipelineMetrics(coverage=[cover]))  # fmt: skip
+        result = IngestResult(outputs=OutputPaths(primary="file:///tmp/x"), output_format="zarr", metrics=metrics)  # fmt: skip
+        SpanRecorder(m).register_run(result, "later", PRODUCT, {"plugin": "t", "group": "grp"}, force_reingest=True)  # fmt: skip
+        assert target not in {s.key for s in m.list_spans(product=PRODUCT)}, "the replace kept it"
+        (target,) = [s.key for s in m.spans_of_run(product=PRODUCT, run_id="later")]
+    m.mark_chunks_replaced([target], PRODUCT, time.time())
+    return m
+
+
+_CARRIER_RETIRED = pytest.mark.parametrize("replaced", [True, False], ids=["replaced", "removed"])
+
+
+@_CARRIER_RETIRED
+def test_symptom_p23_upgrade_overwrite_p23fix_e3_a_v018_carrier_retired_keeps_the_old_span_trimmed(
+    tmp_path: Path, replaced: bool
+) -> None:
+    """The old span keeps the slots the carrier left it for good, whatever happens to the carrier."""
+    m = _carrier_retired(tmp_path, replaced)
+
+    spans = m.spans_of_run(product=PRODUCT, run_id="run-complete-0")
+
+    assert [s.slot_ranges for s in spans] == [((0, 4), (6, 10))], "the old span got its range back"
+
+
+@_CARRIER_RETIRED
+def test_symptom_p23_upgrade_overwrite_p23fix_e3_a_v018_carrier_retired_leaves_its_slots_uncovered(
+    tmp_path: Path, replaced: bool
+) -> None:
+    """Once the carrier, or its replacement, is removed its payload is gone: no span covers its slots."""
+    m = _carrier_retired(tmp_path, replaced)
+
+    assert m.slot_coverage(product=PRODUCT) == {"grp": ((0, 4), (6, 10))}
+
+
+def test_symptom_p23_upgrade_late_completion_p23fix_e3_an_old_started_run_completed_after_the_upgrade_keeps_its_spans(
+    tmp_path: Path,
+) -> None:
+    """A run started by v0.1.8 and completed by this version stays complete over the spans it recorded."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    shutil.copy(fc(store) / "runs/run-complete-0/events-00001.jsonl", fc(store) / "runs/run-started/events-00001.jsonl")  # fmt: skip
+    path = fc(store) / "runs/run-started/events-00001.jsonl"
+    first = path.read_text().splitlines()[0].replace("run-complete-0", "run-started")
+    path.write_text(first.replace("[[0,9]]", "[[40,49]]") + "\n")
+    m = open_manager(tmp_path)
+    run(m, "new", "grp", (30, 40))  # the first write upgrades the store
+    assert "run-started" in [r.run_id for r in m.unfinished_runs(product=PRODUCT).runs]
+
+    finish(m, "run-started")
+
+    assert [s.slot_ranges for s in m.spans_of_run(product=PRODUCT, run_id="run-started")] == [((40, 50),)]  # fmt: skip
+    assert m.slot_coverage(product=PRODUCT) == {"grp": ((0, 50),)}
+    assert run_json(store, "run-started")["status"] == "complete"
+
+
+def test_symptom_p23_upgrade_sweep_p23fix_e3_the_sweep_of_an_old_started_run_leaves_its_run_json_abandoned(
+    tmp_path: Path,
+) -> None:
+    """The first write is the sweep itself: the stale v0.1.8 run ends abandoned in run.json and in the ledger."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    m = open_manager(tmp_path)
+
+    swept = m.abandon_stale_runs(product=PRODUCT, reason="sweep", dry_run=False)
+
+    assert swept.abandoned == ["run-started"], swept
+    assert run_json(store, "run-started")["status"] == "abandoned"
+    assert ("run-started", "abandon") in kinds(store)
+    assert markers(store, "run-started") == []
+
+
+def test_symptom_p23_upgrade_scan_once_p23fix_e3_an_unstamped_v018_store_lists_runs_once_on_its_first_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The v0.1.8 store holds no product.json: the label check and the upgrade share one listing of runs/."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    assert not (fc(store) / "product.json").exists()
+    log = counted(monkeypatch, tmp_path)
+    m = open_manager(tmp_path)
+
+    run(m, "new", "grp", (30, 40))
+
+    scans = [p for name, p in log.paths if name in ("ls", "find") and re.search(r"/\.firecube/runs/?$", p)]  # fmt: skip
+    assert len(scans) == 1, scans
+
+
+def test_symptom_p23_upgrade_damaged_schema_p23fix_e3_a_store_of_runs_with_a_damaged_schema_json_is_not_upgraded(
+    tmp_path: Path,
+) -> None:
+    """Bytes that are no JSON name no layout: the writer refuses, and does not replace the document."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    (fc(store) / "schema.json").write_text("{not json")
+
+    with pytest.raises(ManifestError, match=r"schema\.json"):
+        run(open_manager(tmp_path), "new", "grp", (30, 40))
+
+    assert (fc(store) / "schema.json").read_text() == "{not json"
+    assert not (fc(store) / "ledger").exists() and kinds(store) == []
+
+
+def test_symptom_p23_upgrade_empty_schema_p23fix_e3_an_empty_schema_json_reads_as_the_old_layout_and_upgrades(
+    tmp_path: Path,
+) -> None:
+    """A schema.json that holds `{}` names no layout; the store has runs, so the first writer upgrades it."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    (fc(store) / "schema.json").write_text("{}")
+
+    run(open_manager(tmp_path), "new", "grp", (30, 40))
+
+    doc = json.loads((fc(store) / "schema.json").read_text())
+    assert (doc["schema_version"], doc["layout"]) == ("v3", "ledger-v1")
+    assert sorted(rid for rid, _ in kinds(store)) == sorted([*OLD_RUNS, "ledger-upgrade", "new"])
+
+
+class _Crash(BaseException):
+    """Stands for a process that dies at a chosen step of the upgrade."""
+
+
+def _foreign_checkpoint(tmp_path: Path, runs: int) -> Path:
+    """Build a store of ``runs`` runs over other spans with a checkpoint at its head; return its dir."""
+    donor = tmp_path / "donor"
+    donor.mkdir()
+    m = open_manager(donor)
+    for i in range(runs):
+        run(m, f"foreign-{i}", "alien", (100 + 10 * i, 110 + 10 * i))
+    m.write_checkpoint(PRODUCT)
+    m.close()
+    return fc(donor / STORE) / "checkpoint"
+
+
+def _manifests(store: Path) -> list[str]:
+    root = fc(store) / "checkpoint/manifests"
+    return sorted(p.relative_to(root).as_posix() for p in root.glob("*/*.json"))
+
+
+def _clean_upgrade(tmp_path: Path) -> ChunkManager:
+    """Upgrade a copy of the v0.1.8 fixture that holds no checkpoint of another history."""
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    fixture_store(clean, "v018-minimal")
+    m = open_manager(clean)
+    m.open_for_writing(product=PRODUCT)
+    return m
+
+
+def _stop_upgrade_at(monkeypatch: pytest.MonkeyPatch, method: str, *, after: bool) -> None:
+    """Kill the upgrader at ``method``: before it runs, or right after it returned."""
+    from firecube.core.controlplane._upgrade import LegacyUpgrade
+
+    real = getattr(LegacyUpgrade, method)
+
+    def cut(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if after:
+            real(self, *args, **kwargs)
+        raise _Crash
+
+    monkeypatch.setattr(LegacyUpgrade, method, cut)
+
+
+def test_symptom_p23_b1_p23fix_e3_a_foreign_checkpoint_at_the_head_is_replaced_by_the_rebuilt_one(
+    tmp_path: Path,
+) -> None:
+    """A self-consistent checkpoint of other spans at the upgrade's head number never hides the history."""
+    reference = _clean_upgrade(tmp_path)
+    store = fixture_store(tmp_path, "v018-minimal")
+    shutil.copytree(_foreign_checkpoint(tmp_path, 5), fc(store) / "checkpoint")
+
+    open_manager(tmp_path).open_for_writing(product=PRODUCT)
+
+    reader = open_manager(tmp_path)
+    assert reader.slot_coverage(product=PRODUCT) == reference.slot_coverage(product=PRODUCT)
+    assert reader.slot_coverage(product=PRODUCT) == {"grp": ((0, 30),)}
+    keys = lambda m: [s.key for s in m.list_spans(product=PRODUCT)]  # noqa: E731
+    assert keys(reader) == keys(reference)
+    assert _manifests(store) == [f"00000000/{5:020d}.json"], "a foreign manifest still stands"
+
+
+def test_symptom_p23_b1_p23fix_e3_a_foreign_manifest_at_a_later_number_is_gone_when_the_ledger_reaches_it(
+    tmp_path: Path,
+) -> None:
+    """The checkpoint a writer makes at number 9 is its own, not the foreign manifest that sat there."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    shutil.copytree(_foreign_checkpoint(tmp_path, 9), fc(store) / "checkpoint")
+    (fc(store) / "checkpoint/_hint.json").unlink()  # no hint names it: only its number does
+
+    m = open_manager(tmp_path)
+    m.open_for_writing(product=PRODUCT)
+    m.abandon_run(
+        product=PRODUCT, run_id="run-started", reason="r"
+    )  # number 6; a checkpoint needs none open
+    fill(tmp_path, 3, "more", base_slot=200)  # numbers 7 to 9
+    m.write_checkpoint(PRODUCT)
+
+    assert [e["n"] for e in entries(store)] == list(range(1, 10))
+    coverage = open_manager(tmp_path).slot_coverage(product=PRODUCT)
+    assert set(coverage) == {"grp", "g"}, f"foreign coverage after the checkpoint: {coverage}"
+    assert coverage["grp"] == ((0, 30),)
+
+
+def test_symptom_p23_b1_p23fix_e3_a_checkpoint_a_crashed_upgrader_left_is_kept_byte_for_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rerun of an upgrade that died before the swap rebuilds the same manifest and leaves it alone."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    schema = (fc(store) / "schema.json").read_bytes()
+    _stop_upgrade_at(monkeypatch, "_swap", after=False)
+    with pytest.raises(_Crash):
+        open_manager(tmp_path).open_for_writing(product=PRODUCT)
+    monkeypatch.undo()
+    assert (fc(store) / "schema.json").read_bytes() == schema, "the crash left the layout swapped"
+    (manifest,) = fc(store).glob("checkpoint/manifests/*/*.json")
+    stat = lambda: (manifest.stat().st_ino, manifest.stat().st_mtime_ns, manifest.read_bytes())  # noqa: E731
+    left = stat()
+
+    open_manager(tmp_path).open_for_writing(product=PRODUCT)
+
+    assert stat() == left, "the rerun rewrote a manifest that already held its bytes"
+    assert json.loads((fc(store) / "schema.json").read_text())["layout"] == "ledger-v1"
+    assert _manifests(store) == [
+        manifest.relative_to(fc(store) / "checkpoint/manifests").as_posix()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("how", "error"),
+    [("refused", ManifestError), ("lost", ControlPlaneCorruptionError)],
+    ids=["swap_refused_every_time", "swap_reports_success_and_lands_nothing"],
+)
+def test_symptom_p23_b1_p23fix_e3_a_manifest_that_cannot_be_replaced_leaves_the_store_v2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, error: type[Exception]
+) -> None:
+    """The layout is not committed while a foreign manifest at the head stands; the next writer upgrades."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    schema = (fc(store) / "schema.json").read_bytes()
+    shutil.copytree(_foreign_checkpoint(tmp_path, 5), fc(store) / "checkpoint")
+    real = FsspecFilesystem.compare_replace
+
+    def refuse(fs: Any, uri: Any, validator: Any, data: bytes) -> Any:
+        if "/checkpoint/manifests/" in uri.path:
+            if how == "refused":
+                raise PreconditionFailed(uri.to_str(), "the replacement never lands")
+            return validator
+        return real(fs, uri, validator, data)
+
+    monkeypatch.setattr(FsspecFilesystem, "compare_replace", refuse)
+    with pytest.raises(error):
+        open_manager(tmp_path).open_for_writing(product=PRODUCT)
+    monkeypatch.undo()
+    assert (fc(store) / "schema.json").read_bytes() == schema, "the layout was committed"
+
+    open_manager(tmp_path).open_for_writing(product=PRODUCT)
+
+    assert json.loads((fc(store) / "schema.json").read_text())["layout"] == "ledger-v1"
+    assert open_manager(tmp_path).slot_coverage(product=PRODUCT) == {"grp": ((0, 30),)}
+
+
+def _rename_old_run(store: Path, old: str, new: str) -> None:
+    runs = fc(store) / "runs"
+    (runs / old).rename(runs / new)
+    for path in (runs / new).iterdir():
+        path.write_text(path.read_text().replace(old, new))
+
+
+@pytest.mark.parametrize("later_failed", [True, False], ids=["with_a_later_failed_run", "alone"])
+def test_symptom_p23_b3_p23fix_e3_a_legacy_run_named_fence_is_numbered_beside_the_fence_run(
+    tmp_path: Path, later_failed: bool
+) -> None:
+    """The token of the fence is no run's token: both entries stand once and the legacy record is untouched."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    _rename_old_run(store, "run-complete-2", "fence")
+    if not later_failed:
+        shutil.rmtree(fc(store) / "runs/run-failed")
+    record = (fc(store) / "runs/fence/run.json").read_bytes()
+
+    for _ in range(2):
+        m = open_manager(tmp_path)
+        m.open_for_writing(product=PRODUCT)
+        m.close()
+
+    found = [(e["run_id"], e["kind"], e["op"]) for e in entries(store)]
+    assert found.count(("ledger-upgrade", "maintenance", "upgrade-fence")) == 1, found
+    assert found.count(("fence", "complete", "upgrade:fence")) == 1, found
+    assert (fc(store) / "runs/fence/run.json").read_bytes() == record
+    assert (fc(store) / "runs/ledger-upgrade").is_dir()
+
+
+def test_symptom_p23_b3_p23fix_e3_a_legacy_run_named_ledger_upgrade_keeps_its_entry_and_the_fence_takes_another_id(
+    tmp_path: Path,
+) -> None:
+    """The fence run never takes the id of a run the cube holds, so its record is not the fence's."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    _rename_old_run(store, "run-complete-2", "ledger-upgrade")
+    record = (fc(store) / "runs/ledger-upgrade/run.json").read_bytes()
+
+    open_manager(tmp_path).open_for_writing(product=PRODUCT)
+
+    found = [(e["run_id"], e["kind"], e["op"]) for e in entries(store)]
+    assert found.count(("ledger-upgrade", "complete", "upgrade:ledger-upgrade")) == 1, found
+    assert found.count(("ledger-upgrade-2", "maintenance", "upgrade-fence")) == 1, found
+    assert (fc(store) / "runs/ledger-upgrade/run.json").read_bytes() == record
+    assert (fc(store) / "runs/ledger-upgrade-2/run.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "edit", [{"kind": "complete"}, {"run_id": "other-run"}], ids=["kind", "run"]
+)
+def test_symptom_p23_b3_p23fix_e3_an_entry_with_the_fence_token_for_another_kind_or_run_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: dict[str, str]
+) -> None:
+    """An entry that carries the fence's token but is not the fence stops the upgrade; schema.json stays v2."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    schema = (fc(store) / "schema.json").read_bytes()
+    _stop_upgrade_at(monkeypatch, "_fence", after=True)
+    with pytest.raises(_Crash):
+        open_manager(tmp_path).open_for_writing(product=PRODUCT)
+    monkeypatch.undo()
+    (path,) = [p for p in fc(store).glob("ledger/*/*.json") if json.loads(p.read_text())["op"] == "upgrade-fence"]  # fmt: skip
+    path.write_text(json.dumps({**json.loads(path.read_text()), **edit}))
+
+    with pytest.raises(ControlPlaneCorruptionError):
+        open_manager(tmp_path).open_for_writing(product=PRODUCT)
+
+    assert (fc(store) / "schema.json").read_bytes() == schema
 
 
 # --- lifecycle rules 21 to 27 ---------------------------------------------------------------------
@@ -1767,6 +2336,96 @@ def test_symptom_p23_b3_stall_p23fix_e1a_the_claim_fence_never_waits_for_a_stall
         release.set()
         owner.close()
         other.close()
+
+
+@pytest.mark.parametrize("ended", ["tombstoned", "swept"])
+@pytest.mark.parametrize("group", ["/", "g"], ids=["root", "unstored_group"])
+@pytest.mark.parametrize(
+    ("category", "name"), [("zarr_append", "{group}"), ("zarr_schema_global", "{group}:setup")]
+)
+def test_symptom_p23_b3_fence_p23fix_f3_an_ended_attempt_takes_no_append_or_schema_claim(
+    tmp_path: Path, category: str, name: str, group: str, ended: str
+) -> None:
+    """A marker-covered claim of an attempt whose marker is tombstoned or gone is refused and not kept."""
+    store, m, other = tmp_path / STORE, open_manager(tmp_path), open_manager(tmp_path)
+    start(m, "a")
+    if ended == "tombstoned":
+        other.abandon_run(product=PRODUCT, run_id="a", reason="r")
+        assert [marker_doc(p)["tomb"] for p in markers(store, "a")] == [True]
+    else:
+        with aged(4000):
+            assert other.abandon_stale_runs(product=PRODUCT, reason="r", dry_run=False).abandoned == ["a"]  # fmt: skip
+        assert markers(store, "a") == []
+    domain = WriteDomain(PRODUCT, category, name.format(group=group))
+
+    with pytest.raises(RunAlreadyTerminalError):
+        m.acquire_claim(product=PRODUCT, domain=domain, owner_id=f"a:{group}")
+
+    assert other.held_claims(product=PRODUCT) == ()
+    assert not [p for p in (store / ".firecube" / "claims").glob("*") if domain.claim_name in p.name]  # fmt: skip
+
+
+@pytest.mark.parametrize("group", ["new_group", "a/b", "/F024"])
+def test_symptom_p23_b3_fence_p23fix_f3_an_ingest_swept_before_its_first_append_claim_writes_no_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, group: str
+) -> None:
+    """The sweep removes a paused ingest's marker before its append claim on an unstored group."""
+    import numpy as np
+    import xarray as xr
+
+    ledger = importlib.import_module("firecube.core.controlplane._ledger")
+    monkeypatch.setitem(
+        cast(dict[str, Any], ledger.LedgerRunWriter.__init__.__kwdefaults__),
+        "attempt_heartbeat_s",
+        1e9,
+    )
+
+    class Ingest(GenericZarrIngestor):
+        PRODUCT_NAME = name = "gz_reads"
+        time_dim_name = "time"
+
+        def discover_source_files(self, ctx: Any) -> list[int]:
+            return [0, 1]
+
+        def get_batch_groups(self, items: Any, ctx: Any) -> list[str]:
+            return [group]
+
+        def build_dataset(self, group: str, items: list[int], ctx: Any) -> Any:
+            return xr.Dataset(
+                {"value": (("time", "x"), np.ones((2, 2)))},
+                coords={
+                    "time": np.datetime64("2024-01-01", "ns")
+                    + np.asarray(items).astype("timedelta64[s]"),
+                    "x": [0, 1],
+                },
+            )
+
+    label, swept = "gz_reads.zarr", []
+    sweeper = ChunkManager(binding=make_test_binding(tmp_path, product=label, label=label), workspace=tmp_path)  # fmt: skip
+    real = ManifestRepository.acquire_claim
+
+    def acquire(self: Any, *, product: str, domain: WriteDomain, **kw: Any) -> Any:
+        if domain.category == "zarr_append" and not swept:
+            with aged(4000):
+                swept.extend(sweeper.abandon_stale_runs(product=label, reason="paused", dry_run=False).abandoned)  # fmt: skip
+        return real(self, product=product, domain=domain, **kw)
+
+    monkeypatch.setattr(ManifestRepository, "acquire_claim", acquire)
+    options = {"pipeline_workers": 1, "pipeline_batch_size": 2, "no_progress": True}
+    ctx = make_test_context(
+        tmp_path,
+        product=label,
+        options={**options, "zarr_chunk_shape": {"time": 2, "x": 2}},
+        execution=ExecutionParams(write_mode="direct"),
+    )
+    try:
+        with contextlib.suppress(Exception):
+            Ingest().run(ctx)
+    finally:
+        sweeper.close()
+
+    assert len(swept) == 1, "the sweep never ran before the append claim"
+    assert not list((tmp_path / label).rglob("value/zarr.json")), "the swept ingest wrote a payload"
 
 
 def test_symptom_p23_n1_p23fix_e1a_a_failed_start_leaves_no_heartbeat_renewing_its_marker(

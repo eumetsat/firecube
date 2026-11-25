@@ -59,6 +59,26 @@ package and restore workflows.
 See [Storage & ChunkManager](chunkmanager.md) for the mental model and
 [Operations](../operations/index.md) for inspection and recovery commands.
 
+## Upgrade An Old Cube Before Many Pods Start
+
+The first writer of this version upgrades a cube of Firecube 0.1.8, once. The
+upgrade scans the run history and numbers every run that ended. The first write
+after the upgrade pays for that scan.
+
+A test measured 1,368 driver calls on `fsspec` and 1,408 on `obstore` at 100
+prior runs. A campaign at 1,000 prior runs has not run. Every writer that starts
+before the upgrade ends pays the cost.
+
+Run one ingest or `firecube chunks compact rebuild` on the cube before many pods
+start. Then the pods do not all pay the upgrade:
+
+```bash
+firecube chunks compact rebuild --target s3://bucket/products/MY_PRODUCT.zarr
+```
+
+Stop every older writer of the cube first. See
+[Upgrade A Store Of The Old Layout](../operations/chunk-manager/compact.md#upgrade-a-store-of-the-old-layout).
+
 ## Make Retries Explicit
 
 Use `resume_existing=true` when a workflow is meant to resume rather than start
@@ -160,6 +180,7 @@ environment-variable surface.
 - One product URI per job.
 - Required CLI flags passed explicitly.
 - ChunkManager records kept with the product.
+- Upgrade each Firecube 0.1.8 cube with one writer before starting many pods.
 - Credentials injected through environment variables or external job secrets.
 - Retry behavior chosen deliberately with `resume_existing=true` when needed.
 - Parallelism chosen from the plugin class and output format.

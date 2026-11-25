@@ -448,7 +448,8 @@ def _stage_refusal(store: Path, label: str, state: str, stack) -> None:
         open_product(store.as_uri(), format="zarr", product_name=label, require_label=False)
     )
     if state == "claim":
-        domain = WriteDomain(product=label, category="zarr_append", name="F024")
+        # `zarr_append` is read per stored group; the root is the one every store has.
+        domain = WriteDomain(product=label, category="zarr_append", name="/")
         stack.callback(
             product.manager.acquire_claim(product=label, domain=domain, owner_id="w").release
         )
@@ -463,7 +464,7 @@ def _stage_refusal(store: Path, label: str, state: str, stack) -> None:
 def test_dry_run_exits_with_the_code_of_the_real_run_on_an_admission_refusal(tmp_path, name, state):
     world = ROWS[name].build(tmp_path)
     blocker = {
-        "claim": "zarr_append:F024",
+        "claim": "zarr_append:/",
         "started_run": "stuck-run",
         "damaged_run": "damaged-run",
     }

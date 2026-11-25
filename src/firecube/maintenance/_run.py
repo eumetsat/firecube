@@ -22,31 +22,89 @@ The block then releases every claim and re-raises.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final
 
+from firecube.core.controlplane._ledger import ATTEMPT_STALE_S
 from firecube.core.controlplane._run_state import RunState, describe_damage
 from firecube.core.controlplane.claims import ClaimLossLatch, reporting_claim_loss
-from firecube.core.controlplane.types import WriteDomain, exclusive_maintenance_domain
+from firecube.core.controlplane.types import (
+    EXCLUSIVE_MAINTENANCE_NAME,
+    MAINTENANCE_OPS,
+    WriteDomain,
+    exclusive_maintenance_domain,
+)
 from firecube.core.errors import (
     ClaimConflictError,
     ClaimLostError,
     ExclusiveMaintenanceRefusedError,
     Message,
+    Operation,
+    Placeholder,
     ProductUnderMaintenanceError,
 )
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.claims import ClaimHandle
-    from firecube.core.controlplane.manager import ChunkManager
+    from firecube.core.controlplane.manager import BlockingRuns, ChunkManager
     from firecube.core.controlplane.types import ClaimInfo, RunInfo
 
 
 # The attempts at the release of a run's claims: two interrupts during the release are
 # absorbed, a third ends the command with the claims left to go stale.
 _RELEASE_ATTEMPTS = 3
+
+# A name of `ADMISSION_CLAIM_DOMAINS` with this field is read once per stored group.
+_GROUP_FIELD = "{group}"
+
+# The root group, as writers spell it in a per-group claim name.
+_ROOT_GROUPS = ("", "/")
+
+ADMISSION_CLAIM_DOMAINS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        # The exclusive claim, each per-operation claim of a maintenance run, and the claims of
+        # `chunks delete` and scrub (deletion.py names them by operation).
+        "maintenance": (
+            EXCLUSIVE_MAINTENANCE_NAME,
+            *sorted(MAINTENANCE_OPS),
+            "delete_chunks",
+            "delete_spans",
+        ),
+        "fresh_output": ("product",),
+        "resolved_index": ("current",),
+        "coord_materialization": ("all",),
+        "zarr_schema_global": ("{group}:setup",),
+        "zarr_append": ("{group}",),
+    }
+)
+"""The claims the admission reads by key: category to claim names, `{group}` per stored group."""
+
+MARKER_COVERED_CATEGORIES: Final = frozenset(
+    {"zarr_region", "parquet_path", "zarr_append", "zarr_schema_global"}
+)
+"""Claim categories an attempt takes only while it holds a marker; the marker check covers them.
+
+Acquisition refuses such a claim once the attempt's marker is a tombstone or gone, so a claim
+on a group the store does not hold yet needs no read by key. `zarr_append` and
+`zarr_schema_global` are also read by key per stored group.
+"""
+
+
+def admission_domain_ids(product: str, groups: Sequence[str]) -> tuple[str, ...]:
+    """Return the domain id of every claim the admission reads for `product` and its `groups`.
+
+    The root group is always read, in both its spellings.
+    """
+    every = (*_ROOT_GROUPS, *groups)
+    return tuple(
+        WriteDomain(product=product, category=category, name=name.format(group=group)).identifier
+        for category, names in ADMISSION_CLAIM_DOMAINS.items()
+        for name in names
+        for group in (every if _GROUP_FIELD in name else ("",))
+    )
 
 
 def _ignore_line(line: str) -> None:
@@ -102,7 +160,8 @@ class MaintenanceRun:
         warn: Receives each bookkeeping warning line, "Warning: " included.
 
     Raises:
-        ValueError: `holder_run_id` is given with `exclusive=True`.
+        ValueError: `holder_run_id` is given with `exclusive=True`, or `exclusive=False`
+            names an `op` whose claim is not in `ADMISSION_CLAIM_DOMAINS`.
 
     Examples:
         A run with an exclusive claim and a nothing-to-do check after admission:
@@ -140,6 +199,11 @@ class MaintenanceRun:
             raise ValueError(
                 "holder_run_id needs exclusive=False: the holder owns the exclusive claim"
             )
+        if not exclusive and op not in ADMISSION_CLAIM_DOMAINS["maintenance"]:
+            raise ValueError(
+                f"op {op!r} names a maintenance claim that no admission reads; "
+                "add it to ADMISSION_CLAIM_DOMAINS"
+            )
         self.manager = manager
         self.product = product
         self.op = op
@@ -168,23 +232,31 @@ class MaintenanceRun:
 
     # --- admission ---------------------------------------------------------------------
 
-    def admit(self) -> None:
+    def admit(self, *, upgrade: bool = False) -> None:
         """Refuse the run while another claim, an unfinished run or a damaged run blocks it.
 
-        Reads only: the call takes no claim and writes nothing. A dry run calls it and
-        stops. The run's own id and the holder's run are never blocking.
+        The call takes no claim. Without `upgrade` it reads only, so a dry run calls it and
+        stops. A real run passes `upgrade=True`: each product written before the ledger is
+        upgraded to it first. On a ledger store every attempt marker refuses; then the
+        claims of `ADMISSION_CLAIM_DOMAINS` are read by key, and the claims directory is
+        never listed. The run's own id and the holder's run are never blocking.
 
         Raises:
             ExclusiveMaintenanceRefusedError: A product holds a claim of another owner, a
                 started, damaged or unreadable run, or lacks the holder's exclusive claim.
+            LayoutUnknownError: With `upgrade`, a product names a layout this release does
+                not write.
 
         Examples:
             Run the same admission for a dry run and a real run:
 
-                run.admit()
+                run.admit(upgrade=not dry_run)
                 if dry_run:
                     return plan
         """
+        if upgrade:
+            for manager, product, _domain in self._claims:
+                manager.open_for_writing(product=product)
         for manager, product, _domain in self._claims:
             self._refuse_blocked(manager, product, held=None)
         self._admitted = True
@@ -213,8 +285,9 @@ class MaintenanceRun:
         """Raise the admission refusal for one product, or return when nothing blocks it.
 
         `held` names the claim domain the run holds on the product, which never blocks.
-        The check writes nothing, so a refused run leaves the store as it was. The first
-        run record marks an unmarked store.
+        The attempt markers are read before the claims: a marker-covered claim is taken
+        only under a marker that stays until its claims are retired. The check writes
+        nothing, so a refused run leaves the store as it was.
         """
         from firecube.core.controlplane.manager import (
             holder_absent_message,
@@ -222,23 +295,26 @@ class MaintenanceRun:
         )
 
         holder = self.holder_run_id if product == self.product else None
-        claims = manager.held_claims(product=product)
+        found = manager.blocking_runs(
+            product=product, exempt={self.run_id} | ({holder} if holder else set())
+        )
+        groups = manager.top_level_directories(product=product)
+        claims = manager.find_claims(
+            product=product, domain_ids=admission_domain_ids(product, groups)
+        )
         blocking = [
             claim
             for claim in claims
             if not (claim.domain == held and claim.owner_id == self.run_id)
             and not is_exclusive_maintenance_holder(claim, product=product, holder_run_id=holder)
         ]
-        exempt = {self.run_id, holder}
-        found = manager.unfinished_runs(product=product, upgrade=False)
-        unfinished = [run for run in found.runs if run.run_id not in exempt]
-        unread = [(run_id, error) for run_id, error in found.unreadable if run_id not in exempt]
-        if blocking or unfinished or unread:
+        if blocking or found.runs or found.unreadable:
             raise ExclusiveMaintenanceRefusedError(
-                self._refusal(manager, product, blocking, unfinished, unread),
+                self._refusal(manager, product, blocking, found),
                 product=product,
                 claims=[claim.domain for claim in blocking],
-                runs=[run.run_id for run in unfinished] + [run_id for run_id, _ in unread],
+                runs=[run.run_id for run in found.runs]
+                + [run_id for run_id, _ in found.unreadable],
             )
         if holder is not None and not any(
             is_exclusive_maintenance_holder(claim, product=product, holder_run_id=holder)
@@ -254,23 +330,32 @@ class MaintenanceRun:
         manager: ChunkManager,
         product: str,
         claims: Sequence[ClaimInfo],
-        runs: Sequence[RunInfo],
-        unread: Sequence[tuple[str, str]],
+        found: BlockingRuns,
     ) -> Message:
-        """Name each blocking claim and run, with the clear or abandon that removes it."""
+        """Name each blocking claim and run, with the clear, abandon or sweep that removes it.
+
+        A marked run that is abandoned, ended or stale names the stale sweep: an abandon
+        leaves the marker, and only the sweep removes it.
+        """
         from firecube.core.controlplane.manager import maintenance_refusal_message
         from firecube.core.controlplane.repo import abandon_hint, abandon_needs_confirmation
 
+        runs, unread = found.runs, found.unreadable
         details: list[str] = []
         if claims:
             named = ", ".join(f"{claim.domain} (owner={claim.owner_id})" for claim in claims)
             details.append(f"active write claim(s) exist: {named}")
         if runs or unread:
             named = ", ".join(
-                [_run_text(run) for run in runs]
+                [_run_text(run, tombstoned=run.run_id in found.tombstoned) for run in runs]
                 + [f"{run_id} (unreadable: {error})" for run_id, error in unread]
             )
-            details.append(f"non-terminal or unreadable run(s) exist: {named}")
+            held = (
+                "run(s) hold an attempt marker"
+                if found.marked
+                else "non-terminal or unreadable run(s) exist"
+            )
+            details.append(f"{held}: {named}")
         message = maintenance_refusal_message(
             manager=manager,
             product=product,
@@ -279,13 +364,22 @@ class MaintenanceRun:
             claims=claims,
         )
         # A claim line names the abandon of the run that owns the claim already. A damaged
-        # run with event segments needs the confirmation flag.
+        # run with event segments needs the confirmation flag. An abandon leaves an ended,
+        # abandoned or stale attempt's marker, so those name the sweep, which skips damaged runs.
+        swept = [
+            run.run_id
+            for run in runs
+            if found.marked
+            and not run.is_damaged
+            and (run.run_id in found.tombstoned or run.is_terminal or run.stale)
+        ]
         owners = {claim.owner_id for claim in claims}
         confirm = {run.run_id: abandon_needs_confirmation(run) for run in runs}
         uncovered = [
             run_id
             for run_id in [run.run_id for run in runs] + [run_id for run_id, _ in unread]
-            if not any(owner == run_id or owner.startswith(f"{run_id}:") for owner in owners)
+            if run_id not in swept
+            and not any(owner == run_id or owner.startswith(f"{run_id}:") for owner in owners)
         ]
         try:
             product_uri = manager.get_product_root(product)
@@ -295,6 +389,8 @@ class MaintenanceRun:
             abandon_hint(product_uri, run_id, confirm=confirm.get(run_id, False))
             for run_id in uncovered
         ]
+        if swept:
+            lines.append(_sweep_hint(product_uri, swept))
         return Message.join("", [message, *lines]) if lines else message
 
     # --- claim, records and release --------------------------------------------------------
@@ -672,8 +768,29 @@ def _register(handles: list[ClaimHandle], handle: ClaimHandle) -> None:
         handles.append(handle)
 
 
-def _run_text(run: RunInfo) -> str:
-    """Name a blocking run with its status, and why it is damaged when it is."""
+def _run_text(run: RunInfo, *, tombstoned: bool = False) -> str:
+    """Name a blocking run with its status, why it is damaged, and whether it is abandoned."""
     if run.is_damaged:
         return f"{run.run_id} (status={run.status}: {describe_damage(run.error)})"
+    if tombstoned:
+        return f"{run.run_id} (status={run.status}, attempt marker tombstoned)"
     return f"{run.run_id} (status={run.status})"
+
+
+def _sweep_hint(product_uri: str, run_ids: Sequence[str]) -> Message:
+    """Name the stale sweep, which removes the markers of `run_ids` once they are stale."""
+    sweep = Operation(
+        "abandon_run",
+        target=product_uri,
+        all_stale=True,
+        reason=Placeholder('"<reason>"'),
+        yes_i_really_mean_it=True,
+    )
+    return Message(
+        "\nThe attempt marker of run(s) {run_ids} stays until its process exits. If no "
+        "process of the run is running, the stale sweep removes the marker once its "
+        "heartbeat is {stale_s} s old, after it retires the claims of the attempt:\n  {sweep}",
+        run_ids=", ".join(run_ids),
+        stale_s=int(ATTEMPT_STALE_S),
+        sweep=sweep,
+    )

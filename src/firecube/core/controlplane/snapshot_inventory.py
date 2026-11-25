@@ -30,7 +30,6 @@ from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     INDEX_CURRENT_FILENAME,
     INDEX_DIRNAME,
-    SCHEMA_FILENAME,
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
     Inventory,
@@ -46,7 +45,6 @@ _CONTROL_PREFIX: Final = f"{CONTROL_DIRNAME}/"
 # The control documents the capture reads, as `enumerate_metadata_documents` lists them.
 _CONTROL_DOCUMENT_PATHS: Final = frozenset(
     {
-        posixpath.join(CONTROL_DIRNAME, SCHEMA_FILENAME),
         posixpath.join(CONTROL_DIRNAME, INDEX_DIRNAME, INDEX_CURRENT_FILENAME),
         posixpath.join(CONTROL_DIRNAME, SLOT_INDEX_DIRNAME, SLOT_INDEX_CURRENT_FILENAME),
     }

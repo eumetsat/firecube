@@ -43,16 +43,15 @@ from firecube.core.controlplane._content_addressed import (
 )
 from firecube.core.controlplane._ledger import escape_run_id
 from firecube.core.controlplane.types import (
-    ACTIVE_DIRNAME,
     ATTEMPTS_DIRNAME,
     CLAIMS_DIRNAME,
     CONTROL_DIRNAME,
     INVENTORIES_DIRNAME,
     INVENTORY_KIND_DIGEST,
     RUNS_DIRNAME,
+    SCHEMA_FILENAME,
     Inventory,
     InventoryObject,
-    active_marker_name,
     canonical_json_bytes,
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message
@@ -65,6 +64,8 @@ INVENTORY_SCHEMA_VERSION: Final = "v1"
 
 _CONTROL_PREFIX: Final = f"{CONTROL_DIRNAME}/"
 _CLAIMS_PREFIX: Final = f"{CONTROL_DIRNAME}/{CLAIMS_DIRNAME}/"
+# The upgrade to the ledger rewrites `schema.json`, so a digest inventory leaves it out.
+_SCHEMA_KEY: Final = f"{CONTROL_DIRNAME}/{SCHEMA_FILENAME}"
 _DIGEST_PREFIX: Final = "sha256:"
 _OBJECT_FIELDS: Final = ("digest", "version_id", "etag")
 
@@ -125,7 +126,8 @@ def excluded_from_inventory(
 
     Claims, local publication temporaries, atomic-writer temporaries and guard files below
     `.firecube/` are left out. With *exclude_run*, so are the keys under
-    `.firecube/runs/<exclude_run>/` and the run's markers, which its end removes.
+    `.firecube/runs/<exclude_run>/` and the run's attempt markers, which its end removes.
+    A leftover key of the old `.firecube/active/` stays listed, so an older inventory still copies.
 
     Raises:
         ManifestError: On s3 the key contains `?versionId=`; on a remote product its
@@ -160,7 +162,6 @@ def excluded_from_inventory(
         return True
     if exclude_run is not None and (
         key.startswith(_run_records_prefix(exclude_run))
-        or key == f"{CONTROL_DIRNAME}/{ACTIVE_DIRNAME}/{active_marker_name(exclude_run)}"
         or key.startswith(f"{CONTROL_DIRNAME}/{ATTEMPTS_DIRNAME}/{escape_run_id(exclude_run)}~")
     ):
         return True
@@ -261,7 +262,9 @@ def build_digest_inventory(
 ) -> Inventory:
     """List every object of the product and record its size and sha256 digest.
 
-    Each object is hashed once, in blocks, by the URI the listing returned. On a remote
+    `.firecube/schema.json` is left out unread: the upgrade to the ledger rewrites it. An
+    older inventory that lists it still copies. Each object is hashed once, in blocks, by the
+    URI the listing returned. On a remote
     product an excluded key is hashed too, so a rewritten key cannot hide among them.
     On a local product one walk of the directory tree checks that the listing missed no file.
 
@@ -297,7 +300,7 @@ def build_digest_inventory(
             )
         seen.add(key)
         excluded = excluded_from_inventory(product_root, key, exclude_run=exclude_run)
-        if not control_plane and key.startswith(_CONTROL_PREFIX):
+        if (not control_plane and key.startswith(_CONTROL_PREFIX)) or key == _SCHEMA_KEY:
             continue
         if excluded:
             if product_root.protocol != "file":

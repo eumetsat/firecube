@@ -89,7 +89,7 @@ def adopt_product(
         scope_meta={"run_kind": MAINTENANCE_OP_ADOPT, "imported": True, "chunks": "unverified"},
         warn=warn,
     )
-    run.admit()
+    run.admit(upgrade=not dry_run)
     if _is_product(manager, label):
         return _already_product(run, fs, control_root, label, label_recorded, report, dry_run)
     documents = manager.enumerate_metadata_documents(label)

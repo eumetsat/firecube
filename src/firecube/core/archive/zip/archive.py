@@ -38,10 +38,14 @@ from zarr.storage import MemoryStore
 
 from firecube.core.archive._common import (
     PRODUCT_LABEL_KEY,
+    clear_history,
     clear_target,
-    is_active_run_key,
+    holds_history,
+    refuse_damaged_ledger,
     refuse_other_product_label,
-    remove_store_mark,
+    restore_order,
+    set_restored_layout,
+    skipped_on_restore,
 )
 from firecube.core.archive.zip.marker import (
     MARKER_ENTRY,
@@ -266,10 +270,13 @@ def zarr_to_zip(
     )
 
 
-def _prepare_target(target_path: Path, *, overwrite: bool, keep_run_id: str | None) -> None:
+def _prepare_target(
+    target_path: Path, *, overwrite: bool, keep_run_id: str | None, history: bool = False
+) -> None:
     """Same rules as the .tgm restore: a directory holding only .firecube/ is not a store yet.
 
-    A prepared target holds no store mark, so the next writer scans every restored run.
+    With `history`, the archive holds runs or a ledger, so the target's ledger and checkpoint
+    go too, and the copy never mixes two histories.
     """
     is_store = target_path.exists() and not (
         target_path.is_dir() and not (target_path / "zarr.json").exists()
@@ -283,8 +290,8 @@ def _prepare_target(target_path: Path, *, overwrite: bool, keep_run_id: str | No
             clear_target(target_path, keep_run_id=keep_run_id)
         else:
             target_path.unlink()
-    if target_path.is_dir():
-        remove_store_mark(target_path)
+    if history and target_path.is_dir():
+        clear_history(target_path)
 
 
 def _refuse_unsafe_entries(names: list[str], archive: str) -> None:
@@ -376,11 +383,17 @@ def zip_to_zarr(
     parses every ``zarr.json`` entry on its own as Zarr v3 metadata. It refuses a
     target that records another product label than the archive before any write.
 
+    It also refuses an archive whose ledger is damaged (`refuse_damaged_ledger`).
+
     An overwrite then removes the existing store. It keeps ``.firecube/claims/``,
     ``.firecube/schema.json``, ``.firecube/product.json``,
-    ``.firecube/runs/<keep_run_id>/`` and that run's marker. The copy never replaces a
-    target's label stamp. It copies no archived store mark or active-run marker, and the
-    restored store holds no mark, so the next writer scans every run.
+    ``.firecube/runs/<keep_run_id>/`` and that run's attempt markers. An archive with runs
+    or a ledger also removes the target's ledger and checkpoint. The copy never replaces a
+    target's label stamp. It copies none of the keys `skipped_on_restore` names: attempt
+    markers, the old ``active/``, ``schema.json``, the checkpoint and guard files. It writes
+    payload first and the ledger last (`restore_order`); a later ledger writer folds a new
+    checkpoint from the restored ledger. Last, `set_restored_layout` makes ``schema.json`` name ``ledger-v1``
+    for an archive with a ledger, or the old layout for one with runs and no ledger.
 
     Args:
         archive: Local path or ``file://`` URI of the zip archive.
@@ -418,25 +431,31 @@ def zip_to_zarr(
         if (corrupt := zf.testzip()) is not None:
             raise ValueError(f"Corrupt entry {corrupt!r} in archive: {archive}")
         # claims are never archived, but never restore a stale claim either; the marker
-        # is the archive's own entry, never a product key; an archived store mark or
-        # active-run marker would describe runs this target does not hold
+        # is the archive's own entry, never a product key; an archived attempt marker
+        # describes an attempt no process of the target runs; the restore sets the layout
         keys = sorted(
-            k
-            for k in names
-            if not k.endswith("/")
-            and not k.startswith(_CLAIMS_PREFIX)
-            and k != MARKER_ENTRY
-            and not is_active_run_key(k)
+            (
+                k
+                for k in names
+                if not k.endswith("/")
+                and not k.startswith(_CLAIMS_PREFIX)
+                and k != MARKER_ENTRY
+                and not skipped_on_restore(k)
+            ),
+            key=restore_order,
         )
         is_incremental = _is_incremental_backup(read_zip_marker(str(archive_path)))
         if "zarr.json" not in keys and not is_incremental:
             raise ValueError(f"No Zarr v3 root metadata found in archive: {archive}")
         _refuse_invalid_metadata(zf, keys, archive)
+        refuse_damaged_ledger(names, archive)
         label = archived_product_label(zf, archive)
     if label is not None:
         refuse_other_product_label(session, label)
 
-    _prepare_target(target_path, overwrite=overwrite, keep_run_id=keep_run_id)
+    _prepare_target(
+        target_path, overwrite=overwrite, keep_run_id=keep_run_id, history=holds_history(keys)
+    )
 
     product_uri = session.product.product_uri
     # A target stamp records the archive's label, checked above, and is create-only: it stays.
@@ -463,6 +482,7 @@ def zip_to_zarr(
             coordinates.add(name)
         for coord in str(node.attrs.get("coordinates", "")).split():
             coordinates.add(f"{group}/{coord}" if group else coord)
+    set_restored_layout(session, keys)
 
     return {
         "source": str(archive_path),

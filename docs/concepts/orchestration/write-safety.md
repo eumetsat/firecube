@@ -74,4 +74,4 @@ A library caller that holds the claim can run archive create and chunk deletion 
 - **[Parallelism](../parallelism.md)** — choose workers and write domains by plugin class
 - **[Run Parallel Zarr Writes](../../operations/parallel-zarr-writes.md)** — operate `DirectZarrIngestor` slot workers
 - **[Recover Runs And Claims](../../operations/chunk-manager/recover.md)** — recover stuck runs or stale claims
-- **[ChunkManager Operations](../../operations/chunk-manager/index.md)** — inspect runs, claims, spans, or the compact cache
+- **[ChunkManager Operations](../../operations/chunk-manager/index.md)** — inspect runs, claims, spans, or the checkpoint

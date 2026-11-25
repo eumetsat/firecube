@@ -28,7 +28,11 @@ from typing import Any, cast
 import xarray as xr
 from zarr.errors import ZarrUserWarning
 
-from firecube.core.archive._common import clear_target, refuse_other_product_label
+from firecube.core.archive._common import (
+    clear_target,
+    clear_target_through,
+    refuse_other_product_label,
+)
 from firecube.core.config import StorageConfig
 from firecube.core.controlplane.types import CONTROL_DIRNAME
 from firecube.core.product.identity import ProductIdentity
@@ -240,6 +244,7 @@ def _restore_data_message(
     group_name: str | None,
     session: StorageSession,
     first_group: bool,
+    keep_run_id: str | None = None,
 ) -> dict[str, Any]:
     msg_meta = tensogram_file.file_decode_metadata(message_index)
     base_entries = list(msg_meta.base or [])
@@ -254,16 +259,19 @@ def _restore_data_message(
         coord_names=coord_names,
     )
     try:
-        # Mode "w" clears the group's path. At the root of a local target that is the whole
-        # store, .firecube/ included, so the root group is added to the target the restore has
-        # already prepared. A remote target is never prepared and keeps "w".
-        local_root = group_name is None and not is_remote_target(target)
-        mode = "w" if first_group and not local_root else "a"
+        # Mode "w" clears the group's path. At the root that is the whole store, .firecube/
+        # included, so the root group is added to a prepared target. A local target was
+        # prepared before the first message; a remote one is emptied here, through the
+        # driver, keeping what `clear_target` keeps, where a first root write cleared it.
+        root = group_name is None
+        if root and first_group and is_remote_target(target):
+            clear_target_through(session, keep_run_id=keep_run_id)
+        mode = "w" if first_group and not root else "a"
 
         valid_names = set(ds.data_vars) | set(ds.coords)
         encoding = {k: v for k, v in encoding.items() if k in valid_names}
         with warnings.catch_warnings():
-            if local_root:
+            if root:
                 # the kept control plane (.firecube/) is not part of the zarr hierarchy
                 warnings.filterwarnings(
                     "ignore",
@@ -310,12 +318,16 @@ def tgm_to_zarr(
     control-plane message before any write.
 
     An overwrite of a local target then removes the existing store. It keeps
-    ``.firecube/claims/``, ``.firecube/schema.json``, ``.firecube/product.json``
-    and ``.firecube/runs/<keep_run_id>/``. No write to a local target removes
-    anything under ``.firecube/``.
+    ``.firecube/claims/``, ``.firecube/schema.json``, ``.firecube/product.json``,
+    ``.firecube/runs/<keep_run_id>/`` and that run's attempt markers. No data write
+    removes anything under ``.firecube/``. The control-plane message is replayed by
+    `restore_controlplane`.
 
-    A remote target is never cleared. The first group's write replaces that
-    group's path, and at the root that is the whole store.
+    A remote target is not prepared. When its first message is the root group, the
+    store is emptied through the session's driver, keeping what a local overwrite
+    keeps; the driver lists no guard file, so none is removed. The root group is then
+    added, never written with a mode that clears it. A first message of another group
+    replaces that group's path.
 
     Args:
         source: Path to .tgm file (local only for now).
@@ -415,6 +427,7 @@ def tgm_to_zarr(
                 group_name=group_name,
                 session=session,
                 first_group=first_group,
+                keep_run_id=keep_run_id,
             )
             first_group = False
 
