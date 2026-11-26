@@ -27,8 +27,8 @@ re-mirror and a real disagreement is refused loudly:
 | 5   | mismatches | *                   | reject (CP conflict)  |
 +-----+------------+---------------------+-----------------------+
 
-The transient-error row exercises the D14e exception categorization landed by
-task 29.
+The transient-error row exercises the exception categorization that separates transient
+from permanent errors.
 """
 
 from __future__ import annotations
@@ -183,7 +183,7 @@ def test_row2_cp_match_attrs_transient_error_propagates(
 ) -> None:
     """Row 2: CP matches + attrs read raises transient error → propagate.
 
-    Task 29 (D14e) categorized these as transient (permission/IO/parse) —
+    The exception categorization treats these as transient (permission/IO/parse) —
     silently swallowing them here would mask cluster-wide storage faults.
     """
     cm = _make_manager(tmp_path)

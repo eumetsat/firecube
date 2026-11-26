@@ -848,7 +848,7 @@ class DeletionEngine:
         """Acquire the maintenance claim of every product, refusing while a writer may hold one.
 
         A dry run's claim upgrades no store written before the ledger. Each product is
-        admitted first, as a maintenance run is (P8): every attempt marker refuses. Then the
+        admitted first, as a maintenance run is: every attempt marker refuses. Then the
         admission reads its claims by key and never lists the claims directory. Then each
         claim is acquired, and the exclusive maintenance claim is checked under it. With
         `holder_run_id`, that run must own each product's exclusive maintenance claim. That
@@ -1493,7 +1493,7 @@ class DeletionEngine:
         """Return the slots of the removed chunks in the arrays `other` shares with the target.
 
         Inclusive pairs, merged. The chunk removal destroys these slots of `other`; its
-        other slots keep their data (D13).
+        other slots keep their data.
         """
         payload = other.record if isinstance(other.record, dict) else {}
         spec = payload.get("span") if isinstance(payload, dict) else None
@@ -1870,7 +1870,7 @@ class DeletionEngine:
                     errors.append(f"Failed to update state: {e}")
 
         if errors or span_paths_added <= 0:
-            # A payload change that failed records nothing, for the span or its collateral (P17).
+            # A payload change that failed records nothing, for the span or its collateral.
             deleted_spans = 0
             replaced_span_keys: list[str] = []
             collateral_removed = {}
@@ -2091,7 +2091,7 @@ class DeletionEngine:
                     collateral_removed.setdefault(key, []).extend(slots)
 
             # A deleted span goes whole; a collateral span loses only the slots of the removed
-            # chunks, and goes whole when no slot is left (D13).
+            # chunks, and goes whole when no slot is left.
             removals: dict[str, list[list[int]] | None] = {
                 key: merge_index_ranges(slots) for key, slots in collateral_removed.items()
             }

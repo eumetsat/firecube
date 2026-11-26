@@ -90,7 +90,7 @@ def test_root_names_are_not_array_reserved_attrs() -> None:
 
 @pytest.mark.parametrize(
     "template",
-    [pytest.param("generic_zarr", id="symptom_p23_n4-generic_zarr"), "direct_zarr"],
+    [pytest.param("generic_zarr", id="generic_zarr"), "direct_zarr"],
 )
 def test_ingest_refuses_a_reserved_root_attr_with_exit_2_and_writes_no_zarr_payload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, template: str

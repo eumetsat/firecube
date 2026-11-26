@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import boto3
 import pytest
 
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
@@ -30,7 +32,7 @@ from firecube.ingestor.runtime.zarr.staged_metadata import (
     seed_staged_store_metadata,
 )
 from tests.helpers.storage import assert_no_fsspec_bypass, make_local_session
-from tests.unit._helpers.counting_fs import count_driver_requests
+from tests.unit._helpers.counting_fs import CountingMotoServer, count_driver_requests
 
 
 def _make_zarr_store(base: Path, group: str, array: str, shape: list[int]) -> None:
@@ -707,7 +709,7 @@ def test_concurrent_seed_never_replaces_a_document_a_writer_changed(tmp_path):
 
 
 @pytest.mark.parametrize("groups", [None, [""]], ids=["discovery", "root_group_seed"])
-def test_symptom_p23_staged_list_p23fix_f2_staged_seed_lists_no_name_under_the_control_plane(
+def test_staged_list_staged_seed_lists_no_name_under_the_control_plane(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, groups: list[str] | None
 ) -> None:
     """Staged group discovery and the seed of a root group do not list `.firecube/`."""
@@ -729,3 +731,44 @@ def test_symptom_p23_staged_list_p23fix_f2_staged_seed_lists_no_name_under_the_c
     names = [name for _method, listed in log.listed for name in listed]
     assert any(name.endswith("/G/val/zarr.json") for name in names), names
     assert [name for name in names if "/.firecube/" in name] == []
+
+
+@pytest.mark.parametrize("groups", [None, [""]], ids=["discovery", "root_group_seed"])
+def test_staged_list_obstore_seed_lists_no_name_under_the_control_plane(
+    tmp_path: Path, groups: list[str] | None
+) -> None:
+    """On s3 through obstore the seed lists no name under `.firecube/`, at 5 and at 50 claim records."""
+    local = tmp_path / "local.zarr"
+    _make_zarr_store(local, "G", "val", [50, 3])
+    document = (local / "G" / "val" / "zarr.json").read_bytes()
+    under_control_plane: dict[int, list[str]] = {}
+    for records in (5, 50):
+        with CountingMotoServer() as server:
+            bucket = f"b{uuid.uuid4().hex[:12]}"
+            client = boto3.client(
+                "s3",
+                endpoint_url=server.endpoint,
+                aws_access_key_id="testing",
+                aws_secret_access_key="testing",
+                region_name="us-east-1",
+            )
+            client.create_bucket(Bucket=bucket)
+            client.put_object(Bucket=bucket, Key="p.zarr/G/val/zarr.json", Body=document)
+            for index in range(records):
+                client.put_object(
+                    Bucket=bucket, Key=f"p.zarr/.firecube/claims/{index:064x}.json", Body=b"{}"
+                )
+            server.clear()
+            session = StorageSession(server.binding(bucket, "p.zarr", driver="obstore"))
+
+            seed_staged_store_metadata(
+                temp_store_uri=str(tmp_path / f"temp{records}.zarr"),
+                final_target_uri=f"s3://{bucket}/p.zarr",
+                groups=groups,
+                session=session,
+            )
+
+            names = [name for _prefix, _delimiter, named in server.listings for name in named]
+        assert "p.zarr/G/val/zarr.json" in names, names
+        under_control_plane[records] = [name for name in names if ".firecube/" in name]
+    assert under_control_plane == {5: [], 50: []}

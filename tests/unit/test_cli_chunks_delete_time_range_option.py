@@ -75,7 +75,7 @@ def test_time_range_rejects_missing_end() -> None:
 
 @pytest.mark.unit
 @pytest.mark.parametrize("prior_runs", [10, 1000])
-def test_symptom_p23_p16a_p23fix_a1_time_range_dry_run_reads_each_prior_run_record_once(
+def test_time_range_dry_run_reads_each_prior_run_record_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prior_runs: int
 ) -> None:
     """`chunks delete --time-range --dry-run` reads no prior run's record more than once."""

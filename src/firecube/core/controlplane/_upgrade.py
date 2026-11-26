@@ -319,7 +319,9 @@ class LegacyUpgrade:
                 raise self._diverged(run.run_id)
             try:
                 entry = ledger.append(
-                    self._entry_document(run, token, base), first=following, refused=self._refused
+                    self._entry_document(run, token, base),
+                    first=following,
+                    refused=lambda entry, run=run: self._refused(entry, run.run_id),
                 )
             except _ForeignEntryError:
                 return self._stopped_by_another_writer()
@@ -328,14 +330,14 @@ class LegacyUpgrade:
             following = entry.n + 1
         return sorted({entry.n: entry for entry in found}.values(), key=lambda entry: entry.n)
 
-    def _refused(self, entry: LedgerEntry) -> None:
-        """Take note of an entry another writer numbered where this upgrader tried to."""
+    def _refused(self, entry: LedgerEntry, run_id: str) -> None:
+        """Take note of an entry another writer numbered where this upgrader numbered `run_id`."""
         self._by_op[entry.op] = entry
         if not _is_upgrade_op(entry.op):
             raise _ForeignEntryError(entry.n)
         if entry.op == FENCE_TOKEN:
             self._check_fence(entry)
-            raise self._diverged(entry.run_id)
+            raise self._diverged(run_id)
 
     def _check_fence(self, entry: LedgerEntry) -> None:
         """Refuse an entry with the fence's token that is not the fence of these runs.
@@ -379,11 +381,14 @@ class LegacyUpgrade:
         )
 
     def _diverged(self, run_id: str) -> ControlPlaneCorruptionError:
+        """Build the refusal for run `run_id`, which ended after the fence of the upgrade."""
         return ControlPlaneCorruptionError(
             Message(
-                "Another upgrader of {product} numbered its fence run without run {run_id}: the "
-                "runs written before the ledger changed during the upgrade. Stop every writer "
-                "of an older release, then run the command again.",
+                "The upgrade of {product} was interrupted after its fence, and run {run_id} of "
+                "an older release ended after that. The schema.json still names the old layout. "
+                'Do not repeat the command. Follow the recovery under the heading "An upgrade '
+                'interrupted while an older writer ran" on the page '
+                "docs/operations/chunk-manager/recover.md.",
                 product=self._product,
                 run_id=run_id,
             )

@@ -47,7 +47,7 @@ class PipelineIngestorForTesting(GenericZarrIngestor):
 
 
 @pytest.mark.parametrize("pipeline_workers", [2, 1])
-def test_pipeline_manifest_creation_p23fix_e2(tmp_path, pipeline_workers):
+def test_pipeline_manifest_creation(tmp_path, pipeline_workers):
     """Execution creates WAL immediately and the compact cache only on explicit rebuild."""
     source_dir = tmp_path / "source"
     source_dir.mkdir()

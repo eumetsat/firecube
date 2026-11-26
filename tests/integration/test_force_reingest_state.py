@@ -430,7 +430,7 @@ def test_crash_preserves_prior_spans(temp_workspace):
     )
 
 
-def test_success_replaces_prior_spans_p23fix_e2(temp_workspace):
+def test_success_replaces_prior_spans(temp_workspace):
     product = "test_product"
     output_path = str(temp_workspace / product)
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
@@ -653,7 +653,9 @@ def test_idempotent_replay(temp_workspace):
     assert len(replacement_events) == 1
 
 
-def test_full_state_machine_p23fix_e2(temp_workspace):
+def test_force_reingest_keeps_prior_spans_until_completion_and_rebuilds_replacement_state(
+    temp_workspace,
+):
     product = "test_product"
     output_path = str(temp_workspace / product)
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
@@ -718,7 +720,7 @@ def test_full_state_machine_p23fix_e2(temp_workspace):
     assert summary[0]["time_max"] == "2024-01-02T00:00:00Z"
 
 
-def test_replacement_independent_of_run_id_ordering_p23fix_e2(temp_workspace):
+def test_replacement_independent_of_run_id_ordering(temp_workspace):
     """Dedupe winner must be the run with the highest ``started_at``, NOT the
     lexicographically-greatest ``run_id``.
 
@@ -777,7 +779,7 @@ def test_replacement_independent_of_run_id_ordering_p23fix_e2(temp_workspace):
     assert (final_spans[0].meta or {})["run_id"] == "aaa-newer"
 
 
-def test_symptom_p23_xgroup_p23fix_e1b_force_reingest_leaves_other_groups_active(temp_workspace):
+def test_force_reingest_leaves_other_groups_active(temp_workspace):
     """A force_reingest of group_a slots 5 to 14 must not touch the spans of group_b."""
     product = "test_product"
     output_path = str(temp_workspace / product)
@@ -809,7 +811,7 @@ def test_symptom_p23_xgroup_p23fix_e1b_force_reingest_leaves_other_groups_active
     assert manager.slot_coverage(product=product, group="group_b") == {"group_b": ((5, 15),)}
 
 
-def test_symptom_p23_footprint_p23fix_e1b_force_reingest_footprint_is_exact_per_batch(
+def test_force_reingest_footprint_is_exact_per_batch(
     temp_workspace,
 ):
     """Spans of ga at [0, 14] and [20, 29] give that footprint, not their hull, and none for gb."""
@@ -909,7 +911,7 @@ def _slots(manager: ChunkManager) -> dict[str, tuple[tuple[int, int], ...]]:
         ("replaces_old", None),
     ],
 )
-def test_symptom_p23_replan_p23fix_e1b_a_replanned_force_reingest_keeps_what_the_rival_did(
+def test_a_replanned_force_reingest_keeps_what_the_rival_did(
     temp_workspace, monkeypatch, rival, old_slots
 ):
     """Old covers [0, 9]; this force_reingest of [4, 5] plans, then a rival entry lands first."""
@@ -946,9 +948,7 @@ def test_symptom_p23_replan_p23fix_e1b_a_replanned_force_reingest_keeps_what_the
 
 
 @pytest.mark.parametrize("case", ["second_force", "carrier_removed"])
-def test_symptom_p23_overwrite_p23fix_e1b_replacing_a_trim_carrier_leaves_the_old_span_trimmed(
-    temp_workspace, case
-):
+def test_replacing_a_trim_carrier_leaves_the_old_span_trimmed(temp_workspace, case):
     """The span that overwrote [4, 5] of old is replaced or removed: old must not cover them again."""
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     old = _record_completed_span_run(
@@ -969,7 +969,7 @@ def test_symptom_p23_overwrite_p23fix_e1b_replacing_a_trim_carrier_leaves_the_ol
     assert _slots(manager)[old] == ((0, 4), (6, 10))
 
 
-def test_symptom_p23_overwrite_p23fix_e1b_a_span_delete_over_overwritten_slots_leaves_old_trimmed(
+def test_a_span_delete_over_overwritten_slots_leaves_old_trimmed(
     temp_workspace,
 ):
     """Deleting the span that overwrote slots 4 and 5 removes their payload; old must not claim it."""
@@ -1006,7 +1006,7 @@ def test_symptom_p23_overwrite_p23fix_e1b_a_span_delete_over_overwritten_slots_l
 
 
 @pytest.mark.parametrize("per_batch", [False, True], ids=["run_spans", "batch_spans"])
-def test_symptom_p23_replan_p23fix_e1b_a_third_run_after_the_first_replan_leaves_no_old_span(
+def test_a_third_run_after_the_first_replan_leaves_no_old_span(
     temp_workspace, monkeypatch, per_batch
 ):
     """Old covers [0, 9]. A rival trims it before the first create and a third run replaces the
@@ -1054,7 +1054,7 @@ def test_symptom_p23_replan_p23fix_e1b_a_third_run_after_the_first_replan_leaves
     assert fresh.slot_coverage(product=product) == {"g": ((4, 6),)}
 
 
-def test_symptom_p23_refusal_after_complete_p23fix_e1a_refused_commit_is_never_complete(
+def test_refused_commit_after_complete_is_never_complete(
     temp_workspace,
 ):
     """A force_reingest whose commit is refused must not leave the run complete."""

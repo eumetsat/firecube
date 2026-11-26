@@ -321,8 +321,8 @@ class ManifestProjection:
         """Project the current state of a ledger store for `scope`.
 
         A touching question whose spans an unread entry or block may change reads every
-        span of its group instead (rule 20). A bucket that turns out damaged while the tail
-        is folded makes the question replay.
+        span of its group instead. A bucket that turns out damaged while the tail is folded
+        makes the question replay.
         """
         loaded = self._repo.checkpoint_state(product, scope)
         if loaded is not None:

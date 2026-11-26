@@ -312,9 +312,7 @@ def _s3fs_error_for_http_409() -> OSError:
 
 
 @pytest.mark.unit
-def test_fsspec_compare_replace_treats_ceph_409_as_refused_precondition_symptom_p23_409a(
-    tmp_path, monkeypatch
-):
+def test_fsspec_compare_replace_treats_ceph_409_as_refused_precondition(tmp_path, monkeypatch):
     fs = FsspecFilesystem(make_test_binding(tmp_path, protocol="s3", authority="bucket"))
     uri = StorageUri(protocol="s3", authority="bucket", path="/product.zarr/claims/a.json")
 
@@ -331,8 +329,8 @@ def test_fsspec_compare_replace_treats_ceph_409_as_refused_precondition_symptom_
 @pytest.mark.parametrize(
     "operation",
     [
-        pytest.param("create_if_absent", id="symptom_p23_409b_create_if_absent"),
-        pytest.param("write_atomic", id="symptom_p23_409b_write_atomic"),
+        pytest.param("create_if_absent", id="create_if_absent"),
+        pytest.param("write_atomic", id="write_atomic"),
     ],
 )
 def test_fsspec_exclusive_create_treats_ceph_409_as_already_exists(
@@ -355,9 +353,7 @@ def test_fsspec_exclusive_create_treats_ceph_409_as_already_exists(
 
 
 @pytest.mark.unit
-def test_fsspec_write_atomic_keeps_a_refused_multipart_part_upload_an_error_guard_p23_409_multipart_p23fix_b1(
-    tmp_path, monkeypatch
-):
+def test_fsspec_write_atomic_keeps_a_refused_multipart_part_upload_an_error(tmp_path, monkeypatch):
     """A 409 on an unconditional UploadPart is no sign that the object exists, so it is no FileExistsError."""
     fs = FsspecFilesystem(make_test_binding(tmp_path, protocol="s3", authority="bucket"))
     uri = StorageUri(protocol="s3", authority="bucket", path="/product.zarr/objects/a.json")
@@ -389,7 +385,7 @@ def test_fsspec_write_atomic_keeps_a_refused_multipart_part_upload_an_error_guar
 @pytest.mark.integration
 @pytest.mark.parametrize("operation", ["create_if_absent", "compare_replace"])
 @pytest.mark.parametrize(
-    "status", [pytest.param(409, id="symptom_p23_409c"), pytest.param(412, id="control_412")]
+    "status", [pytest.param(409, id="ceph_409"), pytest.param(412, id="control_412")]
 )
 def test_obstore_maps_a_refused_conditional_put_to_the_refusal_types(operation, status):
     """A store that answers a conditional PUT with 409 refuses it as 412 does (Ceph answers 409)."""

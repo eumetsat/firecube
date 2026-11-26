@@ -281,7 +281,7 @@ def _require_layout(
 
 
 def _project_schema_rows(files: list[str], schema: bytes, *document_sets: dict[str, Any]) -> None:
-    """Put back the rows that D21 leaves out, so the recorded cell of a release still matches.
+    """Put back the rows that the release snapshot leaves out, so the recorded cell of a release still matches.
 
     A release snapshot and its inventory skip ``schema.json``. The recorded cells hold the document
     in the manifest, its blob, and two inventory rows. The state must hold none of them, and the
@@ -325,7 +325,7 @@ def _remove_ledger_layout(
     They are the files, documents and events under the layout prefixes and the fence run, the one
     row each of them has in every release inventory, the layout name in ``schema.json`` (restored
     to the document the cube held before), the run fields of the layout, the attempt in a segment
-    name, and the schema rows that D21 omits. ``_require_layout`` checks the state first.
+    name, and the schema rows that the release snapshot omits. ``_require_layout`` checks the state first.
     """
     attempts = _require_layout(files, document_sets[0], before)
     del events[FENCE_RUN]
@@ -565,7 +565,7 @@ def cube(
 
 @pytest.mark.skipif(bool(RECAPTURE), reason="capture run: comparisons are not run")
 @pytest.mark.parametrize("command", COMMANDS)
-def test_command_on_existing_cube_matches_recorded_output_and_state_p23fix_e3(
+def test_command_on_existing_cube_matches_recorded_output_and_state(
     cube: tuple[str, Path], command: str, tmp_path: Path
 ) -> None:
     """The tree under test treats a cube written by an older tree as it did at 36b4e660.

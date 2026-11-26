@@ -799,7 +799,7 @@ def test_restore_refused_by_a_held_exclusive_claim_records_no_run_and_keeps_that
     with zipfile.ZipFile(archive, "w") as zf:
         for p in filter(Path.is_file, source.rglob("*")):
             zf.write(p, p.relative_to(source).as_posix())
-    # The restore holds the exclusive claim itself (P16), so it is refused where it takes it.
+    # The restore holds the exclusive claim itself, so it is refused where it takes it.
     held = pair[1].acquire_claim(
         product=GATED, domain=exclusive_maintenance_domain(GATED), owner_id=MAINT
     )
@@ -1178,7 +1178,7 @@ def _admit(manager: ChunkManager) -> None:
 
 
 @pytest.mark.parametrize("driver", sorted(_ADMISSION_DRIVERS))
-def test_symptom_p23_admission_p23fix_f3_makes_the_same_driver_calls_at_any_claim_history(
+def test_admission_makes_the_same_driver_calls_at_any_claim_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str
 ) -> None:
     """The admission makes the same driver calls with 10 as with 100 released region claims."""
@@ -1241,9 +1241,7 @@ def _attempt_markers(tmp_path: Path, run_id: str) -> list[dict[str, Any]]:
     return [json.loads(path.read_text()) for path in markers]
 
 
-def test_symptom_p23_admission_abandoned_live_p23fix_e1a_refuses_while_the_attempt_holds_a_claim(
-    pair, tmp_path
-):
+def test_admission_abandoned_live_refuses_while_the_attempt_holds_a_claim(pair, tmp_path):
     """An attempt abandoned while it is alive keeps its tombstoned marker, and the admission refuses."""
     attempt, operator = pair
     held = _hold_live_attempt(attempt, "live-attempt")
@@ -1258,9 +1256,7 @@ def test_symptom_p23_admission_abandoned_live_p23fix_e1a_refuses_while_the_attem
         held.release()
 
 
-def test_symptom_p23_admission_stale_run_live_claim_p23fix_e1a_keeps_the_marker_of_a_live_attempt(
-    pair, tmp_path
-):
+def test_admission_stale_run_live_claim_keeps_the_marker_of_a_live_attempt(pair, tmp_path):
     """A stale run.json beside a fresh marker and claim refuses the admission and survives the sweep."""
     attempt, operator = pair
     held = _hold_live_attempt(attempt, "live-attempt")
@@ -1292,9 +1288,7 @@ def test_symptom_p23_admission_stale_run_live_claim_p23fix_e1a_keeps_the_marker_
         "held_region_claim_of_a_marked_run",
     ],
 )
-def test_guard_p23_admission_p23fix_f3_refuses_while_another_owner_holds_a_live_claim(
-    pair, category, name
-):
+def test_admission_refuses_while_another_owner_holds_a_live_claim(pair, category, name):
     """A live claim of another owner refuses the admission and the refusal names its owner."""
     holder, operator = pair
     if category == "zarr_region":
@@ -1309,7 +1303,7 @@ def test_guard_p23_admission_p23fix_f3_refuses_while_another_owner_holds_a_live_
     assert "holder" in str(refused.value)
 
 
-def test_guard_p23_admission_p23fix_f3_marker_beside_a_complete_run_still_refuses(pair, tmp_path):
+def test_admission_marker_beside_a_complete_run_still_refuses(pair, tmp_path):
     """A marker left beside a complete run.json refuses: any marker present is a refusal."""
     attempt, operator = pair
     _start(attempt, "done-run")
@@ -1329,9 +1323,7 @@ def test_guard_p23_admission_p23fix_f3_marker_beside_a_complete_run_still_refuse
 @pytest.mark.parametrize(
     "case", ["abandoned", "tombstoned", "live", "damaged", "tombstoned_damaged"]
 )
-def test_guard_p23_admission_p23fix_f3_refusal_names_the_sweep_for_a_tombstone_else_the_abandon(
-    pair, tmp_path, case
-):
+def test_admission_refusal_names_the_sweep_for_a_tombstone_else_the_abandon(pair, tmp_path, case):
     """An abandon leaves the marker and only the sweep removes it; other runs name their abandon."""
     attempt, operator = pair
     _start(attempt, "stuck")
@@ -1352,7 +1344,7 @@ def test_guard_p23_admission_p23fix_f3_refusal_names_the_sweep_for_a_tombstone_e
 
 
 @pytest.mark.parametrize("group", ["/", "F024"])
-def test_guard_p23_admission_p23fix_f3_refuses_an_append_claim_on_a_stored_group_without_a_marker(
+def test_admission_refuses_an_append_claim_on_a_stored_group_without_a_marker(
     pair, tmp_path, group
 ):
     """The admission reads `zarr_append` per stored group, the root and a created group alike."""
@@ -1369,9 +1361,7 @@ def test_guard_p23_admission_p23fix_f3_refuses_an_append_claim_on_a_stored_group
 
 
 @pytest.mark.parametrize("case", ["live", "tombstoned"])
-def test_guard_p23_delete_p23fix_f3_is_refused_by_an_attempt_marker_that_holds_no_claim(
-    pair, tmp_path, case
-):
+def test_delete_is_refused_by_an_attempt_marker_that_holds_no_claim(pair, tmp_path, case):
     """A delete refuses on a marker alone; a tombstone names the sweep, a live marker the abandon."""
     attempt, operator = pair
     _start(attempt, "marked")
@@ -1389,7 +1379,7 @@ def test_guard_p23_delete_p23fix_f3_is_refused_by_an_attempt_marker_that_holds_n
     assert ("--run-id marked" in text) is (case == "live"), text
 
 
-def test_guard_p23_run_p23fix_f3_refuses_an_op_whose_claim_the_admission_does_not_read(pair):
+def test_run_refuses_an_op_whose_claim_the_admission_does_not_read(pair):
     """A per-operation claim missing from ADMISSION_CLAIM_DOMAINS would be a conflict nobody reads."""
     with pytest.raises(ValueError, match="no_such_op"):
         MaintenanceRun(pair[0], product=GATED, op="no_such_op", run_id="r", exclusive=False)

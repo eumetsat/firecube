@@ -218,7 +218,7 @@ def test_state_array_excluded_from_xarray_write(tmp_path: Path) -> None:
     np.testing.assert_array_equal(state[10:], _state(20, 2))
 
 
-def test_guard_p23_n4_region_overwrite_then_reserved_root_attr_still_repairs_p23fix_b3(
+def test_region_overwrite_then_reserved_root_attr_still_repairs(
     tmp_path: Path,
 ) -> None:
     store_path, times = tmp_path / "region-then-refusal.zarr", _times(2)

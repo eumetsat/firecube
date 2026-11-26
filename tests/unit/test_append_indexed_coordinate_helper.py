@@ -277,6 +277,7 @@ def _ingest(
     *,
     batch_size: int,
     ingestor: GenericZarrIngestor | None = None,
+    write_mode: str = "direct",
     **options: Any,
 ) -> None:
     ctx = make_test_context(
@@ -290,7 +291,7 @@ def _ingest(
             "zarr_chunk_shape": {"time": _CHUNK, "x": 2},
             **options,
         },
-        execution=ExecutionParams(write_mode="direct"),
+        execution=ExecutionParams(write_mode=write_mode),  # pyright: ignore[reportArgumentType]
     )
     (ingestor or _TimeSeries()).run(ctx)
 
@@ -302,6 +303,7 @@ def _chunk_reads_of_an_append(
     stored_chunks: int,
     batches: int,
     option: str,
+    write_mode: str = "direct",
 ) -> Counter[str]:
     """Reads of each time-coordinate and state-array chunk key by one GenericZarr append run.
 
@@ -338,28 +340,40 @@ def _chunk_reads_of_an_append(
         root,
         list(range(first, first + new_slots)),
         batch_size=new_slots // batches,
+        write_mode=write_mode,
         **options,
     )
     return reads
 
 
+@pytest.mark.parametrize("write_mode", ["direct", "staged"])
 @pytest.mark.parametrize("option", ["resume_existing", "force_reingest"])
-def test_symptom_p23_gz_once_p23fix_f1_append_reads_each_chunk_key_as_often_in_five_batches_as_in_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+def test_staged_coordinate_reads_do_not_grow_with_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, write_mode: str
 ) -> None:
-    """A run's batches read the time coordinate and the state array once, not once per batch."""
+    """In either write mode a run's batches read the time coordinate and state array once, not once per batch."""
     one = _chunk_reads_of_an_append(
-        tmp_path / "one", monkeypatch, stored_chunks=10, batches=1, option=option
+        tmp_path / "one",
+        monkeypatch,
+        stored_chunks=10,
+        batches=1,
+        option=option,
+        write_mode=write_mode,
     )
     five = _chunk_reads_of_an_append(
-        tmp_path / "five", monkeypatch, stored_chunks=10, batches=5, option=option
+        tmp_path / "five",
+        monkeypatch,
+        stored_chunks=10,
+        batches=5,
+        option=option,
+        write_mode=write_mode,
     )
     assert one, "the counting store saw no read of a time or state chunk"
     assert five == one
 
 
 @pytest.mark.parametrize("stored_chunks", [10, 40])
-def test_symptom_p23_gz_formula_p23fix_f1_append_reads_each_stored_time_chunk_once_and_no_state_chunk(
+def test_append_reads_each_stored_time_chunk_once_and_no_state_chunk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored_chunks: int
 ) -> None:
     """One run reads each stored time chunk once; no batch overlaps a stored slot, so no state chunk.
@@ -382,7 +396,7 @@ def _slot_times(slots: Iterable[int], unit: str) -> np.ndarray:
     )
 
 
-def test_symptom_p23_gz_refill_p23fix_f1_resume_keeps_slots_another_writer_refilled_in_place_between_batches(
+def test_resume_keeps_slots_another_writer_refilled_in_place_between_batches(
     tmp_path: Path,
 ) -> None:
     """A resume run must not overwrite slots that a force_reingest run refilled between its batches.
@@ -427,7 +441,7 @@ def test_symptom_p23_gz_refill_p23fix_f1_resume_keeps_slots_another_writer_refil
     ],
     ids=["plain", "resume_existing", "force_reingest"],
 )
-def test_symptom_p23_gz_cache_p23fix_f1_stored_time_coordinate_has_each_timestamp_once_after_batches(
+def test_stored_time_coordinate_has_each_timestamp_once_after_batches(
     tmp_path: Path, option: str | None, stored: list[int], slots: list[int], unit: str
 ) -> None:
     """The run's cached time coordinate follows its own appends: no duplicate timestamp is stored."""
@@ -441,6 +455,41 @@ def test_symptom_p23_gz_cache_p23fix_f1_stored_time_coordinate_has_each_timestam
     times = ds["time"].values
     assert len(set(times.tolist())) == len(times)
     assert times.tolist() == _slot_times(sorted({*stored, *slots}), unit).tolist()
+
+
+def test_forget_fillable_drops_only_copies_a_seed_can_fill(
+    tmp_path: Path,
+) -> None:
+    """A staging seed can change only a fill-holding copy of its own store; no other copy is read again."""
+    reads: Counter[str] = Counter()
+
+    class Counted:
+        def __init__(self, name: str, values: list[int]) -> None:
+            self.name = name
+            self.array = zarr.create_array(
+                tmp_path / name, shape=(3,), chunks=(3,), dtype="int64", fill_value=0
+            )
+            self.array[:] = values
+
+        def __getitem__(self, key: Any) -> Any:
+            reads[self.name] += 1
+            return self.array[key]
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self.array, attr)
+
+    holds = {"a": ("target", [0, 1, 2]), "b": ("target", [1, 2, 3]), "c": ("other", [0, 1, 2])}
+    arrays = {name: Counted(name, values) for name, (_, values) in holds.items()}
+    cache = AppendOrder().coordinates
+    for name, (store, _) in holds.items():
+        cache.values(f"file:///{store}", "G", name, arrays[name])
+    reads.clear()
+
+    cache.forget_fillable("file:///target")
+    for name, (store, _) in holds.items():
+        cache.values(f"file:///{store}", "G", name, arrays[name])
+
+    assert reads == Counter({"a": 1})
 
 
 class _Appends:
@@ -475,7 +524,7 @@ class _Appends:
             return (since // np.timedelta64(1, "ms")).tolist()
 
 
-def test_symptom_p23_gz_aba_p23fix_f1_resume_does_not_skip_timestamps_a_repaired_tail_replaced(
+def test_resume_does_not_skip_timestamps_a_repaired_tail_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A tail that another writer's repair truncated and a third writer refilled is not the cached one.
@@ -516,7 +565,7 @@ def test_symptom_p23_gz_aba_p23fix_f1_resume_does_not_skip_timestamps_a_repaired
         appends([2, 3], order=order, resume_existing=True)
 
 
-def test_symptom_p23_gz_cache_p23fix_f1_reused_order_sees_slots_another_writer_appended(
+def test_reused_order_sees_slots_another_writer_appended(
     tmp_path: Path,
 ) -> None:
     """A time copy from before an external append is dropped: the resume skips the stored slots."""
@@ -534,7 +583,7 @@ def test_symptom_p23_gz_cache_p23fix_f1_reused_order_sees_slots_another_writer_a
     assert appends.slots() == [0, 1, 2, 3, 4, 5]
 
 
-def test_symptom_p23_gz_cache_p23fix_f1_reused_order_drops_the_copy_of_a_failed_batch_once_its_tail_is_repaired(
+def test_reused_order_drops_the_copy_of_a_failed_batch_once_its_tail_is_repaired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The copy that includes a failed batch's slots is dropped once the tail is truncated.

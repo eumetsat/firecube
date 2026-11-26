@@ -428,7 +428,7 @@ def _assert_snapshot_rebuild_matches_live(
     )
 
 
-def test_wal_event_ordering_under_concurrent_batch_completion_p23fix_e2(tmp_path: Path) -> None:
+def test_wal_event_ordering_under_concurrent_batch_completion(tmp_path: Path) -> None:
     """8 writer threads x 20 events each → WAL stays consistent and complete.
 
     Asserts that under maximum-concurrency batch completion the control

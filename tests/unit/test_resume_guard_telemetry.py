@@ -137,7 +137,7 @@ def test_populated_product_counts_runs_and_spans_slot_range(tmp_path: Path) -> N
 
 
 @pytest.mark.unit
-def test_symptom_p23_e1_p23fix_a1_populated_product_counts_runs_and_spans_legacy_path(
+def test_populated_product_counts_runs_and_spans_legacy_path(
     tmp_path: Path,
 ) -> None:
     manager = _make_manager(tmp_path)

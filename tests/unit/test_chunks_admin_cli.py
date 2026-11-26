@@ -130,7 +130,7 @@ def test_chunks_claims_clear(monkeypatch):
     assert manager.cleared == [("TEST_PRODUCT.zarr", "TEST_PRODUCT.zarr:zarr_group:F024", True)]
 
 
-def test_chunks_compact_rebuild_json_p23fix_e2(monkeypatch):
+def test_chunks_compact_rebuild_json(monkeypatch):
     runner = CliRunner()
     product_uri = "file:///tmp/TEST_PRODUCT.zarr"
     monkeypatch.setattr(

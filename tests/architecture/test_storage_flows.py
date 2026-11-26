@@ -504,7 +504,7 @@ def test_zip_restore_writes_through_the_session(tmp_path: Path, monkeypatch, dri
 
 
 @pytest.mark.parametrize("driver", _DRIVERS)
-def test_incremental_backup_chain_restore_equals_the_second_release_inventory_p23fix_e5(
+def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
     tmp_path: Path, driver
 ) -> None:
     import hashlib
@@ -680,7 +680,7 @@ def test_bt2_poison_delete_flow(tmp_path: Path, driver: Literal["fsspec", "obsto
         statuses = {run.run_id: run.status for run in runs_after}
         assert statuses == {run_id: "abandoned"}
 
-        # The abandon leaves its marker as a tombstone (rule 8), so the run stays in the
+        # The abandon leaves its marker as a tombstone, so the run stays in the
         # unfinished answer, as abandoned, until the stale sweep removes the marker.
         unfinished = manager.unfinished_runs(product=product).runs
         assert [(run.run_id, run.status) for run in unfinished] == [(run_id, "abandoned")]

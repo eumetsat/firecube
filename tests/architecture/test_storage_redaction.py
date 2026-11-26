@@ -199,7 +199,7 @@ def test_credentials_do_not_leak_into_wal_events(tmp_path: Path) -> None:
         )
 
 
-def test_credentials_do_not_leak_into_checkpoint_p23fix_e2(tmp_path: Path) -> None:
+def test_credentials_do_not_leak_into_checkpoint(tmp_path: Path) -> None:
     """T4b/3: Checkpoint files projected from the ledger must not persist credentials.
 
     Builds a complete run lifecycle then writes a checkpoint via

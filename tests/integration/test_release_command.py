@@ -584,7 +584,7 @@ def _abandon_the_killed_run(store: Path) -> str:
     result = CliRunner().invoke(cli, [*abandon, "--reason", "killed", "--yes-i-really-mean-it"])
     assert result.exit_code == 0, result.output
     assert not [p for p in claims.iterdir() if p.name != GUARD_FILE_NAME]
-    # The abandon leaves its marker as a tombstone, which refuses every admission (rule 8) until
+    # The abandon leaves its marker as a tombstone, which refuses every admission until
     # the stale sweep removes it; the marker is aged past its 120 s heartbeat instead of awaited.
     for marker in (store / ".firecube" / "attempts").glob("*.json"):
         marker.write_text(json.dumps({**json.loads(marker.read_text()), "hb": 1.0}))
@@ -1771,8 +1771,8 @@ def test_inventory_built_in_blocks_equals_the_sha256_of_every_file_on_disk(
         for path in sorted(store.rglob("*"))
         if path.is_file()
         and ".firecube/claims/" not in path.as_posix()
-        and path.name != GUARD_FILE_NAME  # the driver hides it and the inventory ignores it (D21)
-        and path != store / ".firecube/schema.json"  # the inventory skips it (D21)
+        and path.name != GUARD_FILE_NAME  # the driver hides it and the inventory ignores it
+        and path != store / ".firecube/schema.json"  # the inventory skips it
     }
     assert {o.key: (o.size, o.digest) for o in got.objects} == expected
 

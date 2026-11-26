@@ -344,7 +344,7 @@ def _recover(world: World) -> None:
     """The documented recovery: abandon each unfinished run, clear each claim that is left.
 
     An abandon leaves its attempt marker as a tombstone, and the admission refuses on every
-    marker (rule 8). The stale sweep removes it once its `hb` is stale, 120 s after the killed
+    marker. The stale sweep removes it once its `hb` is stale, 120 s after the killed
     command's last beat; the marker is aged here instead of waited for.
     """
     for store in world.claimed:
@@ -439,7 +439,7 @@ def _stage_refusal(store: Path, label: str, state: str, stack) -> None:
     """Make `store` refuse admission: a held writer claim, a started run or a damaged run."""
     if state == "damaged_run":
         # Only a writer's run holds an attempt marker, and the marker is what the admission
-        # lists (rule 8). A hand-made run directory without one is invisible to it, so the
+        # lists. A hand-made run directory without one is invisible to it, so the
         # damage is done to the record of a started run that holds its marker.
         run_dir = write_intact_run(store, label=label, run_id="damaged-run", status="started")
         (run_dir / "run.json").write_text("{not json")
@@ -536,7 +536,7 @@ def test_ctrl_c_records_the_run_failed_releases_the_claim_and_exits_130(tmp_path
 
 
 @pytest.mark.parametrize("name", list(ROWS))
-def test_ctrl_c_at_the_entry_of_the_claim_release_still_leaves_no_claim_held_symptom_l2(
+def test_ctrl_c_at_the_entry_of_the_claim_release_still_leaves_no_claim_held(
     tmp_path, monkeypatch, name
 ):
     world = ROWS[name].build(tmp_path)
@@ -562,7 +562,7 @@ def test_ctrl_c_at_the_entry_of_the_claim_release_still_leaves_no_claim_held_sym
 
 @pytest.mark.parametrize("record", ["record_maintenance_started", "record_maintenance_completed"])
 @pytest.mark.parametrize("name", list(ROWS))
-def test_a_full_disk_in_a_run_record_exits_4_and_frees_the_claims_symptom_l4(
+def test_a_full_disk_in_a_run_record_exits_4_and_frees_the_claims(
     tmp_path, monkeypatch, name, record
 ):
     world = ROWS[name].build(tmp_path)
@@ -573,5 +573,21 @@ def test_a_full_disk_in_a_run_record_exits_4_and_frees_the_claims_symptom_l4(
     monkeypatch.setattr(ChunkManager, record, disk_full)
     result = CliRunner().invoke(cli, world.real)
 
-    assert result.exit_code == 4, f"exit {result.exit_code}: {result.output}"
+    if (name, record) == ("archive_restore", "record_maintenance_completed"):
+        # The terminal entry of the run committed before the audit record
+        # failed, so the failed audit record is a warning and the run stays complete.
+        assert result.exit_code == 0, f"exit {result.exit_code}: {result.output}"
+        assert "Warning: run " in result.output, result.output
+        assert "is complete, but its maintenance record is not written" in result.output
+        (run_id,) = _runs(world.control)
+        run_dir = world.control / ".firecube" / "runs" / run_id
+        assert json.loads((run_dir / "run.json").read_text())["status"] == "complete"
+        ledger = [
+            json.loads(p.read_text())
+            for p in sorted((world.control / ".firecube").glob("ledger/*/*.json"))
+        ]
+        assert [(e["run_id"], e["kind"]) for e in ledger] == [(run_id, "complete")]
+        assert _runs(world.control) == {run_id: "complete"}
+    else:
+        assert result.exit_code == 4, f"exit {result.exit_code}: {result.output}"
     assert _claims_left(world) == {}

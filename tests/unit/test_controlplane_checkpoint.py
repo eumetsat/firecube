@@ -22,7 +22,7 @@ Nothing here imports the checkpoint module, so the file collects before it exist
 A checkpoint counts as valid only through `_verified_checkpoint`, which follows the chain
 hint, manifest, blocks and checks the content against the oracle, so that an empty manifest or an
 empty block is not taken for a checkpoint. The healthy consumption of a checkpoint by a reader is
-proven only by the `p23fix_e4` row, because the question methods arrive with that node.
+proven only by the checkpoint reader cost row, because the question methods arrive with that node.
 """
 
 from __future__ import annotations
@@ -395,7 +395,7 @@ DAMAGES = [
 
 
 @pytest.mark.parametrize("damage", DAMAGES)
-def test_symptom_p23_rule13_damaged_checkpoint_answers_as_the_full_fold_and_is_rebuilt_p23fix_e2(
+def test_damaged_checkpoint_answers_as_the_full_fold_and_is_rebuilt(
     tmp_path: Path, damage: str
 ) -> None:
     """A block, manifest or hint that is damaged, altered or gone changes no answer, and the next writer rewrites it.
@@ -444,7 +444,7 @@ def test_symptom_p23_rule13_damaged_checkpoint_answers_as_the_full_fold_and_is_r
 
 
 @pytest.mark.parametrize("damage", ["damaged", "missing"])
-def test_symptom_p23_rule13_the_writer_of_number_20_repairs_the_damaged_block_it_reads_p23fix_e2(
+def test_the_writer_of_number_20_repairs_the_damaged_block_it_reads(
     tmp_path: Path, damage: str
 ) -> None:
     """The writer that owes checkpoint 20 rebuilds the base block that checkpoint 10 names, with no explicit rebuild."""
@@ -463,7 +463,7 @@ def test_symptom_p23_rule13_the_writer_of_number_20_repairs_the_damaged_block_it
     assert _answers(tmp_path, active) == _expected(active)
 
 
-def test_symptom_p23_rule14_two_writers_of_one_checkpoint_and_a_repeated_put_leave_one_valid_checkpoint_p23fix_e2(
+def test_two_writers_of_one_checkpoint_and_a_repeated_put_leave_one_valid_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two writers at once, a third, and a block PUT that is done but reported lost, leave one valid checkpoint."""
@@ -517,7 +517,7 @@ def test_symptom_p23_rule14_two_writers_of_one_checkpoint_and_a_repeated_put_lea
     assert sorted(p for p in _control(other).glob("checkpoint/**/*") if p.is_file()) == after_retry
 
 
-def test_symptom_p23_rule15_every_tenth_number_checkpoints_a_long_tail_does_too_and_no_read_writes_p23fix_e2(
+def test_every_tenth_number_checkpoints_a_long_tail_does_too_and_no_read_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The writer of number 10 writes a checkpoint, a writer that meets a tail over 20 writes one, a read makes no write call."""
@@ -549,7 +549,7 @@ def test_symptom_p23_rule15_every_tenth_number_checkpoints_a_long_tail_does_too_
     assert _verified_checkpoint(tmp_path, active) == 36
 
 
-def test_symptom_p23_rule15_an_older_checkpoint_writer_finishing_late_cannot_move_the_hint_back_p23fix_e2(
+def test_an_older_checkpoint_writer_finishing_late_cannot_move_the_hint_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A writer paused before its hint publication, passed by a newer checkpoint, leaves the hint on the newer one."""
@@ -592,7 +592,7 @@ def test_symptom_p23_rule15_an_older_checkpoint_writer_finishing_late_cannot_mov
     assert _verified_checkpoint(tmp_path, active) == 22
 
 
-def test_symptom_p23_rule20_a_missing_checkpoint_answers_by_the_full_replay_never_no_conflict_p23fix_e2(
+def test_a_missing_checkpoint_answers_by_the_full_replay_never_no_conflict(
     tmp_path: Path,
 ) -> None:
     """With no checkpoint at all the overlap and activity questions still find every active span."""
@@ -612,7 +612,7 @@ def test_symptom_p23_rule20_a_missing_checkpoint_answers_by_the_full_replay_neve
 @pytest.mark.parametrize(
     "checkpoint_after", [1, 3], ids=["replacements_in_the_tail", "replacements_under_it"]
 )
-def test_symptom_p23_block_cover_spans_over_several_blocks_and_their_overwrites_answer_as_the_fold_p23fix_e2(
+def test_block_cover_spans_over_several_blocks_and_their_overwrites_answer_as_the_fold(
     tmp_path: Path, checkpoint_after: int, shape: str
 ) -> None:
     """A span over three blocks and a later span that overwrites part of it answer as the full fold of every entry.
@@ -664,7 +664,7 @@ def test_symptom_p23_block_cover_spans_over_several_blocks_and_their_overwrites_
         assert recorded in (half_open, [(a, b - 1) for a, b in half_open])
 
 
-def test_symptom_p23_checkpoint_lag_25_killed_writers_change_no_answer_and_one_live_writer_ends_it_p23fix_e2(
+def test_checkpoint_lag_25_killed_writers_change_no_answer_and_one_live_writer_ends_it(
     tmp_path: Path,
 ) -> None:
     """25 writers die between their entry and their checkpoint; every answer stays the fold's, and one live writer writes one."""
@@ -707,7 +707,7 @@ def prior_runs(tmp_path_factory: pytest.TempPathFactory) -> dict[int, Path]:
 
 @pytest.mark.parametrize("driver", sorted(DRIVERS))
 @pytest.mark.parametrize("scenario", ["after_block_rebuild", "after_lag"])
-def test_symptom_p23_checkpoint_reader_cost_is_flat_in_prior_runs_once_the_checkpoint_is_whole_p23fix_e4(
+def test_checkpoint_reader_cost_is_flat_in_prior_runs_once_the_checkpoint_is_whole(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     prior_runs: dict[int, Path],
@@ -748,7 +748,7 @@ def test_symptom_p23_checkpoint_reader_cost_is_flat_in_prior_runs_once_the_check
 
 
 @pytest.mark.parametrize("seed", [3, 11])
-def test_symptom_p23_equivalence_random_histories_answer_as_the_full_fold_at_every_checkpoint_position_p23fix_e2(
+def test_equivalence_random_histories_answer_as_the_full_fold_at_every_checkpoint_position(
     tmp_path: Path, seed: int
 ) -> None:
     """200 entries over two groups with replacements, deletes, abandons and failures: each question equals the oracle."""
@@ -929,7 +929,7 @@ SHAPES: dict[str, Shape] = {  # (the steps, the windows asked, what the answer m
 
 @pytest.mark.parametrize("checkpoint_at", ["first", "penultimate", "last"])
 @pytest.mark.parametrize("shape", sorted(SHAPES))
-def test_symptom_p23_a_checkpoint_reader_answers_as_the_full_fold_for_each_shape_the_probe_found_p23fix_e4(
+def test_a_checkpoint_reader_answers_as_the_full_fold_for_each_shape_the_probe_found(
     tmp_path: Path, shape: str, checkpoint_at: str
 ) -> None:
     """The questions answer as the fold of every entry, with the checkpoint after the first, the next to last or the last entry.
@@ -953,7 +953,7 @@ def test_symptom_p23_a_checkpoint_reader_answers_as_the_full_fold_for_each_shape
     assert holds(through_checkpoint), through_checkpoint
 
 
-def test_symptom_p23_footprint_of_the_entry_that_removes_an_overwriter_names_the_slots_it_overwrote_p23fix_e4(
+def test_footprint_of_the_entry_that_removes_an_overwriter_names_the_slots_it_overwrote(
     tmp_path: Path,
 ) -> None:
     """Removing the span that overwrote slots 100 to 299 gives them back, so the entry's footprint holds them."""
@@ -978,7 +978,7 @@ def test_symptom_p23_footprint_of_the_entry_that_removes_an_overwriter_names_the
     ],
     ids=lambda v: str(v),
 )
-def test_symptom_p23_failed_run_question_says_true_whenever_a_failed_run_recorded_spans_p23fix_e4(
+def test_failed_run_question_says_true_whenever_a_failed_run_recorded_spans(
     tmp_path: Path, where: str, spans: bool, holds: bool
 ) -> None:
     """With a checkpoint the answer is False unless a failed run recorded spans; with none it is never False for one."""
@@ -1003,7 +1003,7 @@ def test_symptom_p23_failed_run_question_says_true_whenever_a_failed_run_recorde
 
 @pytest.mark.parametrize("rebuild", ["explicit", "automatic"])
 @pytest.mark.parametrize("stored", ["skipped_only", "active_and_skipped"])
-def test_symptom_p23_a_manifest_of_the_old_recorder_still_counts_skipped_spans_and_is_rebuilt_p23fix_e4(
+def test_a_manifest_of_the_old_recorder_still_counts_skipped_spans_and_is_rebuilt(
     tmp_path: Path, stored: str, rebuild: str
 ) -> None:
     """A manifest with no `summary` and no `failed` counted active spans only; readers answer as the fold, and a rebuild makes it current."""
@@ -1045,7 +1045,7 @@ def test_symptom_p23_a_manifest_of_the_old_recorder_still_counts_skipped_spans_a
     assert _asked(tmp_path, ((0, 8),)) == by_the_fold("fold-after")
 
 
-def test_symptom_p23_a_key_moved_to_another_group_after_a_checkpoint_leaves_the_old_group_empty_p23fix_e4(
+def test_a_key_moved_to_another_group_after_a_checkpoint_leaves_the_old_group_empty(
     tmp_path: Path,
 ) -> None:
     """Run r records `span_r_b_x_g` in group g; after a checkpoint it records the same key in group x_g."""
@@ -1071,7 +1071,7 @@ def test_symptom_p23_a_key_moved_to_another_group_after_a_checkpoint_leaves_the_
 
 
 @pytest.mark.parametrize("driver", sorted(DRIVERS))
-def test_symptom_p23_cost_an_absent_run_bucket_costs_the_calls_of_a_present_one_p23fix_e4(
+def test_cost_an_absent_run_bucket_costs_the_calls_of_a_present_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str
 ) -> None:
     """A tail entry whose `~runs` bucket the checkpoint lacks costs a reader the same calls and names as one whose bucket it holds."""
@@ -1112,7 +1112,7 @@ def _two_attempts(tmp_path: Path, *, first_completes: bool) -> None:
 
 
 @pytest.mark.parametrize("case", ["abandoned_under", "abandoned_tail", "completed_then_failed"])
-def test_symptom_p23_failed_run_question_counts_a_run_id_whose_earlier_attempt_recorded_a_span_p23fix_e4(
+def test_failed_run_question_counts_a_run_id_whose_earlier_attempt_recorded_a_span(
     tmp_path: Path, case: str
 ) -> None:
     """The run directory of `r` holds attempt 1's span, so the question says True, under a checkpoint or in the tail, and the guard names the span."""
@@ -1133,7 +1133,7 @@ def test_symptom_p23_failed_run_question_counts_a_run_id_whose_earlier_attempt_r
         assert m.failed_runs_may_hold_spans(product=PRODUCT) is True
 
 
-def test_symptom_p23_a_manifest_of_summary_2_is_not_trusted_and_the_next_writer_rebuilds_it_p23fix_e4(
+def test_a_manifest_of_summary_2_is_not_trusted_and_the_next_writer_rebuilds_it(
     tmp_path: Path,
 ) -> None:
     """Summary 2 counted a failed run by its own footprint, so its count says no span for `r`; a reader must read on, and the next checkpoint is summary 3."""

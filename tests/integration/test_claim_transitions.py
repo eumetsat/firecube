@@ -222,7 +222,7 @@ def test_late_heartbeat_after_force_clear_does_not_recreate_or_overwrite_claim(
 
 
 def test_heartbeat_in_flight_at_release_does_not_recreate_claim(claim_env: ClaimEnv) -> None:
-    # D10: release() raises ClaimReleaseError and leaves the record alone, or it succeeds.
+    # release() raises ClaimReleaseError and leaves the record alone, or it succeeds.
     service = claim_env.service(hb=HEARTBEAT_S, stale=1)
     domain = claim_env.domain("release-inflight")
     gate = claim_env.hold("A")
@@ -299,7 +299,7 @@ def test_claim_read_during_heartbeat_write_returns_the_claim(claim_env: ClaimEnv
 
 
 @pytest.mark.parametrize("claim_env", ["fsspec"], indirect=True)
-def test_acquire_refuses_with_claim_conflict_when_takeover_meets_ceph_409_symptom_p23_409d(
+def test_acquire_refuses_with_claim_conflict_when_takeover_meets_ceph_409(
     claim_env: ClaimEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A released record is taken over by compare_replace; a Ceph 409 there is a lost race, not an I/O error."""

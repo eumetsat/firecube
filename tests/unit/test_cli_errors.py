@@ -84,12 +84,10 @@ def test_cli_error_messages_and_exit_codes(subtests: Any, tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     "error",
     [
-        pytest.param(obstore_errors.GenericError, id="symptom_p23_n3-GenericError"),
-        pytest.param(
-            obstore_errors.PermissionDeniedError, id="symptom_p23_n3-PermissionDeniedError"
-        ),
-        pytest.param(obstore_errors.UnauthenticatedError, id="symptom_p23_n3-UnauthenticatedError"),
-        pytest.param(obstore_errors.NotFoundError, id="symptom_p23_n3-NotFoundError"),
+        pytest.param(obstore_errors.GenericError, id="GenericError"),
+        pytest.param(obstore_errors.PermissionDeniedError, id="PermissionDeniedError"),
+        pytest.param(obstore_errors.UnauthenticatedError, id="UnauthenticatedError"),
+        pytest.param(obstore_errors.NotFoundError, id="NotFoundError"),
     ],
 )
 def test_obstore_storage_failure_reading_a_run_record_exits_4_not_70(

@@ -30,7 +30,7 @@ requested window:
   ``test_multiprocess_race_managed_coord.py::test_shared_coord_chunk_multiprocess_race_loses_writes``
   (mark ``race``, excluded from the default lane); the corresponding
   fresh-managed GREEN gate lives in
-  ``test_preallocate_parallel_zero_loss.py::test_p12_parallel_writers_on_fresh_managed_shell_zero_loss``.
+  ``test_preallocate_parallel_zero_loss.py::test_parallel_writers_on_fresh_managed_shell_zero_loss``.
 * The only real cross-slot coord-chunk race is between two ``preallocate``
   runs, and the preallocate side serializes those through the atomic
   ``claim_coord_materialization_window`` (covered by
@@ -377,7 +377,7 @@ def test_scenario_b_fresh_managed_chunk_overlapping_peer_preserves_all_timestamp
     ``test_multiprocess_race_managed_coord.py::test_shared_coord_chunk_multiprocess_race_loses_writes``
     (mark ``race``, excluded from the default lane); the fresh-managed
     GREEN gate for parallel writers on a shared coord chunk lives in
-    ``test_preallocate_parallel_zero_loss.py::test_p12_parallel_writers_on_fresh_managed_shell_zero_loss``.
+    ``test_preallocate_parallel_zero_loss.py::test_parallel_writers_on_fresh_managed_shell_zero_loss``.
     """
     target = _preallocate(tmp_path)
     _set_coord_state_managed(target)

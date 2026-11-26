@@ -579,7 +579,7 @@ def test_cli_imports_only_the_public_surface() -> None:
     )
 
 
-def test_cli_surface_rows_of_the_read_view_are_gone_symptom_p23_cli_surface_p23fix_d1() -> None:
+def test_cli_surface_rows_of_the_read_view_are_gone() -> None:
     still = [
         f"{key!r}: import it from firecube.operations"
         for key in sorted(_surface_imports_found() & _SURFACE_READ_VIEW_ROWS.keys())
@@ -616,7 +616,7 @@ def _manager_access_lines(path: Path, function: str) -> list[int]:
 
 
 @pytest.mark.parametrize("command", _READ_COMMANDS)
-def test_symptom_p23_cli_reads_view_read_commands_reach_no_manager_p23fix_d1(
+def test_cli_read_view_read_commands_reach_no_manager(
     command: str,
 ) -> None:
     module, function = _READ_COMMANDS[command]
@@ -679,7 +679,7 @@ def _chunk_manager_construction_lines(tree: ast.Module) -> list[int]:
     return [n.lineno for n in nodes if isinstance(n, ast.Call) and is_chunk_manager(n.func)]
 
 
-def test_cli_constructs_no_chunk_manager_symptom_p23_cm_public_p23fix_c7() -> None:
+def test_cli_constructs_no_chunk_manager() -> None:
     found: dict[str, list[int]] = {}
     for path in _py_files(_CLI_ROOT):
         if lines := _chunk_manager_construction_lines(_parse(path)):
@@ -697,7 +697,7 @@ def test_cli_constructs_no_chunk_manager_symptom_p23_cm_public_p23fix_c7() -> No
     )
 
 
-def test_chunk_manager_is_not_public_symptom_p23_cm_public_p23fix_c7() -> None:
+def test_chunk_manager_is_not_public() -> None:
     import firecube.operations as operations
 
     imports = [
@@ -791,9 +791,7 @@ def _admission_tables() -> dict[str, set[str]]:
     return tables
 
 
-def test_symptom_p23_domains_p23fix_f3_every_write_domain_category_is_admitted_or_marker_covered() -> (
-    None
-):
+def test_every_write_domain_category_is_admitted_or_marker_covered() -> None:
     """A claim category in neither admission table is a conflict the admission would miss."""
     categories = _write_domain_categories()
     assert {"zarr_append", "zarr_region", "fresh_output"} <= categories.keys(), categories
@@ -813,7 +811,7 @@ def test_symptom_p23_domains_p23fix_f3_every_write_domain_category_is_admitted_o
     )
 
 
-def test_symptom_p23_domains_p23fix_f3_marker_covered_sets_of_core_and_maintenance_agree() -> None:
+def test_marker_covered_sets_of_core_and_maintenance_agree() -> None:
     """A category covered by the marker in one module and not in the other is a missed conflict."""
     from firecube.core.controlplane import repo
     from firecube.maintenance import _run
@@ -821,7 +819,7 @@ def test_symptom_p23_domains_p23fix_f3_marker_covered_sets_of_core_and_maintenan
     assert vars(repo)["_MARKER_COVERED_CATEGORIES"] == _run.MARKER_COVERED_CATEGORIES
 
 
-def test_symptom_p23_domains_p23fix_f3_admission_tables_of_core_and_maintenance_agree() -> None:
+def test_admission_tables_of_core_and_maintenance_agree() -> None:
     """The delete admits by the core table, a maintenance run by its own; a drift misses a claim."""
     from firecube.core.controlplane import manager
     from firecube.maintenance import _run
@@ -886,9 +884,7 @@ def _maintenance_claim_names() -> set[str]:
     return names
 
 
-def test_symptom_p23_domains_p23fix_f3_every_maintenance_claim_name_taken_in_src_is_admitted() -> (
-    None
-):
+def test_every_maintenance_claim_name_taken_in_src_is_admitted() -> None:
     """A maintenance claim whose name the admission does not read is a conflict it would miss."""
     from firecube.maintenance._run import ADMISSION_CLAIM_DOMAINS
 

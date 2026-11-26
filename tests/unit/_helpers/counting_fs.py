@@ -309,6 +309,8 @@ class CountingMotoServer(ThreadedMotoServer):
     def __init__(self) -> None:
         super().__init__(ip_address="127.0.0.1", port=0, verbose=False)
         self.requests: list[tuple[str, tuple[str, ...]]] = []
+        # One (prefix, delimiter, keys the response named) per listing; "" is no delimiter.
+        self.listings: list[tuple[str, str, tuple[str, ...]]] = []
         self._lock = threading.Lock()
 
     def _server_entry(self) -> None:
@@ -351,6 +353,12 @@ class CountingMotoServer(ThreadedMotoServer):
                 operation = f"Bucket{method}"
             with self._lock:
                 self.requests.append((operation, keys))
+            if operation.startswith("ListObjects"):
+                body = b"".join(app(environ, start_response))
+                named = tuple(m.decode() for m in re.findall(rb"<Key>([^<]*)</Key>", body))
+                with self._lock:
+                    self.listings.append((keys[0], query.get("delimiter", [""])[0], named))
+                return [body]
             return app(environ, start_response)
 
         self._server = make_server(self._ip_address, self._port, counted, True)
@@ -385,6 +393,7 @@ class CountingMotoServer(ThreadedMotoServer):
     def clear(self) -> None:
         with self._lock:
             self.requests.clear()
+            self.listings.clear()
 
     def binding(
         self, bucket: str, product: str, *, driver: str = "fsspec", label: str = "p"

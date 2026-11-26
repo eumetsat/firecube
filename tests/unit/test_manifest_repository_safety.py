@@ -228,9 +228,7 @@ def test_malformed_middle_line_fails_closed(temp_workspace):
 
 @pytest.mark.parametrize("damage", ["missing", "garbage"])
 @pytest.mark.parametrize("groups", [("F024",), ("F024", "F048")], ids=["one_run", "two_runs"])
-def test_damaged_checkpoint_block_falls_back_to_the_full_fold_p23fix_e2(
-    temp_workspace, damage, groups
-):
+def test_damaged_checkpoint_block_falls_back_to_the_full_fold(temp_workspace, damage, groups):
     """A missing or unreadable block answers as the full fold does, with one run or several."""
     product = "product"
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
@@ -253,7 +251,7 @@ def test_damaged_checkpoint_block_falls_back_to_the_full_fold_p23fix_e2(
     assert {c.key for c in manager.list_spans(product=product)} == keys
 
 
-def test_missing_run_json_is_surfaced_as_damaged_and_blocks_checkpoint_p23fix_e2(temp_workspace):
+def test_missing_run_json_is_surfaced_as_damaged_and_blocks_checkpoint(temp_workspace):
     product = "product"
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     _record_nonterminal_span(
@@ -287,7 +285,7 @@ def test_unreadable_run_json_is_surfaced_as_damaged(temp_workspace):
     assert runs[0].error == "unreadable_run_meta"
 
 
-def test_non_terminal_runs_block_checkpoint_until_abandoned_p23fix_e2(temp_workspace):
+def test_non_terminal_runs_block_checkpoint_until_abandoned(temp_workspace):
     product = "product"
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     _record_nonterminal_span(
@@ -303,7 +301,7 @@ def test_non_terminal_runs_block_checkpoint_until_abandoned_p23fix_e2(temp_works
     assert manager.list_spans(product=product) == ()
 
 
-def test_no_checkpoint_is_written_before_the_tenth_entry_p23fix_e2(temp_workspace):
+def test_no_checkpoint_is_written_before_the_tenth_entry(temp_workspace):
     product = "product"
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     _record_completed_span(
@@ -341,7 +339,7 @@ def _set_completed_at(temp_workspace, product: str, run_id: str, completed_at: f
     run_json.write_text(json.dumps(run_meta), encoding="utf-8")
 
 
-def test_fold_follows_ledger_number_not_completed_at_p23fix_e1a(temp_workspace):
+def test_fold_follows_ledger_number_not_completed_at(temp_workspace):
     """The run numbered later wins, whatever completed_at its run.json records."""
     product = "product"
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
@@ -378,7 +376,7 @@ def test_fold_follows_ledger_number_not_completed_at_p23fix_e1a(temp_workspace):
     assert [c.key for c in manager.list_spans(product=product)] == [new_key]
 
 
-def test_run_numbered_after_a_checkpoint_stays_visible_p23fix_e2(temp_workspace):
+def test_run_numbered_after_a_checkpoint_stays_visible(temp_workspace):
     """A run numbered after the checkpoint is visible even if run.json dates it before."""
     product = "product"
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
@@ -414,7 +412,7 @@ def test_custom_stale_threshold_persisted_to_run_json(temp_workspace):
 
 
 @pytest.mark.contract
-def test_v018_cache_layout_is_ignored_and_wal_replayed_p23fix_e2(temp_workspace):
+def test_v018_cache_layout_is_ignored_and_wal_replayed(temp_workspace):
     product = "product"
     manager = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
     key = _record_completed_span(
@@ -446,7 +444,7 @@ def test_v018_cache_layout_is_ignored_and_wal_replayed_p23fix_e2(temp_workspace)
 
 
 @pytest.mark.contract
-def test_write_checkpoint_writes_a_valid_chain_that_a_fresh_reader_consumes_p23fix_e2(
+def test_write_checkpoint_writes_a_valid_chain_that_a_fresh_reader_consumes(
     temp_workspace, monkeypatch
 ):
     product = "product"
@@ -502,7 +500,7 @@ def _span_coverage(group: str, slots: list[list[int]]) -> SpanCoverage:
     )
 
 
-def test_symptom_p23_zombie_p23fix_e1a_run_abandoned_elsewhere_shows_no_spans(temp_workspace):
+def test_zombie_run_abandoned_elsewhere_shows_no_spans(temp_workspace):
     """A run another process abandoned must show no span when its owner completes it afterwards."""
     product = "product"
     owner = ChunkManager(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
@@ -537,9 +535,7 @@ def test_symptom_p23_zombie_p23fix_e1a_run_abandoned_elsewhere_shows_no_spans(te
     assert [r.status for r in observer.list_runs(product=product)] != ["complete"]
 
 
-def test_symptom_p23_skew_p23fix_e1a_span_from_a_fast_clock_stays_deleted(
-    temp_workspace, monkeypatch
-):
+def test_skew_span_from_a_fast_clock_stays_deleted(temp_workspace, monkeypatch):
     """A delete made with a correct clock outlasts a span completed with a clock 120 s fast."""
     from firecube.core.controlplane import events
 
@@ -558,7 +554,7 @@ def test_symptom_p23_skew_p23fix_e1a_span_from_a_fast_clock_stays_deleted(
     assert fresh.list_spans(product=product) == ()
 
 
-def test_symptom_p23_stale_base_p23fix_e1b_delete_and_active_spans_agree_after_replan(
+def test_stale_base_delete_and_active_spans_agree_after_replan(
     temp_workspace,
 ):
     """A delete planned before a force_reingest took the same slots leaves payload and manifest

@@ -82,7 +82,7 @@ from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.runtime.recording import SpanRecorder
 from firecube.ingestor.types.context import IngestResult, OutputPaths, ResultMetrics
 from firecube.ingestor.types.result_metrics import PipelineMetrics, StorageMetrics
-from firecube.maintenance._run import MaintenanceRun
+from firecube.maintenance._run import MaintenanceRun, RunRecordFields
 from firecube.sdk import ExecutionParams, GenericParquetIngestor, GenericZarrIngestor
 from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_binding, make_test_context
@@ -1624,6 +1624,29 @@ def test_symptom_p23_upgrade_late_completion_p23fix_e3_an_old_started_run_comple
     assert run_json(store, "run-started")["status"] == "complete"
 
 
+def test_legacy_marker_restart_abandons_the_legacy_attempt_and_the_sweep_leaves_it_complete(
+    tmp_path: Path,
+) -> None:
+    """A restart of a run the upgrade carried over ends the legacy attempt first, as any restart does."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    m = open_manager(tmp_path)
+    run(m, "new", "grp", (30, 40))  # the first write upgrades the store
+    legacy = fc(store) / "attempts/run-started~ffffffffffffffffffffffffffffffff.json"
+    assert legacy in markers(store, "run-started")
+
+    start(m, "run-started")
+    own = [k for r, k in kinds(store) if r == "run-started"]
+    finish(m, "run-started")
+    with aged(4000):
+        m.abandon_stale_runs(product=PRODUCT, reason="sweep", dry_run=False)
+
+    assert own[:1] == ["abandon"], own
+    after = [k for r, k in kinds(store) if r == "run-started"]
+    assert after[-1] == "complete"
+    assert "abandon" not in after[after.index("complete") :]
+    assert legacy not in markers(store, "run-started")
+
+
 def test_symptom_p23_upgrade_sweep_p23fix_e3_the_sweep_of_an_old_started_run_leaves_its_run_json_abandoned(
     tmp_path: Path,
 ) -> None:
@@ -1893,6 +1916,27 @@ def test_symptom_p23_b3_p23fix_e3_an_entry_with_the_fence_token_for_another_kind
     assert (fc(store) / "schema.json").read_bytes() == schema
 
 
+def test_wedged_upgrade_message_names_the_run_that_ended_and_the_recovery_heading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run of the old release that ended after the fence is named, with the recovery page heading."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    _stop_upgrade_at(monkeypatch, "_checkpoint", after=False)
+    with pytest.raises(_Crash):
+        open_manager(tmp_path).open_for_writing(product=PRODUCT)
+    monkeypatch.undo()
+    old = fc(store) / "runs/run-started/run.json"
+    old.write_text(json.dumps({**json.loads(old.read_text()), "status": "complete"}))
+
+    with pytest.raises(ControlPlaneCorruptionError) as raised:
+        open_manager(tmp_path).open_for_writing(product=PRODUCT)
+
+    text = str(raised.value)
+    assert "run-started" in text
+    assert "An upgrade interrupted while an older writer ran" in text
+    assert "run the command again" not in text
+
+
 # --- lifecycle rules 21 to 27 ---------------------------------------------------------------------
 
 
@@ -1932,6 +1976,57 @@ def test_symptom_p23_rule22_p23fix_e1a_run_json_is_written_only_by_the_attempt_i
     live = [p for p in markers(store, "a") if not marker_doc(p)["tomb"]]
     assert path.read_bytes() == before
     assert json.loads(before)["attempt"] == marker_doc(live[0])["attempt"]
+
+
+def _replaced_attempt(tmp_path: Path) -> tuple[ChunkManager, ChunkManager]:
+    """Run ``r`` started by one manager, started again by a second, the first one's completion refused."""
+    first, second = open_manager(tmp_path), open_manager(tmp_path)
+    start(first, "r")
+    start(second, "r")
+    with pytest.raises(RunAlreadyTerminalError):
+        finish(first, "r")
+    return first, second
+
+
+def test_superseded_attempt_failure_numbers_nothing_and_leaves_the_new_attempt_to_complete(
+    tmp_path: Path,
+) -> None:
+    """After its completion is refused, the replaced process records no failure for the run."""
+    store = tmp_path / STORE
+    first, second = _replaced_attempt(tmp_path)
+    (old,) = [p for p in markers(store, "r") if marker_doc(p)["tomb"]]
+
+    with pytest.raises(RunAlreadyTerminalError):
+        SpanRecorder(first).register_run_failure(
+            run_id="r",
+            product=PRODUCT,
+            output_path="file:///tmp/x",
+            output_format="zarr",
+            slice_meta={"plugin": "t"},
+            error="boom",
+        )
+
+    assert kinds(store) == [("r", "abandon")]
+    assert entries(store)[0]["attempt"] == marker_doc(old)["attempt"]
+    finish(second, "r")
+    assert kinds(store) == [("r", "abandon"), ("r", "complete")]
+    assert run_json(store, "r")["status"] == "complete"
+
+
+def test_superseded_attempt_span_is_refused_and_stays_out_of_the_new_attempt(
+    tmp_path: Path,
+) -> None:
+    """A replaced process cannot append a span event to the run its replacement owns."""
+    first, second = _replaced_attempt(tmp_path)
+
+    store = tmp_path / STORE
+    with pytest.raises(RunAlreadyTerminalError):
+        span(first, "r", "g", 0, 10)
+    finish(second, "r")
+
+    assert second.spans_of_run(product=PRODUCT, run_id="r") == ()
+    written = "".join(p.read_text() for p in sorted((fc(store) / "runs/r").glob("events-*.jsonl")))
+    assert '"group"' not in written, "the replaced process wrote a span event into the new attempt"
 
 
 def test_symptom_p23_rule23_p23fix_e1a_an_abandon_that_a_completion_beat_reports_it(
@@ -2971,3 +3066,61 @@ def test_symptom_p23_rule15_p23fix_e2_a_hint_off_the_head_numbers_the_next_entry
     replayed = asked(tmp_path, runs=False)
     assert through_hint == replayed, "a checkpoint reader differs from the replay"
     assert through_hint["coverage"] == {"g": ((0, 10),)}
+
+
+class _ClientError(Exception):
+    """Stands for the error of a storage client library."""
+
+
+class _Stop(BaseException):
+    """An interrupt: the post-commit audit step must not swallow it."""
+
+
+@pytest.mark.parametrize("error", [OSError, _ClientError, _Stop])
+def test_symptom_p23_final_b1_audit_failure_after_commit(tmp_path: Path, error: type) -> None:
+    """D22: an Exception from the audit append after the terminal entry commits warns and never fails the run."""
+    store = tmp_path / STORE
+    m = open_manager(tmp_path)
+    real = FsspecFilesystem.create_if_absent
+    warnings: list[str] = []
+
+    def audit_write_fails(self: FsspecFilesystem, uri: Any, data: Any) -> Any:
+        if uri.path.endswith(".jsonl") and entries(store):
+            raise error("audit segment write failed")
+        return real(self, uri, data)
+
+    fields = RunRecordFields(target_uri=store.as_uri(), output_format="zarr", meta={})
+    run = MaintenanceRun(m, product=PRODUCT, op="archive_restore", run_id="restore", run_record=fields, warn=warnings.append)  # fmt: skip
+    run.admit(upgrade=True)
+    with patch.object(FsspecFilesystem, "create_if_absent", audit_write_fails), run.claimed():
+        run.start()
+        if error is _Stop:
+            with pytest.raises(_Stop):
+                run.complete()
+        else:
+            run.complete()
+            assert run_json(store, "restore")["status"] == "complete"
+            assert len(warnings) == 1
+            assert "is complete, but its maintenance record is not written" in warnings[0]
+    assert kinds(store) == [("restore", "complete")]
+    assert m.held_claims(product=PRODUCT) == ()
+    m.close()
+
+
+def test_superseded_attempt_maintenance_failure_numbers_nothing(tmp_path: Path) -> None:
+    """A maintenance run another manager started again records no failure when its completion is refused."""
+    store, m, other = tmp_path / STORE, open_manager(tmp_path), open_manager(tmp_path)
+    fields = RunRecordFields(target_uri=store.as_uri(), output_format="zarr", meta={})
+    run = MaintenanceRun(m, product=PRODUCT, op="archive_restore", run_id="restore", run_record=fields)  # fmt: skip
+    run.admit(upgrade=True)
+
+    with pytest.raises(RunAlreadyTerminalError), run.claimed():
+        run.start()
+        start(other, "restore")  # the same run id resumed by a second manager
+        run.complete()
+
+    assert kinds(store) == [("restore", "abandon")]
+    finish(other, "restore")
+    assert kinds(store) == [("restore", "abandon"), ("restore", "complete")]
+    m.close()
+    other.close()

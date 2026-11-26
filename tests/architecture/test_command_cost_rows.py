@@ -100,7 +100,7 @@ _COST_TEST = (
 
 def _cost(path: str) -> str:
     """The row of one path at a ledger tail of 20 entries on the fsspec driver."""
-    return f"{_COST_TEST}[symptom_p23_cost_{path}_p23fix_e4-fsspec-tail20]"
+    return f"{_COST_TEST}[cost_{path}-fsspec-tail20]"
 
 
 COST_TESTED: dict[str, tuple[str, ...]] = {
@@ -108,7 +108,7 @@ COST_TESTED: dict[str, tuple[str, ...]] = {
         _cost("slot_range"),
         _cost("force_reingest"),
         _cost("refused_rerun"),
-        f"{_COST_FILE}::test_symptom_p23_e1_p23fix_e2_resume_append_makes_the_same_driver_calls_at_any_history_size[fsspec]",
+        f"{_COST_FILE}::test_resume_append_makes_the_same_driver_calls_at_any_history_size[fsspec]",
     ),
     "zarr slots": (_cost("zarr_slots"),),
     "chunks list": (_cost("chunks_list"),),
@@ -237,7 +237,6 @@ _CALLER_ROWS = """
     core/controlplane/manager.py | ChunkManager.has_control_plane | scan_runs
     core/controlplane/manager.py | ChunkManager.has_runs | list_runs
     core/controlplane/manager.py | ChunkManager.latest_key_writes | scan_runs
-    core/controlplane/manager.py | ChunkManager.latest_pin | list_releases
     core/controlplane/manager.py | ChunkManager.list_runs | list_runs
     core/controlplane/manager.py | ChunkManager.list_spans | list_chunks
     core/controlplane/manager.py | ChunkManager.slot_coverage | list_spans

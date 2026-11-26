@@ -280,10 +280,53 @@ Without `--time-dim`, the command finds the time dimension from the
 `firecube_timestamp_state` array. A DirectZarr cube has no such array, so the
 command then uses the marker of its time coordinate.
 
+## An upgrade interrupted while an older writer ran
+
+Use this section when a command refuses with the message below. The first
+write of this version upgrades the control plane of a store that v0.1.8
+wrote. In the cause of the refusal, the upgrade stopped after its fence. A
+v0.1.8 writer was still active, and a run of the older release ended
+afterwards. Firecube does not change such a store. It refuses, and you
+recover the store by hand.
+
+The refusal reads:
+
+```text
+The upgrade of MY_PRODUCT was interrupted after its fence, and run <run id> of an older release ended after that. The schema.json still names the old layout. Do not repeat the command. Follow the recovery under the heading "An upgrade interrupted while an older writer ran" on the page docs/operations/chunk-manager/recover.md.
+```
+
+Do not repeat the command before you finish the recovery. The procedure
+below was verified on a local directory. It was not tested on an object
+store.
+
+In the steps below, `R` is the `.firecube/` directory of the product. For
+example, `R` is `/data/products/MY_PRODUCT.zarr/.firecube`.
+
+1. Stop every writer of both versions. Copy the `.firecube/` directory
+   to a safe place.
+2. Read `R/schema.json`. If it names `"layout": "ledger-v1"`, stop. The
+   upgrade finished and this procedure does not apply.
+3. List the files `R/ledger/*/*.json`. If the `"op"` of an entry is neither
+   `upgrade:<run id>` nor `upgrade-fence`, stop and report the entry.
+4. Read the fence run id. It is the `"run_id"` of the entry whose `"op"` is
+   `upgrade-fence`. Its usual value is `ledger-upgrade`.
+5. Delete every file under `R/checkpoint/` except
+   `.firecube-claims.lock`.
+6. Delete the files that match `R/attempts/*~ffffffffffffffffffffffffffffffff.json`.
+7. Delete the directory `R/runs/<fence run id>/`.
+8. Delete the files `R/ledger/*/*.json` from the highest number down. Keep
+   every `.firecube-claims.lock` file and `R/product.json`.
+9. Run the command again. The first write upgrades the store.
+
+If an interruption stops the deletions, finish the procedure from step 1.
+After the recovery, a run of this version finds the same runs, ledger,
+spans and slots as a store where no crash happened. Timestamps differ.
+
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
+| Refusal: "The upgrade of MY_PRODUCT was interrupted after its fence" | The upgrade stopped, and a run of v0.1.8 ended after it. The store still names the old layout. | Do not repeat the command. Follow [An upgrade interrupted while an older writer ran](#an-upgrade-interrupted-while-an-older-writer-ran). |
 | `started` run blocks resume | Firecube cannot prove the old process is dead. | Verify the process is gone, then use `chunks runs abandon`. It also releases the claims that only this run owns. |
 | `chunks runs abandon` exits 1 with "could not be listed" | Firecube recorded the abandon but could not list the claims. | Fix the listing error, then run the same abandon again. |
 | `Left claim` line after an abandon | More than one run can own the claim, or another writer replaced it. | Inspect the current owner with `chunks claims list`. Verify that writer is stopped, then use `chunks claims clear`. |

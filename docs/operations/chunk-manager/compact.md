@@ -91,7 +91,7 @@ The keys `blocks` and `active_spans` count the blocks of the checkpoint and the 
    Expected output:
 
    ```text
-   [dry-run] Would rebuild compact cache for product 'MY_PRODUCT'
+   [dry-run] Would rebuild checkpoint for product 'MY_PRODUCT'
    ```
 
 3. Rebuild the checkpoint:
@@ -103,15 +103,15 @@ The keys `blocks` and `active_spans` count the blocks of the checkpoint and the 
    Expected output:
 
    ```text
-   Rebuilt compact cache for MY_PRODUCT: checkpoint=1 head=1 repaired_blocks=0
+   Rebuilt checkpoint for MY_PRODUCT: checkpoint=1 head=1 repaired_blocks=0
    ```
 
-The message keeps the old words "compact cache". It reports the checkpoint. The command writes the checkpoint at the head of the ledger. It reads every block that the manifest names and rebuilds a block that is damaged or missing. `repaired_blocks` counts the rebuilt blocks.
+The command writes the checkpoint at the head of the ledger. It reads every block that the manifest names and rebuilds a block that is damaged or missing. `repaired_blocks` counts the rebuilt blocks.
 
 If the ledger holds no entry yet, the command writes no checkpoint and prints this line:
 
 ```text
-Rebuilt compact cache for MY_PRODUCT: the ledger holds no entry yet, so there is no checkpoint to write.
+Rebuilt checkpoint for MY_PRODUCT: the ledger holds no entry yet, so there is no checkpoint to write.
 ```
 
 To read the result in a script, use JSON:
@@ -141,9 +141,11 @@ If you abandoned a damaged run, a rebuild is not required. See [Abandon A Damage
 
 ## Upgrade A Store Of The Old Layout
 
-The first writer of this version upgrades a store of the old layout, once. `firecube chunks compact rebuild` is such a writer. The upgrade scans the run history, numbers every run that ended and writes a checkpoint. A test measured 1,368 driver calls on `fsspec` and 1,408 on `obstore` at 100 prior runs. A campaign at 1,000 prior runs has not run.
+The first writer of this version upgrades a store of the old layout, once. `firecube chunks compact rebuild` is such a writer. The upgrade scans the run history, numbers every run that ended and writes a checkpoint. A measurement on a store of 1,000 old runs on moto counted HTTP requests. The first write after the upgrade cost 5,430 requests on `fsspec` and 5,401 on `obstore`. The second write cost 131 and 113 requests. The first write costs about five requests for each old run, once. Firecube holds it to 5R + 512 requests, where R is the number of old runs.
 
-If many pods start on a cube of Firecube 0.1.8, each pod that starts before the upgrade ends pays this cost. Run one ingest or `firecube chunks compact rebuild` first. Then the pods find the new layout.
+A smaller test at 100 old runs counted driver calls, not HTTP requests. It measured 1,368 on `fsspec` and 1,408 on `obstore`. The two units differ, so do not compare the two measurements.
+
+If many pods start on a cube of Firecube 0.1.8, each pod that starts before the upgrade ends pays this cost. Run one ingest or `firecube chunks compact rebuild` on one pod first. Then the pods find the new layout.
 
 The upgrade deletes the files of `.firecube/active/` and `.firecube/compact/`. Firecube ignores `.firecube/snapshots/` and `.firecube/LATEST.json`. Delete them to free the space.
 
@@ -163,7 +165,7 @@ The JSON keys of both commands changed. In the output of `rebuild`, read `checkp
 |---|---|---|
 | `No checkpoint found for MY_PRODUCT` | The store holds no checkpoint. A reader replays the ledger. | Run `firecube chunks compact rebuild`. |
 | `Error: The checkpoint hint ... is damaged ... Rebuild the checkpoint.` (exit 1) | The file `_hint.json` or the manifest that it names is damaged. | Run `firecube chunks compact rebuild`. |
-| `Cannot rebuild compact cache ... non-terminal runs exist` (exit 1) | A run has not ended or its record is damaged. | Wait for the run, or abandon it. See [Recover Runs And Claims](recover.md) and [Abandon A Damaged Run](abandon-damaged-run.md). |
+| `Cannot rebuild checkpoint for MY_PRODUCT: non-terminal runs exist: ...` (exit 1) | A run has not ended or its record is damaged. | Wait for the run, or abandon it. See [Recover Runs And Claims](recover.md) and [Abandon A Damaged Run](abandon-damaged-run.md). |
 | `Run ... is damaged (...), and its spans cannot be judged, so nothing is read.` (exit 1) | A completed run has an event segment that does not parse. | See [Abandon A Damaged Run](abandon-damaged-run.md#a-completed-run-with-an-unreadable-segment). |
 
 ## Next Steps

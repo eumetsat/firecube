@@ -536,7 +536,7 @@ def test_gate_accepts_a_get_with_a_default_that_names_no_finished_status(source:
     assert classify_findings(source) == []
 
 
-def test_only_the_run_state_module_classifies_a_run_record_symptom_c6() -> None:
+def test_only_the_run_state_module_classifies_a_run_record() -> None:
     trees = {
         path: ast.parse(path.read_text(encoding="utf-8"))
         for path in sorted(Path("src/firecube").rglob("*.py"))

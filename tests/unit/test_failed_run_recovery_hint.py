@@ -120,12 +120,10 @@ def test_append_resume_existing_message_says_skip():
 @pytest.mark.parametrize(
     ("command", "damage"),
     [
-        pytest.param("ingest", None, id="symptom_p23_n2-ingest-started-run"),
-        pytest.param(
-            "ingest", "run_json_missing_with_segments", id="symptom_p23_n2-ingest-damaged-run"
-        ),
-        pytest.param("metadata_set", None, id="symptom_p23_n2-metadata-set-started-run"),
-        pytest.param("release_create", None, id="symptom_p23_n2-release-create-started-run"),
+        pytest.param("ingest", None, id="ingest-started-run"),
+        pytest.param("ingest", "run_json_missing_with_segments", id="ingest-damaged-run"),
+        pytest.param("metadata_set", None, id="metadata-set-started-run"),
+        pytest.param("release_create", None, id="release-create-started-run"),
     ],
 )
 def test_refusal_names_an_abandon_command_that_carries_the_confirmation_flag(

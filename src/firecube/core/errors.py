@@ -579,7 +579,7 @@ class ResolvedIndexAttrsConflictError(ManifestError):
 
 
 class ControlPlaneCorruptionError(ManifestError):
-    """The `.firecube/` WAL or compact-cache contents are internally inconsistent."""
+    """The `.firecube/` WAL or checkpoint contents are internally inconsistent."""
 
 
 class ClaimConflictError(FirecubeError):

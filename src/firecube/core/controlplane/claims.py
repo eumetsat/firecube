@@ -42,7 +42,7 @@ import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Any, Literal, NoReturn, Protocol, cast
+from typing import Any, Literal, NoReturn, cast
 
 from firecube.core.controlplane.product_label import check_product_label, stamp_product_label
 from firecube.core.controlplane.types import (
@@ -70,26 +70,6 @@ DEFAULT_HEARTBEAT_INTERVAL_S = 30
 DEFAULT_STALE_THRESHOLD_S = 120
 
 log = logging.getLogger(__name__)
-
-
-class ClaimService(Protocol):
-    """Pluggable claim backend interface."""
-
-    def acquire(self, *, product: str, domain: WriteDomain, owner_id: str) -> ClaimHandle:
-        """Acquire an exclusive write claim for the given domain."""
-        ...
-
-    def list_claims(self, *, product: str | None = None) -> list[ClaimInfo]:
-        """List active claims, optionally filtered by product."""
-        ...
-
-    def list_stale_claims(self, *, product: str) -> list[ClaimInfo]:
-        """List stale claims for one product."""
-        ...
-
-    def clear_claim(self, *, product: str, domain_id: str, force: bool = False) -> bool:
-        """Release a claim by domain ID; force=True overrides stale checks."""
-        ...
 
 
 class ClaimLossLatch:

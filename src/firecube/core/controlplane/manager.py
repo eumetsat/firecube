@@ -91,7 +91,6 @@ from firecube.core.controlplane.types import (
     KeyWrite,
     ResolvedIndexRecord,
     RunInfo,
-    RunJournal,
     RunProducer,
     SlotIndexModelRecord,
     SpanCoverage,
@@ -120,10 +119,7 @@ from firecube.core.errors import (
 )
 from firecube.core.filesystem import StorageFilesystem
 from firecube.core.filesystem.protocol import StorageFilesystemFull
-from firecube.core.slot_index import (
-    SLOT_INDEX_MODEL_ATTR,
-    SLOT_INDEX_MODEL_IDENTITY_HASH_ATTR,
-)
+from firecube.core.slot_index import SLOT_INDEX_MODEL_IDENTITY_HASH_ATTR
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.guard._unit_locks import _store_identity
@@ -363,39 +359,6 @@ def _restore_writes(run_id: str, data: bytes) -> dict[tuple[str, str], str]:
         ) from exc
 
 
-def _plan_envelope(run_id: str, data: bytes) -> tuple[str | None, str | None]:
-    """Return the `resumed_from` and the revision step id, or `None`, that a plan journal names.
-
-    Raises:
-        RunJournalUnreadableError: The journal does not parse, or `resumed_from` is absent
-            or neither a run id nor null.
-    """
-    try:
-        content = _journal_object(data)
-        resumed_from = content["resumed_from"]
-        if resumed_from is not None and not isinstance(resumed_from, str):
-            raise TypeError("resumed_from is not a run id or null")
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise RunJournalUnreadableError(
-            f"the journal of run {run_id} cannot be read: {exc}", run_id=run_id
-        ) from exc
-    step = content.get("step")
-    step_id = step.get("id") if isinstance(step, dict) else None
-    return resumed_from, None if step_id is None else str(step_id)
-
-
-def _chain_depth(run_id: str, resumed: Mapping[str, str | None]) -> int:
-    """Count the journaled runs that `run_id` carries on, following `resumed_from` links."""
-    depth, current, seen = 0, run_id, set()
-    while (origin := resumed[current]) is not None and origin in resumed:
-        if current in seen:
-            break
-        seen.add(current)
-        current = origin
-        depth += 1
-    return depth
-
-
 def _json_repr(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -538,10 +501,6 @@ class ChunkManager:
     def get_control_root(self, product: str) -> str:
         """Return the resolved .firecube/ control root URI."""
         return self.repo.get_control_root_uri(product)
-
-    def get_latest_pointer(self, product: str) -> str:
-        """Return the URI of the product's checkpoint hint, `checkpoint/_hint.json`."""
-        return self.repo.get_latest_pointer_uri(product)
 
     def close(self) -> None:
         """Close the repository, flushing writers, and remove a temporary workspace it created."""
@@ -2397,6 +2356,7 @@ class ChunkManager:
             result.previewed.append(run_id)
             ended_before = info is not None and info.is_terminal
             abandoned = renewed = damaged = False
+            ended_attempts: set[str] = set()
             for view in stale:
                 settled = settle_attempt(fs, ledger, control, view)
                 if settled.outcome is AbandonOutcome.DAMAGED:
@@ -2408,6 +2368,7 @@ class ChunkManager:
                     continue
                 if settled.outcome is AbandonOutcome.NO_MARKER:
                     continue  # whoever removed the marker ended the attempt
+                ended_attempts.add(view.attempt)
                 winner = settled.winner
                 run_meta = control.join(RUNS_DIRNAME, run_id, "run.json")
                 record = read_run_record(fs, run_meta, run_id)
@@ -2443,19 +2404,32 @@ class ChunkManager:
                         ),
                     )
                 abandoned = abandoned or settled.outcome is AbandonOutcome.ABANDONED
+            # A run whose run.json names an unended attempt the sweep did not end is live.
+            live_elsewhere = False
+            if abandoned and not ended_before:
+                latest = read_run_record(fs, control.join(RUNS_DIRNAME, run_id, "run.json"), run_id)
+                live_elsewhere = (
+                    latest is not None
+                    and not latest.record.is_terminal
+                    and latest.attempt is not None
+                    and latest.attempt not in ended_attempts
+                )
+            ends_run = abandoned and not ended_before and not live_elsewhere
             if damaged:
                 result.skipped_damaged.append(run_id)
-                if abandoned and not ended_before:
+                if ends_run:
                     result.abandoned.append(run_id)
                 continue
             if renewed:
                 # A live attempt of the run renewed its marker: its claims and markers stay.
                 result.skipped_fresh.append(run_id)
-                if abandoned and not ended_before:
+                if ends_run:
                     result.abandoned.append(run_id)
                 continue
-            if abandoned and not ended_before:
+            if ends_run:
                 result.abandoned.append(run_id)
+            elif live_elsewhere:
+                result.skipped_fresh.append(run_id)
             else:
                 result.skipped_already_terminal.append(run_id)
             settled_runs.append((run_id, stale))
@@ -2734,24 +2708,6 @@ class ChunkManager:
         with authority_cm as authority:
             ensure_group(authority, store, "")
             set_attributes(authority, store, "", attrs)
-
-    def _mirror_attrs(self, product: str, record: SlotIndexModelRecord) -> None:
-        """Write the slot-index model attrs to the zarr root group.
-
-        Writer of the reserved slot-index root attrs; bypasses the
-        reserved-root-attrs guard by design (the guard blocks external
-        user/plugin code paths only). No production code calls it. It writes
-        the same value deterministically from the CP record, so repeated
-        calls converge on identical attrs.
-        """
-        self._write_root_mirror(
-            product,
-            "slot_index_model",
-            {
-                SLOT_INDEX_MODEL_ATTR: record.model.canonical_bytes().decode("utf-8"),
-                SLOT_INDEX_MODEL_IDENTITY_HASH_ATTR: record.identity_hash,
-            },
-        )
 
     def _mirror_resolved_index_attrs(self, product: str, record: ResolvedIndexRecord) -> None:
         """Write the resolved-index attrs to the zarr root group.
@@ -3149,38 +3105,6 @@ class ChunkManager:
                 found.append((run, data))
         return found
 
-    def latest_journaled_run(
-        self, *, product: str, kind: str, step: str | None = None
-    ) -> RunJournal | None:
-        """Return the last journal of the run chain whose ids start with `kind`, with its run.
-
-        A journal sorts after every journal it carries on through `resumed_from`, whatever
-        the start times; journals at the same depth sort by run id. A journal whose run start
-        was never recorded counts, with no run. With `step`, only a journal naming that
-        revision step under `step.id` is returned.
-
-        Raises:
-            JournaledRunsUnreadableError: A run under `kind` cannot be read, or a journaled
-                one is damaged.
-            RunJournalUnreadableError: A journal under `kind` does not parse, or its
-                `resumed_from` is absent or no run id.
-        """
-        journaled, recorded = self._journaled(product, kind, refuse_prefix=True)
-        journals: dict[str, bytes] = {}
-        resumed: dict[str, str | None] = {}
-        steps: dict[str, str | None] = {}
-        for run_id in journaled:
-            data = self.find_run_journal(product=product, run_id=run_id)
-            if data is None:
-                continue
-            journals[run_id] = data
-            resumed[run_id], steps[run_id] = _plan_envelope(run_id, data)
-        candidates = [run_id for run_id in journals if step is None or steps[run_id] == step]
-        if not candidates:
-            return None
-        last = max(candidates, key=lambda run_id: (_chain_depth(run_id, resumed), run_id))
-        return RunJournal(run_id=last, run=recorded.get(last), journal=journals[last])
-
     def latest_key_writes(
         self, *, product: str, keys: Iterable[str | tuple[str, str]]
     ) -> dict[tuple[str, str], KeyWrite | None]:
@@ -3469,17 +3393,6 @@ class ChunkManager:
 
         fs, root = self._releases_store(product)
         return releases.list_records(fs, root)
-
-    def latest_pin(self, *, product: str) -> StoredRelease | None:
-        """Return the newest pinned release, or `None` when the product has none.
-
-        Raises:
-            ControlPlaneCorruptionError: A record does not parse or sits under another version's key.
-        """
-        from firecube.core.controlplane import releases
-
-        pinned = [r for r in self.list_releases(product) if r.kind == releases.RELEASE_KIND_PINNED]
-        return pinned[-1] if pinned else None
 
     def find_release(self, product: str, version: str) -> StoredRelease | None:
         """Return the record of release `version`, or `None` when the product has none."""

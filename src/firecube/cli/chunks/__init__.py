@@ -46,7 +46,7 @@ def chunks(
 
     \b
     firecube tracks chunk state in a product-local control plane
-    (event log, compact cache, claims). use chunks list to inspect, chunks delete
+    (event log, checkpoint, claims). use chunks list to inspect, chunks delete
     to remove storage and records, and chunks runs to review ingestion run
     history"""
     start_observability(ctx, "firecube-chunks")

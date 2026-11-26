@@ -1576,7 +1576,8 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                         completed_first = found
                     execution_result.registered = True
             if completed_first is not None:
-                # The run's completion took effect before the error: no failure is recorded (D22).
+                # The run's completion took effect before the error, so no failure is
+                # recorded (decision of 2026-11-23).
                 self._log.warning(
                     "Run %s is complete by its ledger entry, but a step after it failed: %s. %s",
                     run_id,

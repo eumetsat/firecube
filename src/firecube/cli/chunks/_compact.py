@@ -76,7 +76,7 @@ def rebuild_cmd(
     product_name = product.label
 
     if dry_run:
-        click.echo(f"[dry-run] Would rebuild compact cache for product '{product_name}'")
+        click.echo(f"[dry-run] Would rebuild checkpoint for product '{product_name}'")
         return
 
     result = product.manager.write_checkpoint(product_name)
@@ -88,12 +88,12 @@ def rebuild_cmd(
     repaired = result.get("repaired") or []
     if not result.get("checkpoint"):
         click.echo(
-            f"Rebuilt compact cache for {product_name}: the ledger holds no entry yet, "
+            f"Rebuilt checkpoint for {product_name}: the ledger holds no entry yet, "
             "so there is no checkpoint to write."
         )
         return
     click.echo(
-        f"Rebuilt compact cache for {product_name}: checkpoint={result.get('checkpoint')} "
+        f"Rebuilt checkpoint for {product_name}: checkpoint={result.get('checkpoint')} "
         f"head={result.get('head')} repaired_blocks={len(repaired)}"
     )
 
@@ -102,7 +102,7 @@ def rebuild_cmd(
     "status",
     epilog="""\b
 Examples:
-  # check compact cache status for a product
+  # check checkpoint status for a product
   firecube chunks compact status --target file:///data/products/MY_PRODUCT.zarr
 
 \b

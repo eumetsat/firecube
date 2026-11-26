@@ -479,11 +479,97 @@ class FsspecFilesystem:
         return self._fs.exists(self._to_path(uri))
 
     def ls(self, uri: StorageUri, detail: bool = False, refresh: bool = False) -> list:
-        # Only forward the keyword when asked: every fsspec filesystem accepts it
-        # (s3fs answers from a dircache otherwise), but a plain call stays as it was.
-        kwargs = {"refresh": True} if refresh else {}
-        entries = self._fs.ls(self._to_path(uri), detail=detail, **kwargs)
+        if self._binding.identity.product_uri.protocol == "s3" and uri.protocol == "s3":
+            entries = self._s3_ls(self._to_path(uri), detail=detail, refresh=refresh)
+        else:
+            # Only forward the keyword when asked: every fsspec filesystem accepts it
+            # (s3fs answers from a dircache otherwise), but a plain call stays as it was.
+            kwargs = {"refresh": True} if refresh else {}
+            entries = self._fs.ls(self._to_path(uri), detail=detail, **kwargs)
         return [entry for entry in entries if not _is_hidden_listing_entry(entry)]
+
+    def _s3_ls(self, path: str, *, detail: bool, refresh: bool) -> list:
+        """Answer as s3fs ``ls`` answers, without listing the parent of a path that holds no directory.
+
+        s3fs looks for a file of that name in the whole parent listing, one request per 1,000
+        siblings. This method asks for the first key that starts with the name.
+
+        Raises:
+            FileNotFoundError: No directory and no file exists at ``path``.
+        """
+        from fsspec.asyn import sync
+
+        fs = self._fs
+        name = fs._strip_protocol(path).rstrip("/")
+        if "/" not in name:
+            # The store root lists buckets and a bucket lists itself; s3fs lists no parent here.
+            kwargs = {"refresh": True} if refresh else {}
+            return fs.ls(path, detail=detail, **kwargs)
+        files = sync(fs.loop, fs._lsdir, name, refresh)
+        if not files:
+            files = [
+                entry
+                for entry in self._s3_entries_beside(name, refresh=refresh)
+                if entry["name"].rstrip("/") == name and entry["type"] != "directory"
+            ]
+            if not files:
+                raise FileNotFoundError(name)
+        return files if detail else sorted(entry["name"] for entry in files)
+
+    def _s3_entries_beside(self, name: str, *, refresh: bool) -> list[dict[str, Any]]:
+        """Return listing entries of the parent of ``name`` that include any file named ``name``.
+
+        A cached parent listing answers when ``refresh`` is false, as in s3fs. Otherwise one
+        delimiter listing of at most one key starting with ``name`` answers and fills no cache.
+        A key sorts before every key it prefixes, so that one key is the file when it exists.
+        With ``refresh`` the cached parent listing is dropped, since s3fs would have re-listed it.
+        A store error answers no entry, as in s3fs.
+        """
+        from botocore.exceptions import ClientError
+        from fsspec.asyn import sync
+        from s3fs.errors import translate_boto_error
+
+        fs = self._fs
+        parent = fs._parent(name)
+        if refresh:
+            fs.dircache.pop(parent, None)
+        else:
+            with contextlib.suppress(KeyError):
+                return fs.dircache[parent]
+        # Not `split_path`: it cuts the key at "?versionId=", and s3fs compares the whole name.
+        bucket, key = fs._find_bucket_key(name.lstrip("/"))
+
+        async def _list() -> list[dict[str, Any]]:
+            # One request, as s3fs `_iterdir` sends it but without the paginator, which keeps
+            # requesting pages while a page holds directory prefixes only.
+            await fs.set_session()
+            s3 = await fs.get_s3(bucket)
+            if fs.version_aware:
+                method, contents_key = s3.list_object_versions, "Versions"
+            else:
+                method, contents_key = s3.list_objects_v2, "Contents"
+            try:
+                page = await method(
+                    Bucket=bucket, Prefix=key, Delimiter="/", MaxKeys=1, **fs.req_kw
+                )
+            except ClientError as exc:
+                translated = translate_boto_error(exc)
+                if isinstance(translated, OSError):
+                    return []
+                raise translated from exc
+            except OSError:
+                return []
+            entries: list[dict[str, Any]] = []
+            for entry in page.get(contents_key, []):
+                if not fs.version_aware or entry.get("IsLatest"):
+                    entry["type"] = "file"
+                    entry["size"] = entry["Size"]
+                    fs._fill_info(entry, bucket, versions=False)
+                    entries.append(entry)
+            return entries
+
+        # fsspec leaves ``sync`` unannotated, so its inferred return type is wrong.
+        return cast("list[dict[str, Any]]", sync(fs.loop, _list))
 
     def isdir(self, uri: StorageUri) -> bool:
         return self._fs.isdir(self._to_path(uri))

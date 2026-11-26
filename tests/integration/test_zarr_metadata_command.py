@@ -161,7 +161,7 @@ def _claim_files(store: Path) -> list[Path]:
 
 
 def _sweep_tombstones(store: Path) -> None:
-    """Run the stale sweep that removes the tombstone an abandon leaves (rule 8).
+    """Run the stale sweep that removes the tombstone an abandon leaves.
 
     The admission refuses on every attempt marker until then. The sweep needs the marker's
     `hb` stale, 120 s after the dead command's last beat, so the marker is aged here.
@@ -259,7 +259,7 @@ def test_metadata_apply_applies_the_step_once_over_untouched_chunks(tmp_path, fm
             not n["attributes_changed"] and not n["attributes_removed"] for n in nodes.values()
         )
         root_added = dict(nodes[""]["attributes_added"])
-        stamp = root_added.pop("firecube_last_modifier")  # P19: separate from the step's own
+        stamp = root_added.pop("firecube_last_modifier")  # separate from the step's own
         assert (stamp["operation"], stamp["step_id"]) == ("zarr_metadata_revision", RETITLE)
         assert stamp["run_id"] == run_id
         assert root_added == {"title": "Retitled", "institution": "Fixture Institute"}
@@ -375,7 +375,7 @@ def test_interrupted_migration_resumes_from_its_journal_or_refuses_a_hand_edit(
         return
     journaled = {p: _tree(store, firecube=False)[p] for p in written}
     with monkeypatch.context() as resume:
-        resume.setattr(cli_test_plugin, "REPLAN_FORBIDDEN", True)  # P17: at every checkpoint
+        resume.setattr(cli_test_plugin, "REPLAN_FORBIDDEN", True)  # at every checkpoint
         _apply(store, RETITLE)
     after = _tree(store, firecube=False)
     assert {p: after[p] for p in written} == journaled  # the rerun replays, never rewrites them
@@ -928,7 +928,7 @@ def test_step_already_applied_by_hand_is_adopted_not_executed(tmp_path, fmt):
     assert meta["outcome"] == "adopted"
     assert _chunks(store) == chunks
     now = _attrs(store)
-    stamp = now.pop("firecube_last_modifier")  # P19: the adopted step is stamped too
+    stamp = now.pop("firecube_last_modifier")  # the adopted step is stamped too
     assert (stamp["operation"], stamp["step_id"], stamp["run_id"]) == (
         "zarr_metadata_revision",
         RETITLE,
@@ -1070,7 +1070,7 @@ def test_adopt_product_library_dry_run_reports_the_label_and_writes_nothing(tmp_
 
 @FORMATS
 @pytest.mark.parametrize("command", ["apply", "set"])
-def test_ctrl_c_right_after_the_snapshot_leaves_a_run_the_snapshot_names_symptom_l3(
+def test_ctrl_c_right_after_the_snapshot_leaves_a_run_the_snapshot_names(
     tmp_path, monkeypatch, fmt, command
 ):
     store = _store(tmp_path, fmt)
@@ -1100,9 +1100,7 @@ def test_ctrl_c_right_after_the_snapshot_leaves_a_run_the_snapshot_names_symptom
 
 
 @pytest.mark.parametrize("end", ["failed", "abandoned"])
-def test_adopt_after_a_failed_or_abandoned_adopt_run_adopts_the_store_symptom_l5(
-    tmp_path, monkeypatch, end
-):
+def test_adopt_after_a_failed_or_abandoned_adopt_run_adopts_the_store(tmp_path, monkeypatch, end):
     store = _store(tmp_path, 3, adopt=False)
     args = ["adopt", "--target", store.as_uri(), "--product-name", "p.zarr", *CONFIRM]
     if end == "failed":
@@ -2552,9 +2550,7 @@ def test_patch_with_a_numpy_value_is_refused_naming_the_key_and_writes_nothing(
     [float("nan"), float("inf"), np.float64(1.5), np.str_("text")],
     ids=["nan", "infinity", "numpy-float64", "numpy-str"],
 )
-def test_patch_symptom_b2_value_json_cannot_carry_is_refused_at_plan_time(
-    tmp_path, monkeypatch, value
-):
+def test_patch_value_json_cannot_carry_is_refused_at_plan_time(tmp_path, monkeypatch, value):
     """NaN, Infinity and the NumPy subclasses of float and str are refused like any other non-JSON value."""
     store = _store(tmp_path, 3)
     monkeypatch.setattr(

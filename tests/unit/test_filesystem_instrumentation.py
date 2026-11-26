@@ -80,7 +80,7 @@ _WRAPPED_CALLS = {
 @pytest.mark.unit
 class TestWrappedCallErrorCounting:
     @pytest.mark.parametrize("operation", sorted(_WRAPPED_CALLS))
-    def test_symptom_n1a_not_found_is_a_request_not_a_client_error(self, operation: str) -> None:
+    def test_not_found_is_a_request_not_a_client_error(self, operation: str) -> None:
         with collect_filesystem_metrics() as metrics, pytest.raises(FileNotFoundError):
             _WRAPPED_CALLS[operation](FileNotFoundError("missing"))
 
@@ -97,9 +97,7 @@ class TestWrappedCallErrorCounting:
         ],
         ids=["permission", "retryable-oserror"],
     )
-    def test_symptom_n1b_real_errors_still_count(
-        self, operation: str, exc: Exception, retryable: int
-    ) -> None:
+    def test_real_errors_still_count(self, operation: str, exc: Exception, retryable: int) -> None:
         with collect_filesystem_metrics() as metrics, pytest.raises(type(exc)):
             _WRAPPED_CALLS[operation](exc)
 

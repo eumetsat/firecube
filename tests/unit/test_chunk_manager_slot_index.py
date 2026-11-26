@@ -25,14 +25,13 @@ from typing import Any
 
 import pytest
 import zarr
-from zarr.storage import FsspecStore, LocalStore, MemoryStore
+from zarr.storage import LocalStore
 
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
     ResolvedIndexRecord,
-    SlotIndexModelRecord,
     WriteDomain,
     canonical_index_bytes,
 )
@@ -140,80 +139,6 @@ def test_get_slot_index_model_propagates_non_missing_read_errors(
 
 
 @pytest.mark.unit
-def test_mirror_attrs_for_remote_product_uses_driver_aware_zarr_store(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-):
-    cm = _make_manager(tmp_path)
-    model = _model()
-    record = SlotIndexModelRecord(
-        model=model,
-        identity_hash=model.identity_hash,
-        schema_version="v1",
-        recorded_at="2026-01-01T00:00:00Z",
-        recorded_by_run_id="run-1",
-    )
-    remote_store = MemoryStore()  # no root group yet: the mirror creates it
-    sentinel_storage_options = {"client_kwargs": {"endpoint_url": "https://example.invalid"}}
-    create_calls: list[dict[str, object]] = []
-    from_url_calls: list[tuple[str, object, bool]] = []
-
-    class _StoreHandle:
-        """Shaped like the fsspec driver's handle: a URI string plus options."""
-
-        def zarr_kwargs(self) -> dict[str, object]:
-            return {
-                "store": "s3://bucket/prod1.zarr",
-                "storage_options": sentinel_storage_options,
-            }
-
-    def fake_create_zarr_store(*, uri: str, storage_config: object, mode: str):
-        create_calls.append({"uri": uri, "storage_config": storage_config, "mode": mode})
-        return _StoreHandle()
-
-    def fail_create_obstore_store(*args: object, **kwargs: object):
-        _ = (args, kwargs)
-        raise AssertionError(
-            "slot-index root attrs must use create_zarr_store, not create_obstore_store directly"
-        )
-
-    monkeypatch.setattr(
-        ChunkManager,
-        "get_product_root",
-        lambda self, product: "s3://bucket/prod1.zarr",
-    )
-    monkeypatch.setattr(
-        "firecube.core.filesystem.store_factory.create_zarr_store",
-        fake_create_zarr_store,
-    )
-    monkeypatch.setattr(
-        "firecube.core.filesystem.store_factory.create_obstore_store",
-        fail_create_obstore_store,
-    )
-
-    def fake_from_url(
-        url: str, storage_options: object = None, read_only: bool = False
-    ) -> MemoryStore:
-        from_url_calls.append((url, storage_options, read_only))
-        return remote_store
-
-    monkeypatch.setattr(FsspecStore, "from_url", fake_from_url)
-
-    cm._mirror_attrs("prod1", record)
-
-    assert create_calls == [
-        {
-            "uri": "s3://bucket/prod1.zarr",
-            "storage_config": cm.storage_config,
-            "mode": "a",
-        }
-    ]
-    assert from_url_calls == [("s3://bucket/prod1.zarr", sentinel_storage_options, False)]
-    stored = zarr.open_group(store=remote_store, mode="r", zarr_format=3).attrs
-    assert stored[SLOT_INDEX_MODEL_ATTR] == model.canonical_bytes().decode("utf-8")
-    assert stored[SLOT_INDEX_MODEL_IDENTITY_HASH_ATTR] == model.identity_hash
-
-
-@pytest.mark.unit
 def test_root_creation_by_a_paused_mirror_does_not_erase_a_completed_mirror(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -224,13 +149,6 @@ def test_root_creation_by_a_paused_mirror_does_not_erase_a_completed_mirror(
     """
     cm = _make_manager(tmp_path)
     model = _model()
-    legacy = SlotIndexModelRecord(
-        model=model,
-        identity_hash=model.identity_hash,
-        schema_version="v1",
-        recorded_at="2026-01-01T00:00:00Z",
-        recorded_by_run_id="run-1",
-    )
     index = {"schema_version": "v1", "name": "idx", "groups": {}}
     resolved = ResolvedIndexRecord(
         recorded_at="2026-01-01T00:00:00+00:00",
@@ -244,7 +162,14 @@ def test_root_creation_by_a_paused_mirror_does_not_erase_a_completed_mirror(
 
     def run_second_mirror() -> None:
         try:
-            cm._mirror_resolved_index_attrs("prod1", resolved)
+            cm._write_root_mirror(
+                "prod1",
+                "slot_index_model",
+                {
+                    SLOT_INDEX_MODEL_ATTR: model.canonical_bytes().decode("utf-8"),
+                    SLOT_INDEX_MODEL_IDENTITY_HASH_ATTR: model.identity_hash,
+                },
+            )
         except BaseException as exc:  # reported by the test thread
             second_errors.append(exc)
         finally:
@@ -282,7 +207,7 @@ def test_root_creation_by_a_paused_mirror_does_not_erase_a_completed_mirror(
         LocalStore, "set_if_not_exists", pause_at_root_creation(LocalStore.set_if_not_exists)
     )
 
-    cm._mirror_attrs("prod1", legacy)
+    cm._mirror_resolved_index_attrs("prod1", resolved)
 
     second.join(timeout=30)
     assert paused

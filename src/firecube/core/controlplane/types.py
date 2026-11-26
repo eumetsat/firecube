@@ -464,9 +464,9 @@ class AbandonSweepResult:
     Attributes:
         previewed: Run ids that were stale when the sweep listed them. A dry run leaves out
             a run whose exclusive maintenance claim is fresh in the claim listing.
-        abandoned: Run ids the sweep recorded as abandoned.
-        skipped_fresh: Run ids whose heartbeat refreshed before the abandon, or whose
-            exclusive maintenance claim is fresh.
+        abandoned: Run ids the sweep abandoned that have no live attempt left.
+        skipped_fresh: Run ids whose heartbeat refreshed before the abandon, whose
+            exclusive maintenance claim is fresh, or that a newer live attempt still runs.
         skipped_already_terminal: Run ids that were terminal or gone before the abandon.
         skipped_damaged: Run ids whose run record is damaged. Their age cannot be trusted, so
             the sweep leaves them; abandon each by its id.
@@ -583,21 +583,6 @@ class RunProducer:
 
     plugin: str
     details: Mapping[str, Any]
-
-
-@dataclass(frozen=True, slots=True)
-class RunJournal:
-    """One run journal and the run that holds it.
-
-    Attributes:
-        run_id: The run the journal belongs to.
-        run: The run's record, or `None` when its start was never recorded.
-        journal: The journal's bytes.
-    """
-
-    run_id: str
-    run: RunInfo | None
-    journal: bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -787,7 +772,7 @@ class DeletionPlan:
     """Plan for chunk deletion operations.
 
     `bases` maps a product to the ledger head its chunks were read at; its removal is
-    planned on those records and checks every later entry (P4).
+    planned on those records and checks every later entry.
     """
 
     chunks: list[SpanInfo]

@@ -395,7 +395,7 @@ def test_failed_append_leaves_the_attributes_the_unrestored_write_leaves(
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["direct", "staged"])
-def test_first_write_symptom_b1_refuses_root_attrs_that_hold_the_index_mirror(
+def test_first_write_refuses_root_attrs_that_hold_the_index_mirror(
     tmp_path: Path, staged: bool
 ) -> None:
     """A root first write refuses the reserved stamps as DirectZarr does, and writes nothing."""

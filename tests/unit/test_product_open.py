@@ -317,7 +317,7 @@ _ASKS: dict[str, tuple[Callable[..., Any], Callable[..., Any], bool]] = {
 
 
 @pytest.mark.parametrize("name", _ASKS)
-def test_product_records_answers_as_the_manager_method_it_delegates_to_p23fix_d1(
+def test_product_records_answers_as_the_manager_method_it_delegates_to(
     history: tuple[SimpleNamespace, Product], name: str
 ) -> None:
     h, product = history
@@ -327,7 +327,7 @@ def test_product_records_answers_as_the_manager_method_it_delegates_to_p23fix_d1
     _check(name, answer, expected)
 
 
-def test_symptom_p23_records_readonly_every_method_leaves_the_control_plane_unchanged_p23fix_d1(
+def test_records_readonly_every_method_leaves_the_control_plane_unchanged(
     history: tuple[SimpleNamespace, Product],
 ) -> None:
     h, product = history
@@ -339,14 +339,14 @@ def test_symptom_p23_records_readonly_every_method_leaves_the_control_plane_unch
     assert _tree(control) == before
 
 
-def test_product_records_read_release_requires_a_version_p23fix_d1(
+def test_product_records_read_release_requires_a_version(
     history: tuple[SimpleNamespace, Product],
 ) -> None:
     with pytest.raises(TypeError):
         history[1].records.read_release()  # pyright: ignore[reportCallIssue]
 
 
-def test_product_records_current_release_follows_the_current_ref_p23fix_d1(
+def test_product_records_current_release_follows_the_current_ref(
     history: tuple[SimpleNamespace, Product], tmp_path: Path
 ) -> None:
     store = tmp_path / HISTORY_PRODUCT
@@ -362,7 +362,7 @@ def test_product_records_current_release_follows_the_current_ref_p23fix_d1(
         assert product.records.current_release() is None
 
 
-def test_core_open_product_refuses_the_revision_list_and_names_the_public_door_p23fix_d1(
+def test_core_open_product_refuses_the_revision_list_and_names_the_public_door(
     quiet_history: SimpleNamespace,
 ) -> None:
     uri = StorageUri.from_local_path(quiet_history.root / HISTORY_PRODUCT).to_str()
@@ -373,13 +373,13 @@ def test_core_open_product_refuses_the_revision_list_and_names_the_public_door_p
         product.records.list_applied_metadata_revisions()
 
 
-def test_public_open_product_lists_the_revisions_as_an_empty_tuple_p23fix_d1(
+def test_public_open_product_lists_the_revisions_as_an_empty_tuple(
     history: tuple[SimpleNamespace, Product],
 ) -> None:
     assert history[1].records.list_applied_metadata_revisions() == ()
 
 
-def test_operations_exports_the_read_view_and_drops_the_release_readers_p23fix_d1() -> None:
+def test_operations_exports_the_read_view_and_drops_the_release_readers() -> None:
     exported = set(operations.__all__)
     gone = {
         "list_releases_for_product",

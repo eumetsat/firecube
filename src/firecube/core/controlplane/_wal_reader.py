@@ -128,13 +128,6 @@ class WalReader:
             path = path[len(base_uri.authority) + 1 :]
         return StorageUri(protocol=base_uri.protocol, authority=base_uri.authority, path=path)
 
-    def list_run_segment_paths(self, run_dir: StorageUri) -> list[StorageUri]:
-        """List all .jsonl event segment paths in a run directory, sorted.
-
-        A missing directory lists as no segments; any other listing error propagates.
-        """
-        return self._segment_paths(self._list_run_dir(run_dir))
-
     def _list_run_dir(self, run_dir: StorageUri) -> list[StorageUri]:
         """List everything in a run directory; a missing directory lists as empty."""
         try:
@@ -630,17 +623,6 @@ class WalReader:
         record_wal_corruption()
         self.log.error(msg)
         return msg
-
-    def read_run_events(self, product: str, run_entry: dict[str, Any]) -> list[dict[str, Any]]:
-        """Read all events for a run across all segments, handling torn tails.
-
-        Segments are read in sorted order; `RunSegmentJudge` holds the torn-tail rules.
-        Damage and storage errors raise ControlPlaneCorruptionError.
-        """
-        events, damage = self.replay_run(product, run_entry)
-        if damage is not None:
-            raise ControlPlaneCorruptionError(damage)
-        return events
 
     def segment_damage(self, product: str, run_entry: dict[str, Any]) -> str | None:
         """Read every segment of a run; return the damage message, or None when they parse.

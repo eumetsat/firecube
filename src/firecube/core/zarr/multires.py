@@ -186,7 +186,7 @@ class ZarrMultiresBuilder:
         name = session.product.product_name
         if session is self.product.session:
             self.product.manager.check_exclusive_maintenance(product=name, owner_id=owner_id)
-            if not dry_run:  # the layout gate before the first payload write (P7)
+            if not dry_run:  # the layout gate before the first payload write
                 self.product.manager.open_for_writing(product=name)
         else:
             manager = session.control_plane()

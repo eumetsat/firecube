@@ -116,7 +116,7 @@ def _count_cache_misses(caplog: pytest.LogCaptureFixture) -> int:
     )
 
 
-def test_list_spans_skips_list_runs_when_no_slice_collision_p23fix_e2(
+def test_list_spans_skips_list_runs_when_no_slice_collision(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     product = "test_product"
@@ -149,7 +149,7 @@ def test_list_spans_skips_list_runs_when_no_slice_collision_p23fix_e2(
     )
 
 
-def test_list_spans_calls_list_runs_once_when_slice_collision_present_p23fix_e2(
+def test_list_spans_calls_list_runs_once_when_slice_collision_present(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     product = "test_product"

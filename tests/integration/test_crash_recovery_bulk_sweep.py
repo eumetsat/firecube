@@ -199,8 +199,8 @@ def test_crash_recovery_full_flow(tmp_path: Path) -> None:
     assert result.stderr.startswith("Error:"), result.stderr
     # Claims block BEFORE runs (see repo.py::_assert_compaction_allowed), so the
     # first message we see mentions the claims. Both branches contain the
-    # "cannot rebuild compact cache" prefix.
-    assert "cannot rebuild compact cache" in result.stderr.lower()
+    # "cannot rebuild checkpoint" prefix.
+    assert "cannot rebuild checkpoint" in result.stderr.lower()
 
     # --- Phase 3: claim sweep -- 3 cleared, 2 preserved ---
     result = runner.invoke(
@@ -288,7 +288,7 @@ def test_crash_recovery_full_flow(tmp_path: Path) -> None:
         f"output={result.output!r} exc={result.exception!r}"
     )
     assert result.stderr.startswith("Error:"), result.stderr
-    assert "cannot rebuild compact cache" in result.stderr.lower()
+    assert "cannot rebuild checkpoint" in result.stderr.lower()
 
     # --- Phase 6: simulate live pods releasing claims + finishing runs;
     #             final rebuild succeeds. ---
@@ -327,7 +327,7 @@ def test_crash_recovery_full_flow(tmp_path: Path) -> None:
         f"rebuild should succeed after full recovery; exit={result.exit_code} "
         f"output={result.output!r} exc={result.exception!r}"
     )
-    assert "Rebuilt compact cache" in result.output
+    assert "Rebuilt checkpoint" in result.output
 
 
 @pytest.mark.parametrize(
@@ -355,7 +355,7 @@ def test_crash_recovery_full_flow(tmp_path: Path) -> None:
         "updated_at_negative",
     ],
 )
-def test_the_sweep_never_abandons_a_started_run_with_an_unusable_age_symptom_c4(
+def test_the_sweep_never_abandons_a_started_run_with_an_unusable_age(
     tmp_path: Path, field: str, value: Any
 ) -> None:
     """A stale threshold that is not a positive number, or an updated_at that is not finite,
@@ -377,7 +377,7 @@ def test_the_sweep_never_abandons_a_started_run_with_an_unusable_age_symptom_c4(
     assert (run_dir / "run.json").read_bytes() == before, "the sweep rewrote the run"
     assert "odd-age" in swept.output and "damaged" in swept.output.lower(), swept.output
     listed = CliRunner().invoke(cli, ["chunks", "runs", "list", *target, "-f", "json"])
-    # The sweep is a writing entry point: it upgrades the old store first (P6 step 5, P7) and the
+    # The sweep is a writing entry point: it upgrades the old store first and the
     # fence run is the only run it adds.
     assert {run["run_id"]: run["status"] for run in json.loads(listed.stdout)} == {
         "odd-age": "damaged",
@@ -410,7 +410,7 @@ def _make_ctx(**options: Any) -> MagicMock:
 @pytest.mark.parametrize(
     ("failed_run_holds_spans", "listings"),
     [(False, 0), (True, 1)],
-    ids=["the_ledger_decides_p23fix_e4", "failed_run_with_spans_reads_the_history_once_p23fix_e4"],
+    ids=["the_ledger_decides", "failed_run_with_spans_reads_the_history_once"],
 )
 def test_enforce_reads_runs_directory_once_after_recovery(
     tmp_path: Path, failed_run_holds_spans: bool, listings: int

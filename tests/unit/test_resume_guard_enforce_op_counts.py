@@ -300,7 +300,7 @@ def test_append_ingest_requests_stay_within_recorded_baseline(
     )
 
     assert ingested.exit_code == 0, ingested.output
-    # A claim taken by an attempt reads that attempt's marker once (P8): at most one more request
+    # A claim taken by an attempt reads that attempt's marker once: at most one more request
     # per claim than at 36b4e660. The claims taken follow the slot range, never the history.
     claims_taken = driver_requests.touching(r"/\.firecube/claims/", "create_if_absent")
     ceiling = sum(APPEND_INGEST_REQUESTS[prior_runs].values()) + claims_taken
@@ -450,7 +450,7 @@ def _assert_append_cost_is_flat_per_prior_run(
 
 @pytest.mark.unit
 @pytest.mark.slow
-def test_symptom_p1_fsspec_append_cost_per_prior_run_stays_at_the_recorded_slope(
+def test_fsspec_append_cost_per_prior_run_stays_at_the_recorded_slope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On S3 with fsspec one append costs at most 4.0 requests more per prior run, no run HEAD."""
@@ -459,7 +459,7 @@ def test_symptom_p1_fsspec_append_cost_per_prior_run_stays_at_the_recorded_slope
 
 @pytest.mark.unit
 @pytest.mark.slow
-def test_symptom_p2_obstore_append_cost_per_prior_run_stays_at_the_recorded_slope(
+def test_obstore_append_cost_per_prior_run_stays_at_the_recorded_slope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On S3 with obstore one append costs at most 6.0 requests more per prior run, no run HEAD."""
@@ -467,7 +467,7 @@ def test_symptom_p2_obstore_append_cost_per_prior_run_stays_at_the_recorded_slop
 
 
 @pytest.mark.unit
-def test_symptom_p3_fsspec_append_cost_per_prior_run_is_checked_in_the_default_lane(
+def test_fsspec_append_cost_per_prior_run_is_checked_in_the_default_lane(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The per-run cost of p1 on fsspec with 2 and 4 prior runs, so the default CI lane sees it."""
@@ -512,7 +512,7 @@ def _most_reads_of_one_prior_run_file(log: RequestLog) -> int:
 
 @pytest.mark.unit
 @pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
-def test_symptom_p23_e1_p23fix_e2_resume_append_makes_the_same_driver_calls_at_any_history_size(
+def test_resume_append_makes_the_same_driver_calls_at_any_history_size(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     ledger_histories: Callable[[str, int | str, int], Path],
@@ -520,7 +520,7 @@ def test_symptom_p23_e1_p23fix_e2_resume_append_makes_the_same_driver_calls_at_a
 ) -> None:
     """A DirectZarr append that only proceeds makes no more driver calls and lists no more names at 2010 prior runs than at 1010.
 
-    The two ledger heads sit at the same offset of shard 1 and shard 2 (P10): the head shard's fill
+    The two ledger heads sit at the same offset of shard 1 and shard 2: the head shard's fill
     depends on the head modulo 1000, so a pair such as 10 and 1000 lists different name counts.
     Tagged e2: until the forward-only hint finds the head, the head is found by listing ``ledger/``,
     which names one more shard at 2010 than at 1010."""
@@ -557,7 +557,7 @@ def test_symptom_p23_e1_p23fix_e2_resume_append_makes_the_same_driver_calls_at_a
 @pytest.mark.unit
 @pytest.mark.parametrize("prior_runs", HISTORY_SIZES)
 @pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
-def test_symptom_p23_p1c_p23fix_a1_guard_with_time_bounds_reads_each_prior_run_record_once(
+def test_guard_with_time_bounds_reads_each_prior_run_record_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     prior_run_cube: Callable[[str, int, Path], tuple[Path, list[str]]],
@@ -589,7 +589,7 @@ def test_symptom_p23_p1c_p23fix_a1_guard_with_time_bounds_reads_each_prior_run_r
 @pytest.mark.unit
 @pytest.mark.parametrize("prior_runs", HISTORY_SIZES)
 @pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
-def test_symptom_p23_p3a_p23fix_a1_force_reingest_reads_each_prior_run_record_once(
+def test_force_reingest_reads_each_prior_run_record_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     prior_run_cube: Callable[[str, int, Path], tuple[Path, list[str]]],
@@ -609,7 +609,7 @@ def test_symptom_p23_p3a_p23fix_a1_force_reingest_reads_each_prior_run_record_on
     assert _most_reads_of_one_prior_run_file(log) <= 1, dict(log)
 
 
-# The cost gate of the ledger (P10). Every row runs one path on a copy of a history whose ledger head
+# The cost gate of the ledger. Every row runs one path on a copy of a history whose ledger head
 # is 1010 and on a copy whose head is 2010: shard 1 against shard 2 of the ledger at the same offset,
 # with the same checkpoint and the same tail. The calls and the listed names must be equal, and the
 # calls must stay within the formula of the bounds table. The histories are built through
@@ -822,7 +822,7 @@ def _commit_op(cube: Path, driver: str, log: RequestLog) -> None:
 # One row per path: the op, the calls its formula adds to the same op on a store with no prior runs
 # (``tail`` ledger entries after the checkpoint, ``shards`` shards the tail spans), and whether the
 # formula adds to that cost. A question has no cost of its own: its formula is the whole cost.
-# The history holds spans on slots 0-99 and 500-599 of the group "data". Blocks are 256 slots (P2),
+# The history holds spans on slots 0-99 and 500-599 of the group "data". Blocks are 256 slots,
 # so the spans occupy three blocks: 0 (slots 0-255), 1 (256-511) and 2 (512-767). A range query
 # reads the blocks it touches: [100, 200) and [0, 100) one (block 0), the April filter two (1, 2),
 # and a listing of every span of the group all three.
@@ -844,51 +844,51 @@ COST_ROWS = [
         lambda t, s: SCHEMA_READ + _question(t, s, 1) + _commit(s),
         True,
         2,
-        id="symptom_p23_cost_slot_range_p23fix_e4",
+        id="cost_slot_range",
     ),
     pytest.param(
         _ingest_op(*_FORCE_REINGEST),
         lambda t, s: SCHEMA_READ + 2 * _question(t, s, 1) + _commit(s),
         True,
         3,
-        id="symptom_p23_cost_force_reingest_p23fix_e4",
+        id="cost_force_reingest",
     ),
     pytest.param(
         _ingest_op(exit_code=1),
         lambda t, s: SCHEMA_READ + _question(t, s),
         True,
         1,
-        id="symptom_p23_cost_refused_rerun_p23fix_e4",
+        id="cost_refused_rerun",
     ),
     pytest.param(
         _cli_op(*_ZARR_SLOTS),
         lambda t, s: SCHEMA_READ + _question(t, s),
         True,
         1,
-        id="symptom_p23_cost_zarr_slots_p23fix_e4",
+        id="cost_zarr_slots",
     ),
     pytest.param(
         _cli_op("list", "-f", "json", chunks=True),
         lambda t, s: SCHEMA_READ + _question(t, s, 3),
         True,
         1,
-        id="symptom_p23_cost_chunks_list_p23fix_e4",
+        id="cost_chunks_list",
     ),
     pytest.param(
         _DELETE_OP,
         lambda t, s: SCHEMA_READ + _question(t, s, 2) + 2 * _commit(s),
         True,
         3,  # one question, then the commits of the maintenance run and of the delete
-        id="symptom_p23_cost_chunks_delete_p23fix_e4",
+        id="cost_chunks_delete",
     ),
-    pytest.param(_commit_op, lambda t, s: s - 1, True, 1, id="symptom_p23_cost_commit_p23fix_e2"),
+    pytest.param(_commit_op, lambda t, s: s - 1, True, 1, id="cost_commit"),
     *[
         pytest.param(
             _question_op(ask),
             lambda t, s, extra=extra: SCHEMA_READ + extra(t, s),
             False,
             1,
-            id=f"symptom_p23_cost_question_{name}_p23fix_e4",
+            id=f"cost_question_{name}",
         )
         for name, ask, extra in [
             ("unfinished_runs", lambda m: m.unfinished_runs(product="p"), lambda t, s: 1),
@@ -1047,13 +1047,13 @@ def test_cost_of_a_tail_across_a_shard_boundary_lists_at_most_two_shards(
 @pytest.mark.unit
 @pytest.mark.usefixtures("pinned_heartbeats")
 @pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
-def test_symptom_p23_cost_long_tail_checkpoint_write_is_the_same_at_any_ledger_shard_p23fix_e4(
+def test_cost_long_tail_checkpoint_write_is_the_same_at_any_ledger_shard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     ledger_histories: Callable[[str, int | str, int], Path],
     driver: str,
 ) -> None:
-    """The writer that sees a tail longer than 2K writes a checkpoint (rule 15) for the same calls and names at head 2030 as at 1030 (the bounds table: constant in R)."""
+    """The writer that sees a tail longer than 2K writes a checkpoint for the same calls and names at head 2030 as at 1030 (the bounds table: constant in R)."""
     tail = TAILS[1]
 
     def commit_twice(cube: Path, driver: str, log: RequestLog) -> None:
@@ -1097,7 +1097,7 @@ _LEDGER_FIELDS = ("attempt", "ledger_number")
 @pytest.mark.usefixtures("pinned_heartbeats")
 @pytest.mark.parametrize("prior_runs", (10, 100))
 @pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
-def test_symptom_p23_cost_first_write_p23fix_e3_numbers_every_prior_run_within_one_scan_and_one_create_per_run(
+def test_cost_first_write_numbers_every_prior_run_within_one_scan_and_one_create_per_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str, prior_runs: int
 ) -> None:
     """The first write on a v2 store numbers every prior run in the ledger for one scan and R creates."""
@@ -1127,7 +1127,7 @@ def test_symptom_p23_cost_first_write_p23fix_e3_numbers_every_prior_run_within_o
 @pytest.mark.unit
 @pytest.mark.usefixtures("pinned_heartbeats")
 @pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
-def test_symptom_p23_cost_delete_admits_without_reading_retained_released_claims_p23fix_f3(
+def test_cost_delete_admits_without_reading_retained_released_claims(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str
 ) -> None:
     """`chunks delete` makes the same driver calls with 10 and with 20 retained released claim records, which S3 keeps after a release."""

@@ -212,14 +212,14 @@ def test_fresh_product_proceeds(tmp_path: Path) -> None:
     assert result is None
 
 
-def test_existing_completed_span_blocks_without_resume_or_force_p23fix_e2(tmp_path: Path) -> None:
+def test_existing_completed_span_blocks_without_resume_or_force(tmp_path: Path) -> None:
     guard = _reopened_guard_after(tmp_path, failed=False, run_id="run-past", batch_id="b01")
 
     with pytest.raises(ResumeConflictError, match=f"Existing entries for product '{_PRODUCT}'"):
         guard.enforce(ctx=_GuardCtx(), product=_PRODUCT)
 
 
-def test_resume_guard_fail_loud_end_to_end_p23fix_e2(tmp_path: Path) -> None:
+def test_resume_guard_fail_loud_end_to_end(tmp_path: Path) -> None:
     """A failed run that left a completed span blocks plain re-runs loudly.
 
     Setup mirrors the production hazard: a run terminated with status=failed
@@ -248,7 +248,7 @@ def test_resume_guard_fail_loud_end_to_end_p23fix_e2(tmp_path: Path) -> None:
         pytest.param(_GuardCtx(options={"resume_existing": True}), id="resume_existing"),
     ],
 )
-def test_bypass_flag_clears_existing_span_block_p23fix_e2(
+def test_bypass_flag_clears_existing_span_block(
     tmp_path: Path, failed: bool, ctx: _GuardCtx
 ) -> None:
     guard = _reopened_guard_after(tmp_path, failed=failed, run_id="run-past", batch_id="b01")

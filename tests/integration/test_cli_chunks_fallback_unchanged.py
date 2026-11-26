@@ -411,7 +411,7 @@ def _stored_state(manager: ChunkManager, label: str, root: Path) -> dict[str, ob
     }
 
 
-@pytest.mark.parametrize("tmp_blocked", [False, True], ids=["tmp_ok", "p23fix_c7_tmp_blocked"])
+@pytest.mark.parametrize("tmp_blocked", [False, True], ids=["tmp_ok", "tmp_blocked"])
 @pytest.mark.parametrize("workspace_at", ["none", "command", "group"])
 @pytest.mark.parametrize("case", sorted(_CASES))
 def test_chunks_subcommand_gives_what_product_manager_gives(

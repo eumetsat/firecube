@@ -1149,7 +1149,7 @@ def test_adopt_release_and_snapshot_still_work_on_a_v2_export(v2cube, tmp_path):
     shown = json.loads(_cli(f"snapshot show {new} -t {uri} -f json", driver="").stdout)
     digests = {d["path"]: d["digest"] for d in shown["documents"]}
     names = {".zarray", ".zgroup", ".zattrs", ".zmetadata"}
-    files = [p for p in store.rglob("*") if p.name in names]  # the snapshot skips schema.json (D21)
+    files = [p for p in store.rglob("*") if p.name in names]  # the snapshot skips schema.json
     expected = {
         p.relative_to(store).as_posix(): "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
         for p in files
@@ -1337,7 +1337,7 @@ def test_s3_rechunk_refuses_a_target_prefix_inside_another_product(bucket) -> No
 
 @pytest.mark.s3
 @pytest.mark.parametrize(
-    ("driver", "code"), [("fsspec", 4), pytest.param("obstore", 4, id="obstore-4-p23fix_b3")]
+    ("driver", "code"), [("fsspec", 4), pytest.param("obstore", 4, id="obstore-4")]
 )
 def test_s3_rechunk_refuses_when_the_enclosing_product_label_read_is_denied(
     bucket, driver, code

@@ -47,7 +47,7 @@ from firecube.core.controlplane._checkpoint import (
 )
 from firecube.core.controlplane._event_processor import apply_events, record_to_chunk_info
 from firecube.core.controlplane._helpers import (
-    describe_control_plane,
+    describe_control_plane as describe_control_plane,
 )
 from firecube.core.controlplane._helpers import (
     open_controlplane_fs_cached as _open_controlplane_fs_cached,
@@ -123,8 +123,9 @@ from firecube.core.storage.uri import StorageUri
 log = logging.getLogger(__name__)
 
 # The claim categories an attempt takes only after its run start, so while it holds a marker
-# (P8); `acquire_claim` refuses such a claim once that marker is a tombstone or gone. The set
-# equals `MARKER_COVERED_CATEGORIES` of `firecube.maintenance._run`.
+# (the maintenance admission refuses on every marker); `acquire_claim` refuses such a claim
+# once that marker is a tombstone or gone. The set equals `MARKER_COVERED_CATEGORIES` of
+# `firecube.maintenance._run`.
 _MARKER_COVERED_CATEGORIES = frozenset(
     {"zarr_region", "parquet_path", "zarr_append", "zarr_schema_global"}
 )
@@ -1132,7 +1133,7 @@ class ManifestRepository:
         """Acquire a claim; a marker-covered claim of an ended attempt is let go.
 
         A region, Parquet path, append or schema-setup claim is covered by its attempt's
-        marker (P8), even on a group the store does not hold yet. When `owner_id` names a ledger
+        marker, even on a group the store does not hold yet. When `owner_id` names a ledger
         attempt this process writes, its marker is read after the claim exists, so a sweep
         that tombstoned the marker before listing claims is never outrun. A claim of a dry
         run passes `upgrade=False`: a store written before the ledger is left as it is, and
@@ -1229,7 +1230,7 @@ class ManifestRepository:
     def write_checkpoint(self, product: str) -> dict[str, Any]:
         """Write the checkpoint at the ledger head, reading and repairing every block it names.
 
-        Refuses while claims or unfinished runs exist, as the compact cache did. Returns the
+        Refuses while claims or unfinished runs exist, as the checkpoint did. Returns the
         checkpoint number, the head, the manifest and the repaired blocks. A store written
         before the ledger has nothing to checkpoint: it returns checkpoint 0 and writes nothing.
 
@@ -1326,11 +1327,6 @@ class ManifestRepository:
             raise ManifestError("Repository not bound — call bind() first")
         _path, uri = self._resolver(product)
         return uri.to_str()
-
-    def get_latest_pointer_uri(self, product: str) -> str:
-        return describe_control_plane(product_uri=self.get_product_root_uri(product))[
-            "latest_pointer"
-        ]
 
     def _matches_pattern(self, key: str, pattern: str) -> bool:
         regex_pattern = f"^{pattern.replace('*', '.*').replace('?', '.')}$"
@@ -1737,7 +1733,7 @@ class ManifestRepository:
                 f"{claim.domain} (owner={claim.owner_id}, stale={claim.stale})" for claim in claims
             )
             raise ManifestError(
-                f"Cannot rebuild compact cache for {product}: blocking claims exist: {rendered}. "
+                f"Cannot rebuild checkpoint for {product}: blocking claims exist: {rendered}. "
                 "Clear claims explicitly first."
             )
 
@@ -1756,7 +1752,7 @@ class ManifestRepository:
                 for run in blocking_runs
             )
             refusal = Message(
-                "Cannot rebuild compact cache for {product}: non-terminal runs exist: {runs}. "
+                "Cannot rebuild checkpoint for {product}: non-terminal runs exist: {runs}. "
                 "Abandon stale runs explicitly first; abandon a damaged run by its id.",
                 product=product,
                 runs=rendered,

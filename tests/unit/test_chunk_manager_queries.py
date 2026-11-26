@@ -293,7 +293,7 @@ def feb_30_cli_args(monkeypatch, root: Path, command: str, *args: str, recorded_
         ((FEB_30, "2024-03-01T00:00:00"), {"time_min_after": "2023-01-01"}),
     ],
 )
-@pytest.mark.parametrize("checkpointed", [False, True], ids=["by_replay", "through_checkpoint_p23fix_e4"])  # fmt: skip
+@pytest.mark.parametrize("checkpointed", [False, True], ids=["by_replay", "through_checkpoint"])  # fmt: skip
 def test_time_filter_refuses_span_with_unparseable_bound(tmp_path: Path, bounds, query, checkpointed) -> None:  # fmt: skip
     from firecube.core.controlplane.repo import UnparseableSpanBoundsError
 

@@ -97,7 +97,7 @@ def test_recorded_spans_are_projected_by_list_chunks(temp_workspace: Path) -> No
     assert chunks[0].timestamps_written == 3
 
 
-def test_checkpoint_written_by_the_manager_is_readable_by_repo_p23fix_e2(
+def test_checkpoint_written_by_the_manager_is_readable_by_repo(
     temp_workspace: Path,
 ) -> None:
     repo = _repo(temp_workspace)

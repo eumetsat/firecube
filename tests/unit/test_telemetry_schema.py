@@ -121,10 +121,10 @@ def test_emit_run_metrics_emits_all_schema_metrics():
     assert emitted_names == expected_names
 
 
-def test_guard_p23_run_summary_requests_count_the_control_plane_calls_p23fix_e4(
+def test_run_summary_requests_count_the_control_plane_calls(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """storage_client_requests is one total: it holds the control-plane calls of the ingest (D12)."""
+    """storage_client_requests is one total: it holds the control-plane calls of the ingest."""
     plugin = "direct_zarr_capable_test_plugin"
     flags = ["--target", (tmp_path / "cube.zarr").as_uri(), "--product-name", "p"]
     flags += ["--storage-type", "local", "--storage-driver", "fsspec", "--write-mode", "direct"]

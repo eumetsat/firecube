@@ -1084,7 +1084,7 @@ class ManifestWalWriter:
         to remove it whole. A span with slots left is trimmed to them; any other is recorded
         replaced, with `meta_updates_by_key` merged into its meta. A key that is not active
         is left. In the ledger layout the run's entry, of `kind`, depends on the records it
-        read (P4): it is planned on the head read before them and planned again when a newer
+        read: it is planned on the head read before them and planned again when a newer
         entry changes one of the spans. `view`, a head and the records read at it, serves the
         first plan instead of a new read. Returns `marked_count` (replaced) and
         `trimmed_count`.
@@ -1135,7 +1135,7 @@ class ManifestWalWriter:
         """Record each chunk replaced; with `base`, the chunks are the view read at that head.
 
         A first plan on that view reads no state again; the commit still reads every entry
-        after `base` and plans again when one changes these spans (P4).
+        after `base` and plans again when one changes these spans.
         """
         if not chunks_to_remove:
             return 0, 0

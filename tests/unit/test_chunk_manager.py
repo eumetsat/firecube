@@ -19,7 +19,6 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-import os
 import re
 import tempfile
 import time
@@ -40,7 +39,6 @@ from firecube.core.controlplane import types as controlplane_types
 from firecube.core.controlplane._ledger import AttemptHeartbeat
 from firecube.core.controlplane._run_state import RunState
 from firecube.core.controlplane.manager import (
-    JournaledRunsUnreadableError,
     RunJournalUnreadableError,
     maintenance_refusal_message,
 )
@@ -716,7 +714,7 @@ def _refuse_mkdtemp(*_args: object, **_kwargs: object) -> str:
 
 
 @pytest.mark.parametrize("explicit", [False, True], ids=["no_workspace", "explicit_workspace"])
-def test_manager_answers_questions_when_no_temp_dir_can_be_made_p23fix_c7(
+def test_manager_answers_questions_when_no_temp_dir_can_be_made(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, explicit: bool
 ) -> None:
     """A manager that never touches its workspace needs no temporary directory to exist."""
@@ -731,7 +729,7 @@ def test_manager_answers_questions_when_no_temp_dir_can_be_made_p23fix_c7(
         assert manager.list_runs(product="p") == []
 
 
-def test_close_removes_only_the_workspace_the_manager_made_p23fix_c7(
+def test_close_removes_only_the_workspace_the_manager_made(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """An unread workspace leaves no directory, an explicit one survives, an allocated one goes."""
@@ -876,7 +874,7 @@ def test_abandon_refuses_when_claims_cannot_be_listed(temp_workspace):
         assert [c.owner_id for c in manager.held_claims(product=product)] == ["run-r:grp:slot=0"]
 
 
-def test_repro_stale_snapshot_warning_names_only_options_snapshots_rebuild_has_p23fix_e2(
+def test_repro_stale_snapshot_warning_names_only_options_snapshots_rebuild_has(
     temp_workspace, monkeypatch, caplog
 ):
     with closing(_chunk_manager(temp_workspace)) as manager:
@@ -894,7 +892,7 @@ def test_repro_stale_snapshot_warning_names_only_options_snapshots_rebuild_has_p
     assert "hours old" in caplog.text and printed <= known, (caplog.text, printed - known)
 
 
-def test_checkpoint_replaces_compact_cache_and_questions_still_answer_p23fix_e2(temp_workspace):
+def test_checkpoint_replaces_compact_cache_and_questions_still_answer(temp_workspace):
     product = "test_product"
     with closing(_chunk_manager(temp_workspace)) as manager:
         _record_completed_span_run(
@@ -908,7 +906,7 @@ def test_checkpoint_replaces_compact_cache_and_questions_still_answer_p23fix_e2(
         assert not (temp_workspace / product / ".firecube" / "compact").exists()
 
 
-def test_symptom_p23_rename_old_names_are_gone_p23fix_c3():
+def test_rename_old_names_are_gone():
     gone = (
         "list_chunks",
         "list_stale_runs",
@@ -1144,7 +1142,7 @@ def _stored_slot_view(chunks: Iterable[Any]) -> list[tuple[str, tuple[tuple[int,
     )
 
 
-@_case("symptom_p23_q_unfinished_runs_p23fix_c1")
+@_case("q_unfinished_runs")
 def _ask_unfinished_runs(h):
     _runs, unreadable = h.manager._scan_runs(product=h.product)
     unfinished = [r for r in h.manager.list_runs(product=h.product) if not r.is_terminal]
@@ -1157,19 +1155,19 @@ def _ask_unfinished_runs(h):
     )
 
 
-@_case("symptom_p23_q_stale_runs_p23fix_c1")
+@_case("q_stale_runs")
 def _ask_stale_runs(h):
     expected = [r for r in h.manager.list_runs(product=h.product) if r.stale]
     assert [r.run_id for r in expected] == ["run-stale"]
     return _run_view(h.manager.stale_runs(product=h.product)), _run_view(expected)
 
 
-@_case("symptom_p23_q_has_runs_p23fix_c1")
+@_case("q_has_runs")
 def _ask_has_runs(h):
     return h.manager.has_runs(product=h.product), True
 
 
-@_case("symptom_p23_q_has_runs_empty_product_p23fix_c1")
+@_case("q_has_runs_empty_product")
 def _ask_has_runs_empty_product(h):
     empty = "never-written.zarr"
     expected = bool(h.manager.list_runs(product=empty))
@@ -1189,7 +1187,7 @@ def _old_latest_run_producer(manager: ChunkManager, product: str):
     )
 
 
-@_case("symptom_p23_q_latest_producer_names_latest_started_run_of_any_status_p23fix_c1")
+@_case("q_latest_producer_names_latest_started_run_of_any_status")
 def _ask_latest_producer(h):
     found = _old_latest_run_producer(h.manager, h.product)
     assert found is not None
@@ -1198,7 +1196,7 @@ def _ask_latest_producer(h):
     return h.manager.latest_producer(product=h.product).plugin, producer["plugin"]["name"]
 
 
-@_case("symptom_p23_q_latest_producer_none_without_producer_p23fix_c1")
+@_case("q_latest_producer_none_without_producer")
 def _ask_latest_producer_none(h):
     empty = "never-written.zarr"
     expected = _old_latest_run_producer(h.manager, empty)
@@ -1222,9 +1220,7 @@ for _plugin, _truth in (
     ("plugD", False),  # its spans belong to a failed and an abandoned run
     ("nobody", False),
 ):
-    _QUESTION_CASES[f"symptom_p23_q_has_active_spans_{_plugin}_p23fix_c1"] = _ask_has_active_spans(
-        _plugin, _truth
-    )
+    _QUESTION_CASES[f"q_has_active_spans_{_plugin}"] = _ask_has_active_spans(_plugin, _truth)
 
 
 # The half-open slot ranges of every current span of the history, written out by hand from the
@@ -1266,7 +1262,7 @@ for _group, _start, _end, _literal in (
     ("g1", 5, 20, []),  # slots 10-14 were deleted
     ("g1", 0, 100, None),
 ):
-    _case_id = f"symptom_p23_q_spans_overlapping_spaninfo_{_group}_{_start}_{_end}_p23fix_c3"
+    _case_id = f"q_spans_overlapping_spaninfo_{_group}_{_start}_{_end}"
     _QUESTION_CASES[_case_id] = _ask_spans_overlapping(_group, _start, _end, _literal)
 
 
@@ -1284,7 +1280,7 @@ def _ask_spans_of_run(run_id: str):
 
 
 for _run_id in ("run-a2", "run-fr", "no-such-run"):
-    _QUESTION_CASES[f"symptom_p23_q_spans_of_run_{_run_id}_p23fix_c1"] = _ask_spans_of_run(_run_id)
+    _QUESTION_CASES[f"q_spans_of_run_{_run_id}"] = _ask_spans_of_run(_run_id)
 
 
 def _stored_coverage(h, group: str | None) -> dict[str, tuple[tuple[int, int], ...]]:
@@ -1298,7 +1294,7 @@ def _stored_coverage(h, group: str | None) -> dict[str, tuple[tuple[int, int], .
     return {name: tuple(sorted(found)) for name, found in ranges.items()}
 
 
-@_case("symptom_p23_q_slot_coverage_spaninfo_all_groups_p23fix_c3")
+@_case("q_slot_coverage_spaninfo_all_groups")
 def _ask_slot_coverage_all(h):
     expected = _stored_coverage(h, None)
     assert expected == {"g1": ((0, 5), (20, 25)), "g2": ((5, 10),)}
@@ -1306,7 +1302,7 @@ def _ask_slot_coverage_all(h):
     return {g: tuple(tuple(r) for r in found) for g, found in answer.items()}, expected
 
 
-@_case("symptom_p23_q_slot_coverage_spaninfo_one_group_p23fix_c3")
+@_case("q_slot_coverage_spaninfo_one_group")
 def _ask_slot_coverage_one(h):
     expected = _stored_coverage(h, "g2")
     assert expected == {"g2": ((5, 10),)}
@@ -1337,17 +1333,17 @@ for _name, _filters in (
     ("run_id", {"run_id": "run-a4"}),
     ("time_overlaps", {"time_overlaps": ("2024-01-01T00:00:00", "2024-01-12T00:00:00")}),
 ):
-    _QUESTION_CASES[f"symptom_p23_q_list_spans_{_name}_p23fix_c1"] = _ask_list_spans(**_filters)
+    _QUESTION_CASES[f"q_list_spans_{_name}"] = _ask_list_spans(**_filters)
 
 
-@_case("symptom_p23_q_list_spans_spaninfo_slot_ranges_are_half_open_p23fix_c3")
+@_case("q_list_spans_spaninfo_slot_ranges_are_half_open")
 def _ask_list_spans_slot_ranges(h):
     expected = _stored_slot_view(h.manager.repo.list_chunks(product=h.product, chunk_type="span"))
     assert dict(expected) == _STORED_SLOTS
     return _slot_view(h.manager.list_spans(product=h.product)), expected
 
 
-@_case("symptom_p23_q_spans_of_run_spaninfo_slot_ranges_are_half_open_p23fix_c3")
+@_case("q_spans_of_run_spaninfo_slot_ranges_are_half_open")
 def _ask_spans_of_run_slot_ranges(h):
     stored = h.manager.repo.list_chunks(
         product=h.product, chunk_type="span", meta={"run_id": "run-a2"}
@@ -1357,49 +1353,25 @@ def _ask_spans_of_run_slot_ranges(h):
     return _slot_view(h.manager.spans_of_run(product=h.product, run_id="run-a2")), expected
 
 
-@_case("symptom_p23_q_latest_journaled_run_none_without_such_journal_p23fix_c1")
-def _ask_latest_journaled_run(h):
-    return h.manager.latest_journaled_run(product=h.product, kind="archive"), None
-
-
-@_case("symptom_p23_q_latest_key_writes_none_without_restore_journal_p23fix_c1")
+@_case("q_latest_key_writes_none_without_restore_journal")
 def _ask_latest_key_writes(h):
     answer = h.manager.latest_key_writes(product=h.product, keys=("zarr.json",))
     return any(dict(answer).values()), False
 
 
-@_case("symptom_p23_q_latest_pin_names_the_pinned_release_p23fix_c1")
-def _ask_latest_pin(h):
-    pinned = [r for r in h.manager.list_releases(h.product) if r.kind == "pinned"]
-    assert [r.version for r in pinned] == ["v1"]
-    pin = h.manager.latest_pin(product=h.product)
-    return (pin.version, pin.snapshot, pin.inventory), (
-        pinned[-1].version,
-        pinned[-1].snapshot,
-        pinned[-1].inventory,
-    )
-
-
-@_case("symptom_p23_q_latest_pin_none_without_release_p23fix_c1")
-def _ask_latest_pin_none(h):
-    empty = "never-written.zarr"
-    expected = (h.manager.list_releases(empty) or [None])[-1]
-    return h.manager.latest_pin(product=empty), expected
-
-
-@_case("symptom_p23_q_owner_of_inventory_none_for_unknown_inventory_p23fix_c1")
+@_case("q_owner_of_inventory_none_for_unknown_inventory")
 def _ask_owner_of_inventory(h):
     return h.manager.owner_of_inventory(product=h.product, inventory_id="0" * 64), None
 
 
-@_case("symptom_p23_q_held_claims_p23fix_c1")
+@_case("q_held_claims")
 def _ask_held_claims(h):
     expected = h.manager.repo.list_claims(product=h.product)
     assert len(expected) == 3
     return _claim_view(h.manager.held_claims(product=h.product)), _claim_view(expected)
 
 
-@_case("symptom_p23_q_stale_claims_p23fix_c1")
+@_case("q_stale_claims")
 def _ask_stale_claims(h):
     expected = [c for c in h.manager.repo.list_claims(product=h.product) if c.stale]
     assert [c.owner_id for c in expected] == ["ghost"]
@@ -1421,10 +1393,10 @@ def _ask_find_claim(which: str):
 
 
 for _which in ("held", "released", "unknown"):
-    _QUESTION_CASES[f"symptom_p23_q_find_claim_{_which}_p23fix_c1"] = _ask_find_claim(_which)
+    _QUESTION_CASES[f"q_find_claim_{_which}"] = _ask_find_claim(_which)
 
 
-@_case("symptom_p23_q_find_index_record_p23fix_c1")
+@_case("q_find_index_record")
 def _ask_find_index_record(h):
     # read from the stored file by path, as the removed get_resolved_index did, not by the method
     stored = h.root / HISTORY_PRODUCT / ".firecube" / INDEX_DIRNAME / INDEX_CURRENT_FILENAME
@@ -1432,7 +1404,7 @@ def _ask_find_index_record(h):
     return h.manager.find_index_record(product=h.product), expected
 
 
-@_case("symptom_p23_q_find_run_journal_present_p23fix_c1")
+@_case("q_find_run_journal_present")
 def _ask_find_run_journal_present(h):
     # read from the stored file by path, as the removed read_run_journal did, not by the method
     stored = h.root / HISTORY_PRODUCT / ".firecube" / "runs" / "run-live" / "plan.json"
@@ -1441,19 +1413,19 @@ def _ask_find_run_journal_present(h):
     return h.manager.find_run_journal(product=h.product, run_id="run-live"), expected
 
 
-@_case("symptom_p23_q_find_run_journal_absent_p23fix_c1")
+@_case("q_find_run_journal_absent")
 def _ask_find_run_journal_absent(h):
     return h.manager.find_run_journal(product=h.product, run_id="run-a2"), None
 
 
-@_case("guard_p23_q_read_release_by_version_p23fix_c1")
+@_case("q_read_release_by_version")
 def _ask_read_release(h):
     expected = [r for r in h.manager.list_releases(h.product) if r.version == "v1"]
     answer = h.manager.read_release(product=h.product, version="v1")
     return (answer.version, answer.snapshot), (expected[0].version, expected[0].snapshot)
 
 
-@_case("guard_p23_q_current_release_p23fix_c1")
+@_case("q_current_release")
 def _ask_current_release(h):
     expected = [r for r in h.manager.list_releases(h.product) if r.version == "v1"]
     answer = h.manager.current_release(product=h.product)
@@ -1467,7 +1439,7 @@ def test_question_method_answers_as_the_filter_of_the_scanned_history(question_h
     assert answer == expected
 
 
-def test_list_spans_include_replaced_keeps_the_deleted_span_marked_replaced_p23fix_c1(
+def test_list_spans_include_replaced_keeps_the_deleted_span_marked_replaced(
     question_history,
 ):
     h = question_history
@@ -1552,9 +1524,7 @@ def _title_history(j, later: str | None) -> None:
 
 
 @pytest.mark.parametrize("later", ["failed", "abandoned", None])
-def test_latest_key_writes_keeps_the_completed_restore_over_a_later_unfinished_one_p23fix_c1(
-    journals, later
-):
+def test_latest_key_writes_keeps_the_completed_restore_over_a_later_unfinished_one(journals, later):
     _title_history(journals, later)
     revision: Any = (
         JournaledRun(f"{REVISION_RUN}good", 100.0, RunState.COMPLETE),
@@ -1572,7 +1542,7 @@ def test_latest_key_writes_keeps_the_completed_restore_over_a_later_unfinished_o
     ("later", "expected"),
     [("failed", {("", "title"): "d1"}), ("abandoned", {("", "title"): "d1"}), (None, {})],
 )
-def test_interrupted_restore_writes_names_only_a_failed_or_abandoned_restore_p23fix_c1(
+def test_interrupted_restore_writes_names_only_a_failed_or_abandoned_restore(
     journals, later, expected
 ):
     _title_history(journals, later)
@@ -1580,7 +1550,7 @@ def test_interrupted_restore_writes_names_only_a_failed_or_abandoned_restore_p23
     assert journals.manager.interrupted_restore_writes(product=journals.product) == expected
 
 
-def test_latest_key_writes_keeps_a_root_key_with_a_slash_apart_from_a_node_key_p23fix_c1(journals):
+def test_latest_key_writes_keeps_a_root_key_with_a_slash_apart_from_a_node_key(journals):
     revision = _key_journal("changed_keys", [("", "a/b", "dx"), ("a", "b", "dy")])
     journals.record(f"{REVISION_RUN}r", "complete", 100.0, revision)
     journals.record(
@@ -1595,58 +1565,7 @@ def test_latest_key_writes_keeps_a_root_key_with_a_slash_apart_from_a_node_key_p
     }
 
 
-def test_latest_journaled_run_picks_the_resumed_run_even_when_it_started_earlier_p23fix_c1(
-    journals,
-):
-    journals.record(
-        "rechunk-origin", "failed", 2000000000.0, _rechunk_journal("rechunk-origin", None)
-    )
-    journals.record(
-        "rechunk-resume",
-        "complete",
-        1999999999.0,
-        _rechunk_journal("rechunk-resume", "rechunk-origin"),
-    )
-
-    latest = journals.manager.latest_journaled_run(
-        product=journals.product, kind=rechunk_journal.RECHUNK_RUN_PREFIX
-    )
-
-    assert latest is not None
-    assert latest.run_id == "rechunk-resume"
-    assert (
-        latest.run_id == rechunk_journal._history(journals.manager, journals.product)[-1][0].run_id
-    )
-
-
-def test_latest_journaled_run_returns_a_journal_whose_start_was_never_recorded_p23fix_c1(journals):
-    journals.manager.write_run_journal(
-        journals.product, "rechunk-unrecorded", _rechunk_journal("rechunk-unrecorded", None)
-    )
-
-    latest = journals.manager.latest_journaled_run(
-        product=journals.product, kind=rechunk_journal.RECHUNK_RUN_PREFIX
-    )
-
-    assert latest is not None
-    assert (latest.run_id, latest.run) == ("rechunk-unrecorded", None)
-
-
-def test_latest_journaled_run_refuses_an_unreadable_run_that_holds_no_journal_p23fix_c1(journals):
-    journals.record("rechunk-broken", None, 100.0, None)
-    record = journals.root / journals.product / ".firecube" / "runs" / "rechunk-broken" / "run.json"
-    record.chmod(0)
-    assert not os.access(record, os.R_OK), (
-        "the record must be unreadable, which a root user defeats"
-    )
-
-    with pytest.raises(JournaledRunsUnreadableError):
-        journals.manager.latest_journaled_run(
-            product=journals.product, kind=rechunk_journal.RECHUNK_RUN_PREFIX
-        )
-
-
-def test_owner_of_inventory_ignores_a_failed_archive_whose_journal_does_not_parse_p23fix_c1(
+def test_owner_of_inventory_ignores_a_failed_archive_whose_journal_does_not_parse(
     journals,
 ):
     good = canonical_json_bytes({"kind": "archive-create", "inventory": "inv1", "snapshot": "s1"})
@@ -1666,7 +1585,7 @@ def test_owner_of_inventory_ignores_a_failed_archive_whose_journal_does_not_pars
     ],
     ids=["latest_key_writes", "interrupted_restore_writes"],
 )
-def test_a_malformed_rewritten_keys_entry_raises_instead_of_reading_as_a_missing_write_p23fix_c1(
+def test_a_malformed_rewritten_keys_entry_raises_instead_of_reading_as_a_missing_write(
     journals, status, ask
 ):
     malformed = canonical_json_bytes(

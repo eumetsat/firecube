@@ -401,7 +401,7 @@ class MaintenanceRun:
 
         The block acquires each claim, then admits each product again under its claim.
         An exception in the block, `KeyboardInterrupt` included, records the run failed once
-        it has started. A block that starts the run and ends without `complete` fails too.
+        it has started, until its completion record takes effect. A block that starts the run and ends without `complete` fails too.
         The block releases each claim, the last acquired first, and re-raises. An interrupt
         during the release repeats it, then is raised when no exception is pending; a claim
         the release leaves has its heartbeat stopped, so it goes stale. A failed
@@ -524,7 +524,8 @@ class MaintenanceRun:
         """Record the completion of the run, once every claim is still its own.
 
         With `record_after_work`, the call writes the start record first. The completion
-        record refuses a run that another process ended.
+        record refuses a run that another process ended. With `run_record`, the run record
+        decides the outcome. A failed maintenance record after it only warns.
 
         Raises:
             RuntimeError: The call is outside `claimed`, or the run has not started, or has ended.
@@ -542,12 +543,30 @@ class MaintenanceRun:
         self.check_claims()  # refuses a call outside claimed() and a missing claim first
         if self.record_after_work:
             self._record_start()
-        if self.run_record is not None:
-            self.manager.record_run_terminal(**self._run_fields(), status=RunState.COMPLETE)
-        self.manager.record_maintenance_completed(
-            product=self.product, run_id=self.run_id, op=self.op, scope_meta=self.scope_meta
-        )
+        if self.run_record is None:
+            self.manager.record_maintenance_completed(
+                product=self.product, run_id=self.run_id, op=self.op, scope_meta=self.scope_meta
+            )
+            self._ended = True
+            return
+        self.manager.record_run_terminal(**self._run_fields(), status=RunState.COMPLETE)
+        # The terminal record took effect, so no later step may record the run failed.
         self._ended = True
+        try:
+            self.manager.record_maintenance_completed(
+                product=self.product, run_id=self.run_id, op=self.op, scope_meta=self.scope_meta
+            )
+        except Exception as exc:
+            # The maintenance record is information: any failure of it leaves the run complete.
+            # A storage client raises its own error types, which this layer must not name.
+            self._deliver(
+                Message(
+                    "Warning: run {run_id} is complete, but its maintenance record is not "
+                    "written: {error}",
+                    run_id=self.run_id,
+                    error=_error_text(exc),
+                )
+            )
 
     def _acquire(
         self,

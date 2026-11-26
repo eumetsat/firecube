@@ -25,6 +25,7 @@ import zarr
 from zarr.errors import GroupNotFoundError
 
 from firecube.core.filesystem.store_factory import ZarrStoreHandle
+from firecube.core.zarr._fill import _fill_mask
 from firecube.core.zarr.time_decode import (
     decode_or_passthrough,
     encode_time_array,
@@ -91,12 +92,24 @@ def _tail_generation(array: Any) -> Any:
     return dict(array.attrs).get(TAIL_GENERATION_ATTR)
 
 
+def _holds_fill(raw: np.ndarray, fill_value: Any) -> bool:
+    """Return whether ``raw`` may hold a missing chunk: an element equals the fill value.
+
+    An object or structured dtype counts as holding one.
+    """
+    if raw.dtype.kind not in "biufcmMSU":
+        return True
+    return bool(np.any(_fill_mask(raw, fill_value)))
+
+
 @dataclass
 class _StoredCoordinate:
     raw: np.ndarray
     attrs: dict[str, Any]
     signature: str
     generation: Any
+    fill_value: Any
+    holds_fill: bool
 
 
 class StoredCoordinates:
@@ -106,7 +119,7 @@ class StoredCoordinates:
     shape, and the length all equal what the copy saw. A tail truncation replaces the
     generation, so a tail cut and appended back to the same length is read again.
     The run's own appends extend the copy, so the run never reads them back.
-    ``forget`` drops every copy.
+    ``forget`` drops every copy; ``forget_fillable`` drops the copies a staging seed can change.
     """
 
     def __init__(self) -> None:
@@ -148,8 +161,14 @@ class StoredCoordinates:
             return raw
         raw = np.array(array[:])
         raw.flags.writeable = False
+        fill_value = array.fill_value
         self._copies[self._key(store_uri, group, time_dim)] = _StoredCoordinate(
-            raw, dict(array.attrs), _metadata_signature(array), _tail_generation(array)
+            raw,
+            dict(array.attrs),
+            _metadata_signature(array),
+            _tail_generation(array),
+            fill_value,
+            _holds_fill(raw, fill_value),
         )
         return raw
 
@@ -174,6 +193,8 @@ class StoredCoordinates:
         extended = np.concatenate([copy.raw, stored])
         extended.flags.writeable = False
         copy.raw = extended
+        # Zarr may skip writing a chunk that holds only the fill value.
+        copy.holds_fill = copy.holds_fill or _holds_fill(stored, copy.fill_value)
 
     def discard(self, store_uri: str, group: str, time_dim: str) -> None:
         """Drop the copy of one coordinate."""
@@ -182,6 +203,17 @@ class StoredCoordinates:
     def forget(self) -> None:
         """Drop every copy, so each coordinate is read again on its next use."""
         self._copies.clear()
+
+    def forget_fillable(self, store_uri: str) -> None:
+        """Drop each copy of ``store_uri`` that holds a fill value.
+
+        Staging fills only a missing workspace chunk, which reads as the fill value.
+        A copy without one therefore stays current, and copies of other stores stay.
+        """
+        store = normalise_store_uri(store_uri)
+        stale = [key for key, copy in self._copies.items() if key[0] == store and copy.holds_fill]
+        for key in stale:
+            del self._copies[key]
 
 
 @dataclass

@@ -348,7 +348,7 @@ def test_manager_bound_to_old_label_is_refused_after_store_is_recreated(tmp_path
         ("write_metadata_blob", (b"x",), {}),
         ("write_run_journal", ("rb", b"{}"), {}),
         ("write_inventory", (Inventory(kind="digest", objects=()),), {}),
-        pytest.param("write_checkpoint", (), {}, id="write_checkpoint_p23fix_e2"),
+        pytest.param("write_checkpoint", (), {}, id="write_checkpoint"),
     ],
 )
 def test_writer_under_a_second_label_is_refused_and_leaves_the_tree_unchanged(

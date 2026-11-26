@@ -246,10 +246,17 @@ class ObstoreFilesystem:
         return names
 
     def isdir(self, uri: StorageUri) -> bool:
-        """Check if any objects exist under this prefix."""
+        """Return whether any object exists under the prefix ``uri``.
+
+        A remote store lists one level with a delimiter, so the probe fetches no descendant name.
+        """
         rel_path = self._resolve_path(uri).rstrip("/")
         prefix = rel_path + "/" if rel_path else ""
-        return any(batch for batch in self._store.list(prefix=prefix))
+        if self._binding.identity.product_uri.protocol == "file":
+            # A one-level local listing also names empty directories, which hold no object.
+            return any(batch for batch in self._store.list(prefix=prefix))
+        result = self._store.list_with_delimiter(prefix=prefix)
+        return bool(result.get("objects")) or bool(result.get("common_prefixes"))
 
     def makedirs(self, uri: StorageUri, exist_ok: bool = True) -> None:
         """No-op for object stores (directories are implicit)."""

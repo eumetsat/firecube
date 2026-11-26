@@ -176,6 +176,17 @@ Abandoned stale runs for MY_PRODUCT:
 A `Left claim` line marks a claim that the sweep kept. Do not clear it
 blindly. See [Claims the Sweep Leaves](#claims-the-sweep-leaves).
 
+The list under `Abandoned:` holds only runs that have no live attempt left.
+If a newer attempt of a run is live, the sweep does not abandon the run. The
+output lists it under `Skipped fresh:` instead:
+
+```text
+  Skipped fresh:
+    - run-20260710-ghi789
+```
+
+Leave such a run alone. Its new process is writing.
+
 Clear the remaining stale claims:
 
 ```bash
@@ -225,10 +236,8 @@ firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
 Expected output:
 
 ```text
-Rebuilt compact cache for MY_PRODUCT: checkpoint=<n> head=<n> repaired_blocks=<n>
+Rebuilt checkpoint for MY_PRODUCT: checkpoint=<n> head=<n> repaired_blocks=<n>
 ```
-
-The message keeps the old words "compact cache". It reports the checkpoint.
 
 Preview first if you want to see what the rebuild will do:
 
@@ -239,7 +248,7 @@ firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
 Expected output:
 
 ```text
-[dry-run] Would rebuild compact cache for product 'MY_PRODUCT'
+[dry-run] Would rebuild checkpoint for product 'MY_PRODUCT'
 ```
 
 ## Claims the Sweep Leaves

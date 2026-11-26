@@ -920,7 +920,7 @@ def winners(entries: Iterable[LedgerEntry]) -> dict[tuple[str, str | None], Ledg
 
 @dataclass(frozen=True, slots=True)
 class EntryPlan:
-    """The view a state-dependent entry was planned on (P4).
+    """The view a state-dependent entry was planned on.
 
     Attributes:
         base: The ledger head read before the view was read.
@@ -1629,7 +1629,7 @@ class LedgerRunWriter(RunEventWriter):
     ) -> CommitResult:
         """Write `seen` and `op` into the marker, create the entry, read back its effect.
 
-        With `plan` (rule 9), the entries from `plan.base + 1` to the head are read before the
+        With `plan`, the entries from `plan.base + 1` to the head are read before the
         create, and a create another entry took reads that entry; one that meets the union
         of the footprints of every plan so far makes the writer call `replan` and start
         again. A plain completion has no plan and is never planned again.
@@ -1781,7 +1781,7 @@ class LedgerRunWriter(RunEventWriter):
         ) from failure
 
     def _reconcile_pending(self) -> CommitResult | None:
-        """Settle an earlier commit of this attempt before another one starts (rule 12).
+        """Settle an earlier commit of this attempt before another one starts.
 
         The pending token is this writer's, else the `op` and `seen` the marker stores; an
         abandon's token is not the attempt's own. The token is searched from `seen + 1` to

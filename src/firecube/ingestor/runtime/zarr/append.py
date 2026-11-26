@@ -538,7 +538,8 @@ def _write_batch(
         and write_mode_policy(pipeline_write_mode).seeds_staged_metadata
     ):
         # Staging copies final-target chunks into the workspace before each batch.
-        order.coordinates.forget()
+        # It fills only a missing chunk, so a copy without a fill value stays current.
+        order.coordinates.forget_fillable(zarr_store.target_uri)
     ds = dataset_for_batch(group, batch)
     if ds is None:
         return None, touched, skipped_total
@@ -635,7 +636,7 @@ def _write_batch(
                 session=cast(StorageSession, session),
             )
             # The seed can fill a missing coordinate chunk in place.
-            order.coordinates.forget()
+            order.coordinates.forget_fillable(zarr_store.target_uri)
 
     def _run_integrity_guard() -> None:
         if not staged_resume_active or not touched_data_chunks:

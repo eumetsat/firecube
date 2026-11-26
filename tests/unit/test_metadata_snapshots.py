@@ -170,7 +170,7 @@ def test_snapshot_holds_exactly_the_node_documents_and_blobs_equal_disk_bytes(
     assert _snap(manager).manifest == without  # an absent control kind adds nothing
     monkeypatch.undo()
     with hold_exclusive_maintenance(manager, PRODUCT, MAINT):
-        # Filler beside the node documents. A snapshot is a writing entry point (P7): it reads the
+        # Filler beside the node documents. A snapshot is a writing entry point: it reads the
         # layout, so schema.json names the ledger layout and no filler is a damaged ledger entry.
         for rel in (*CONTROL, ".firecube/runs/r1/events.jsonl", ".firecube/wal/0.jsonl", ".firecube/checkpoint/_hint.json"):  # fmt: skip
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -178,7 +178,7 @@ def test_snapshot_holds_exactly_the_node_documents_and_blobs_equal_disk_bytes(
         layout = {"schema_version": "v3", "layout": "ledger-v1", "created_at": 0}
         (root / ".firecube/schema.json").write_text(json.dumps(layout))
         documents = manager.read_snapshot(PRODUCT, _snap(manager, MAINT).snapshot_id).documents
-    # schema.json is on disk (written above) and the snapshot does not hold it (D21).
+    # schema.json is on disk (written above) and the snapshot does not hold it.
     assert {e.path for e in documents} == EXPECTED_PATHS[fmt] | (
         CONTROL - {".firecube/schema.json"}
     )

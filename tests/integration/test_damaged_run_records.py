@@ -223,10 +223,7 @@ def test_abandon_all_stale_skips_a_damaged_run_and_names_it(tmp_path: Path, case
 
 @pytest.mark.parametrize(
     "case",
-    [
-        pytest.param(c, id=f"{c}_p23fix_a1") if c == "segment_garbage_line" else c
-        for c in DAMAGE_CASES
-    ],
+    [pytest.param(c, id=c) if c == "segment_garbage_line" else c for c in DAMAGE_CASES],
 )
 def test_ingest_refuses_a_damaged_run_and_names_it(tmp_path: Path, case: str) -> None:
     """Every row except run_json_zero_bytes_no_segments and run_json_field_wrong_type passes
@@ -368,12 +365,12 @@ READERS: dict[str, Callable[[Path, Path], Result]] = {
 
 @pytest.mark.parametrize("reader", READERS)
 @BY_RUN_JSON_EDIT
-def test_a_reader_refuses_a_completed_run_with_a_damaged_run_json_symptom_c1(
+def test_a_reader_refuses_a_completed_run_with_a_damaged_run_json(
     tmp_path: Path, edit: Callable[[str], str], reader: str
 ) -> None:
     """A run with no ledger entry and a damaged ``run.json`` is refused, with the abandon command,
     by every reader that meets it. The current listing never meets it: it folds the ledger. A
-    damaged ``run.json`` is informational (rule 2), so it no longer hides a completed run:
+    damaged ``run.json`` is informational, so it no longer hides a completed run:
     ``chunks list`` still lists the spans of the run the first ingest completed."""
     if reader == "current_listing":
         assert _ingest(tmp_path).exit_code == 0
@@ -402,11 +399,11 @@ def test_a_reader_refuses_a_completed_run_with_a_damaged_run_json_symptom_c1(
     [
         "chunks_list",
         "compact_rebuild",
-        "append_ingest_validate_zarr_p23fix_a1",
-        "append_ingest_force_reingest_p23fix_a1",
+        "append_ingest_validate_zarr",
+        "append_ingest_force_reingest",
     ],
 )
-def test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command_symptom_c2(
+def test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command(
     tmp_path: Path, damage: str, command: str
 ) -> None:
     store = _cube_with_damaged_run(tmp_path, "segment_garbage_line")
@@ -418,10 +415,10 @@ def test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command
     result = {
         "chunks_list": lambda: _invoke("chunks", "list", *target),
         "compact_rebuild": lambda: _invoke("chunks", "compact", "rebuild", *target),
-        "append_ingest_validate_zarr_p23fix_a1": lambda: _ingest(
+        "append_ingest_validate_zarr": lambda: _ingest(
             tmp_path, "--option", "resume_existing=true", "--option", "validate_zarr=true"
         ),
-        "append_ingest_force_reingest_p23fix_a1": lambda: _ingest(
+        "append_ingest_force_reingest": lambda: _ingest(
             tmp_path, "--option", "force_reingest=true"
         ),
     }[command]()
@@ -429,13 +426,13 @@ def test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command
     _assert_refused_naming_the_abandon_command(result)
 
 
-def test_plain_append_reads_no_history_and_writes_past_a_damaged_segment_symptom_p23_plain_append_damaged_segment_p23fix_a1(
+def test_plain_append_reads_no_history_and_writes_past_a_damaged_segment(
     tmp_path: Path,
 ) -> None:
     """A plain ``resume_existing`` append, with no slice keys, no ``force_reingest`` and no
     ``validate_zarr``, reads no history by design: it must stay flat in the number of prior runs.
     It therefore does not meet a damaged event segment of a complete run, exits 0 and writes its
-    own run. The ingests that do read history refuse the same store (see the symptom_c2 rows)."""
+    own run. The ingests that do read history refuse the same store (see test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command)."""
     store = _cube_with_damaged_run(tmp_path, "segment_garbage_line")
     runs_dir = store / ".firecube" / "runs"
     before = {p.name for p in runs_dir.iterdir()}
@@ -447,7 +444,7 @@ def test_plain_append_reads_no_history_and_writes_past_a_damaged_segment_symptom
 
 
 @pytest.mark.parametrize("recorded_run_id", ["other-run", None])
-def test_a_started_run_that_records_another_run_id_is_damaged_under_its_directory_symptom_c3(
+def test_a_started_run_that_records_another_run_id_is_damaged_under_its_directory(
     tmp_path: Path, recorded_run_id: str | None
 ) -> None:
     assert _ingest(tmp_path).exit_code == 0
@@ -494,7 +491,7 @@ def _plant_a_run_json_directory(store: Path) -> str:
     [(_plant_a_stray_jsonl_file, False), (_plant_a_run_json_directory, True)],
     ids=["_plant_a_stray_jsonl_file", "_plant_a_run_json_directory"],
 )
-def test_abandon_by_id_clears_a_run_entry_that_is_not_a_run_directory_symptom_c5(
+def test_abandon_by_id_clears_a_run_entry_that_is_not_a_run_directory(
     tmp_path: Path, plant: Callable[[Path], str], blocks_writers: bool
 ) -> None:
     """A stray file under ``runs/`` has no marker and no ledger entry, so no writer meets it:
@@ -522,7 +519,7 @@ def test_abandon_by_id_clears_a_run_entry_that_is_not_a_run_directory_symptom_c5
 
 
 @BY_RUN_JSON_CASE
-def test_a_damaged_run_is_never_listed_active_and_rebuild_names_the_abandon_command_symptom_c7(
+def test_a_damaged_run_is_never_listed_active_and_rebuild_names_the_abandon_command(
     tmp_path: Path, case: str
 ) -> None:
     store = _cube_with_damaged_run(tmp_path, case)
@@ -537,7 +534,7 @@ def test_a_damaged_run_is_never_listed_active_and_rebuild_names_the_abandon_comm
     )
 
 
-def test_a_run_record_with_an_integer_above_the_float_range_is_damaged_and_recoverable_symptom_h1(
+def test_a_run_record_with_an_integer_above_the_float_range_is_damaged_and_recoverable(
     tmp_path: Path,
 ) -> None:
     assert _ingest(tmp_path).exit_code == 0
@@ -572,7 +569,7 @@ def test_a_run_record_with_an_integer_above_the_float_range_is_damaged_and_recov
 
 
 @BY_RUN_JSON_CASE
-def test_a_refusal_prints_an_abandon_command_that_carries_the_confirmation_symptom_d6(
+def test_a_refusal_prints_an_abandon_command_that_carries_the_confirmation(
     tmp_path: Path, case: str
 ) -> None:
     """A run with no segments needs no confirmation: the two ``*_no_segments`` rows pass before the
@@ -590,7 +587,7 @@ def test_a_refusal_prints_an_abandon_command_that_carries_the_confirmation_sympt
 
 
 @pytest.mark.parametrize("case", SEGMENTED_RUN_JSON_CASES)
-def test_abandon_dry_run_of_a_damaged_run_with_segments_says_its_spans_leave_symptom_d6(
+def test_abandon_dry_run_of_a_damaged_run_with_segments_says_its_spans_leave(
     tmp_path: Path, case: str
 ) -> None:
     store = _cube_with_damaged_run(tmp_path, case)

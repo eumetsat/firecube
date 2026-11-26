@@ -581,7 +581,7 @@ def test_repro_tgm_explicit_root_restore_keeps_control_plane(tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("clock_skew", [False, True], ids=["clock-in-order", "clock-reversed"])
-def test_symptom_p23_tensogram_order_restore_folds_the_history_as_the_source_did_p23fix_e5(
+def test_tensogram_order_restore_folds_the_history_as_the_source_did(
     tmp_path, monkeypatch, clock_skew
 ):
     """A restore replays the runs of a history with a force_reingest and a delete in number order.

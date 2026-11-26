@@ -137,7 +137,7 @@ def _cover(manager: ChunkManager, run_id: str, batch: str, slot: int) -> None:
         ("terminal_event_before_marker_removal", ("rm", "compare_delete"), r"/\.firecube/attempts/", (100, 200), False),
     ],
 )  # fmt: skip
-def test_next_writer_after_a_kill_judges_the_run_by_its_own_record_p23fix_e1a(
+def test_next_writer_after_a_kill_judges_the_run_by_its_own_record(
     tmp_path: Path,
     window: str,
     methods: tuple[str, ...],
@@ -165,7 +165,7 @@ def test_next_writer_after_a_kill_judges_the_run_by_its_own_record_p23fix_e1a(
     ("broken", "unfinished"),
     [("listing_fails", True), ("listing_fails", False), ("marker_unreadable", True)],
 )
-def test_store_with_broken_markers_gives_the_answer_of_the_run_records_p23fix_e1a(
+def test_store_with_broken_markers_gives_the_answer_of_the_run_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str, unfinished: bool
 ) -> None:
     """A failing or unreadable marker never reads as "no unfinished run"."""
@@ -200,10 +200,10 @@ def test_store_with_broken_markers_gives_the_answer_of_the_run_records_p23fix_e1
     assert ("stuck" in result.output) is unfinished
 
 
-def test_ingest_whose_completion_read_back_fails_exits_zero_and_stays_complete_p23fix_e1a(
+def test_ingest_whose_completion_read_back_fails_exits_zero_and_stays_complete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """D22: a completion whose entry exists but whose read-back failed, however often it was tried, exits 0 with a warning.
+    """A completion whose entry exists but whose read-back failed, however often it was tried, exits 0 with a warning.
 
     The ledger cannot be read until the ingest's failure path starts; then it can.
     """
@@ -243,7 +243,7 @@ def test_ingest_whose_completion_read_back_fails_exits_zero_and_stays_complete_p
     assert set(statuses) == {"complete"} and _markers(store) == []
 
 
-def test_clear_target_keeps_a_symlink_named_as_the_guard_and_never_follows_another_p23fix_e1a(
+def test_clear_target_keeps_a_symlink_named_as_the_guard_and_never_follows_another(
     tmp_path: Path,
 ) -> None:
     """A guard file stays whatever it is; any other symlink goes, and what it points to stays."""
@@ -285,7 +285,7 @@ def test_admission_after_the_second_ingest_reads_no_older_run_record(tmp_path: P
 
 
 @pytest.mark.slow
-def test_store_written_by_v018_with_one_unfinished_run_is_refused_p23fix_e3(
+def test_store_written_by_v018_with_one_unfinished_run_is_refused(
     tmp_path: Path,
 ) -> None:
     """The first new writer on a v2 store refuses on the unfinished run its record shows."""
@@ -312,7 +312,7 @@ def _old_store(tmp_path: Path, fixture: str) -> Path:
     return store
 
 
-def test_run_started_between_another_writers_upgrade_scan_and_swap_stays_discoverable_p23fix_e3(
+def test_run_started_between_another_writers_upgrade_scan_and_swap_stays_discoverable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A second writer starts a run after the first finished its scan and before it swapped schema.json."""
@@ -383,9 +383,7 @@ def _restore_args(archive: Path, target: Path, overwrite: bool) -> list[str]:
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
-def test_restore_copies_no_archived_attempt_marker_p23fix_e5(
-    tmp_path: Path, overwrite: bool
-) -> None:
+def test_restore_copies_no_archived_attempt_marker(tmp_path: Path, overwrite: bool) -> None:
     """A restored store holds no attempt marker of the archive, and the next writer runs."""
     archive = _archive_of(tmp_path)
     target = tmp_path / "restored.zarr"
@@ -398,7 +396,7 @@ def test_restore_copies_no_archived_attempt_marker_p23fix_e5(
     assert _ingest(target).exit_code == 0
 
 
-def test_restored_started_run_lists_started_is_not_unfinished_and_abandon_ends_it_p23fix_e5(
+def test_restored_started_run_lists_started_is_not_unfinished_and_abandon_ends_it(
     tmp_path: Path,
 ) -> None:
     """The archive holds a started run, its marker and an `active/` leftover; the restore keeps the run.json."""
@@ -427,7 +425,7 @@ def test_restored_started_run_lists_started_is_not_unfinished_and_abandon_ends_i
     assert _ingest(target).exit_code == 0
 
 
-def test_restore_killed_after_clearing_the_target_keeps_its_marker_and_is_caught_p23fix_e5(
+def test_restore_killed_after_clearing_the_target_keeps_its_marker_and_is_caught(
     tmp_path: Path,
 ) -> None:
     """clear_target keeps the restore's own marker, so the next writer refuses its unfinished run."""
@@ -478,7 +476,7 @@ def _record(run_id: str) -> dict[str, Any]:
     }
 
 
-def test_symptom_s1_marked_s3_store_with_terminal_runs_reads_no_run_for_the_question_p23fix_e1a(
+def test_marked_s3_store_with_terminal_runs_reads_no_run_for_the_question(
     tmp_path: Path,
 ) -> None:
     """On S3 with fsspec the question about a store with only terminal runs lists no run."""
@@ -496,7 +494,7 @@ def test_symptom_s1_marked_s3_store_with_terminal_runs_reads_no_run_for_the_ques
     assert server.count(r"\.firecube/runs/") == 0, server.requests
 
 
-def test_symptom_s2_obstore_store_reports_a_started_run_from_its_attempt_marker_p23fix_e1a(
+def test_obstore_store_reports_a_started_run_from_its_attempt_marker(
     tmp_path: Path,
 ) -> None:
     """On obstore the one flat marker key of a started run is listed, and the question reports it."""
@@ -512,7 +510,7 @@ def test_symptom_s2_obstore_store_reports_a_started_run_from_its_attempt_marker_
     assert [run.run_id for run in unfinished] == ["stuck"]
 
 
-def test_symptom_s3_layout_is_named_by_schema_json_and_no_store_mark_is_written_p23fix_e3(
+def test_layout_is_named_by_schema_json_and_no_store_mark_is_written(
     tmp_path: Path,
 ) -> None:
     """`schema.json` is `{"schema_version": "v3", "layout": "ledger-v1"}`; `active/` never exists."""
@@ -524,7 +522,7 @@ def test_symptom_s3_layout_is_named_by_schema_json_and_no_store_mark_is_written_
     assert not (store / ".firecube/active").exists()
 
 
-def test_symptom_s4_run_ids_that_look_like_the_old_mark_get_distinct_decodable_markers_p23fix_e1a(
+def test_run_ids_that_look_like_the_old_mark_get_distinct_decodable_markers(
     tmp_path: Path,
 ) -> None:
     """Run ids `_mark.json`, `_x`, `%5Fmark.json` and `a~1` get four markers that name their run."""
@@ -542,7 +540,7 @@ def test_symptom_s4_run_ids_that_look_like_the_old_mark_get_distinct_decodable_m
     assert sorted(run.run_id for run in unfinished) == sorted(ids)
 
 
-def test_symptom_s7_another_writers_question_reports_a_resume_that_continues_a_failed_run_p23fix_e1a(
+def test_another_writers_question_reports_a_resume_that_continues_a_failed_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """While `resume_existing` continues a run recorded as failed, the run is unfinished.
@@ -593,7 +591,7 @@ def test_symptom_s7_another_writers_question_reports_a_resume_that_continues_a_f
     assert "redo" not in _markers(store)
 
 
-def test_symptom_p23_m1_abandoned_live_run_stays_a_tombstone_and_its_completion_is_void_p23fix_e1a(
+def test_abandoned_live_run_stays_a_tombstone_and_its_completion_is_void(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An abandon leaves the live attempt's marker as a tombstone that its heartbeat keeps.
@@ -620,7 +618,7 @@ def test_symptom_p23_m1_abandoned_live_run_stays_a_tombstone_and_its_completion_
         manager.close()
 
 
-def test_symptom_p23_m2_two_attempts_of_one_run_id_neither_hide_nor_overwrite_each_other_p23fix_e1a(
+def test_two_attempts_of_one_run_id_neither_hide_nor_overwrite_each_other(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The restart's segments survive the old attempt's flush, and the old attempt's end hides nothing."""
@@ -651,7 +649,7 @@ def test_symptom_p23_m2_two_attempts_of_one_run_id_neither_hide_nor_overwrite_ea
         manager.close()
 
 
-def test_symptom_p23_n1_complete_run_with_a_damaged_run_json_stays_complete_and_readable_p23fix_e1a(
+def test_complete_run_with_a_damaged_run_json_stays_complete_and_readable(
     tmp_path: Path,
 ) -> None:
     """The entry of a completed run, not its `run.json`, decides that it is complete."""
@@ -671,7 +669,7 @@ def test_symptom_p23_n1_complete_run_with_a_damaged_run_json_stays_complete_and_
         manager.close()
 
 
-def test_symptom_p23_nested_id_a_nested_run_id_is_reported_alike_by_the_question_and_the_listing_p23fix_e1a(
+def test_a_nested_run_id_is_reported_alike_by_the_question_and_the_listing(
     tmp_path: Path,
 ) -> None:
     """The run `parent/child` is one flat marker, and the marker question and the full listing name it."""
@@ -686,7 +684,7 @@ def test_symptom_p23_nested_id_a_nested_run_id_is_reported_alike_by_the_question
 
 
 @pytest.mark.parametrize("failing_prefix", ["active", "attempts"])
-def test_symptom_p23_a7_failed_listing_of_a_marker_prefix_never_leaves_the_store_upgraded_p23fix_e3(
+def test_failed_listing_of_a_marker_prefix_never_leaves_the_store_upgraded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_prefix: str
 ) -> None:
     """While the marker listing fails the upgrade commits nothing; once it works the next writer upgrades.
@@ -737,7 +735,7 @@ def test_symptom_p23_a7_failed_listing_of_a_marker_prefix_never_leaves_the_store
     after.close()
 
 
-def test_symptom_p23_a8_store_deleted_during_the_upgrade_scan_is_not_recreated_p23fix_e3(
+def test_store_deleted_during_the_upgrade_scan_is_not_recreated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A `.firecube/` removed after the upgrade scan listed `runs/` stays removed."""

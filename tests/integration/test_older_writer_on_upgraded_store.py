@@ -105,7 +105,7 @@ def test_old_writer_is_refused_and_writes_nothing_on_upgraded_store(
     assert _snapshot(store) == before
 
 
-def test_old_writer_force_reingest_with_slots_writes_a_run_and_a_chunk_before_it_fails_p23fix_e3(
+def test_old_writer_force_reingest_with_slots_writes_a_run_and_a_chunk_before_it_fails(
     upgraded_store: Path, tmp_path: Path
 ) -> None:
     """Characterisation of a known gap: the parallel-pod path is not fenced before its first write.
@@ -139,7 +139,7 @@ def test_old_writer_force_reingest_with_slots_writes_a_run_and_a_chunk_before_it
 
 
 @pytest.mark.parametrize("mode", ["plain", "resume_existing"])
-def test_symptom_p23_older_writer_fenced_by_the_upgrade_even_when_the_new_runs_are_failed_p23fix_e3(
+def test_older_writer_fenced_by_the_upgrade_even_when_the_new_runs_are_failed(
     mode: str, upgraded_store: Path, tmp_path: Path
 ) -> None:
     """v0.1.8 reads no failed run, so only the fence run of the upgrade can refuse it here."""

@@ -439,7 +439,7 @@ def test_clean_dry_run_takes_no_claim_and_records_no_run(labelled_zip, op, monke
 
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
 @pytest.mark.parametrize("blocker", ["writer", "maintenance", "started_run"])
-def test_refused_restore_writes_nothing_into_the_target_symptom_l1(labelled_zip, dry_run, blocker):
+def test_refused_restore_writes_nothing_into_the_target(labelled_zip, dry_run, blocker):
     target = labelled_zip / "r.zarr"
 
     def held() -> dict[str, bytes | None]:  # every path of the target, None for a directory
@@ -591,13 +591,13 @@ def _restore_chain_holding_active_keys(tmp_path: Path, *, delta_deletes: str | N
     return restored
 
 
-def test_chain_restore_copies_no_attempt_marker_symptom_k1_p23fix_e5(tmp_path: Path):
+def test_chain_restore_copies_no_attempt_marker(tmp_path: Path):
     restored = _restore_chain_holding_active_keys(tmp_path, delta_deletes=None)
 
     assert attempt_markers(restored) == []
 
 
-def test_chain_restore_keeps_no_marker_after_a_delta_deletes_one_symptom_k2_p23fix_e5(
+def test_chain_restore_keeps_no_marker_after_a_delta_deletes_one(
     tmp_path: Path,
 ):
     restored = _restore_chain_holding_active_keys(tmp_path, delta_deletes="run-a")
@@ -657,7 +657,7 @@ def _preledger_zip(labelled_zip: Path) -> tuple[Path, set[str]]:
     return archive, {p.name for p in old_runs.iterdir()}
 
 
-def test_symptom_p23_restore_preledger_upgrades_the_archive_and_numbers_the_restore_once_p23fix_e5(
+def test_restore_preledger_upgrades_the_archive_and_numbers_the_restore_once(
     labelled_zip: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A zip taken before the ledger is upgraded by its own restore, into a target that held a ledger.
@@ -701,7 +701,7 @@ def test_symptom_p23_restore_preledger_upgrades_the_archive_and_numbers_the_rest
     assert not set(numbered) & ({"refused-ingest"} | set(targets_own))
 
 
-def test_symptom_p23_restore_ledger_carries_ledger_and_checkpoint_as_bytes_p23fix_e5(
+def test_restore_ledger_carries_ledger_and_checkpoint_as_bytes(
     labelled_zip: Path,
 ) -> None:
     """A zip of a ledger store restored into a v2 target is that ledger, and nothing is numbered twice."""
@@ -729,7 +729,7 @@ def test_symptom_p23_restore_ledger_carries_ledger_and_checkpoint_as_bytes_p23fi
     assert len(ledger_entries(target)) == numbered + 1
 
 
-def test_symptom_p23_restore_into_a_control_plane_only_target_replaces_the_ledger_it_held_p23fix_e5(
+def test_restore_into_a_control_plane_only_target_replaces_the_ledger_it_held(
     labelled_zip: Path,
 ) -> None:
     """A target that is only `.firecube/` and holds another ledger ends with the archive's ledger."""
@@ -811,14 +811,14 @@ _UPGRADE_CUTS = [
 
 
 @pytest.mark.parametrize(("step", "nth"), _UPGRADE_CUTS)
-def test_symptom_p23_failed_upgrade_inside_a_restore_leaves_the_old_layout_and_the_next_writer_resumes_p23fix_e5(
+def test_failed_upgrade_inside_a_restore_leaves_the_old_layout_and_the_next_writer_resumes(
     labelled_zip: Path, monkeypatch: pytest.MonkeyPatch, step: str, nth: int
 ) -> None:
-    """A cut upgrade is never stamped v3 (rule 19): the next writer finishes it, as after a clean restore.
+    """A cut upgrade is never stamped v3: the next writer finishes it, as after a clean restore.
 
     The restore is recorded failed with no ledger number, so the upgrade meets no foreign
     terminal entry. A second restore is refused by the archived started run's marker, as it
-    is on a clean store (P8), and after the stale sweep both stores restore alike.
+    is on a clean store, and after the stale sweep both stores restore alike.
     """
     archive, _ = _preledger_zip(labelled_zip)
     clean, target = labelled_zip / "clean.zarr", labelled_zip / "r.zarr"
@@ -858,10 +858,10 @@ def test_symptom_p23_failed_upgrade_inside_a_restore_leaves_the_old_layout_and_t
     assert _state(target) == _state(clean)
 
 
-def test_symptom_p23_library_zip_to_zarr_of_a_ledger_archive_sets_the_layout_p23fix_e5(
+def test_library_zip_to_zarr_of_a_ledger_archive_sets_the_layout(
     labelled_zip: Path,
 ) -> None:
-    """The archive of a ledger store holds no schema.json (D21), so the restore names the layout."""
+    """The archive of a ledger store holds no schema.json, so the restore names the layout."""
     target = labelled_zip / "r.zarr"
     session = make_test_session(labelled_zip, product="r.zarr")
     zip_archive.zip_to_zarr(str(labelled_zip / "made.zip"), str(target), session=session)
@@ -929,7 +929,7 @@ def _damaged_ledger_archive(
         pytest.param([12], [], False, id="gap_above_every_manifest"),
     ],
 )
-def test_symptom_p23_restore_refuses_a_damaged_ledger_before_any_write_p23fix_e5(
+def test_restore_refuses_a_damaged_ledger_before_any_write(
     tmp_path: Path, source: str, drop: list[int], moved: list[int], refused: bool
 ) -> None:
     """Names alone show the damage (rules 13, 17): refuse before the first write; a gap above passes."""
@@ -970,7 +970,7 @@ def _archive_of(store: Path, archive: Path, **kwargs: Any) -> Any:
 
 
 @pytest.mark.parametrize("runs", [10, 25])
-def test_symptom_p23_restore_answers_from_the_restored_ledger_not_an_archived_checkpoint_p23fix_e5(
+def test_restore_answers_from_the_restored_ledger_not_an_archived_checkpoint(
     tmp_path: Path, runs: int
 ) -> None:
     """Entry 10 says `r8` failed while the archive's checkpoint still covers it; the ledger decides."""
@@ -989,10 +989,10 @@ def test_symptom_p23_restore_answers_from_the_restored_ledger_not_an_archived_ch
     assert all(n > runs + 1 for n in manifests), "a checkpoint of the archive was restored"
 
 
-def test_symptom_p23_restore_drops_a_hint_above_a_gap_and_the_restore_takes_the_gap_p23fix_e5(
+def test_restore_drops_a_hint_above_a_gap_and_the_restore_takes_the_gap(
     tmp_path: Path,
 ) -> None:
-    """Hint 10 with entry 5 and every manifest gone: rule 17 gives the first missing number to the next writer."""
+    """Hint 10 with entry 5 and every manifest gone: the ledger rules give the first missing number to the next writer."""
     archive, target = tmp_path / "full.zip", tmp_path / "r.zarr"
     _archive_of(_ledger_store(tmp_path, 12), archive)
     with zipfile.ZipFile(archive) as zf:
@@ -1009,10 +1009,10 @@ def test_symptom_p23_restore_drops_a_hint_above_a_gap_and_the_restore_takes_the_
     assert numbers == list(range(1, len(numbers) + 1))
 
 
-def test_symptom_p23_restore_of_a_long_ledger_commits_a_checkpoint_that_answers_as_the_source_p23fix_e5(
+def test_restore_of_a_long_ledger_commits_a_checkpoint_that_answers_as_the_source(
     tmp_path: Path,
 ) -> None:
-    """25 runs restore without a checkpoint (rule 15: the restore's commit folds one past 2K entries)."""
+    """25 runs restore without a checkpoint (the restore's commit folds one past 2K entries)."""
     store, archive, target = _ledger_store(tmp_path, 25), tmp_path / "full.zip", tmp_path / "r.zarr"
     _archive_of(store, archive)
     with _open(target) as product:
@@ -1023,7 +1023,7 @@ def test_symptom_p23_restore_of_a_long_ledger_commits_a_checkpoint_that_answers_
     assert _state(target)[2:4] == _state(store)[2:4]
 
 
-def test_symptom_p23_remote_tensogram_root_write_keeps_the_restores_own_control_plane_p23fix_e5(
+def test_remote_tensogram_root_write_keeps_the_restores_own_control_plane(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The root write of a remote restore must not clear marker, claim, run.json or guard files.
@@ -1068,9 +1068,7 @@ def test_symptom_p23_remote_tensogram_root_write_keeps_the_restores_own_control_
 
 
 @pytest.mark.parametrize("source", ["zip", "chain"])
-def test_symptom_p23_restore_never_replaces_the_targets_guard_file_p23fix_e5(
-    tmp_path: Path, source: str
-) -> None:
+def test_restore_never_replaces_the_targets_guard_file(tmp_path: Path, source: str) -> None:
     """An archive that carries `.firecube/.firecube-claims.lock` leaves the target's guard file as it is."""
     guard_key = ".firecube/.firecube-claims.lock"
     archive = _damaged_ledger_archive(
@@ -1121,7 +1119,7 @@ def _restore_killed(archive: Path, target: Path, method: str, key_prefix: str, n
     return subprocess.run(argv, capture_output=True, text=True, env=env).returncode
 
 
-def test_symptom_p23_chain_restore_killed_after_each_ledger_put_shows_no_coverage_until_the_last_p23fix_e5(
+def test_chain_restore_killed_after_each_ledger_put_shows_no_coverage_until_the_last(
     tmp_path: Path,
 ) -> None:
     """The ledger goes last and from the highest entry down: no killed restore shows a partial history."""
@@ -1139,7 +1137,7 @@ def test_symptom_p23_chain_restore_killed_after_each_ledger_put_shows_no_coverag
         assert _state(target)[2] == ({} if nth < len(ledger) else _state(store)[2]), nth
 
 
-def test_symptom_p23_chain_restore_killed_at_a_payload_deletion_leaves_no_coverage_over_it_p23fix_e5(
+def test_chain_restore_killed_at_a_payload_deletion_leaves_no_coverage_over_it(
     tmp_path: Path,
 ) -> None:
     """A delta deletes a chunk the target held: the deletion comes before the ledger is readable."""
@@ -1163,7 +1161,7 @@ def test_symptom_p23_chain_restore_killed_at_a_payload_deletion_leaves_no_covera
     assert _state(target)[2] == {}
 
 
-def test_symptom_p23_tensogram_replay_keeps_the_archived_run_times_p23fix_e5(
+def test_tensogram_replay_keeps_the_archived_run_times(
     tmp_path: Path,
 ) -> None:
     """The restored run reports when it was ingested, not when it was restored."""

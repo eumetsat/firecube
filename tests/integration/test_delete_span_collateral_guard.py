@@ -290,7 +290,7 @@ class TestCollateralGuard:
         [([[2, 3]], {}), ([[2, 5]], {GROUP: ((4, 6),)})],
         ids=["all_slots_in_removed_chunk", "slots_outside_removed_chunk"],
     )
-    def test_symptom_p23_delete_trim_p23fix_e1b_collateral_keeps_slots_outside_removed_chunks(
+    def test_delete_trim_collateral_keeps_slots_outside_removed_chunks(
         self, tmp_path: Path, collateral_slots, expected_coverage
     ) -> None:
         manager = _build_store_and_manager(tmp_path)
@@ -315,7 +315,7 @@ class TestCollateralGuard:
         assert not result.get("errors"), f"errors={result.get('errors')!r}"
         assert manager.slot_coverage(product=PRODUCT, group=GROUP) == expected_coverage
 
-    def test_symptom_p23_delete_failed_p23fix_e1b_failed_payload_removal_changes_no_span(
+    def test_delete_failed_payload_removal_changes_no_span(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         manager = _build_store_and_manager(tmp_path)
@@ -347,7 +347,7 @@ class TestCollateralGuard:
         assert spans_and_coverage() == before
 
     @pytest.mark.parametrize("when", ["interval_entry", "refused_create"])
-    def test_symptom_p23_stale_base_p23fix_e1b_a_delete_planned_again_does_not_reactivate_a_replaced_span(
+    def test_a_delete_planned_again_does_not_reactivate_a_replaced_span(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
     ) -> None:
         """Another entry replaces run-c before the delete of run-b commits: the trim of run-c that
@@ -383,7 +383,7 @@ class TestCollateralGuard:
         assert fresh.slot_coverage(product=PRODUCT, group=GROUP) == {GROUP: ((0, 2),)}
 
     @pytest.mark.parametrize("covered", [True, False], ids=["slots_covered", "slots_uncovered"])
-    def test_symptom_p23_stale_target_p23fix_e1b_a_target_without_an_active_record_is_skipped_only_if_covered(
+    def test_a_target_without_an_active_record_is_skipped_only_if_covered(
         self, tmp_path: Path, covered: bool
     ) -> None:
         manager = _build_store_and_manager(tmp_path)
@@ -403,7 +403,7 @@ class TestCollateralGuard:
         assert (result.get("deleted_keys", 0) == 0) == covered
 
     @pytest.mark.parametrize("how", ["delete", "replace"])
-    def test_symptom_p23_kinds_p23fix_e1b_a_delete_and_a_replace_are_complete_runs_with_a_span_effect(
+    def test_a_delete_and_a_replace_are_complete_runs_with_a_span_effect(
         self, tmp_path: Path, how: str
     ) -> None:
         store = tmp_path / PRODUCT

@@ -180,7 +180,7 @@ class SpanRecorder:
         meta: dict[str, Any],
         coverage: list[SpanCoverage] | None,
     ) -> tuple[int, _ReplacementPlan]:
-        """Read the ledger head, then the prior spans, and plan what the run replaces (P4).
+        """Read the ledger head, then the prior spans, and plan what the run replaces.
 
         Returns the head, the base of the plan: it is read first, so the view holds at
         least every entry up to it, and the commit reads every entry after it.
@@ -558,7 +558,7 @@ class _ReplacementPlan:
         replaced_span_keys: Prior spans the run replaces whole.
         overwritten_by_group: Per group, the merged slots of the prior spans it trims.
         replaces_by_group: Per group, the merged whole slots of every prior span it replaces
-            or trims; the footprint its entry records (rule 9).
+            or trims; the footprint its entry records.
         trims: Per trimmed prior span, its current record and the slots it keeps; the run
             records the kept slots on the prior span itself.
         prior_records: The current record of every prior span the plan read, by key.

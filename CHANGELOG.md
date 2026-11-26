@@ -615,8 +615,14 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     complete run and writes one ledger entry. The checkpoint adds writes of its
     blocks and buckets. Some calls do not depend on the number of runs.
   - A test measured 1,368 driver calls on `fsspec` and 1,408 on `obstore` at
-    100 prior runs. The campaign at 1,000 prior runs on real stores has not run.
-    Every writer that starts before the swap of `schema.json` pays this cost.
+    100 prior runs.
+  - A first write on a store of 1,000 old runs measured 5,430 requests on
+    `fsspec` and 5,401 on `obstore`. The store was on moto. 100 of the runs
+    were real ingests. The other 900 were copies of the newest run record.
+  - The second write on that store costs 131 requests on `fsspec` and 113 on
+    `obstore`. The code is held to 5R + 512 requests, with R the number of old
+    runs. That is 5,512 requests at 1,000 old runs.
+  - Every writer that starts before the swap of `schema.json` pays this cost.
   - Run one ingest, or `firecube chunks compact rebuild`, on a v0.1.8 store
     before many pods start. Then the pods do not all pay the upgrade.
 - A v0.1.8 writer is refused on an upgraded store. v0.1.8 refuses a run event
@@ -693,9 +699,29 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     One example is `release verify`.
   - A test lists every command with its cost class. A new command that reads the
     whole history of runs fails the test until its row is added.
+  - Measured on moto with the `fsspec` driver at 1,000 prior runs, before and
+    after. The before side of these stores is partly copied run records.
+    - An append resume sends 4,126 requests before and 131 after.
+    - An ingest with a slot range sends 4,141 before and 156 after.
+    - A `force_reingest` sends 7,159 before and 157 after.
+    - A refused plain rerun sends 4,042 before and 48 after.
+    - `zarr slots` sends 4,046 before and 48 after.
+    - `chunks list` sends 4,014 before and 14 after.
+    - `chunks delete` sends 11,088 before and 107 after.
+    - A GenericZarr append sends 9,010 before and 1,015 after.
+    - The admission check of a maintenance command sends 1,039 before and 60
+      after.
+  - The counts after rise by 3 between 10 and 1,000 prior runs on six paths.
+    The paths are a slot range, `force_reingest`, a refused rerun, `zarr slots`,
+    `chunks list` and `chunks delete`. The other paths rise by 0. A store with
+    more stored slots reads more checkpoint blocks.
+  - With the number of stored slots constant, the counts stay flat as prior runs grow.
+    This was measured on moto for `chunks list`, a slot range and a refused
+    rerun, on both drivers.
 - A GenericZarr run now reads the time coordinate once, and not once for each
   batch. It reads the state chunks that a batch overlaps, and no others. A staged
-  run lists no key under `.firecube/` when it finds the Zarr groups of a target.
+  run lists no payload-discovery key under `.firecube/` when it finds the Zarr
+  groups of a target.
 - `ChunkManager` renames its read methods. This affects code that reaches it
   through `product.manager` or `firecube.core.controlplane`. Read through
   `product.records` instead.
@@ -1121,6 +1147,21 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - The run summary field `storage_client_errors` and the metric
   `firecube_storage_client_errors_total` no longer count a storage call that
   answers not found. Before, each such answer counted as an error.
+- On the `obstore` driver, a probe for a directory now sends one delimiter
+  listing. Before, it listed every key below the directory. This affects
+  `isdir` and so `exists` of a directory on a remote store.
+  - A staged ingest on S3 now lists 16 names under `.firecube/`, whatever the
+    number of claim records. Before, it listed 322 names at 10 records and
+    17,002 at 1,000 records. This was measured on moto.
+  - A directory with more than 1,000 immediate children now costs one request
+    for each 1,000 children. Before, the probe cost one request.
+- On the `fsspec` driver with S3, `ls` of a directory that does not exist no
+  longer lists the parent directory. Before, s3fs fell back to the parent.
+  - A resume or a plain rerun on a product with more than 1,000 runs cost one
+    more request for each 1,000 runs. Now an `ls` of a missing directory costs
+    2 requests. The count is the same at 10, 990 and 1,010 sibling names, as
+    measured on moto.
+  - An ingest with a slot range sends one more HEAD request than before.
 - A conditional write that Ceph answers with HTTP 409 now counts as a refused
   write, as HTTP 412 does. This holds for `fsspec` and `obstore`. Before, a claim
   takeover that lost a race raised an I/O error. It now raises
@@ -1146,6 +1187,13 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   are denied, unauthenticated, not found and generic. Before, they exited 70.
 - A run whose first failed batch holds a configuration error now exits 2. A
   reserved root attribute in a GenericZarr ingest is one example.
+- `archive restore` exits 0 when only the maintenance record of a complete
+  restore fails to write. The command prints `Warning: run <run-id> is complete,
+  but its maintenance record is not written: <error>`. The run stays `complete`
+  and Firecube frees its claims. Before, the same failure made the command exit with
+  a non-zero code, although the restore was complete. Any error of that write
+  becomes the warning, a storage client error of the obstore driver included.
+  An interrupt still stops the command (decision of 2026-11-23).
 
 ## [0.1.8] - 2026-11-02
 

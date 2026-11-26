@@ -70,7 +70,7 @@ def test_rebuild_dry_run_does_not_invoke_manager(monkeypatch):
     assert manager.rebuilt == []
 
 
-def test_rebuild_without_dry_run_does_not_require_confirmation_p23fix_e2(monkeypatch):
+def test_rebuild_without_dry_run_does_not_require_confirmation(monkeypatch):
     manager = _FakeSnapshotsManager()
     monkeypatch.setattr(
         "firecube.cli.chunks._compact.target_product",
@@ -95,7 +95,7 @@ def test_rebuild_without_dry_run_does_not_require_confirmation_p23fix_e2(monkeyp
 
 @pytest.mark.contract
 @pytest.mark.parametrize("group", ["compact", "snapshots"])
-def test_symptom_p23_compact_checkpoint_rebuild_writes_one_at_the_ledger_head_and_status_reports_it_p23fix_e2(
+def test_compact_checkpoint_rebuild_writes_one_at_the_ledger_head_and_status_reports_it(
     group, tmp_path
 ):
     uri = _product_with_a_completed_span(tmp_path, runs=13)  # 13 is no multiple of the interval 10
@@ -118,7 +118,7 @@ def test_symptom_p23_compact_checkpoint_rebuild_writes_one_at_the_ledger_head_an
 
 
 @pytest.mark.contract
-def test_compact_rebuild_on_a_store_of_the_old_layout_upgrades_it_and_changes_nothing_else_p23fix_e3(
+def test_compact_rebuild_on_a_store_of_the_old_layout_upgrades_it_and_changes_nothing_else(
     tmp_path,
 ):
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "stores" / "branch-211eca35"
@@ -164,7 +164,7 @@ def test_compact_rebuild_on_a_store_of_the_old_layout_upgrades_it_and_changes_no
 
 
 @pytest.mark.contract
-def test_compact_status_reports_the_tail_after_the_checkpoint_p23fix_e2(tmp_path):
+def test_compact_status_reports_the_tail_after_the_checkpoint(tmp_path):
     uri = _product_with_a_completed_span(tmp_path, runs=13)
     assert _compact(uri, tmp_path, "rebuild").exit_code == 0
     manager = ChunkManager(binding=make_test_binding(tmp_path, product="P.zarr"))
@@ -207,9 +207,7 @@ def _compact(uri: str, tmp_path: Path, verb: str):
 
 @pytest.mark.contract
 @pytest.mark.parametrize("damage", ["missing", "not-json"])
-def test_compact_status_refuses_a_checkpoint_whose_manifest_is_unreadable_p23fix_e2(
-    tmp_path, damage
-):
+def test_compact_status_refuses_a_checkpoint_whose_manifest_is_unreadable(tmp_path, damage):
     uri = _product_with_a_completed_span(tmp_path)
     _compact(uri, tmp_path, "rebuild")
     manifests = list((tmp_path / "P.zarr" / ".firecube" / "checkpoint").glob("manifests/*/*.json"))

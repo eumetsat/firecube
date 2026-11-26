@@ -576,6 +576,14 @@ step 1. Each step is idempotent by its token or its key. Each upgrader that
 starts before the swap pays one full scan of `runs/`. An older writer that reads
 the history after step 5 refuses the event version `v3` of the fence run.
 
+The first write after the upgrade costs at most 5R + 512 requests. R is the
+number of runs of the old layout. The bound counts one scan, one directory
+listing, the segment reads and one ledger entry create for each ended run. It
+also counts up to 256 checkpoint bucket writes and a constant overhead. A moto
+measurement at 1,000 old runs gave 5,430 requests on fsspec and 5,401 on
+obstore. The store held 100 real ingests and 900 copies of the newest run
+record. The second write cost 131 requests on fsspec and 113 on obstore.
+
 A dry run and a read-only command do not upgrade the store. A maintenance run
 upgrades the store only when it is no dry run.
 
@@ -722,9 +730,10 @@ was.
 The refusal begins with the text `Cannot run <operation> for product
 <product>:`. It then names each blocking claim as `<domain> (owner=<owner>)`
 and each run that holds a marker. For each claim it prints the command that
-clears it, and the command that abandons the run that owns it. For a run
-whose marker is tombstoned, ended or stale, it prints the stale sweep
-`firecube chunks runs abandon --all-stale` in place of the abandon by run id.
+clears it, and the command that abandons the run that owns it. A run can have a
+tombstoned, ended or stale marker. For that run it prints the stale
+sweep `firecube chunks runs abandon --all-stale`. The sweep replaces the abandon
+by run id.
 
 ### Stale sweep
 
@@ -858,10 +867,22 @@ writes a checkpoint at every 10th number, so that tail stays short. The cost of
 `chunks list` also grows with the number of stored slots divided by 256. The
 cost of a question about the spans of one run grows with the tail.
 
+The request count of a question depends on the number of stored slots. A
+question reads one checkpoint block for each 256 stored slots. It does not
+depend on the number of runs. A measurement on moto held the stored slots at
+1,000 and grew the prior runs from 20 to 2,010. `chunks list` stayed flat at 19
+requests on both drivers. On obstore, a slot range and a refused rerun stayed
+flat at 125 and 42 requests. On fsspec, after the listing change, they stayed flat
+at 152 and 44 requests.
+
+The cost rows of the test suite count driver calls on local disk. A listing
+never pages there. A cost that appears only on S3, where a listing pages above
+1,000 names, is checked by the request-count campaign.
+
 These exceptions hold:
 
 - A refused plain rerun reads the run history when the checkpoint count `failed` is above 0. It also reads it when the tail adds a failed entry that may hold spans. The count never decreases. It counts each winning entry that may leave a failed run with spans. After a failed attempt wrote a span, the lookup therefore reads the history from then on, even when the same run id later completes.
-- The first write after an upgrade pays one full scan of `runs/`, and one create for each run.
+- The first write after an upgrade costs at most 5R + 512 requests. See [Upgrade](#upgrade).
 - Some commands read the whole history by their job. These are `chunks runs list`, `release list` and `snapshot list`, and `archive create` without `--since`.
 - Some commands read the history through a full scan until a later release. These are:
     - `zarr upgrade`, `zarr rechunk`, `zarr metadata apply`, `zarr metadata set` and `zarr metadata list`.

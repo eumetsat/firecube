@@ -325,7 +325,7 @@ def test_full_span_overlap_still_fully_retires(temp_workspace: Path) -> None:
 def test_wal_replacement_committed_after_the_spans_and_before_the_terminal_event(
     temp_workspace: Path,
 ) -> None:
-    """The replacement event and its spans are written before the ledger entry (P3), so the
+    """The replacement event and its spans are written before the ledger entry, so the
     entry freezes them; the replacement takes effect when the entry exists."""
     manager, product, keys = _make_partial_replacement_state(temp_workspace)
 

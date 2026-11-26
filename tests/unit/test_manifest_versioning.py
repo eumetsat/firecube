@@ -23,7 +23,7 @@ from firecube.core.controlplane.types import SpanCoverage
 from tests.helpers.storage import make_test_binding
 
 
-def test_control_plane_schema_version_p23fix_e2(tmp_path):
+def test_control_plane_schema_version(tmp_path):
     """Verify that `.firecube/` event envelopes carry schema_version='v3'; the v2 records and the checkpoint blocks keep 'v2'."""
     workspace = tmp_path / "workspace"
     output_root = tmp_path / "repo"

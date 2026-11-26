@@ -1,5 +1,41 @@
 # Done
 
+## 2026-11-26 — Request counts on S3, two driver fixes and the bound of the first write
+
+**Decision.** The request-count campaign of the entry of 2026-11-25 ran on moto S3 and on Ceph. It found two driver costs that the CI rows cannot see, because local disk does not page a listing. The maintainer decided on 2026-11-26 to fix both and to amend the bound of the first write. The campaign base is commit `211eca35`. The measured tree is commit `8c428e45`, the last commit that changes the source.
+
+- Paths: the table below gives the requests of one command with 1,000 prior runs on the `fsspec` driver (measured, moto, request count). The before column is the tree of commit `211eca35`. The after column is the tree of commit `8c428e45`.
+
+  | Path | Before | After |
+  | --- | --- | --- |
+  | Plain append | 4,126 | 131 |
+  | Ingest with a slot range | 4,141 | 156 |
+  | `force_reingest` | 7,159 | 157 |
+  | Refused plain rerun | 4,042 | 48 |
+  | `zarr slots` | 4,046 | 48 |
+  | `chunks list` | 4,014 | 14 |
+  | `chunks delete --time-range` | 11,088 | 107 |
+  | GenericZarr append | 9,010 | 1,015 |
+  | Maintenance admission | 1,039 | 60 |
+
+- Paths, `obstore`: the plain append took 4,114 requests before and 113 after (measured, moto). The GenericZarr append took 6,648 before and 651 after. The admission check took 59 after. The before side of GenericZarr was measured again, because the first before store held 9,101 timestamps and not 10,000.
+- Flatness (measured, moto, both drivers): from 10 to 1,000 prior runs the count rises by 3 on six paths. It rises by 0 on the others. The six are a slot range, `force_reingest`, a refused rerun, `zarr slots`, `chunks list` and `chunks delete`. The next bullet gives the cause.
+- Stored slots: a question reads one checkpoint block for each 256 stored slots. With the stored slots fixed at 1,000, `chunks list` made 19 requests at every history size from 20 to 2,010 runs on both drivers (measured, moto). The rise of 3 comes from the stored slots and not from the runs. A slot range took 152 requests on `fsspec` and 125 on `obstore` at heads 20, 990, 1,010 and 2,010. A refused rerun took 44 and 42.
+- Staged discovery: a staged ingest listed 322, 1,852 and 17,002 names under `.firecube/` at 10, 100 and 1,000 claim records (measured, moto, before the `obstore` fix). After the fix it lists 16 at every size. The requests stayed at 381 (commits `e91963b6` and `357384ed`).
+- `fsspec` absent directory: the `ingest` and the refused rerun listed the parent of an absent directory, `runs/time-coord-consolidation`. On `fsspec`, the slot-range ingest took 151, 151, 152 and 153 requests at heads 20, 990, 1,010 and 2,010. The refused rerun took 44, 44, 45 and 46. After the fix they took 152 and 44 at every head (measured, moto, 1,000 stored slots). The `runs/` LIST requests fell from 1, 1, 2 and 3 to 0 (commits `4b9d03d9` and `bb89f28d`).
+- `fsspec` trade: the slot-range ingest sends 1 more HEAD request of `product.json`, because the old lookup cached the listing that answered it. Before the first checkpoint, the refused rerun took 57 requests where it took 54 before (measured, head 3).
+- First write: the bound is 5R + 512 requests, with R the runs of the old layout. The decision of 2026-11-26 amended the earlier bound of 5R + 200. The first write at 1,000 runs took 5,430 requests on `fsspec` and 5,401 on `obstore` (measured, moto). A store of the code before the ledger held 100 real runs and 900 copies of real runs. The second write took 131 and 113 requests.
+- Ceph: the Ceph lane passed 3 of 3 rows with 0 duplicate and 0 missing ledger numbers (measured at commit `8c428e45`). The rows are the claim rows on both drivers and the 12-process ledger row. Ledger numbers 1 to 240 were each created once. The tail was 31 at most and 17.9 on average. The lane saw 26 answers 409 and 2,170 answers 412. Request counts on Ceph differ from the moto counts by at most 1, on a few rows.
+- Twelve pods (measured at commit `8c428e45`): 12 of 12 pods with disjoint slot ranges ended with exit code 0. This held for the earlier code and the new code. Both stores held the same 19,824 keys outside `.firecube/`. The new store has no ledger entry that was planned again.
+- Receipts: the Ceph lane receipt and the twelve-pod receipt of 2026-11-26 hold these figures.
+- Rows outside the cost rules: `adopt --dry-run` scans the runs, and it took 45 requests at 10 prior runs and 1,036 at 1,000 on `fsspec`. A stale-claim sweep over every slot took 20 and 1,011. Both grow with the runs by design (measured, moto).
+- Residual, `obstore`: a staged ingest lists 16 fixed names under `.firecube/`. A directory with more than 1,000 immediate children costs 1 request for each 1,000 children.
+- Residual, `fsspec`: the fix copies the body of `ls` of s3fs and calls private methods of s3fs. It was verified against s3fs 2025.9.0 and 2026.6.0. The exact-key lookup assumes that S3 returns keys in binary order. Moto does. Ceph RGW is not tested. `walk` and `find` with a depth limit still list the parent.
+- Exception, `archive restore` (2026-11-26): the restore commits its terminal ledger entry first. If the write of the maintenance record then fails with any `Exception`, the command exits 0 and prints `Warning: run <run-id> is complete, but its maintenance record is not written: <error>`. This includes an error of a storage client such as the `obstore` driver. An interrupt is not caught. The rule of the exit code 4 holds for the start record of the restore.
+- Not run: the cost of the first write above 1,000 runs. No S3 count exists for an `obstore` path with more than 1,000 children.
+
+---
+
 ## 2026-11-25 — A numbered ledger and a checkpoint make command cost flat in the number of prior runs
 
 **Decision.** The decisions of 2026-11-22 and 2026-11-23 replace the read of every run record with a numbered ledger and a checkpoint. The same work makes the public surface of v0.1.9 final. The base is commit `211eca35`. The code of this work ends at commit `5e1d359b`.

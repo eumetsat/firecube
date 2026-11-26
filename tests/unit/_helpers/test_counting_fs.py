@@ -77,7 +77,7 @@ def test_counting_filesystem_reset_clears_counters(
     assert counting_fs.counts == {"ls": 0, "exists": 0, "open": 0, "rm": 0, "write_atomic": 0}
 
 
-def test_counting_filesystem_counts_reads_and_conditional_writes_symptom_p23_counter_reads(
+def test_counting_filesystem_counts_reads_and_conditional_writes(
     counting_local_fs: tuple[Any, Any],
     tmp_path: Path,
 ) -> None:
@@ -106,7 +106,7 @@ def test_counting_filesystem_counts_reads_and_conditional_writes_symptom_p23_cou
     assert {name: counting_fs.counts.get(name, 0) for name in names} == dict.fromkeys(names, 1)
 
 
-def test_counting_filesystem_loses_no_counts_across_threads_symptom_p23_counter_threads(
+def test_counting_filesystem_loses_no_counts_across_threads(
     tmp_path: Path,
 ) -> None:
     # The obstore local makedirs does no I/O, so each call is short enough for the threads to
@@ -130,9 +130,7 @@ def test_counting_filesystem_loses_no_counts_across_threads_symptom_p23_counter_
 
 
 @pytest.mark.parametrize("driver", ["fsspec", "obstore"])
-def test_counting_filesystem_records_listed_names_symptom_p23_counter_names(
-    tmp_path: Path, driver: str
-) -> None:
+def test_counting_filesystem_records_listed_names(tmp_path: Path, driver: str) -> None:
     store = tmp_path / "store"
     store.mkdir()
     for name in ("a.json", "b.json", "c.json"):
@@ -155,7 +153,7 @@ def test_counting_filesystem_records_listed_names_symptom_p23_counter_names(
 
 
 @pytest.mark.parametrize("driver", ["fsspec", "obstore"])
-def test_count_driver_requests_records_listed_names_symptom_p23_counter_names(
+def test_count_driver_requests_records_listed_names(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, driver: str
 ) -> None:
     store = tmp_path / "store"

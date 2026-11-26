@@ -65,11 +65,18 @@ The first writer of this version upgrades a cube of Firecube 0.1.8, once. The
 upgrade scans the run history and numbers every run that ended. The first write
 after the upgrade pays for that scan.
 
-A test measured 1,368 driver calls on `fsspec` and 1,408 on `obstore` at 100
-prior runs. A campaign at 1,000 prior runs has not run. Every writer that starts
-before the upgrade ends pays the cost.
+A measurement on a store of 1,000 old runs on moto counted HTTP requests. The
+first write after the upgrade cost 5,430 requests on `fsspec` and 5,401 on
+`obstore`. The second write cost 131 and 113 requests. The first write costs
+about five requests for each old run, once. Firecube holds it to 5R + 512
+requests, where R is the number of old runs.
 
-Run one ingest or `firecube chunks compact rebuild` on the cube before many pods
+A smaller test at 100 old runs counted driver calls, not HTTP requests. It
+measured 1,368 on `fsspec` and 1,408 on `obstore`. The two units differ, so do
+not compare the two measurements. Every writer that starts before the upgrade
+ends pays the cost.
+
+Run one ingest or `firecube chunks compact rebuild` on one pod before many pods
 start. Then the pods do not all pay the upgrade:
 
 ```bash

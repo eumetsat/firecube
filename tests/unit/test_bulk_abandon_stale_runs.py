@@ -332,7 +332,7 @@ def test_race_run_receives_fresh_heartbeat(tmp_path: Path, monkeypatch: pytest.M
         tmp_path, product=product, run_id=r_other, status="started", updated_at=now - 7200
     )
 
-    # After the upgrade the staleness of a run follows the `hb` of its attempt marker (rule 21),
+    # After the upgrade the staleness of a run follows the `hb` of its attempt marker,
     # not run.json. The live pod renews that heartbeat after the sweep listed the markers.
     def renew(view: Any) -> None:
         if view.run_id == r_race:
@@ -473,7 +473,7 @@ def test_partial_abandon_crash_recoverable_on_rerun(
 
     assert sorted(second.abandoned) == sorted(still_started_after_crash)
     # The crash left the tombstoned markers of the three runs it abandoned: only the sweep removes
-    # a marker (P15), so the rerun lists them again, abandons nothing more for them and removes them.
+    # a marker, so the rerun lists them again, abandons nothing more for them and removes them.
     assert sorted(second.previewed) == sorted(stale_ids)
     assert sorted(second.skipped_already_terminal) == sorted(abandoned_after_crash)
     assert second.skipped_fresh == []
@@ -859,7 +859,7 @@ def test_dry_run_previews_claim_releases(tmp_path: Path) -> None:
         assert len(manager.held_claims(product=_P)) == 3
 
 
-def test_symptom_s6_sweep_reports_the_claim_of_an_owner_that_names_a_terminal_and_an_unfinished_run(
+def test_sweep_reports_the_claim_of_an_owner_that_names_a_terminal_and_an_unfinished_run(
     tmp_path: Path,
 ) -> None:
     """Owner `done:grp` names the terminal run `done` and the fresh started run `done:grp`.
@@ -891,7 +891,7 @@ def test_symptom_s6_sweep_reports_the_claim_of_an_owner_that_names_a_terminal_an
 
 
 @pytest.mark.parametrize("how", ["sweep", "abandon_command"])
-def test_symptom_s5_run_abandoned_by_another_process_loses_or_tombstones_its_marker_p23fix_e1a(
+def test_run_abandoned_by_another_process_loses_or_tombstones_its_marker(
     tmp_path: Path, how: str
 ) -> None:
     """The sweep removes the marker of a stale run it abandons; the abandon command tombstones it.
@@ -1095,7 +1095,7 @@ def test_record_after_another_process_abandoned_the_run_raises_and_changes_nothi
     assert _run_status(tmp_path, "rel-run") == "abandoned"
 
 
-def test_sweep_skips_a_run_whose_run_json_turns_corrupt_during_the_abandon_symptom_f1(
+def test_sweep_skips_a_run_whose_run_json_turns_corrupt_during_the_abandon(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sweep never abandons a damaged run on age alone, and the content of a run
@@ -1270,3 +1270,57 @@ def test_run_record_after_another_manager_abandoned_the_run_raises_and_keeps_it_
     assert after_close == before, "closing both managers publishes no event over the abandon"
     assert _run_status(tmp_path, "run-a") == "abandoned"
     assert claims == [], "the abandon released the claim the run owned"
+
+
+def test_sweep_live_restart_does_not_report_a_run_live_under_a_newer_attempt(
+    tmp_path: Path,
+) -> None:
+    """A run started again by a second process is live; the sweep skips it and does not abandon it.
+
+    The first process's attempt marker is old on disk, the second process's is fresh. The sweep
+    settles the old attempt only, so the run is listed as skipped fresh, numbers nothing in the
+    ledger, and the second process still completes it.
+    """
+    store = tmp_path / _P
+    common: dict[str, Any] = {
+        "product": _P,
+        "run_id": "r",
+        "output_path": str(store),
+        "output_format": "zarr",
+        "size": 1,
+        "meta": {},
+    }
+
+    def run_kinds() -> list[str]:
+        return [e["kind"] for e in ledger_entries(store) if e["run_id"] == "r"]
+
+    first, second = _manager(tmp_path), _manager(tmp_path)
+    try:
+        first.record_run_started(**common)
+        second.record_run_started(**common)
+        old = [m for m in attempt_markers(store) if m["tomb"]]
+        assert [m["run_id"] for m in old] == ["r"], "the restart tombstones the first attempt"
+        for path in (store / ".firecube/attempts").glob("r~*.json"):
+            document = json.loads(path.read_text(encoding="utf-8"))
+            if document["tomb"]:
+                path.write_text(json.dumps({**document, "hb": 1.0}), encoding="utf-8")
+        assert run_kinds() == ["abandon"]
+        live = [m for m in attempt_markers(store) if not m["tomb"]]
+        assert len(live) == 1, "the restart leaves exactly one untombstoned attempt"
+
+        result = second.abandon_stale_runs(product=_P, reason="r", dry_run=False)
+
+        assert result.abandoned == []
+        assert result.skipped_fresh == ["r"]
+        left = [(m["attempt"], m["tomb"]) for m in attempt_markers(store)]
+        assert left == [(live[0]["attempt"], False)], (
+            "the sweep still settles the old attempt, and only the newer live marker remains"
+        )
+        assert run_kinds() == ["abandon"], "the sweep numbers nothing for a live run"
+        assert _run_status(tmp_path, "r") == "started"
+        second.record_run_terminal(**common, status="complete")
+    finally:
+        first.close()
+        second.close()
+    assert run_kinds() == ["abandon", "complete"]
+    assert _run_status(tmp_path, "r") == "complete"
