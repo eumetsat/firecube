@@ -29,7 +29,8 @@ A family is a span group, escaped to one path segment, or `~empty` for the empty
 buckets of the key's sha256. A span record sits in every block of 256 slots that its slots
 or its overwritten slots meet. A record of a group without slots sits in block `unslotted`.
 Each record keeps where its key was first inserted, so a reader rebuilds the fold's order.
-A `~runs` bucket also maps a run id to the blocks of its records.
+A `~runs` bucket also maps a run id to the blocks of its records. A span whose key drops the
+run's trailing `_` is mapped under the run without them as well (`span_alias`).
 
 The writer of every tenth number writes the checkpoint at its number. So does a writer
 that saw more than twenty entries after the checkpoint. A reader that meets a damaged hint,
@@ -45,9 +46,10 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import chain
 from typing import Any, Final, cast
 from urllib.parse import quote
 
@@ -85,13 +87,16 @@ EMPTY_GROUP_FAMILY: Final = "~empty"
 UNSLOTTED: Final = "unslotted"
 NO_ATTEMPT: Final = "~"
 """The attempt key of a winning entry that names no attempt; an attempt id is hex."""
-SUMMARY_VERSION: Final = 3
-"""The meaning of a manifest's counts, cover and `failed` count.
+SUMMARY_VERSION: Final = 4
+"""The meaning of a manifest's counts, cover, `failed` count and blocks.
 
 Counts and cover take the spans `is_listed_span` admits. `failed` counts as `may_hold_failed_spans`
-says. Version 2 left out a failed run whose spans another attempt recorded. A manifest without a
-version counts spans of status `active` only and records no `failed`.
+says. Version 3 could keep two copies of a key that two runs spell alike (`span_key_owners`), so
+readers and writers ignore it. Version 2 left out a failed run whose spans another attempt
+recorded. A manifest without a version counts spans of status `active` only and records no `failed`.
 """
+_SPAN_KEY_PREFIX: Final = "span_"
+"""The start of the key `build_span_entry` gives a span."""
 _UPGRADE_OP_PREFIX: Final = "upgrade:"
 """The token prefix of an entry the upgrade numbers (`_upgrade.UPGRADE_TOKEN_PREFIX`)."""
 _GZIP_LEVEL: Final = 6
@@ -240,6 +245,42 @@ def _record_slots(record: Mapping[str, Any], meta: Mapping[str, Any]) -> list[li
 
 def _pairs(value: Any) -> list[Any]:
     return list(value) if isinstance(value, list) else []
+
+
+def span_key_owners(key: str, groups: Iterable[str]) -> set[tuple[str, str]]:
+    """Return each `(run, group)`, the group taken from `groups`, whose span may be spelled `key`.
+
+    `build_span_entry` joins run, batch and group with `_` and strips `_` from the ends, so
+    several runs may spell one key. A run whose trailing `_` the key drops is named by its
+    alias (`span_alias`). A key that does not start with `span` has no owner here.
+    """
+    if key != _SPAN_KEY_PREFIX.rstrip("_") and not key.startswith(_SPAN_KEY_PREFIX):
+        return set()
+    body = key[len(_SPAN_KEY_PREFIX) :]
+    owners: set[tuple[str, str]] = set()
+    for group in groups:
+        tail = group.rstrip("_")
+        if tail and not body.endswith("_" + tail):
+            continue
+        # `head` is the run, `_` and the batch: the run ends before one of its `_`. A group
+        # of `_` alone leaves the batch too, or nothing of either: then the run is `body`.
+        head = body[: len(body) - len(tail) - 1] if tail else body
+        if not tail:
+            owners.add((body, group))
+        owners.update((head[:i], group) for i, char in enumerate(head) if char == "_")
+    return owners
+
+
+def span_alias(key: str, run_id: str) -> str | None:
+    """Return `run_id` without its trailing `_` when key `key` drops them, else None.
+
+    That happens when batch and group are `_` alone or empty. A fold also remembers such a
+    span's blocks under the alias, the run `span_key_owners` names.
+    """
+    stripped = run_id.rstrip("_")
+    if stripped != run_id and key == f"{_SPAN_KEY_PREFIX}{run_id}".rstrip("_"):
+        return stripped
+    return None
 
 
 def locations_of(record: Mapping[str, Any]) -> frozenset[Location]:
@@ -464,8 +505,8 @@ class Manifest:
         raw: Its stored bytes.
         failed: The winning entries up to `n` that may leave a failed run with spans
             (`may_hold_failed_spans`), or None when the manifest does not say.
-        summary: The version of the meaning of `plugins`, `active_spans`, the cover and
-            `failed`; `SUMMARY_VERSION` or 1 for a manifest written before it.
+        summary: The version of the meaning of `plugins`, `active_spans`, the cover,
+            `failed` and the blocks; `SUMMARY_VERSION` or 1 for a manifest written before it.
     """
 
     n: int
@@ -479,7 +520,7 @@ class Manifest:
 
     @property
     def summary_current(self) -> bool:
-        """True when its counts, cover and `failed` mean what this release reads."""
+        """True when its counts, cover, `failed` and blocks mean what this release reads."""
         return self.summary >= SUMMARY_VERSION and self.failed is not None
 
     @property
@@ -916,9 +957,10 @@ class _Slot:
 class Fold:
     """The checkpoint state while a writer folds the entries after its base into it.
 
-    Blocks are read when an effect needs them. An upsert reads the blocks of its record, and
-    for a run's own record the blocks the run's where map names. A replacement reads the
-    blocks of its entry's footprint. Every other block stays as the base names it.
+    Blocks are read when an effect needs them. An upsert reads the blocks of its record and
+    those its run's where map names. A replacement reads the blocks of its entry's footprint.
+    A key found in none is sought under every run that may spell it (`span_key_owners`).
+    Every other block stays as the base names it.
     `read_entry` reads an earlier entry of a run with several attempts, for the `failed`
     count; without it such an entry counts.
     """
@@ -1090,13 +1132,9 @@ class Fold:
     def _upsert(self, entry: LedgerEntry, seq: Seq, key: str, record: dict[str, Any]) -> None:
         new = locations_of(record)
         candidates = list(new)
-        family = next(iter(new))[0]
-        own = is_group_family(family) and record_run(record) == entry.run_id
-        if own:
+        if is_group_family(next(iter(new))[0]):
             candidates.extend(sorted(self._where(record_run(record))))
         found = self._find(key, candidates)
-        if found is None and is_group_family(family) and not own:
-            found = self._find(key, sorted(self._where(record_run(record))))
         if found is None:
             self._place(key, seq, None, record, frozenset(), entry)
             return
@@ -1106,12 +1144,27 @@ class Fold:
     def _find(
         self, key: str, candidates: Iterable[Location]
     ) -> tuple[Seq, dict[str, Any], frozenset[Location]] | None:
-        """Find the stored copy of `key`: the index first, then the candidate blocks in order."""
-        for location in [*self._index.get(key, ()), *candidates]:
+        """Find the stored copy of `key`: the index, the candidate blocks, then the blocks of its possible owners.
+
+        The last step finds a copy that another run spelled alike (`_owned`).
+        """
+        for location in chain([*self._index.get(key, ()), *candidates], self._owned(key)):
             held = self.slot(location).block.records.get(key)
             if held is not None:
                 return held[0], held[1], self._index.get(key, locations_of(held[1]))
         return None
+
+    def _owned(self, key: str) -> Iterator[Location]:
+        """Yield the blocks of every run that may spell `key`, in the families of the base's groups.
+
+        A run's where map names every block of its records. Only a base block can hold a key
+        the index does not know, so a fold without a base yields nothing.
+        """
+        if self._base is None:
+            return
+        for run_id, group in sorted(span_key_owners(key, self._base.groups.values())):
+            family = group_family(group)
+            yield from sorted(loc for loc in self._where(run_id) if loc[0] == family)
 
     def _place(
         self,
@@ -1137,6 +1190,9 @@ class Fold:
             run_id = record_run(record)
             if run_id == entry.run_id or before is None or not new <= old:
                 self._remember(run_id, new)
+                alias = span_alias(key, run_id)
+                if alias is not None:
+                    self._remember(alias, new)
         self._count(before, -1)
         self._count(record, +1)
 
@@ -1307,7 +1363,8 @@ class CheckpointWriter:
         """Rebuild a damaged block version from its predecessor and the entries between.
 
         The predecessor is the newest manifest before the version that verifies. When that
-        or one of its blocks is damaged too, the fold starts from the empty state. The result
+        predates the current summary, or one of its blocks is damaged too, the fold starts
+        from the empty state. The result
         must reproduce the recorded digest, and is stored under the key it had.
 
         Raises:
@@ -1315,7 +1372,7 @@ class CheckpointWriter:
         """
         predecessor = self._store.newest_manifest(ref.version - 1) if ref.version > 1 else None
         for base in (predecessor, None):
-            if base is not None and base.n >= ref.version:
+            if base is not None and (base.n >= ref.version or not base.summary_current):
                 continue
             fold = Fold(self._store, base, read_entry=self._read_entry)
             try:
@@ -1410,12 +1467,16 @@ def load_state(
     """Load what `scope` needs from the checkpoint at or before `head`; None to replay instead.
 
     `base` is that checkpoint when the caller read it already. Returns None when no
-    checkpoint verifies, or a block or tail entry it needs is unreadable. A missing or
-    damaged checkpoint never means "no span".
+    checkpoint verifies, its blocks mean something else (`Manifest.summary_current`), or a
+    block or tail entry it needs is unreadable. A missing or damaged checkpoint never means
+    "no span".
     """
     try:
         base = base if base is not None else store.base(head, hint)
         if base is None:
+            return None
+        if not base.summary_current:
+            _log.info("Checkpoint %d predates the current summary; the question replays", base.n)
             return None
         blocks, extents = _scope_blocks(store, base, scope)
         records = _merged(blocks)

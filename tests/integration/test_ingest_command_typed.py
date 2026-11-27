@@ -26,11 +26,11 @@ import pyarrow as pa
 import pytest
 from click.testing import CliRunner
 
-import firecube.cli.zarr._common as zarr_common
+import firecube._product._plugin as plugin_module
 import firecube.plugin_sdk as api
+from firecube.cli._resolve import resolve_product_name
 from firecube.cli.main import cli
 from firecube.core.errors import ConfigurationError, MissingProductNameError
-from firecube.core.product.identity import resolve_product_name
 from firecube.plugin_sdk import IngestContext, IngestResult, OutputPaths
 from tests.helpers.ledger import ledger_entries
 from tests.helpers.storage import make_test_context
@@ -418,14 +418,14 @@ def test_zarr_commands_hand_the_cli_write_mode_to_the_plugin_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, last: list[str]
 ) -> None:
     seen: list[str] = []
-    real = zarr_common.configure_ingestor
+    real = plugin_module.configure_ingestor
 
     def recording(ingestor: Any, **kwargs: Any) -> Any:
         ctx = real(ingestor, **kwargs)
         seen.append(ctx.execution.write_mode)
         return ctx
 
-    monkeypatch.setattr(zarr_common, "configure_ingestor", recording)
+    monkeypatch.setattr(plugin_module, "configure_ingestor", recording)
     argv = [
         *_base_args(tmp_path)[:2],
         "zarr",

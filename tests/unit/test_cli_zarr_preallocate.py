@@ -26,9 +26,9 @@ import pytest
 import zarr
 from click.testing import CliRunner
 
+from firecube.cli._resolve import resolve_storage_config
 from firecube.cli.main import cli
 from firecube.core.product.open import open_product
-from firecube.core.runtime import resolve_storage_config
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.ingestor.contracts.interfaces import PreallocateHost
 from firecube.ingestor.registry import loader as _loader

@@ -41,6 +41,7 @@ For S3 products, configure the S3 storage settings and credentials described in
 
 | Task | Start here |
 |---|---|
+| Ingest a product from a Python script | [Ingest A Product From Python](ingest-from-python.md) |
 | Configure an S3-backed ingestion | [Configure S3 Access](s3-access.md) |
 | Create an Intake catalog for a product | [Create an Intake Catalog](intake-catalog.md) |
 | Run several workers against one Zarr group | [Run Parallel Zarr Writes](parallel-zarr-writes.md) |

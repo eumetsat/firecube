@@ -344,6 +344,35 @@ firecube ingest my_plugin \
 
 The run should create the target store, write the declared arrays, and report no schema or index errors.
 
+## Run It Again
+
+A second run that covers slots of an earlier run fails unless you pass one of
+two options. A run with a slot window disjoint from every earlier span needs
+neither. Pass `--option resume_existing=true` to add the slots that are missing. Pass
+`--option force_reingest=true` to replace the slots that exist.
+
+A resume skips every slot that an active span of a complete run covers. It
+skips the whole slot, also when that run wrote only some of its arrays. A slot
+that only a failed or abandoned run touched is written again. A resume with a
+slot window works the same way. The run record shows the number of skipped
+slots as `timestamps_skipped`.
+
+If you pass both options, `force_reingest` wins and the run skips nothing.
+Firecube records each replaced span.
+
+A resume refuses three cases:
+
+- In direct write mode, a write that addresses a slot with a negative time index.
+  Emit an absolute index, or use `force_reingest`.
+- In staged write mode, a chunk that a direct run wrote only in part. A staged
+  resume of only the covered slots completes. If the remaining writes leave a
+  touched chunk incomplete, Firecube refuses the run at promotion with
+  `written only in part`.
+- A store with a damaged event segment of a complete run.
+
+For the reasons behind these rules, see
+[Re-Running A Product](../../concepts/output-formats/zarr/direct-region.md#re-running-a-product).
+
 ## Run It In Parallel
 
 The serial run above is the smoke test. The payoff is the parallel workflow:

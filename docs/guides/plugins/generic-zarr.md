@@ -223,7 +223,10 @@ print(xr.open_zarr("/tmp/my_plugin_out.zarr", consolidated=False))
 | Mistake | Fix |
 |---|---|
 | Leaving `TIME_DIM` empty | Ingestion stops with `TIME_DIM is not set`. Set it to the time dimension `read_dataset` returns. |
-| `TIME_DIM` names a dimension the dataset does not have | `build_dataset` raises `ValueError` listing the dimensions it found. Set `TIME_DIM` to that name, or rename the dimension in `read_dataset`. |
+| `TIME_DIM` names a dimension the dataset does not have | The run rejects that dataset with a configuration error before it writes it. Batches that succeeded earlier can remain in the store. The message lists the dimensions it found, as `Found dims: [...]`. Set `TIME_DIM` to that name, or rename the dimension in `read_dataset`. |
+| No data variable of the dataset carries `TIME_DIM`, for example when only static variables remain | The run fails with the same configuration error, and the message lists the dimensions it found. Give at least one data variable the `TIME_DIM` dimension in `read_dataset`. |
+| The dataset has `TIME_DIM` as a dimension but no coordinate variable of that name | The run fails with a configuration error that names the missing coordinate variable. Add the time coordinate in `read_dataset`. |
+| `build_dataset` returns `None`, or the time dimension has length 0 | The batch is a quiet no-op. It writes nothing and ends as an empty span. Check the source files if you expected data. |
 | Returning data read lazily after the file closed | Call `.load()` inside the `with` block. |
 | Returning incompatible schemas from different files | Normalize dimensions, coordinates, variables, and data types in `read_dataset`. |
 | `xarray.MergeError: conflicting values for variable` | A variable without `TIME_DIM` differs between files of one batch. If it varies per file, add `TIME_DIM` to its dimensions in `read_dataset`; otherwise make the files agree. |
@@ -233,6 +236,11 @@ print(xr.open_zarr("/tmp/my_plugin_out.zarr", consolidated=False))
 | `Group attributes differ from stored; keeping first-write values` on every append | Group attributes are written once. Per-file attributes such as `history` or `date_created` differ every time; drop them in `build_dataset` with `dataset.attrs.pop("history", None)` before returning. Keep attributes that describe the whole dataset. |
 | Starting another append writer for the same group | Keep appends to one group serialized. |
 | Opening the target store from a hook while workers are writing | Wrap the access in `with self.write_lock:` so it waits for the current batch write. |
+
+A configuration error from `build_dataset` ends the run as a failed batch. The
+CLI reports that batch. In Python, `Product.ingest` raises
+`PipelineFailedBatchesError`, and its `first_failure` attribute holds the
+configuration error.
 
 ## Next Steps
 

@@ -27,7 +27,6 @@ from firecube.cli.release._common import (
     release_options,
 )
 from firecube.cli.release._render import echo_export, export_payload
-from firecube.operations import export_release_for_product
 
 
 @click.command(
@@ -100,8 +99,7 @@ def export(
         writable=False,
     )
     json_out = output_format == "json"
-    result = export_release_for_product(
-        product,
+    result = product.release.export(
         version,
         output=output_uri,
         report=echo_progress if json_out else click.echo,

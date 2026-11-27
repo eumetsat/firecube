@@ -696,7 +696,8 @@ def test_zarr_slots_closes_its_planning_chunk_manager(
         def _boom(*_: Any, **__: Any) -> Any:
             raise RuntimeError("planning failed after the manager was built")
 
-        monkeypatch.setattr("firecube.cli.zarr._slots.plan_slots", _boom)
+        # The coverage lookup builds its manager, then reads through it: fail the read.
+        monkeypatch.setattr(ChunkManager, "slot_coverage", _boom)
 
     result = CliRunner().invoke(cli, _required_args(tmp_path, "slots_test_capable"))
 

@@ -247,7 +247,9 @@ def test_abandon_all_stale_skips_a_damaged_run_and_names_it(tmp_path: Path, case
 def test_ingest_refuses_a_damaged_run_and_names_it(tmp_path: Path, case: str) -> None:
     """Every row except run_json_zero_bytes_no_segments and run_json_field_wrong_type passes
     before the classifier and is a characterisation. The segment_garbage_line row runs with
-    ``validate_zarr=true``: a plain append reads no history and no longer meets that damage."""
+    ``validate_zarr=true``. A plain DirectZarr resume reads which slots a complete run covers, so
+    it is refused on that damage too; the ingests that validate the store or use slice keys were
+    refused already."""
     store = _cube_with_damaged_run(tmp_path, case)
     before = sorted(p.name for p in (store / ".firecube" / "runs").iterdir())
     history = ("--option", "validate_zarr=true") if case == "segment_garbage_line" else ()
@@ -445,21 +447,36 @@ def test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command
     _assert_refused_naming_the_abandon_command(result)
 
 
-def test_plain_append_reads_no_history_and_writes_past_a_damaged_segment(
+def test_plain_append_refuses_a_damaged_segment_of_a_complete_run_and_leaves_the_payload(
     tmp_path: Path,
 ) -> None:
-    """A plain ``resume_existing`` append, with no slice keys, no ``force_reingest`` and no
-    ``validate_zarr``, reads no history by design: it must stay flat in the number of prior runs.
-    It therefore does not meet a damaged event segment of a complete run, exits 0 and writes its
-    own run. The ingests that do read history refuse the same store (see test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command)."""
+    """A DirectZarr ``resume_existing`` append skips a slot that an active span of a complete run
+    covers, so it reads which slots the complete runs cover. A damaged event segment of a complete
+    run makes that coverage unjudgeable, and treating it as empty would let the append overwrite
+    completed data. The append is therefore refused, naming the abandon command, like the other
+    ingests that read history (see test_a_damaged_segment_of_a_complete_run_is_refused_with_the_abandon_command).
+    The refused run is not recorded as complete and no payload file changes."""
     store = _cube_with_damaged_run(tmp_path, "segment_garbage_line")
     runs_dir = store / ".firecube" / "runs"
-    before = {p.name for p in runs_dir.iterdir()}
+    before_runs = {p.name for p in runs_dir.iterdir()}
+    payload = {
+        p: p.read_bytes()
+        for p in sorted(store.rglob("*"))
+        if p.is_file() and ".firecube" not in p.relative_to(store).parts
+    }
 
     result = _ingest(tmp_path, "--option", "resume_existing=true")
 
-    assert result.exit_code == 0, (result.exit_code, result.output)
-    assert {p.name for p in runs_dir.iterdir()} - before, "the append recorded no run"
+    _assert_refused_naming_the_abandon_command(result)
+    (new_run,) = {p.name for p in runs_dir.iterdir()} - before_runs
+    recorded = json.loads((runs_dir / new_run / "run.json").read_text(encoding="utf-8"))
+    assert recorded["status"] == "failed", (new_run, recorded["status"])
+    after = {
+        p: p.read_bytes()
+        for p in sorted(store.rglob("*"))
+        if p.is_file() and ".firecube" not in p.relative_to(store).parts
+    }
+    assert after == payload, "the refused append changed the payload"
 
 
 @pytest.mark.parametrize("recorded_run_id", ["other-run", None])

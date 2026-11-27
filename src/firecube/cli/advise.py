@@ -22,6 +22,7 @@ from collections.abc import Callable
 import click
 import zarr
 
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._observability import start_observability
@@ -34,7 +35,6 @@ from firecube.cli._shared_options import (
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
 from firecube.core.cf import CFReport
 from firecube.core.cf.validator import validate_cf18
-from firecube.operations import StorageDriverConfig, open_product
 
 _ROOT_GROUP_ALIASES = frozenset({".", "/", ""})
 _COMPLIANCE_PROFILE_VALIDATORS: dict[str, Callable[..., CFReport]] = {

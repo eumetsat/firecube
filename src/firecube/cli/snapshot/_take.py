@@ -27,7 +27,6 @@ from firecube.cli.snapshot._render import (
     plan_payload,
     record_payload,
 )
-from firecube.operations import take_snapshot_for_product
 
 
 @click.command(
@@ -96,17 +95,15 @@ def take(
         writable=True,
     )
     if dry_run:
-        preview = take_snapshot_for_product(
-            opened, dry_run=True, trigger="cli", consistency="observation", inventory=inventory
+        preview = opened.snapshot.take(
+            dry_run=True, trigger="cli", consistency="observation", inventory=inventory
         )
         if output_format == "json":
             echo_json(plan_payload(preview.plan, label_recorded=preview.label_recorded))
             return
         echo_plan(preview.plan, label=opened.label, label_recorded=preview.label_recorded)
         return
-    record = take_snapshot_for_product(
-        opened, trigger="cli", consistency="observation", inventory=inventory
-    )
+    record = opened.snapshot.take(trigger="cli", consistency="observation", inventory=inventory)
 
     if output_format == "json":
         echo_json(record_payload(record))

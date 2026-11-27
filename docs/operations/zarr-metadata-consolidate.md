@@ -203,4 +203,4 @@ first, then refresh the image.
 - [Rechunk A Zarr Product](zarr-rechunk.md)
 - [Change Zarr Metadata](maintenance/zarr-metadata.md)
 - [Recover Runs And Claims](chunk-manager/recover.md)
-- [Operations reference](../reference/operations.md)
+- [Product reference](../reference/product.md)

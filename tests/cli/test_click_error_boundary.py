@@ -40,10 +40,10 @@ from firecube.cli._audience import classify
 from firecube.cli._errors import invoke_with_boundary, render
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._recovery import OPERATIONS, _command
+from firecube.cli._resolve import _parse_slot_int
 from firecube.cli.main import cli
 from firecube.core import errors as err
 from firecube.core.archive.zip.backup_chain import BackupChainError
-from firecube.core.runtime import _parse_slot_int
 from firecube.core.zarr.guard.engine_owned import preallocate_operation
 from firecube.ingestor import errors as ingestor_errors
 from firecube.ingestor.runtime.engine import PipelineFailedBatchesError

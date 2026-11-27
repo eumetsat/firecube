@@ -25,6 +25,7 @@ import pytest
 import xarray as xr
 import zarr
 
+from firecube import open_product
 from firecube.cli.snapshot._render import echo_json, echo_snapshot, snapshot_payload
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane import metadata_snapshots as snapshots
@@ -40,7 +41,6 @@ from firecube.core.errors import (
     ProductLabelMismatchError,
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
-from firecube.core.product.open import open_product
 from firecube.core.zarr.guard import metadata_authority
 from firecube.core.zarr.metadata_documents import ABSENT, MetadataDocumentKind
 from firecube.maintenance.zarr.metadata.adopt import adopt_product
@@ -48,7 +48,6 @@ from firecube.maintenance.zarr.metadata.errors import (
     MetadataStateError,
     SnapshotRestoreRefusedError,
 )
-from firecube.operations import restore_snapshot_for_product
 from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_binding
 
@@ -445,7 +444,7 @@ def _take(root):
 
 def _restore(root, snapshot_id, **kwargs):
     with open_product(root.as_uri(), format="zarr") as product:
-        return restore_snapshot_for_product(product, snapshot_id, **kwargs)
+        return product.snapshot.restore(snapshot_id, **kwargs)
 
 
 def _live(root):
@@ -624,7 +623,7 @@ def test_restore_refuses_a_store_that_records_another_label_and_writes_nothing(t
         (root / ".firecube/product.json").write_text(json.dumps({"product": "other"}))
         before = _tree(root)
         with pytest.raises(ProductLabelMismatchError):
-            restore_snapshot_for_product(product, snapshot_id, dry_run=dry_run)
+            product.snapshot.restore(snapshot_id, dry_run=dry_run)
     assert _tree(root) == before
 
 

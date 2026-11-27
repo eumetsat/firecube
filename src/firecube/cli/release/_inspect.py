@@ -29,7 +29,6 @@ from firecube.cli.release._render import (
     verification_payload,
 )
 from firecube.core.errors import ManifestError
-from firecube.operations import verify_release_for_product
 
 
 @click.command(
@@ -196,7 +195,7 @@ def verify(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    result = verify_release_for_product(product, version=version, sample=sample)
+    result = product.release.verify(version=version, sample=sample)
     if output_format == "json":
         echo_json(verification_payload(result))
     else:

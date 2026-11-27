@@ -22,7 +22,6 @@ from firecube.cli._shared_options import dry_run_flag, require_confirmation, yes
 from firecube.cli.snapshot._common import open_target, snapshot_options
 from firecube.cli.snapshot._render import echo_json
 from firecube.cli.zarr._common import echo_progress, echo_report, echo_warning
-from firecube.operations import restore_snapshot_for_product
 
 
 @click.command(
@@ -94,8 +93,7 @@ def restore(
     )
     require_confirmation("snapshot restore", confirmed=yes_i_really_mean_it, dry_run=dry_run)
     json_out = output_format == "json"
-    result = restore_snapshot_for_product(
-        product,
+    result = product.snapshot.restore(
         snapshot_id,
         dry_run=dry_run,
         report=echo_progress if json_out else echo_report,

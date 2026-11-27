@@ -22,6 +22,7 @@ import functools
 
 import click
 
+from firecube import ArchiveRestorePlan, StorageDriverConfig, restore_archive
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import echo_rendered
 from firecube.cli._shared_options import (
@@ -40,7 +41,6 @@ from firecube.cli.archive._common import (
     _local_archive,
     _require_overwrite_confirmation,
 )
-from firecube.operations import StorageDriverConfig, open_product
 
 
 @click.command(
@@ -155,37 +155,17 @@ def restore(
         cache=False,
     )
 
-    from firecube.operations import (
-        ArchiveRestorePlan,
-        read_restore_source,
-        restore_archive,
-        restore_label,
-    )
-
-    archive_format = "zip" if is_zip else "tensogram"
-    source = read_restore_source(
-        archive=archive, archive_path=archive_abs, archive_format=archive_format
-    )
-    # The target opens under the label the restore takes; a new target records none yet.
-    product = ctx.with_resource(
-        open_product(
-            target_uri,
-            format="zarr",
-            driver=StorageDriverConfig.from_storage_config(storage_config),
-            product_name=restore_label(source, product_name, archive=archive),
-            require_label=False,
-        )
-    )
-
+    # The target opens under the label the archive records; a new target records none yet.
     restored = restore_archive(
-        product,
-        archive=archive,
+        archive,
+        target_uri,
         archive_path=archive_abs,
-        archive_format=archive_format,
+        archive_format="zip" if is_zip else "tensogram",
+        product_name=product_name,
+        driver=StorageDriverConfig.from_storage_config(storage_config),
         overwrite=overwrite,
         report=echo_rendered,
         warn=functools.partial(echo_rendered, err=True),
-        source=source,
         dry_run=dry_run,
     )
     if isinstance(restored, ArchiveRestorePlan):

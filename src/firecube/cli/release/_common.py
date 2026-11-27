@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 import click
 
+from firecube import Product, StorageDriverConfig, StorageUri, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import render
 from firecube.cli._shared_options import (
@@ -30,7 +31,6 @@ from firecube.cli._shared_options import (
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.operations import Product, StorageDriverConfig, StorageUri, open_product
 
 
 def parse_output(output: str) -> StorageUri:

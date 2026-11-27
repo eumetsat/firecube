@@ -2,24 +2,37 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
+import subprocess
+import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
+import numpy as np
+import pyarrow as pa
 import pytest
+import zarr
+from click.testing import CliRunner
 
-import firecube.operations as operations
+import firecube
 from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.releases import CURRENT_REF_KEY
 from firecube.core.errors import ProductLabelMismatchError, ProductLabelMissingError
 from firecube.core.product.open import Product, open_product
 from firecube.core.product.records import RevisionReaderNotBoundError
 from firecube.core.storage.uri import StorageUri
+from firecube.core.uris import local_path_from_target
 from firecube.core.zarr.migration import ReleaseRecord
+from firecube.ingestor.registry import loader
+from firecube.ingestor.runtime.zarr.resume_cache import clear_resume_cache
+from firecube.plugin_sdk import ConfigurationError, GenericParquetIngestor
 from tests.helpers.storage import stamp_test_label
 from tests.unit.test_chunk_manager import (  # noqa: F401
     HISTORY_PRODUCT,
@@ -27,6 +40,15 @@ from tests.unit.test_chunk_manager import (  # noqa: F401
 )
 
 pytestmark = pytest.mark.unit
+
+GENERATOR = Path(__file__).resolve().parents[1] / "fixtures" / "gen_synthetic_precip_daily.py"
+_CLI_EXPORTED_ENV = (
+    "AWS_S3_ADDRESSING_STYLE",
+    "FIRECUBE_PATH_STYLE",
+    "FIRECUBE_S3_ANONYMOUS",
+    "FIRECUBE_STORAGE_DRIVER",
+    "FIRECUBE_STORAGE_TYPE",
+)
 
 
 def _store(base: Path, label: str | None = "p") -> str:
@@ -135,7 +157,7 @@ def quiet_history(
 @pytest.fixture
 def history(quiet_history: SimpleNamespace) -> Iterator[tuple[SimpleNamespace, Product]]:
     uri = StorageUri.from_local_path(quiet_history.root / HISTORY_PRODUCT).to_str()
-    with operations.open_product(uri, format="zarr") as product:
+    with firecube.open_product(uri, format="zarr") as product:
         snapshot_id = product.manager.list_snapshots(quiet_history.product)[0].snapshot_id
         yield SimpleNamespace(**vars(quiet_history), snapshot_id=snapshot_id), product
 
@@ -368,7 +390,7 @@ def test_core_open_product_refuses_the_revision_list_and_names_the_public_door(
     uri = StorageUri.from_local_path(quiet_history.root / HISTORY_PRODUCT).to_str()
     with (
         open_product(uri, format="zarr") as product,
-        pytest.raises(RevisionReaderNotBoundError, match=r"firecube\.operations\.open_product"),
+        pytest.raises(RevisionReaderNotBoundError, match=r"firecube\.open_product"),
     ):
         product.records.list_applied_metadata_revisions()
 
@@ -379,22 +401,432 @@ def test_public_open_product_lists_the_revisions_as_an_empty_tuple(
     assert history[1].records.list_applied_metadata_revisions() == ()
 
 
-def test_operations_exports_the_read_view_and_drops_the_release_readers() -> None:
-    exported = set(operations.__all__)
+def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_readers() -> None:
+    expected = {
+        "__version__",
+        # the door
+        "open_product",
+        "Product",
+        "restore_archive",
+        "discover",
+        "load_zarr_metadata_revisions",
+        # the family classes
+        "ProductArchive",
+        "ProductRelease",
+        "ProductSnapshot",
+        "ProductZarr",
+        "ProductZarrMetadata",
+        "ProductZarrIndex",
+        # the definition types
+        "ZarrArraySpec",
+        "ZarrGroupSpec",
+        "IndexSpec",
+        "AxisSpec",
+        "TimeAxis",
+        "RegularTimeAxis",
+        "IrregularTimeAxis",
+        "IntegerAxis",
+        # constants
+        "FULL_EXTENT",
+        "STORED",
+        "ATTR_COORD_MANAGED",
+        "ATTR_PREALLOCATED",
+        # result and request types
+        "AdoptionResult",
+        "ArchiveCreatePlan",
+        "ArchiveCreateResult",
+        "ArchiveRestorePlan",
+        "ArchiveRestoreResult",
+        "ArchiveRestoreSource",
+        "ArrayLayout",
+        "AttributeVerdict",
+        "ChainBackup",
+        "ClaimInfo",
+        "ConsolidationSummary",
+        "DtypeCodecs",
+        "ExtentChange",
+        "GroupSlotPlan",
+        "Hours",
+        "IndexRebuildResult",
+        "IndexVerification",
+        "InstalledZarrMetadataRevision",
+        "KeyEncoding",
+        "LayoutDifference",
+        "LayoutProfile",
+        "LayoutRule",
+        "MetadataConsolidationResult",
+        "MultiresConfig",
+        "ObjectDiff",
+        "ObjectVerification",
+        "PreallocateDryRunGroup",
+        "PreallocateHost",
+        "ProductRecords",
+        "RechunkPlan",
+        "RechunkResult",
+        "ReleaseCheck",
+        "ReleaseCreateResult",
+        "ReleaseDiff",
+        "ReleaseExportResult",
+        "ReleasePlan",
+        "ReleaseRecord",
+        "ReleaseVerification",
+        "RunInfo",
+        "RunProducer",
+        "Snapshot",
+        "SnapshotConsistency",
+        "SnapshotPlan",
+        "SnapshotPreview",
+        "SnapshotRecord",
+        "SnapshotRestoreResult",
+        "SpanInfo",
+        "StorageDriverConfig",
+        "StorageUri",
+        "StoredLayout",
+        "UnfinishedRuns",
+        "UpgradeResult",
+        "ZarrMetadataRevisionResult",
+        "ZarrMetadataRevisionRun",
+        "ZarrMultiresBuilder",
+    }
+    exported = set(firecube.__all__)
     gone = {
         "list_releases_for_product",
         "read_release_for_product",
         "list_applied_zarr_metadata_revisions",
         "ReleaseListing",
+        "verify_retention",
+        "RetentionVerification",
+        "ChunkManager",
     }
-    added = {
-        "ProductRecords",
-        "RunInfo",
-        "SpanInfo",
-        "ClaimInfo",
-        "RunProducer",
-        "UnfinishedRuns",
-        "ReleaseRecord",
-        "Snapshot",
+    assert (exported - expected, expected - exported, exported & gone) == (set(), set(), set())
+
+
+# Parity of `Product.ingest` with `firecube ingest`: the same input into two fresh targets.
+
+
+class _LineParquetIngestor(GenericParquetIngestor):
+    """One row per line of every ``.txt`` file in the source directories."""
+
+    PRODUCT_NAME = name = "line_parquet_parity"
+
+    def discover_source_files(self, ctx: Any) -> list[str]:
+        return [
+            str(p) for s in ctx.sources for p in sorted(local_path_from_target(s).glob("*.txt"))
+        ]
+
+    def build_dataset(self, group: str, batch: Any, ctx: Any) -> pa.Table:
+        rows = [
+            {"file": Path(i).name, "line": n, "text": line}
+            for i in batch.items
+            for n, line in enumerate(Path(i).read_text().splitlines())
+        ]
+        return pa.Table.from_pylist(rows)
+
+
+_NO_PROGRESS = {"no_progress": True}
+_PARITY_CASES = [
+    pytest.param(
+        "precip_daily",
+        "direct",
+        {"layout": "areastats", **_NO_PROGRESS},
+        "precip",
+        False,
+        id="generic_direct",
+    ),
+    pytest.param(
+        "precip_daily",
+        "staged",
+        {"layout": "areastats", **_NO_PROGRESS},
+        "precip",
+        False,
+        id="generic_staged",
+    ),
+    pytest.param(
+        "direct_zarr_capable_test_plugin", "direct", _NO_PROGRESS, None, False, id="direct_serial"
+    ),
+    pytest.param(
+        "direct_zarr_capable_test_plugin",
+        "direct",
+        _NO_PROGRESS,
+        None,
+        True,
+        id="direct_slot_window",
+    ),
+    pytest.param(
+        _LineParquetIngestor.name, "direct", _NO_PROGRESS, "text", False, id="parquet_direct"
+    ),
+]
+
+
+def _outside_control_plane(root: Path) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in root.rglob("*")
+        if p.is_file() and ".firecube" not in p.relative_to(root).parts[:1]
     }
-    assert (exported & gone, added - exported) == (set(), set())
+
+
+@pytest.mark.parametrize(
+    ("plugin", "write_mode", "options", "inputs", "slot_window"), _PARITY_CASES
+)
+def test_product_ingest_writes_the_same_files_as_the_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    plugin: str,
+    write_mode: str,
+    options: dict[str, Any],
+    inputs: str | None,
+    slot_window: bool,
+) -> None:
+    # The CLI exports storage settings to os.environ; setenv first so teardown restores them.
+    for key in _CLI_EXPORTED_ENV:
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
+    monkeypatch.setitem(loader.AVAILABLE_INGESTORS, _LineParquetIngestor.name, _LineParquetIngestor)
+    source_dir = tmp_path / "in"
+    source_dir.mkdir()
+    if inputs == "precip":
+        subprocess.run(
+            [sys.executable, str(GENERATOR), str(source_dir), "1", "10"],
+            check=True,
+            capture_output=True,
+        )
+    elif inputs == "text":
+        for i in range(25):
+            (source_dir / f"f{i:02d}.txt").write_text("".join(f"row {i} {j}\n" for j in range(3)))
+    sources = (source_dir.as_uri(),) if inputs else ()
+    fmt = "parquet" if plugin == _LineParquetIngestor.name else "zarr"
+    lib, cli_target = tmp_path / "lib.store", tmp_path / "cli.store"
+    window: dict[str, Any] = {}
+    if slot_window:
+        for target in (lib, cli_target):
+            with firecube.open_product(
+                target.as_uri(),
+                format=fmt,
+                require_label=False,
+                product_name="direct_zarr_capable_test_product",
+            ) as p:
+                p.zarr.preallocate(plugin, write_mode="direct", run_id="prealloc-fixed")
+                plan = p.zarr.slots(plugin, write_mode="direct", slot_size=100)[0]
+        start, end = next(iter(plan.ranges()))
+        window = {"start": start, "end": end, "group": plan.name, "size": plan.slot_size}
+
+    clear_resume_cache()
+    with firecube.open_product(lib.as_uri(), format=fmt, require_label=False) as p:
+        kwargs = (
+            {
+                "slot_window": (window["start"], window["end"]),
+                "slot_group": window["group"],
+                "slot_size": window["size"],
+            }
+            if window
+            else {}
+        )
+        result = p.ingest(plugin, sources=sources, write_mode=write_mode, options=options, **kwargs)
+
+    clear_resume_cache()
+    args = ["ingest", plugin, "--target", cli_target.as_uri(), "--write-mode", write_mode]
+    for source in sources:
+        args += ["--input-data", source]
+    for key, value in options.items():
+        args += ["--option", f"{key}={str(value).lower()}"]
+    if window:
+        args += [
+            *("--slot-start", str(window["start"]), "--slot-end", str(window["end"])),
+            *("--slot-group", window["group"], "--slot-size", str(window["size"])),
+        ]
+    from firecube.cli.main import cli
+
+    invoked = CliRunner().invoke(cli, args)
+    assert invoked.exit_code == 0, invoked.output
+
+    lib_files, cli_files = _outside_control_plane(lib), _outside_control_plane(cli_target)
+    assert lib_files
+    assert lib_files == cli_files
+    if plugin == "direct_zarr_capable_test_plugin":
+        # The plugin discovers the integers 0..199 (a slot window keeps 0..99); item n
+        # writes a row of ten values equal to n. Check the payload on each target alone.
+        rows = 100 if window else 200
+        expected = np.repeat(np.arange(rows, dtype="float32")[:, None], 10, axis=1)
+        for store in (lib, cli_target):
+            root = zarr.open_group(str(store), mode="r", use_consolidated=False)
+            data = np.asarray(cast("Any", root["data/data"])[:])
+            assert data.shape == ((1000, 10) if window else (200, 10))
+            np.testing.assert_array_equal(data[:rows], expected)
+    recorded = {json.loads(f.read_text())["run_id"] for f in lib.glob(".firecube/runs/*/run.json")}
+    assert {r for r in recorded if not r.startswith("prealloc")} == {result.run_id}
+
+
+# The Python surface of `Product.ingest` and `Product.zarr`: what each call refuses and what it leaves.
+
+_DIRECT_PLUGIN = "direct_zarr_capable_test_plugin"
+_DIRECT_PRODUCT = "direct_zarr_capable_test_product"
+_built: list[object] = []
+
+
+class _CountingIngestor(_LineParquetIngestor):
+    """Records each construction, to show that a refused call builds no plugin."""
+
+    PRODUCT_NAME = name = "counting_parquet"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        _built.append(self)
+
+
+class _RunOverridingIngestor(_CountingIngestor):
+    """A plugin that replaces the engine's ``run``."""
+
+    PRODUCT_NAME = name = "run_overriding_parquet"
+
+    def run(self, ctx: Any) -> Any:
+        raise AssertionError("a refused call must not reach run")
+
+
+@pytest.fixture
+def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A directory that holds the target and the temporary directory of the process.
+
+    A refusal test compares the whole of it, so a target directory or a workspace that a
+    refused call creates, next to the target or in the temporary directory, shows."""
+    box = tmp_path / "box"
+    (box / "tmp").mkdir(parents=True)
+    monkeypatch.setenv("TMPDIR", str(box / "tmp"))
+    monkeypatch.setattr(tempfile, "tempdir", str(box / "tmp"))
+    return box
+
+
+def test_product_ingest_without_write_mode_raises_and_writes_nothing(sandbox: Path) -> None:
+    with firecube.open_product(
+        (sandbox / "s").as_uri(), format="zarr", require_label=False
+    ) as product:
+        before = _tree(sandbox)
+        with pytest.raises(TypeError, match="write_mode"):
+            product.ingest(_DIRECT_PLUGIN, sources=())  # pyright: ignore[reportCallIssue]
+    assert _tree(sandbox) == before
+
+
+@pytest.mark.parametrize(
+    ("plugin", "absent_source", "kwargs", "error"),
+    [
+        pytest.param("instance", False, {}, TypeError, id="plugin_instance"),
+        pytest.param("class", True, {}, FileNotFoundError, id="missing_local_source"),
+        pytest.param("class", False, {"upload_workers": 0}, ValueError, id="zero_upload_workers"),
+        pytest.param("overrides_run", False, {"dry_run": True}, ConfigurationError, id="dry_run"),
+    ],
+)
+def test_product_ingest_refuses_before_building_the_plugin_or_writing(
+    tmp_path: Path,
+    sandbox: Path,
+    plugin: str,
+    absent_source: bool,
+    kwargs: dict[str, Any],
+    error: type[Exception],
+) -> None:
+    target = sandbox / "s"
+    sources = ((tmp_path / "absent").as_uri(),) if absent_source else ()
+    ref: Any = {
+        "instance": lambda: _CountingIngestor(),
+        "class": lambda: _CountingIngestor,
+        "overrides_run": lambda: _RunOverridingIngestor,
+    }[plugin]()
+    _built.clear()
+    with firecube.open_product(target.as_uri(), format="parquet", require_label=False) as product:
+        before = _tree(sandbox)
+        built_before = len(_built)
+        with pytest.raises(error):
+            product.ingest(ref, sources=sources, write_mode="direct", **kwargs)
+    assert _tree(sandbox) == before
+    assert len(_built) == built_before
+
+
+def test_product_ingest_refuses_an_unregistered_plugin_name_and_writes_nothing(
+    sandbox: Path,
+) -> None:
+    with firecube.open_product(
+        (sandbox / "s").as_uri(), format="zarr", require_label=False
+    ) as product:
+        before = _tree(sandbox)
+        with pytest.raises(ValueError, match="no_such_plugin"):
+            product.ingest("no_such_plugin", sources=(), write_mode="direct")
+    assert _tree(sandbox) == before
+
+
+@pytest.mark.parametrize("named_by_uri", [False, True])
+def test_product_ingest_labels_a_fresh_store_from_the_plugin_unless_the_handle_was_named(
+    tmp_path: Path, named_by_uri: bool
+) -> None:
+    uri = (tmp_path / "s").as_uri()
+    clear_resume_cache()
+    with firecube.open_product(
+        uri, format="zarr", require_label=False, product_name=uri if named_by_uri else None
+    ) as product:
+        product.ingest(_DIRECT_PLUGIN, sources=(), write_mode="direct", options=_NO_PROGRESS)
+    with firecube.open_product(uri, format="zarr") as reopened:
+        assert reopened.label == (uri if named_by_uri else _DIRECT_PRODUCT)
+
+
+@pytest.fixture
+def preallocated(tmp_path: Path) -> Iterator[tuple[Path, firecube.Product]]:
+    """A store the direct plugin preallocated, open under its product name."""
+    store = tmp_path / "pre.store"
+    with firecube.open_product(
+        store.as_uri(), format="zarr", require_label=False, product_name=_DIRECT_PRODUCT
+    ) as product:
+        product.zarr.preallocate(_DIRECT_PLUGIN, write_mode="direct")
+        yield store, product
+
+
+def test_product_zarr_preallocate_requires_write_mode_then_creates_the_arrays(
+    sandbox: Path,
+) -> None:
+    store = sandbox / "s"
+    with firecube.open_product(
+        store.as_uri(), format="zarr", require_label=False, product_name=_DIRECT_PRODUCT
+    ) as product:
+        before = _tree(sandbox)
+        with pytest.raises(TypeError, match="write_mode"):
+            product.zarr.preallocate(_DIRECT_PLUGIN)  # pyright: ignore[reportCallIssue]
+        assert _tree(sandbox) == before
+        product.zarr.preallocate(_DIRECT_PLUGIN, write_mode="direct")
+    root = zarr.open_group(str(store), mode="r", use_consolidated=False)
+    assert cast("Any", root["data/data"]).shape == (1000, 10)
+
+
+def test_product_zarr_slots_plan_feeds_ingest_one_window_and_leaves_the_rest(
+    preallocated: tuple[Path, firecube.Product],
+) -> None:
+    store, product = preallocated
+    plans = product.zarr.slots(_DIRECT_PLUGIN, write_mode="direct", slot_size=100)
+    assert all(isinstance(p, firecube.GroupSlotPlan) for p in plans)
+    plan = plans[0]
+    root = zarr.open_group(str(store), mode="r", use_consolidated=False)
+    untouched = np.asarray(cast("Any", root["data/data"])[:100])
+    start, end = sorted(plan.ranges())[1]
+    clear_resume_cache()
+    product.ingest(
+        _DIRECT_PLUGIN,
+        sources=(),
+        write_mode="direct",
+        options=_NO_PROGRESS,
+        slot_window=(start, end),
+        slot_group=plan.name,
+        slot_size=plan.slot_size,
+    )
+    data = np.asarray(cast("Any", zarr.open_group(str(store), mode="r")["data/data"])[:])
+    expected = np.repeat(np.arange(start, end, dtype="float32")[:, None], 10, axis=1)
+    np.testing.assert_array_equal(data[start:end], expected)
+    np.testing.assert_array_equal(data[:100], untouched)
+
+
+def test_product_zarr_index_verify_and_a_consolidation_dry_run_answer_with_typed_results(
+    preallocated: tuple[Path, firecube.Product],
+) -> None:
+    store, product = preallocated
+    assert product.zarr.index.verify(_DIRECT_PLUGIN).outcome == "verified"
+    before = _tree(store)
+    summary = product.zarr.consolidate_time_coord(dry_run=True)
+    assert isinstance(summary, firecube.ConsolidationSummary)
+    assert summary.scanned >= 1
+    assert summary.consolidated_groups == ()
+    assert _tree(store) == before

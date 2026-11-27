@@ -36,6 +36,7 @@ import pytest
 import xarray as xr
 from click.testing import CliRunner
 
+from firecube import ObjectVerification, open_product
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.releases import ReleaseNotFoundError
@@ -43,7 +44,6 @@ from firecube.core.errors import ManifestError
 from firecube.core.filesystem import create_filesystem, fsspec_backend, obstore_backend
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
-from firecube.core.product.open import open_product
 from firecube.core.storage.uri import StorageUri
 from firecube.maintenance.release import verify_release_for_product
 from firecube.maintenance.release.admission import (
@@ -53,7 +53,6 @@ from firecube.maintenance.release.admission import (
     resolve_version_attribute,
 )
 from firecube.maintenance.release.errors import ReleaseNotPinnedError
-from firecube.operations import ObjectVerification, open_release_store
 from tests.helpers.storage import make_test_binding, make_test_session
 from tests.integration._staged_helpers import s3_env
 
@@ -766,7 +765,7 @@ def test_verify_reports_a_deleted_zip_artifact_as_missing(tmp_path):
 
 
 def test_verify_of_a_zip_release_has_no_retention_key_and_no_backup_chain_anywhere(tmp_path):
-    import firecube.operations as operations
+    import firecube
 
     store, artifact = _store(tmp_path, 3), tmp_path / "a.zip"
     _release(store, "1.0", artifact)
@@ -776,8 +775,8 @@ def test_verify_of_a_zip_release_has_no_retention_key_and_no_backup_chain_anywhe
     text = _cli(store, "release", "verify").output
     assert "archive: present" in text
     assert "backup chain" not in text and "broken_at" not in text
-    assert not hasattr(operations, "RetentionVerification")
-    assert not hasattr(operations, "verify_retention")
+    assert not hasattr(firecube, "RetentionVerification")
+    assert not hasattr(firecube, "verify_retention")
 
 
 def test_release_record_of_schema_v1_is_refused_and_not_read(tmp_path):
@@ -1036,7 +1035,7 @@ def test_open_release_store_refuses_a_copied_release_with_its_version_kind_and_a
         open_product(store.as_uri(), format="zarr") as product,
         pytest.raises(ReleaseNotPinnedError) as refused,
     ):
-        open_release_store(product, "1.0")
+        product.release.open_store("1.0")
     error = refused.value
     assert (error.version, error.kind, error.artifact) == ("1.0", "copied", artifact.as_uri())
 
@@ -1049,7 +1048,7 @@ def test_open_release_store_of_an_unknown_version_raises_release_not_found_with_
         open_product(store.as_uri(), format="zarr") as product,
         pytest.raises(ReleaseNotFoundError) as missing,
     ):
-        open_release_store(product, "nope")
+        product.release.open_store("nope")
     assert missing.value.version == "nope"
 
 
@@ -2244,7 +2243,7 @@ def test_open_release_store_reads_the_pinned_bytes_and_refuses_a_write(versioned
     _diverge(versioned)
     cube = _tree(versioned)
     with _s3_product(versioned) as product:
-        store = open_release_store(product, "1.0")
+        store = product.release.open_store("1.0")
 
         async def many() -> dict[str, bytes]:
             requests = [(_CHUNK, proto, None), (_BIG, proto, None), (_NEW_GROUP, proto, None)]
@@ -2269,7 +2268,7 @@ def test_open_release_store_lists_the_releases_keys_not_the_live_cubes(versioned
     keys = sorted(k for k in _pinned_bytes(versioned) if not k.startswith(".firecube/"))
     _diverge(versioned)  # the live cube lost `temp/zarr.json` and gained `new/`
     with _s3_product(versioned) as product:
-        store = open_release_store(product, "1.0")
+        store = product.release.open_store("1.0")
 
         async def listed() -> tuple[list[str], list[str], list[str], tuple[bool, bool]]:
             return (

@@ -22,6 +22,7 @@ from pathlib import Path
 
 import click
 
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._observability import start_observability
 from firecube.cli._shared_options import (
@@ -36,7 +37,6 @@ from firecube.core.intake import (
     discover_catalog_groups,
 )
 from firecube.ingestor.registry.loader import discover_ingestors
-from firecube.operations import StorageDriverConfig, open_product
 
 log = logging.getLogger("firecube.cli")
 

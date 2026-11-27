@@ -235,7 +235,7 @@ def test_ingest_cli_opens_operator_span(monkeypatch, tmp_path):
     monkeypatch.setattr(cli_main, "span", record_span)
     monkeypatch.setattr(observability_module, "init_observability", lambda service_name: None)
     monkeypatch.setattr(cli_main, "discover_ingestors", lambda: {"probe": ProbeIngestor})
-    monkeypatch.setattr(cli_main.ProductResolver, "resolve", staticmethod(fail_after_span))
+    monkeypatch.setattr(cli_main, "open_product", fail_after_span)
 
     result = CliRunner().invoke(
         cli_main.cli,

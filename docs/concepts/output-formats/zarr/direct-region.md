@@ -89,8 +89,8 @@ Each `TimeAxis` constructor commits the product to one regime:
   coordinate array keeps the true time. Readers get honest timestamps and
   the planner still gets a regular grid. This is the regime most real
   products need. The axis stays open-ended: windows materialize as source
-  data arrives, and re-runs reconcile per slot instead of failing or
-  overwriting.
+  data arrives, and a resume skips the slots that a finished run wrote. See
+  [Re-Running A Product](#re-running-a-product).
 - **Explicit** ([`TimeAxis.explicit`](../../../reference/parallelism.md#firecube.plugin_sdk.TimeAxis.explicit)): no regular cadence, but the full list
   of timestamps is known upfront. The declaration carries the values, so the
   axis is written and sealed like the grid regime.
@@ -117,10 +117,50 @@ To declare an axis, start from the routing table in the
 [`DirectZarrIngestor` guide](../../../guides/plugins/direct-zarr.md#choose-the-time-axis); the exact constructor signatures are in
 the [Index Specification Reference](../../../reference/parallelism.md#index-types).
 
-All regimes share one failure philosophy: divergence between a stored value
-and an incoming one raises a schema drift error naming the slot and both
-values. Nothing is overwritten, and an interrupted run re-runs with the same
-input; matching values are no-ops and missing values are filled.
+All regimes share one failure philosophy for coordinates. A stored coordinate
+value that differs from an incoming one raises a schema drift error. The error
+names the slot and both values. Firecube never merges the two.
+
+## Re-Running A Product
+
+A store that holds earlier runs refuses a run that covers slots of those runs.
+Choose how the new run treats those slots. A run with a slot window that is disjoint from every earlier span needs neither
+option. The two choices differ in one respect: whether the run keeps or
+replaces a written slot.
+
+With `resume_existing`, a resume keeps every written slot. A slot counts as
+written when an active span of a complete run covers it. A resume skips such a
+slot whole: every array of the slot and its coordinate. It skips the slot even
+when the earlier run wrote only some of its arrays. A resume does not compare
+the incoming values with the stored values of the slot intents that it skips.
+A changed source value therefore does not reach the store. Firecube still
+verifies engine-owned arrays against the target before the skip.
+
+A resume writes every other slot. If only a failed or abandoned run touched a
+slot, the resume writes it again, because no complete run covers it. A resume
+can also carry a slot window. With `resume_existing`, the resume guard admits a
+window that overlaps completed spans. With `resume_existing`, the guard also
+admits a window that equals the window of an active run. A different window that
+overlaps an active span still raises `RangeOverlapError`.
+
+The run records the number of skipped slots as `timestamps_skipped`. A batch
+with nothing left to write ends as a no-op span.
+
+With `force_reingest`, the run replaces written slots with the incoming values.
+Firecube records each replacement in the control plane. If you set both options,
+`force_reingest` wins and the run skips nothing.
+
+A resume refuses three cases:
+
+- In direct write mode, a slot that the plugin addresses with a negative time
+  index. A resume cannot judge such an index. Use an absolute index or
+  `force_reingest`.
+- In staged write mode, a chunk that a direct run wrote only in part. A staged
+  resume of only the covered slots completes. If the remaining writes leave a
+  touched chunk incomplete after the skip, Firecube refuses the run at
+  promotion with `written only in part`.
+- A store with a damaged event segment of a complete run. A resume reads which
+  slots complete runs cover, so it cannot proceed on such a segment.
 
 ## Serial Store Growth
 

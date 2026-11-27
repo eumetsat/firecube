@@ -302,11 +302,11 @@ def test_rebuild_pre_ensure_failure_does_not_create_or_strand_run(
     cube = tmp_path / "pre_ensure_failure_cube"
     cube.mkdir()
 
-    def fail_before_ensure(plugin: str, manager: Any) -> None:
-        _ = plugin, manager
+    def fail_before_ensure(*args: Any, **kwargs: Any) -> None:
+        _ = args, kwargs
         raise click.ClickException("failed before ensure")
 
-    monkeypatch.setattr("firecube.cli.index._load_plugin", fail_before_ensure)
+    monkeypatch.setattr("firecube._product.zarr.build_plugin", fail_before_ensure)
 
     result = CliRunner().invoke(cli, _args(cube))
 

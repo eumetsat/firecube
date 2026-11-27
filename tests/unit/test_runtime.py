@@ -20,12 +20,12 @@ from pathlib import Path
 
 import pytest
 
+from firecube.cli._resolve import resolve_storage_config
 from firecube.core.config import StorageConfig
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.runtime import (
     _target_uri_from_config,
     export_storage_config_to_env,
-    resolve_storage_config,
 )
 from firecube.core.storage.uri import StorageUri
 

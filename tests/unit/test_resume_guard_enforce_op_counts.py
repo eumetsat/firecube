@@ -28,6 +28,7 @@ from unittest.mock import MagicMock
 
 import boto3
 import pytest
+import zarr
 from click.testing import CliRunner
 from direct_zarr_capable_test_plugin import DirectZarrCapableTestIngestor
 from s3fs import S3FileSystem
@@ -548,6 +549,10 @@ def test_resume_append_makes_the_same_driver_calls_at_any_history_size(
             cli, [*argv, "--option", "no_progress=true", "--option", "resume_existing=true"]
         )
         assert ingested.exit_code == 0, ingested.output
+        # The seed wrote slots 0-99 and the plugin delivers slots 0-199: the resume skips the
+        # written half and appends the new half, so the calls counted are those of an append.
+        stored = cast("Any", zarr.open_group(store=str(cube), mode="r", zarr_format=3)["data/data"])
+        assert [float(v) for v in stored[:200, 0]] == [float(slot) for slot in range(200)]
         calls[prior_runs] = sum(log.values())
         listed_names[prior_runs] = sum(len(names) for _, names in log.listed)
     assert calls[max(PRIOR_HEADS)] == calls[min(PRIOR_HEADS)], calls

@@ -22,19 +22,19 @@ from typing import TYPE_CHECKING, Any
 
 import click
 
-from firecube.cli._errors import render
-from firecube.cli.snapshot._render import diff_payload, echo_diff
-from firecube.operations import (
+from firecube import (
     ReleaseCheck,
     ReleaseCreateResult,
     ReleaseDiff,
     ReleaseExportResult,
     ReleasePlan,
 )
+from firecube.cli._errors import render
+from firecube.cli.snapshot._render import diff_payload, echo_diff
 from firecube.plugin_sdk import ReleaseRecord
 
 if TYPE_CHECKING:
-    from firecube.operations import ExtentChange, ObjectVerification
+    from firecube import ExtentChange, ObjectVerification
 
 
 def _iso(timestamp: float) -> str:

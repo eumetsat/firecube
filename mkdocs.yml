@@ -177,6 +177,7 @@ nav:
       - Benchmarks: concepts/benchmarks.md
   - Operations:
     - Overview: operations/index.md
+    - Ingest A Product From Python: operations/ingest-from-python.md
     - Storage And Data Access:
       - Configure S3 Access: operations/s3-access.md
       - Ingest From A STAC API: operations/ingest-from-a-stac-api.md
@@ -215,6 +216,7 @@ nav:
   - Showcase:
     - Overview: showcase/index.md
     - "Firecube 101: NetCDF To Zarr": showcase/netcdf-to-zarr.ipynb
+    - "Ingest From Python": showcase/ingest-from-python.ipynb
     - "Upgrade A Zarr v2 Store To v3": showcase/zarr-v2-to-v3.ipynb
     - "Rechunk A Zarr Cube": showcase/zarr-rechunk.ipynb
     - Sentinel-3 SLSTR FRP: showcase/sentinel3-fire-detections.ipynb
@@ -236,7 +238,7 @@ nav:
       - Index Specification: reference/parallelism.md
       - Extensions: reference/extensions.md
       - Zarr Metadata Revision: reference/zarr-metadata-revision.md
-    - Operations: reference/operations.md
+    - Product: reference/product.md
     - Core Utilities: reference/core-utilities.md
     - CLI Reference: reference/cli.md
     - Configuration: reference/config.md

@@ -19,8 +19,8 @@ from pathlib import Path
 
 import click
 
+from firecube import SpanInfo
 from firecube.cli._shared_options import all_products_flag, format_option, target_uri_option
-from firecube.operations import SpanInfo
 
 from ._common import parse_datetime, parse_meta_filters, parse_time_range
 from ._manager import BoundProduct, scoped_products

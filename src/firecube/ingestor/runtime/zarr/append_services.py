@@ -65,11 +65,21 @@ if TYPE_CHECKING:
 
 
 def _verify_dataset_has_time_dim(ds: xr.Dataset, time_dim_name: str) -> None:
-    if time_dim_name not in ds.dims:
+    """Raise ConfigurationError unless a data variable carries the time dimension and a coordinate indexes it."""
+    found = f"Found dims: {sorted(str(dim) for dim in ds.dims)}."
+    if time_dim_name not in ds.dims or not any(
+        time_dim_name in var.dims for var in ds.data_vars.values()
+    ):
         raise ConfigurationError(
             f"Plugin declared time_dim_name={time_dim_name!r} but the dataset "
-            f"from build_dataset() does not contain that dimension. "
-            f"Found dims: {sorted(str(dim) for dim in ds.dims)}."
+            f"from build_dataset() does not contain that dimension on any data "
+            f"variable. {found}"
+        )
+    if time_dim_name not in ds.variables:
+        raise ConfigurationError(
+            f"Plugin declared time_dim_name={time_dim_name!r} but the dataset "
+            f"from build_dataset() has no coordinate variable for that dimension. "
+            f"{found}"
         )
 
 

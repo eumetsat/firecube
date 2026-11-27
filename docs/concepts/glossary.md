@@ -25,7 +25,8 @@ Zarr arrays, Parquet files, or a Tensogram `.tgm` file.
 write claims, and cleanup state so products can be inspected, resumed,
 recovered, and cleaned up. `ChunkManager` is the internal class behind the
 `firecube chunks` commands. Read the records from code through `product.records`
-of `firecube.operations`. See [Reading Records](../reference/operations.md#reading-records).
+of a `firecube.Product`, which `firecube.open_product` yields. See
+[Records](../reference/product.md#firecube.ProductRecords).
 
 **ChunkManager record** — A logical Firecube record about run, span, or claim
 state. It is not a physical Zarr array chunk.

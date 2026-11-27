@@ -22,12 +22,12 @@ from typing import Any
 
 import click
 
+from firecube import ProductRecords, StorageDriverConfig, StorageUri, open_product
 from firecube.cli._ctx import get_config, get_storage_config
 from firecube.cli._uri_policy import parse_and_validate_uri
 from firecube.core.config import StorageConfig
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.runtime import identity_from_storage_config
-from firecube.operations import ProductRecords, StorageDriverConfig, StorageUri, open_product
 
 log = logging.getLogger("firecube.cli")
 

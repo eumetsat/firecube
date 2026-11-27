@@ -21,6 +21,7 @@ from typing import Any
 
 import click
 
+from firecube import ZarrMetadataRevisionResult
 from firecube.cli._shared_options import dry_run_flag, require_confirmation, yes_flag
 from firecube.cli.zarr._common import (
     echo_json,
@@ -30,12 +31,6 @@ from firecube.cli.zarr._common import (
     merge_step_options,
     open_target,
     product_options,
-)
-from firecube.operations import (
-    ZarrMetadataRevisionResult,
-    apply_ad_hoc_zarr_metadata_revision,
-    apply_zarr_metadata_revision,
-    load_zarr_metadata_revisions,
 )
 
 
@@ -127,10 +122,8 @@ def _run(
     )
     require_confirmation(command, confirmed=yes_i_really_mean_it, dry_run=dry_run)
     json_out = output_format == "json"
-    result = apply_zarr_metadata_revision(
-        product,
-        step_id=step_id,
-        load_steps=load_zarr_metadata_revisions,
+    result = product.zarr.metadata.apply(
+        step_id,
         step_options=options,
         allow=tuple(a.lower() for a in allow),
         dry_run=dry_run,
@@ -318,9 +311,8 @@ def set_cmd(
     )
     require_confirmation(command, confirmed=yes_i_really_mean_it, dry_run=dry_run)
     json_out = output_format == "json"
-    result = apply_ad_hoc_zarr_metadata_revision(
-        product,
-        assignments=parsed,
+    result = product.zarr.metadata.set(
+        parsed,
         remove=removes,
         node=node,
         note=note,

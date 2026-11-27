@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 import click
 
+from firecube import Product, StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._shared_options import (
     format_option,
@@ -28,7 +29,6 @@ from firecube.cli._shared_options import (
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.operations import Product, StorageDriverConfig, open_product
 
 
 def snapshot_options(tier: Literal["write", "inspect"]) -> Any:

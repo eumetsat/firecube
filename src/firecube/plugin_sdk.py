@@ -16,8 +16,8 @@
 
 Templates, hooks, context and result types, array specs, errors, and the storage and time helpers
 a plugin uses to read its inputs. Each name is the object its defining module defines, with that
-module's docstring. The template classes load on first access. Maintenance operations such as
-archive, Zarr metadata revision and release are in `firecube.operations`.
+module's docstring. The template classes load on first access. Maintenance commands such as
+archive, Zarr metadata revision and release are methods of the product `firecube.open_product` opens.
 """
 
 from __future__ import annotations

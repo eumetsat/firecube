@@ -22,17 +22,7 @@ from typing import Any
 
 import click
 
-from firecube.cli._shared_options import dry_run_flag
-from firecube.cli._uri_policy import parse_and_validate_uri
-from firecube.cli.zarr._common import (
-    echo_json,
-    echo_progress,
-    echo_report,
-    echo_warning,
-    open_target,
-    product_options,
-)
-from firecube.operations import (
+from firecube import (
     FULL_EXTENT,
     STORED,
     ArrayLayout,
@@ -42,7 +32,16 @@ from firecube.operations import (
     LayoutProfile,
     LayoutRule,
     RechunkResult,
-    rechunk_product,
+)
+from firecube.cli._shared_options import dry_run_flag
+from firecube.cli._uri_policy import parse_and_validate_uri
+from firecube.cli.zarr._common import (
+    echo_json,
+    echo_progress,
+    echo_report,
+    echo_warning,
+    open_target,
+    product_options,
 )
 
 _DEFAULT_MEMORY_BUDGET = "2GiB"
@@ -372,8 +371,7 @@ def rechunk(
     json_out = output_format == "json"
     report = echo_progress if json_out else echo_report
     report(f"memory budget {budget} bytes, {workers} workers")
-    result = rechunk_product(
-        source,
+    result = source.zarr.rechunk(
         target=output_uri,
         profile=layout,
         memory_budget=budget,

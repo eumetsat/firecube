@@ -20,11 +20,11 @@ from typing import Any
 
 import click
 
+from firecube.cli import _resolve
 from firecube.cli._errors import render
 from firecube.cli._input_filters import load_plugin_defaults
 from firecube.cli._uri_policy import parse_and_validate_uri, validate_uri_storage_coherence
 from firecube.core.errors import ConfigurationError
-from firecube.operations import resolve_product_name as core_resolve_product_name
 
 
 def resolve_product_name(
@@ -42,7 +42,7 @@ def resolve_product_name(
     config_value = (
         None if given is not None else load_plugin_defaults(ctx, plugin).get("default_product_name")
     )
-    return core_resolve_product_name(
+    return _resolve.resolve_product_name(
         given, config_value, getattr(ingestor_cls, "PRODUCT_NAME", None), plugin
     )
 
@@ -81,7 +81,7 @@ class IngestCommandConfig:
 
         if self.product_name == "":
             try:
-                core_resolve_product_name("", None, None, self.plugin)
+                _resolve.resolve_product_name("", None, None, self.plugin)
             except ConfigurationError as exc:
                 ctx = click.get_current_context(silent=True) or _ingest_context()
                 errors.append(render(exc, ctx))

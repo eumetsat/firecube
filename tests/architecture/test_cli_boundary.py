@@ -14,7 +14,7 @@
 
 """Architectural gate for the CLI boundary, with a tagged allowlist of today's debt.
 
-Fourteen checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operations``:
+Fourteen checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.__all__``:
 
 1. Click is imported only below ``src/firecube/cli/``.
 2. ``firecube.cli`` is imported only below ``src/firecube/cli/``.
@@ -25,13 +25,13 @@ Fourteen checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operati
    covered by ``test_cli_no_private_cross_subsystem_imports.py``.
 5. Every ``cli/`` module stays at or under ``CLI_MODULE_LINE_CEILING`` lines.
 6. Only ``cli/_uri_policy.py`` parses URIs; other ``cli/`` calls are rows keyed by function.
-7. ``cli/`` imports from ``firecube`` only ``firecube.cli``, ``firecube.operations``,
+7. ``cli/`` imports from ``firecube`` only ``firecube`` itself, ``firecube.cli``,
    ``firecube.plugin_sdk`` and ``firecube.core.errors``; imports
    under ``TYPE_CHECKING`` and inside functions count. Other imports are rows.
 8. No ``cli/`` module constructs ``ChunkManager``; a command reaches the control plane through
    ``product.manager`` (row table ``_CHUNK_MANAGER_ROWS``, empty).
-9. No ``cli/`` module imports ``ChunkManager`` from ``firecube.operations``, and the name is not
-   in ``firecube.operations.__all__``.
+9. No ``cli/`` module imports ``ChunkManager`` from ``firecube``, and the name is not
+   in ``firecube.__all__``.
 10. The CLI read commands (``_READ_COMMANDS``: chunks list, chunks runs list, chunks claims
     list, release list and show, snapshot list and show, zarr slots, zarr metadata list)
     reach no ``.manager`` attribute, in the command function or a module-level helper of its
@@ -99,7 +99,7 @@ _CLI_TEXT_FILE_ROWS: dict[str, str] = {}
 _PRIVATE_IMPORT_ROWS: dict[tuple[str, str, int], str] = {}
 # path -> (cap, tag)
 _LINE_CEILING_ROWS: dict[str, tuple[int, str]] = {
-    "src/firecube/cli/main.py": (963, "UNTIL unscheduled: module is over the ceiling"),
+    "src/firecube/cli/main.py": (944, "UNTIL unscheduled: module is over the ceiling"),
 }
 _URI_CALL = re.compile(
     r"(?:\w+\.)*(urlparse|urlsplit|parse_uri|infer_target_protocol|is_remote_target|StorageUri\.parse"
@@ -112,8 +112,8 @@ _URI_PARSE_ROWS = {  # "path below src/firecube | qualified scope | callee xN" -
 }
 _PUBLIC_SURFACE = frozenset(
     {
+        "firecube",
         "firecube.cli",
-        "firecube.operations",
         "firecube.plugin_sdk",
         "firecube.core.errors",
     }
@@ -132,7 +132,6 @@ index.py | firecube.core.time.calendar | derived coordinates
 index.py | firecube.core.zarr.time_decode | derived coordinates
 main.py | firecube.core.config | ingest on the facade
 main.py | firecube.core.observability | ingest on the facade
-main.py | firecube.core.product.resolver | ingest on the facade
 main.py | firecube.ingestor.registry.loader | ingest on the facade
 main.py | firecube.ingestor.runtime.configure | ingest on the facade
 parquet.py | firecube.core.filesystem | parquet on the facade
@@ -145,6 +144,8 @@ _errors.py | firecube.ingestor.runtime.preflight | error classes
 _input_filters.py | firecube.core.config | config
 _input_filters.py | firecube.core.discovery | source admission
 _input_sources.py | firecube.core.discovery | source admission
+_resolve.py | firecube.core.config | config
+_resolve.py | firecube.core.runtime | config
 _observability.py | firecube.core.observability | logging and telemetry setup helper
 _typed_options.py | firecube.core.discovery | source admission
 _typed_options.py | firecube.ingestor.config.coercion | plugin option tooling
@@ -167,13 +168,9 @@ plugins/registry.py | firecube.ingestor.registry.loader | plugin registry
 snapshot/_render.py | firecube.core.controlplane.metadata_snapshots | render types
 snapshot/_render.py | firecube.core.zarr.metadata_documents | render types
 zarr/_common.py | firecube.ingestor.errors | error classes
-zarr/_common.py | firecube.ingestor.runtime.configure | configure_ingestor
-zarr/_multires.py | firecube.core.zarr.layers | default multires resolutions
 zarr/_preallocate.py | firecube.ingestor.registry.loader | plugin registry
 zarr/_preallocate.py | firecube.ingestor.runtime.preallocate | SlotWindowError
-zarr/_preallocate.py | firecube.ingestor.runtime.producer | capture_producer
 zarr/_preallocate.py | firecube.ingestor.templates.direct_zarr | DirectZarrIngestor type check
-zarr/_slots.py | firecube.core.config | config
 zarr/_slots.py | firecube.ingestor.registry.loader | plugin registry
 zarr/_slots.py | firecube.ingestor.runtime.slot_plan | slot-plan errors, PLAN_RANGE_CEILING
 zarr/_slots.py | firecube.ingestor.templates.direct_zarr | DirectZarrIngestor type check
@@ -187,7 +184,7 @@ _SURFACE_ROWS: dict[str, str] = {
     for owner, table in (("phase-b", _SURFACE_PHASE_B), ("unscheduled", _SURFACE_UNSCHEDULED))
     for path, module, why in (row.split(" | ") for row in table.strip().splitlines())
 }
-# Rows the read view removes: `chunks list` takes SpanInfo from firecube.operations. Allowed until
+# Rows the read view removes: `chunks list` takes SpanInfo from firecube. Allowed until
 # the read-view change lands, never required, and `test_cli_surface_rows_of_the_read_view_*`
 # fails while the import is still there.
 _SURFACE_READ_VIEW_ROWS: dict[str, str] = {
@@ -581,7 +578,7 @@ def test_cli_imports_only_the_public_surface() -> None:
 
 def test_cli_surface_rows_of_the_read_view_are_gone() -> None:
     still = [
-        f"{key!r}: import it from firecube.operations"
+        f"{key!r}: import it from firecube"
         for key in sorted(_surface_imports_found() & _SURFACE_READ_VIEW_ROWS.keys())
     ]
     _fail("cli/ still imports what the read view exports", still, [])
@@ -698,19 +695,17 @@ def test_cli_constructs_no_chunk_manager() -> None:
 
 
 def test_chunk_manager_is_not_public() -> None:
-    import firecube.operations as operations
+    import firecube
 
     imports = [
-        f"{_rel(path)}:{node.lineno}: imports ChunkManager from firecube.operations"
+        f"{_rel(path)}:{node.lineno}: imports ChunkManager from firecube"
         for path in _py_files(_CLI_ROOT)
         for node in ast.walk(_parse(path))
         if isinstance(node, ast.ImportFrom)
-        and node.module == "firecube.operations"
+        and node.module == "firecube"
         and any(alias.name == "ChunkManager" for alias in node.names)
     ]
-    exported = ["firecube.operations.__all__ lists ChunkManager"] * (
-        "ChunkManager" in operations.__all__
-    )
+    exported = ["firecube.__all__ lists ChunkManager"] * ("ChunkManager" in firecube.__all__)
     _fail("ChunkManager is not part of the public surface", [*exported, *imports], [])
 
 

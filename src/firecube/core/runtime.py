@@ -21,23 +21,12 @@ and loading logic.
 
 from __future__ import annotations
 
-import logging
 import os
-from collections.abc import Mapping, MutableMapping
-from pathlib import Path
-from typing import Any
+from collections.abc import MutableMapping
 
-from firecube.core.config import (
-    StorageConfig,
-    build_storage_config,
-    derive_target_uri,
-    load_config_file,
-)
-from firecube.core.errors import Message, Param, SlotWindowError
+from firecube.core.config import StorageConfig, derive_target_uri
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.uri import StorageUri
-
-log = logging.getLogger("firecube.core.runtime")
 
 _global_storage_config: StorageConfig | None = None
 
@@ -150,114 +139,3 @@ def identity_from_storage_config(storage_config: StorageConfig) -> ProductIdenti
         control_root_uri=base_uri.join(".firecube"),
         format="zarr",
     )
-
-
-def resolve_storage_config(
-    *,
-    config_file: Path | str | None = None,
-    env: Mapping[str, str] = os.environ,  # type: ignore[assignment]
-    overrides: dict[str, Any] | None = None,
-    export_env: bool = False,
-    set_global: bool = True,
-) -> StorageConfig:
-    """Resolve StorageConfig from config.toml + env + overrides.
-
-    This is a convenience wrapper used by CLI entrypoints to keep the
-    load/build/validate/export wiring consistent across commands.
-
-    - Precedence is implemented in `build_storage_config(...)`.
-    - This helper does not depend on click (so it can be used by non-CLI code).
-    - ``export_env=True`` publishes the result to ``os.environ``; the default
-      leaves the process environment untouched.
-    """
-    cfg = load_config_file(config_file)
-    storage_config = build_storage_config(cfg, env, overrides or {})
-    storage_config.validate()
-
-    if set_global:
-        set_global_storage_config(storage_config)
-    if export_env:
-        identity = identity_from_storage_config(storage_config)
-        export_storage_config_to_env(storage_config, identity)
-
-    return storage_config
-
-
-def _parse_slot_int(value: str, *, name: str) -> int:
-    try:
-        return int(value)
-    except ValueError as exc:
-        raise SlotWindowError(f"{name} must be an integer, got {value!r}") from exc
-
-
-def resolve_slot_window(
-    cli_slot_start: int | None,
-    cli_slot_end: int | None,
-    cli_slot_size: int | None,
-    cli_slot_group: str | None,
-    *,
-    env: Mapping[str, str],
-) -> tuple[int | None, int | None, str | None]:
-    """Resolve ``(slot_start, slot_end, slot_group)`` from CLI values and ``env``.
-
-    Window precedence: CLI start and end, then ``FIRECUBE_SLOT_START`` with
-    ``FIRECUBE_SLOT_END``, then ``JOB_COMPLETION_INDEX`` times the CLI slot size
-    or ``FIRECUBE_SLOT_SIZE``, then no window. The group is the CLI value, then a
-    non-blank ``FIRECUBE_SLOT_GROUP``, then ``None``.
-
-    Raises:
-        SlotWindowError: Only one CLI bound is given, or an env value is not an integer.
-    """
-    if (cli_slot_start is None) ^ (cli_slot_end is None):
-        raise SlotWindowError(
-            Message(
-                "{start} and {end} must be provided together",
-                start=Param("slot_start"),
-                end=Param("slot_end"),
-            )
-        )
-
-    slot_group = cli_slot_group
-    env_slot_group = env.get("FIRECUBE_SLOT_GROUP")
-    if slot_group is None and env_slot_group is not None and env_slot_group.strip():
-        slot_group = env_slot_group
-
-    if cli_slot_start is not None and cli_slot_end is not None:
-        return cli_slot_start, cli_slot_end, slot_group
-
-    env_slot_start = env.get("FIRECUBE_SLOT_START")
-    env_slot_end = env.get("FIRECUBE_SLOT_END")
-    if env_slot_start is not None and env_slot_end is not None:
-        start = _parse_slot_int(env_slot_start, name="FIRECUBE_SLOT_START")
-        end = _parse_slot_int(env_slot_end, name="FIRECUBE_SLOT_END")
-        log.info(
-            "slot_range resolved from env vars FIRECUBE_SLOT_START/END: [%s, %s)",
-            start,
-            end,
-        )
-        return start, end, slot_group
-
-    job_completion_index = env.get("JOB_COMPLETION_INDEX")
-    if job_completion_index is None:
-        return None, None, slot_group
-
-    slot_size = cli_slot_size
-    if slot_size is None:
-        env_slot_size = env.get("FIRECUBE_SLOT_SIZE")
-        if env_slot_size is not None:
-            slot_size = _parse_slot_int(env_slot_size, name="FIRECUBE_SLOT_SIZE")
-    if slot_size is None:
-        log.warning("JOB_COMPLETION_INDEX detected but no slot size; parallel mode NOT activated")
-        return None, None, slot_group
-
-    index = _parse_slot_int(job_completion_index, name="JOB_COMPLETION_INDEX")
-    start = index * slot_size
-    end = (index + 1) * slot_size
-    log.info(
-        "slot_range resolved from JOB_COMPLETION_INDEX=%s * slot_size=%s: [%s, %s)",
-        index,
-        slot_size,
-        start,
-        end,
-    )
-    return start, end, slot_group

@@ -25,10 +25,10 @@ from click.testing import CliRunner
 from zarr.codecs import BytesCodec
 
 import firecube.core.zarr.strict_compare as strict_module
+from firecube import StoredLayout
 from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
 from firecube.core.storage.driver_config import StorageDriverConfig
-from firecube.operations import StoredLayout
 from firecube.plugin_sdk import (
     ConfigurationError,
     StrictDifferenceKind,

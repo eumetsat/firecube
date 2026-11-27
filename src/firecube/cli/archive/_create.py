@@ -22,6 +22,7 @@ import functools
 
 import click
 
+from firecube import ArchiveCreatePlan, StorageDriverConfig, open_product
 from firecube.cli._ctx import get_config, get_storage_config
 from firecube.cli._errors import echo_rendered
 from firecube.cli._shared_options import (
@@ -36,7 +37,6 @@ from firecube.cli._uri_policy import (
 )
 from firecube.cli.archive._common import _require_overwrite_confirmation
 from firecube.core.config import get_archive_defaults
-from firecube.operations import StorageDriverConfig, open_product
 
 
 @click.command(
@@ -224,10 +224,7 @@ def create(
         )
     )
 
-    from firecube.operations import ArchiveCreatePlan, create_archive
-
-    created = create_archive(
-        product,
+    created = product.archive.create(
         archive=archive,
         archive_path=archive_abs,
         archive_format=archive_format,

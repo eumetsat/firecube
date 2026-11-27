@@ -27,7 +27,6 @@ from firecube.cli.zarr._common import (
     open_target,
     product_options,
 )
-from firecube.operations import consolidate_zarr_metadata
 
 
 @click.command(
@@ -86,8 +85,7 @@ def consolidate(
         writable=True,
     )
     json_out = output_format == "json"
-    result = consolidate_zarr_metadata(
-        product,
+    result = product.zarr.metadata.consolidate(
         dry_run=dry_run,
         report=echo_progress if json_out else echo_report,
         warn=echo_warning,

@@ -82,7 +82,7 @@ reference output together.
 
 The ledger in `.firecube/ledger/` decides the state of every run. The checkpoint in `.firecube/checkpoint/` is derived from the ledger. The code is in `src/firecube/core/controlplane/`. `_ledger.py` holds the ledger and the attempt markers. `_checkpoint.py` holds the checkpoint. `_upgrade.py` holds the upgrade of an older layout. The layout of the files is in the [Control-Plane Specification](../reference/control-plane-spec.md).
 
-`ChunkManager` is the internal facade of that package. Code outside the package reads records through `product.records` of `firecube.operations`. Do not export `ChunkManager` from `firecube.operations`.
+`ChunkManager` is the internal facade of that package. Code outside the package reads records through `product.records` of the `firecube.Product` that `firecube.open_product` yields. Do not export `ChunkManager` from `firecube`.
 
 The storage requests of a command must not grow with the number of prior runs. The gate `tests/architecture/test_command_cost_rows.py` enforces this rule. It has one row for each CLI command. The row names one of five classes:
 

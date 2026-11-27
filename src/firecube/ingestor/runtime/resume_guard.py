@@ -98,6 +98,9 @@ class ResumeGuard:
     │ False                    │ True            │ any           │ continue (overwrite)│
     └──────────────────────────┴─────────────────┴───────────────┴─────────────────────┘
 
+    With a slot range, a completed span inside it refuses the run unless
+    ``force_reingest`` or ``resume_existing`` is set; a resume skips those slots.
+
     When ``validate_zarr=true`` is also set, ``_run_optional_validation`` is
     called to check whether the Zarr store actually contains chunks matching
     the manifest.  This can be slow on large stores and should be reserved for
@@ -214,9 +217,10 @@ class ResumeGuard:
         # Phase 3.1 T5: Slot-range-aware completed-span check (split bypass).
         # When slot_range is set, the new pod uses group+range-aware overlap instead of
         # the broad legacy check below (which treats ANY plugin span as a conflict and
-        # incorrectly blocks disjoint slot-range pods).
+        # incorrectly blocks disjoint slot-range pods). Under resume_existing the write
+        # path skips the slots complete runs wrote, so an overlap is no conflict.
         if slot_range is not None:
-            if not force_reingest:
+            if not force_reingest and not resume_existing:
                 metrics.spans_scanned = self._check_completed_spans_for_slot_overlap(
                     product=product,
                     slot_range=slot_range,
@@ -226,7 +230,7 @@ class ResumeGuard:
                 ResumeDecision(
                     verdict=ResumeVerdict.PROCEED_FRESH,
                     reason="Slot-range mode: completed-span overlap check passed "
-                    "(or bypassed via force_reingest)",
+                    "(or bypassed via force_reingest or resume_existing)",
                 )
             )
             return  # CRITICAL: Skip legacy broad completed-span check below
@@ -757,13 +761,14 @@ class ResumeGuard:
                     "Completed spans overlap new slot_range={slot_window} "
                     "(slot_group={group!r}) for product '{product}'. "
                     "Overlapping: {overlapping}{more}. "
-                    "Rerun with {force} to overwrite, "
-                    "or pass a disjoint {slot_start}/{slot_end} range.",
+                    "Rerun with {resume} to skip the written slots, {force} to overwrite "
+                    "them, or pass a disjoint {slot_start}/{slot_end} range.",
                     slot_window=slot_range,
                     group=slot_group,
                     product=product,
                     overlapping=overlapping[:5],
                     more="..." if len(overlapping) > 5 else "",
+                    resume=_RESUME_EXISTING,
                     force=_FORCE_REINGEST,
                     slot_start=Param("slot_start"),
                     slot_end=Param("slot_end"),

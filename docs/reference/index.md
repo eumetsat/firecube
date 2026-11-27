@@ -3,7 +3,7 @@
 Firecube has two public Python modules.
 
 - `firecube.plugin_sdk` is for plugin authors. Import from it to build a plugin. It provides templates, hooks, context and result types, array specs, errors, and storage and time helpers.
-- `firecube.operations` is for scripts and tools. It holds the Python functions that do what the `firecube` commands do on a finished product.
+- `firecube` is for scripts and tools. Open a product with `firecube.open_product`. The methods of the `firecube.Product` it yields do what the `firecube` commands do.
 
 Plugins can also import the optional module `firecube.ingestor.extensions`. It holds regridding and DuckDB helpers.
 
@@ -13,7 +13,7 @@ Import only from these modules. Other Firecube modules can change without notice
 
     The modules `firecube.ingestor.api` and `firecube.core.api` are deprecated. Import from `firecube.plugin_sdk` instead. Firecube will remove both modules in v0.2.0.
 
-The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.extensions`. The Operations page documents `firecube.operations`.
+The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.extensions`. The Product page documents the top-level `firecube` module.
 
 <div class="grid cards" markdown>
 
@@ -87,15 +87,14 @@ The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.exten
 
     [:octicons-arrow-right-24: Zarr Metadata Revision](zarr-metadata-revision.md)
 
--   :material-cog-play:{ .lg .middle } **Operations**
+-   :material-cog-play:{ .lg .middle } **Product**
 
     ---
 
-    The Python functions that do what the `firecube` commands do on a
-    finished product: archive, snapshot, release, and maintain its Zarr
-    arrays.
+    The Python door to a product: open it, ingest into it, archive,
+    snapshot and release it, maintain its Zarr arrays, and read its records.
 
-    [:octicons-arrow-right-24: Operations](operations.md)
+    [:octicons-arrow-right-24: Product](product.md)
 
 -   :material-tools:{ .lg .middle } **Core Utilities**
 

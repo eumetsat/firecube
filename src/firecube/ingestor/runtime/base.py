@@ -1227,7 +1227,10 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         ).to_dict()
         manifest.update(dry_run=True, plan=plan)
         return IngestResult(
-            outputs=OutputPaths(primary=target), output_format=output_format, manifest=manifest
+            outputs=OutputPaths(primary=target),
+            output_format=output_format,
+            manifest=manifest,
+            run_id=run_id,
         )
 
     def _resume_guard_finding(
@@ -1389,6 +1392,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         execution_result = IngestResult(
             outputs=OutputPaths(primary=str(runtime_ctx.target or "")),
             output_format=str(runtime_ctx.output_format or ""),
+            run_id=run_id,
         )
         run_started_recorded = False
         terminal_recorded = False
@@ -1494,6 +1498,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                             outputs=OutputPaths(primary=str(runtime_ctx.target)),
                             output_format=str(runtime_ctx.output_format or ""),
                             metrics={},
+                            run_id=run_id,
                         )
                     else:
                         execution_result = self._firecube_engine.finalize(runtime_ctx, state, self)

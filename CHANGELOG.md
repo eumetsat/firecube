@@ -7,27 +7,32 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-11-27
+
 ### Added
 
-- The module `firecube.sdk` holds every Firecube name a plugin imports:
+- The module `firecube.plugin_sdk` holds every Firecube name a plugin imports:
   templates, hooks, context and result types, array specs, errors, and the
   storage and time helpers. It carries 106 names. 102 come from the two modules
   `firecube.ingestor.api` and `firecube.core.api`. 4 are the strict-compare
   names. It loads no Click and no CLI module. Import the Firecube
-  names that your plugin uses from `firecube.sdk`. The page `docs/reference/plugin-sdk.md`
-  lists them.
-- The module `firecube.operations` is the public Python surface of the CLI.
-  The commands below call it, and so can your code. `ingest` and the other
-  deferred commands do not run through it yet. The module keeps the original
-  name of each function and defines no alias. It also exports the marker
-  constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED`, and the layout types
-  `StoredLayout` and `LayoutDifference` of a strict comparison. Import these two
-  from `firecube.operations`. `firecube.sdk` does not export them.
-- `open_product` in `firecube.operations` opens a product store. Use it as a
-  context manager. It yields a `Product` and reads the recorded label. It
-  refuses a store that records a label other than the one you pass. By default,
-  it also refuses a store that records no label. It closes the manager it built
-  on exit.
+  names that your plugin uses from `firecube.plugin_sdk`. The page
+  `docs/reference/plugin-sdk.md` lists them.
+- The top-level module `firecube` is the Python door for code that works on a
+  product. It exports `open_product`, `Product`, `restore_archive` and
+  `discover`. It also exports the result and request types and the definition
+  types, such as `ZarrArraySpec`, `ZarrGroupSpec` and `IndexSpec`. It exports
+  the marker constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED`. It exports
+  the layout types `StoredLayout` and `LayoutDifference` of a strict comparison.
+  `firecube.plugin_sdk` does not export the marker constants and the layout
+  types. A name loads on its first access, so `import firecube` imports no
+  maintenance or ingestor module. The page `docs/reference/product.md` lists
+  the names.
+- `firecube.open_product` opens a product store. Use it as a
+  context manager. It yields a `firecube.Product` and reads the recorded label.
+  It refuses a store that records a label other than the one you pass. By
+  default, it also refuses a store that records no label. It closes the manager
+  it built on exit.
 - `Product.records` reads the control-plane records of a product. It writes
   nothing. Each sequence it returns is a tuple, oldest first.
   - Runs: `list_runs`, `read_run`, `unfinished_runs`, `stale_runs`, `has_runs`
@@ -41,34 +46,52 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     `current_release`.
   - Snapshots: `list_snapshots` and `read_snapshot`.
   - Metadata revisions: `list_applied_metadata_revisions(mark_undone=False)`.
-    It works on a product that `firecube.operations.open_product` opened.
-  - `firecube.operations` exports `ProductRecords`, `RunInfo`, `SpanInfo`,
+    It works on a product that `firecube.open_product` opened.
+  - `firecube` exports `ProductRecords`, `RunInfo`, `SpanInfo`,
     `ClaimInfo`, `RunProducer`, `UnfinishedRuns`, `ReleaseRecord` and `Snapshot`.
     These are the types that the methods return.
-  - `firecube.operations` does not export `ChunkManager`. Read the records
+  - `firecube` does not export `ChunkManager`. Read the records
     through `product.records`.
 - `RunInfo` gains the field `ledger_number`. It is the number of the ledger
   entry that decides the state of the run. `list_runs` and `read_run` set it on
   a store of the ledger layout. It is `None` in every other answer.
-- Each operation takes a `Product` first. These are the operations:
-  - Metadata: `apply_zarr_metadata_revision`,
-    `apply_ad_hoc_zarr_metadata_revision`, `adopt_product` and
-    `consolidate_zarr_metadata`.
-  - Archive: `create_archive` and `restore_archive`.
-  - Release: `create_release_for_product`, `verify_release_for_product`,
-    `diff_release_for_product`, `export_release_for_product` and
-    `open_release_store`.
-  - Snapshot: `take_snapshot_for_product` and `restore_snapshot_for_product`.
-  - Index and slots: `rebuild_index_record`, `verify_index_record`,
-    `preallocate_product` and `plan_slots`.
-  - Zarr layout: `consolidate_time_coords`, `upgrade_product`,
-    `rechunk_product` and `ZarrMultiresBuilder`.
-  - `verify_release_for_product` returns a `ReleaseCheck`.
-  - `open_release_store` returns a read-only Zarr store. Every key of the store
-    reads at the object version that a pinned release records.
-  - `ZarrMultiresBuilder` is a class. It takes the `Product` in its constructor.
-  - `preallocate_product` mints the run id `preallocate:<16 hex>` when the
+- Each maintenance command that needs an open product is a method of `firecube.Product`. The methods are
+  grouped as the command tree is, so `firecube zarr metadata apply` is
+  `p.zarr.metadata.apply()`.
+  - Metadata: `p.zarr.metadata.apply()`, `p.zarr.metadata.set()`,
+    `p.zarr.metadata.consolidate()` and `p.adopt()`.
+  - Archive: `p.archive.create()`. `archive restore` needs no open product, so
+    it is the function `firecube.restore_archive(archive, target, ...)`.
+  - Release: `p.release.create()`, `p.release.verify()`, `p.release.diff()`,
+    `p.release.export()` and `p.release.open_store()`.
+  - Snapshot: `p.snapshot.take()` and `p.snapshot.restore()`.
+  - Index and slots: `p.zarr.index.rebuild()`, `p.zarr.index.verify()`,
+    `p.zarr.preallocate()` and `p.zarr.slots()`.
+  - Zarr layout: `p.zarr.consolidate_time_coord()`, `p.zarr.upgrade()`,
+    `p.zarr.rechunk()` and `p.zarr.multires()`.
+  - `p.release.verify()` returns a `ReleaseCheck`.
+  - `p.release.open_store()` returns a read-only Zarr store. Every key of the
+    store reads at the object version that a pinned release records.
+  - `p.zarr.preallocate()` mints the run id `preallocate:<16 hex>` when the
     caller gives none.
+  - `p.zarr.slots()` returns the plan that `firecube zarr slots` prints. Pass
+    one window of the plan to `p.ingest`.
+  - `p.zarr.preallocate()` and `p.zarr.slots()` take the plugin as a class or as
+    its registered name and build the plugin context themselves. The caller
+    needs no deep import.
+- `p.ingest` runs a plugin into the product as one recorded run, from Python.
+  It takes the plugin as a class or as its registered name, never as an
+  instance. It takes the source URIs, the options, the resume and force
+  switches, and one slot window of a plan. It refuses a local source that does
+  not exist, an `upload_workers` below 1, and `dry_run` for a plugin that
+  overrides `run`. A handle that was opened with no name, on a store that
+  records no label, takes the `PRODUCT_NAME` of the plugin.
+- `IngestResult` gains the field `run_id`. It names the run record under
+  `.firecube/runs/`.
+- `write_mode` is a required keyword of `p.ingest`, `p.zarr.preallocate()` and
+  `p.zarr.slots()`. It is `"direct"` or `"staged"`. A call without it raises
+  `TypeError`. An unknown value raises `ValueError`. The library never picks a
+  write mode for you, as the CLI never does with `--write-mode`.
 - Run records name the producer of the run in `meta.producer`. The record holds
   the plugin name, distribution and version, the Firecube version and a digest
   of the run configuration. The `source.kind` field is `vcs`, `editable`,
@@ -181,7 +204,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - A plugin can register its own Zarr metadata revision in the entry-point group
   `firecube.zarr.metadata.revisions`. The public contract is
   `ZarrMetadataRevision`, `StoreView`, `AttributePatch`, `ZarrMetadataPlan`,
-  `ReleaseRecord`, `NodeView` and `ABSENT`, all in `firecube.sdk`. The guide
+  `ReleaseRecord`, `NodeView` and `ABSENT`, all in `firecube.plugin_sdk`. The guide
   "Write A Zarr Metadata Revision" explains the contract.
   - A Zarr metadata revision never creates a release. The contract has no
     `from_release` and no `to_release`.
@@ -362,7 +385,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   pass `--yes-i-really-mean-it`. `--dry-run` skips the question.
 - `firecube zarr upgrade` upgrades a Zarr v2 product to Zarr v3 in place. It
   takes `-t/--target`, `--dry-run`, `--yes-i-really-mean-it` and `-f/--format`.
-  It takes no `--write-mode`. The Python call is `upgrade_product`.
+  It takes no `--write-mode`. The Python call is `p.zarr.upgrade()`.
   - It writes one `zarr.json` beside each v2 node. It moves and rewrites no chunk.
   - It compares the v2 view with the v3 view bit for bit. Then it deletes every
     v2 document and the root document last. If the comparison fails, the command
@@ -381,7 +404,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `firecube zarr rechunk` copies a Zarr product into a new output with another
   layout. The layout is the chunks, the shards, the codecs and the chunk key
   encoding of every array. The command never writes the source. The Python call is
-  `rechunk_product`. It takes no `--write-mode`.
+  `p.zarr.rechunk()`. It takes no `--write-mode`.
   - `-t/--target` names the existing source product and `--output` names the
     new product. The command takes no `-i/--input-data`. The output must not
     exist. It takes the label of the source. `--product-name` sets another
@@ -435,7 +458,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `firecube zarr metadata consolidate` refreshes the consolidated metadata
   image of a product. After an append, the default reader of zarr-python and
   xarray reads the old shapes until you run it. The Python call is
-  `consolidate_zarr_metadata`. It takes `-t/--target`, `--dry-run` and
+  `p.zarr.metadata.consolidate()`. It takes `-t/--target`, `--dry-run` and
   `-f/--format`, and no `--write-mode`.
   - It rebuilds the image of every group that already has one. It writes the
     deepest group first and the root last. It writes no chunk and no other
@@ -459,7 +482,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - A v2 store compared with a v3 store may differ only where the v2 format
     requires it. Give the source store first.
   - A store that holds both v2 and v3 metadata exits 2.
-  - The Python call is `strict_compare_zarr_stores` in `firecube.sdk`. It returns
+  - The Python call is `strict_compare_zarr_stores` in `firecube.plugin_sdk`. It returns
     a `StrictCompareReport`.
 - The digest inventory of a snapshot, a release or an archive hashes each object
   in blocks of 8 MiB, so memory use stays bounded.
@@ -574,10 +597,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   as failed. If another process abandoned the run, the command exits 1 instead.
   The release is already current. Run the command again. It reports that the release is current.
   Before, the command exited 0 and warned that the run stayed started.
-- `adopt_product` in `firecube.operations` now raises
+- `p.adopt()` now raises
   `ExclusiveMaintenanceRefusedError` when a claim, an unfinished run or a
   damaged run blocks the product. The error carries the claim ids in `claims`
-  and the run ids in `runs`. Before, `adopt_product` took no claim.
+  and the run ids in `runs`. Before, the adopt call took no claim.
 - A store now has the layout `ledger-v1`. A writer of this version writes
   `.firecube/schema.json` with `schema_version` `v3` and `layout` `ledger-v1`.
   It writes run events with the `schema_version` `v3`, and it still reads `v2`
@@ -618,14 +641,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     that ended, it also lists the run directory, reads the event segments of a
     complete run and writes one ledger entry. The checkpoint adds writes of its
     blocks and buckets. Some calls do not depend on the number of runs.
-  - A test measured 1,368 driver calls on `fsspec` and 1,408 on `obstore` at
-    100 prior runs.
-  - A first write on a store of 1,000 old runs measured 5,430 requests on
-    `fsspec` and 5,401 on `obstore`. The store was on moto. 100 of the runs
-    were real ingests. The other 900 were copies of the newest run record.
-  - The second write on that store costs 131 requests on `fsspec` and 113 on
-    `obstore`. The code is held to 5R + 512 requests, with R the number of old
-    runs. That is 5,512 requests at 1,000 old runs.
+  - The cost of this first write grows with the number of old runs. The
+    second write costs far less.
   - Every writer that starts before the swap of `schema.json` pays this cost.
   - Run one ingest, or `firecube chunks compact rebuild`, on a v0.1.8 store
     before many pods start. Then the pods do not all pay the upgrade.
@@ -707,25 +724,13 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     One example is `release verify`.
   - A test lists every command with its cost class. A new command that reads the
     whole history of runs fails the test until its row is added.
-  - Measured on moto with the `fsspec` driver at 1,000 prior runs, before and
-    after. The before side of these stores is partly copied run records.
-    - An append resume sends 4,126 requests before and 131 after.
-    - An ingest with a slot range sends 4,141 before and 156 after.
-    - A `force_reingest` sends 7,159 before and 157 after.
-    - A refused plain rerun sends 4,042 before and 48 after.
-    - `zarr slots` sends 4,046 before and 48 after.
-    - `chunks list` sends 4,014 before and 14 after.
-    - `chunks delete` sends 11,088 before and 107 after.
-    - A GenericZarr append sends 9,010 before and 1,015 after.
-    - The admission check of a maintenance command sends 1,039 before and 60
-      after.
-  - The counts after rise by 3 between 10 and 1,000 prior runs on six paths.
-    The paths are a slot range, `force_reingest`, a refused rerun, `zarr slots`,
-    `chunks list` and `chunks delete`. The other paths rise by 0. A store with
-    more stored slots reads more checkpoint blocks.
-  - With the number of stored slots constant, the counts stay flat as prior runs grow.
-    This was measured on moto for `chunks list`, a slot range and a refused
-    rerun, on both drivers.
+  - These paths now send far fewer requests on a store with many prior runs.
+    - An append resume, an ingest with a slot range and `force_reingest`.
+    - A refused plain rerun, `zarr slots`, `chunks list` and `chunks delete`.
+    - A GenericZarr append and the admission check of a maintenance command.
+  - With the number of stored slots constant, the request count of a path stays
+    flat as prior runs grow. A store with more stored slots reads more
+    checkpoint blocks.
 - A GenericZarr run now reads the time coordinate once, and not once for each
   batch. It reads the state chunks that a batch overlaps, and no others. A staged
   run lists no payload-discovery key under `.firecube/` when it finds the Zarr
@@ -756,7 +761,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - `scan_runs` and `list_run_journals` are private. Call `list_runs` or
     `find_run_journal`.
   - `ensure_slot_index_model` no longer exists. No command called it.
-- `firecube plugins create` generates a plugin that imports only `firecube.sdk`.
+- `firecube plugins create` generates a plugin that imports only `firecube.plugin_sdk`.
   The plugin requires `firecube>=0.1.9`. It carries the test
   `tests/test_import_boundary.py`, which fails on any other Firecube import. An
   existing plugin is not changed.
@@ -765,7 +770,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   `deprecated` decorator in the stub files of the two deprecated modules.
 - `resolve_storage_config` no longer exports storage settings to the
   environment by default. Pass `export_env=True` to export storage settings.
-  The CLI passes it.
+  The CLI passes it. The function is a CLI helper in `firecube.cli._resolve`.
 - `firecube archive create --dry-run` and `firecube archive restore --dry-run`
   now refuse four cases that only the real run refused before.
   - A missing input, or a malformed archive or source structure.
@@ -978,6 +983,49 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     1 and writes nothing.
   - A store holds both formats only during `firecube zarr upgrade`. Run the same
     command again to finish an interrupted upgrade.
+- A DirectZarr run with `resume_existing` now skips the slots that a finished
+  run wrote and writes the other slots. Before, it wrote every slot again and
+  left two spans over each slot. A run with `force_reingest` replaces the slots
+  and records the replacement. A run with neither option is refused, as before.
+  - A slot that only a failed or abandoned run touched is not skipped.
+  - A slot that a finished run wrote in part is skipped whole. To complete such a
+    slot, or to extend it with another variable, run with `force_reingest`.
+  - A resume over a slot window is no longer refused.
+  - A resume in staged write mode is refused at promotion when it would leave a
+    chunk that it touched incomplete. Complete the chunk in direct write mode,
+    or run with `force_reingest`.
+  - A resume in direct write mode is refused when a one-dimensional
+    `WriteIntent` of the plugin has a negative time index. The refusal applies
+    while the skip is active: `resume_existing` without `force_reingest`, and
+    complete runs cover slots on the store. Use an absolute index or
+    `force_reingest`.
+  - A resume is refused on a store that has a damaged event segment of a
+    complete run.
+  - If your plugin or script relied on the overwrite, move it to `force_reingest`.
+- A GenericZarr run now fails with a `ConfigurationError` when the dataset of
+  `build_dataset` cannot be appended. Before, the run completed and wrote
+  nothing. The error has three causes. No data variable carries the time
+  dimension. The dataset lacks the time dimension. Or the dataset has the
+  dimension and no time coordinate variable. The run raises
+  `PipelineFailedBatchesError`, and its `first_failure` holds the
+  `ConfigurationError`. A dataset of length 0 on the time dimension, and a
+  `None` dataset, stay quiet. Change the `build_dataset` of the plugin. It must
+  return the declared time dimension, a time coordinate variable and at least
+  one data variable that carries the dimension.
+- The CLI commands now call the methods of `firecube.Product`. Their flags do
+  not change, and a command that has one error behaves as before. Where a
+  command has more than one error at once, the refusal that appears first can
+  differ. The command now checks the recorded product label before the
+  static-owner setting.
+  - A float `upload_workers` in a config file is now truncated to an integer.
+  - `firecube zarr preallocate`, `firecube zarr slots` and the `index` commands
+    hand the plugin the normalised product URI as its target. Before, they
+    handed it the raw `--target` text.
+- `resolve_product_name`, `resolve_slot_window` and `resolve_storage_config` are
+  CLI helpers now. They live in `firecube.cli._resolve` and left
+  `firecube.core.runtime` and `firecube.core.product.identity`. The library takes
+  the values as arguments: `product_name` and `driver` of `firecube.open_product`,
+  and `slot_window` of `p.ingest`. Pass them there instead of calling the helpers.
 
 ### Deprecated
 
@@ -987,12 +1035,12 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   stays, and so does Tensogram as an ingest output format. Write ZIP archives
   instead.
 - Firecube deprecates the modules `firecube.ingestor.api` and
-  `firecube.core.api`. Import from `firecube.sdk` instead.
+  `firecube.core.api`. Import from `firecube.plugin_sdk` instead.
   - Every name stays importable until v0.2.0. That release will drop both modules.
   - Each module emits one `DeprecationWarning` per process. It fires on the
     first attribute access of any name of the module. The warning names
-    `firecube.sdk` and v0.2.0.
-  - If that name is not in `firecube.sdk`, the warning says so. Keep the old
+    `firecube.plugin_sdk` and v0.2.0.
+  - If that name is not in `firecube.plugin_sdk`, the warning says so. Keep the old
     import for that name and open an issue.
   - A type checker flags a call to a deprecated function. It does not flag a
     class or a constant.
@@ -1028,6 +1076,29 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   `producer`, `producer_status` or `retention` key. Firecube refuses a `v1`
   release record and reads no earlier one. Create a release again with
   `release create`.
+- Firecube removes the module `firecube.operations` and has no module
+  `firecube.sdk`. No release shipped either name, so only code built from the
+  development branch is affected. Import the plugin names from
+  `firecube.plugin_sdk`, which has no alias for the old name. Call the method of
+  the product instead of the function of `firecube.operations`. The common
+  cases are:
+  - `adopt_product` is `p.adopt()`, and `create_archive` is `p.archive.create()`.
+  - `restore_archive` is `firecube.restore_archive(archive, target, ...)`.
+  - `create_release_for_product` is `p.release.create()`, and the other
+    release functions are `p.release.verify()`, `.diff()`, `.export()` and
+    `.open_store()`.
+  - `take_snapshot_for_product` is `p.snapshot.take()`, and
+    `restore_snapshot_for_product` is `p.snapshot.restore()`.
+  - `preallocate_product` is `p.zarr.preallocate()`, and `plan_slots` is
+    `p.zarr.slots()`.
+  - `upgrade_product` is `p.zarr.upgrade()`, and `rechunk_product` is
+    `p.zarr.rechunk()`.
+  - `apply_zarr_metadata_revision` is `p.zarr.metadata.apply()`, and
+    `consolidate_zarr_metadata` is `p.zarr.metadata.consolidate()`.
+  - `rebuild_index_record` is `p.zarr.index.rebuild()`, and `ZarrMultiresBuilder`
+    is `p.zarr.multires()`.
+  - `create_ingestor` has no public successor. The methods build the plugin
+    instance themselves.
 
 ### Fixed
 
@@ -1172,17 +1243,16 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - On the `obstore` driver, a probe for a directory now sends one delimiter
   listing. Before, it listed every key below the directory. This affects
   `isdir` and so `exists` of a directory on a remote store.
-  - A staged ingest on S3 now lists 16 names under `.firecube/`, whatever the
-    number of claim records. Before, it listed 322 names at 10 records and
-    17,002 at 1,000 records. This was measured on moto.
+  - A staged ingest on S3 now lists a fixed set of names under `.firecube/`,
+    whatever the number of claim records. Before, the listing grew with the
+    number of claim records.
   - A directory with more than 1,000 immediate children now costs one request
     for each 1,000 children. Before, the probe cost one request.
 - On the `fsspec` driver with S3, `ls` of a directory that does not exist no
   longer lists the parent directory. Before, s3fs fell back to the parent.
   - A resume or a plain rerun on a product with more than 1,000 runs cost one
     more request for each 1,000 runs. Now an `ls` of a missing directory costs
-    2 requests. The count is the same at 10, 990 and 1,010 sibling names, as
-    measured on moto.
+    a fixed number of requests, whatever the number of sibling names.
   - An ingest with a slot range sends one more HEAD request than before.
 - A conditional write that Ceph answers with HTTP 409 now counts as a refused
   write, as HTTP 412 does. This holds for `fsspec` and `obstore`. Before, a claim
@@ -1241,10 +1311,20 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     with every writer stopped.
   - The error class does not change.
 - `firecube chunks runs abandon --all-stale` no longer lists a run as abandoned
-  when a newer attempt of that run is already running at the time the sweep
-  lists the markers. It lists the run under "Skipped fresh". Before, it listed
+  when a newer attempt of that run is already running. The sweep checks this when
+  it lists the markers. It lists the run under "Skipped fresh". Before, it listed
   the run under the abandoned runs. A restart that starts after that listing
   can still appear as abandoned.
+- A writer that joins a run that the control-plane upgrade carried over is no
+  longer refused. Before, the refusal read the absent attempt of such a run as
+  different from the attempt of the upgrade.
+- The checkpoint no longer answers wrongly when two spans share one key. Once a
+  checkpoint covers the collision, a question about overlapping spans or slot
+  coverage returns the answer of a full replay of the ledger. A checkpoint that
+  an earlier build of this release wrote is rebuilt from the ledger at the next
+  checkpoint write. Until that write, `spans_overlapping` can still return no
+  span for such a collision. The replay that filters by footprint also misses
+  it. Stores of v0.1.8 hold no checkpoint, so they need no action.
 
 ## [0.1.8] - 2026-11-02
 

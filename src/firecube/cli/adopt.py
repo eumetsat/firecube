@@ -20,6 +20,7 @@ from typing import Any
 
 import click
 
+from firecube import AdoptionResult
 from firecube.cli._shared_options import dry_run_flag, require_confirmation, yes_flag
 from firecube.cli.zarr._common import (
     echo_json,
@@ -29,7 +30,6 @@ from firecube.cli.zarr._common import (
     open_target,
     product_options,
 )
-from firecube.operations import AdoptionResult, adopt_product
 
 
 def _adoption_payload(result: AdoptionResult) -> dict[str, Any]:
@@ -96,8 +96,7 @@ def adopt(
     )
     json_out = output_format == "json"
     require_confirmation("adopt", confirmed=yes_i_really_mean_it, dry_run=dry_run)
-    result = adopt_product(
-        product,
+    result = product.adopt(
         report=echo_progress if json_out else echo_report,
         warn=echo_warning,
         dry_run=dry_run,

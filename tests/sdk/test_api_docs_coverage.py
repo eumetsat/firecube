@@ -15,7 +15,7 @@
 """Docs-coverage contract for the public SDK facades.
 
 Invariant: every name exported from a public facade (``firecube.ingestor.api``,
-``firecube.core.api``, ``firecube.ingestor.extensions``, ``firecube.operations``) is either rendered in
+``firecube.core.api``, ``firecube.ingestor.extensions``, ``firecube``) is either rendered in
 the API reference through a mkdocstrings ``:::`` directive or listed in
 ``INTENTIONALLY_UNDOCUMENTED`` with a reason. A new export fails this test
 until it is documented or consciously excluded, and a documented name may not
@@ -50,7 +50,7 @@ PUBLIC_MODULES = (
     "firecube.ingestor.api",
     "firecube.core.api",
     "firecube.ingestor.extensions",
-    "firecube.operations",
+    "firecube",
     "firecube.plugin_sdk",
 )
 
@@ -123,7 +123,7 @@ INTENTIONALLY_UNDOCUMENTED: dict[str, dict[str, str]] = {
         "resolve_dataset_target": "engine target resolution helper",
     },
     "firecube.ingestor.extensions": {},
-    "firecube.operations": {},
+    "firecube": {},
     # No sdk reference directive is planned for these names, so no reference page
     # documents them yet. Remove an entry when a directive lands (the check fails
     # on a documented, allowlisted name).
@@ -192,13 +192,14 @@ def test_documented_exports_have_docstrings(module_name: str, model) -> None:
     """
     exports = set(import_module(module_name).__all__)
     allowlist = INTENTIONALLY_UNDOCUMENTED[module_name]
-    prefix = module_name.removeprefix("firecube.")
+    # The root module is the model itself: griffe resolves its names as model["<name>"].
+    prefix = "" if module_name == "firecube" else module_name.removeprefix("firecube.") + "."
 
     undocumented: list[str] = []
     unresolved: list[str] = []
     for name in sorted(exports - set(allowlist)):
         try:
-            obj = model[f"{prefix}.{name}"]
+            obj = model[f"{prefix}{name}"]
             target = obj.final_target if obj.is_alias else obj
         except (KeyError, griffe.AliasResolutionError):
             unresolved.append(name)
@@ -280,13 +281,22 @@ def test_reexports_are_identical_objects() -> None:
 
 
 def test_directives_use_public_facade_paths_only(documented: set[str]) -> None:
-    facade_prefixes = tuple(f"{module}." for module in PUBLIC_MODULES)
-    offenders = sorted(
-        target
-        for target in documented
-        if target not in PUBLIC_MODULES and not target.startswith(facade_prefixes)
-    )
+    # The root facade `firecube` is a prefix of every internal path, so it
+    # cannot be matched by prefix: a root target is public only when its first
+    # symbol (`firecube.Product.ingest` -> `Product`) is in `firecube.__all__`.
+    non_root_modules = tuple(m for m in PUBLIC_MODULES if m != "firecube")
+    facade_prefixes = tuple(f"{module}." for module in non_root_modules)
+    root_exports = set(import_module("firecube").__all__)
+
+    def is_public(target: str) -> bool:
+        if target in PUBLIC_MODULES or target.startswith(facade_prefixes):
+            return True
+        first_symbol = target.removeprefix("firecube.").split(".", 1)[0]
+        return target.startswith("firecube.") and first_symbol in root_exports
+
+    offenders = sorted(target for target in documented if not is_public(target))
     assert not offenders, (
         "mkdocstrings directives must target the public facades "
-        f"{PUBLIC_MODULES}; internal paths found: {offenders}"
+        f"{non_root_modules}, or `firecube.<Name>` with <Name> in "
+        f"`firecube.__all__`; internal paths found: {offenders}"
     )

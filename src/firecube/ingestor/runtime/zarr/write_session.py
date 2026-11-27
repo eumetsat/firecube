@@ -65,12 +65,13 @@ only in the target, and the run's workspace copy may be a shell without them.
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import enum
 import functools
 import json
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from zarr.buffer import default_buffer_prototype
@@ -302,6 +303,7 @@ class ZarrWriteSession:
         workspace_uri: str | None = None,
         open_final_store: Callable[[], tuple[str, Any]] | None = None,
         claim_latch: ClaimLossLatch | None = None,
+        written_slots: Mapping[str, Sequence[tuple[int, int]]] | None = None,
     ) -> None:
         """Build the session; no I/O.
 
@@ -312,6 +314,9 @@ class ZarrWriteSession:
         units.
 
         ``claim_latch`` is the run's claim loss latch; without it the session makes its own.
+
+        ``written_slots`` maps each group to the merged half-open slot ranges complete runs
+        wrote. A resume skips those slots; ``None`` skips none.
         """
         self.product = product
         self.run_id = run_id
@@ -339,6 +344,12 @@ class ZarrWriteSession:
         self._written_units: dict[str, dict[str, set[Unit]]] = {}
         self._absent_units: dict[str, dict[str, set[Unit]]] = {}
         self._seeded_coordinates: dict[str, set[str]] = {}
+        # Read-only after construction: ranges by group, sorted, for the bisect of slot_written.
+        self._written_slots: dict[str, tuple[tuple[int, int], ...]] = {
+            group: tuple(sorted((int(start), int(end)) for start, end in ranges))
+            for group, ranges in (written_slots or {}).items()
+            if ranges
+        }
         # Store-wide, so seeding may write the workspace root document too.
         self._seeding_authority = (
             MetadataAuthority.process_local(RegionZarrWriter(workspace_uri).metadata_scope())
@@ -360,6 +371,19 @@ class ZarrWriteSession:
     @property
     def staged(self) -> bool:
         return self.write_mode == "staged"
+
+    @property
+    def skips_written_slots(self) -> bool:
+        """True when this run skips slots, because a complete run wrote some."""
+        return bool(self._written_slots)
+
+    def slot_written(self, group: str, slot: int) -> bool:
+        """Tell whether a complete run wrote `slot` of `group`, so this resume skips it. No I/O."""
+        ranges = self._written_slots.get(group)
+        if not ranges:
+            return False
+        at = bisect.bisect_right(ranges, slot, key=lambda found: found[0]) - 1
+        return at >= 0 and ranges[at][0] <= slot < ranges[at][1]
 
     @contextlib.contextmanager
     def admit_write(self) -> Iterator[None]:

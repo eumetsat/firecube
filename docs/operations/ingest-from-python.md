@@ -1,0 +1,125 @@
+# Ingest A Product From Python
+
+Run a plugin into a product from a Python script, and read back the record of the run.
+
+## When To Use This
+
+Use this page when a script or a pipeline starts the ingestion. The call does what
+`firecube ingest` does. It returns the result to your code. For the command line, see
+[Run Ingestion](../quickstart/ingestion.md).
+
+## Prerequisites
+
+- Firecube installed.
+- A plugin that writes Zarr, as a class or as a registered name. See
+  [Append Datasets To Zarr](../guides/plugins/generic-zarr.md).
+- Source data that exists on a local path, or on `s3://` or `stac://`.
+
+## Steps
+
+1. Open the product as a context manager. A new store records no label, so pass
+    `require_label=False`. The plugin supplies its `PRODUCT_NAME` as the label.
+
+    ```python
+    import firecube
+
+    with firecube.open_product(
+        "file:///data/products/MY_PRODUCT.zarr", format="zarr", require_label=False
+    ) as p:
+        ...
+    ```
+
+2. Call `p.ingest` inside the block. Pass the plugin as a class or as a registered
+    name. Do not pass an instance. Pass `write_mode` as `"direct"` or `"staged"`.
+
+    ```python
+    result = p.ingest(
+        MyPlugin,
+        sources="file:///data/incoming/2024-07",
+        write_mode="direct",
+    )
+    ```
+
+    The call raises `TypeError` when you omit `write_mode`. The library never picks
+    a write mode for you.
+
+3. Read `result.run_id`. The id names the run record of the store. Read the record
+    with `p.records.read_run`.
+
+    ```python
+    run = p.records.read_run(result.run_id)
+    print(run.status, run.timestamps_skipped)
+    ```
+
+4. If the store already holds a run, choose what the next call does. A call that
+    would write time steps of a finished run raises `ResumeConflictError`. Add one of
+    two keywords to the call:
+
+    - `resume_existing=True` skips the time steps that the store holds. The record of
+      the run counts them in `timestamps_skipped`.
+    - `force_reingest=True` processes the time steps again and records the
+      replacement.
+
+    ```python
+    result = p.ingest(
+        MyPlugin,
+        sources="file:///data/incoming/2024-07",
+        write_mode="direct",
+        resume_existing=True,
+    )
+    print(p.records.read_run(result.run_id).timestamps_skipped)
+    ```
+
+    The call above repeats the delivery of step 2. It prints the number of time steps
+    that the first run wrote.
+
+5. To ingest one window of a plan, preallocate the store and ask for the plan.
+    Pass one range of the plan to `ingest`, with the name and the slot size of the
+    plan. This works for a plugin that writes Zarr in parallel.
+
+    ```python
+    p.zarr.preallocate(MyDirectPlugin, write_mode="direct")
+    plan = p.zarr.slots(MyDirectPlugin, write_mode="direct", slot_size=100)[0]
+    start, end = next(iter(plan.ranges()))
+    p.ingest(
+        MyDirectPlugin,
+        sources=(),
+        write_mode="direct",
+        slot_window=(start, end),
+        slot_group=plan.name,
+        slot_size=plan.slot_size,
+    )
+    ```
+
+## Verify
+
+List the runs of the product. The run of your call has the status `complete`.
+
+```python
+with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as p:
+    for run in p.records.list_runs():
+        print(run.run_id, run.status)
+```
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `TypeError` that names `write_mode` | The call has no `write_mode`. | Pass `"direct"` or `"staged"`. |
+| `TypeError` about the plugin | You passed an instance. | Pass the class or its registered name. |
+| `ValueError` that names the plugin | No plugin has that registered name. | Install the plugin, or pass its class. |
+| `FileNotFoundError` | A local source does not exist. | Fix the path in `sources`. |
+| `ProductLabelMissingError` | The store records no label. | Pass `require_label=False` to `open_product`. |
+| `ResumeConflictError` | The call would write time steps that a finished run wrote. | Add `resume_existing=True` or `force_reingest=True`. |
+
+## Next Steps
+
+- **[`Product.ingest`](../reference/product.md#firecube.Product.ingest)**: every
+  keyword, every exception and the bounds that apply to a library caller
+- **[`ProductRecords`](../reference/product.md#firecube.ProductRecords)**: the other
+  records you can read
+- **[Run Parallel Zarr Writes](parallel-zarr-writes.md)**: run the slot windows of a plan
+  on several workers
+- **[Firecube 101: NetCDF To Zarr](../showcase/netcdf-to-zarr.ipynb)** and
+  **[Ingest From Python](../showcase/ingest-from-python.ipynb)**: run the calls in a
+  notebook

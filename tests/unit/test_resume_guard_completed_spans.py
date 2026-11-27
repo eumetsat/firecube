@@ -92,12 +92,11 @@ def test_force_reingest_bypasses_completed_span_check():
 
 
 @pytest.mark.unit
-def test_resume_existing_does_not_bypass_completed_span_check():
+def test_resume_existing_window_over_completed_span_is_not_refused():
     guard = _make_guard([_make_span(ranges=[[0, 99]])])
-    with pytest.raises(ResumeConflictError):
-        guard.enforce(
-            ctx=_make_ctx(resume_existing=True), product="P", slot_range=(0, 100), slot_group=None
-        )
+    guard.enforce(
+        ctx=_make_ctx(resume_existing=True), product="P", slot_range=(0, 100), slot_group=None
+    )
 
 
 @pytest.mark.unit

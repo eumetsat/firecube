@@ -118,7 +118,8 @@ def test_range_invocation_blocked(
 
 
 @pytest.mark.unit
-def test_same_range_with_resume_allows():
+def test_same_range_with_resume_allows_without_span_scan():
+    """A windowed resume_existing run over the same range is allowed; the guard reads no spans."""
     chunk_manager = _make_chunk_manager([_make_run(slot_range=(0, 100))])
     guard = _make_guard(chunk_manager)
 
@@ -127,7 +128,7 @@ def test_same_range_with_resume_allows():
     )
 
     guard.log.warning.assert_called_once()  # pyright: ignore[reportAttributeAccessIssue]
-    chunk_manager.list_spans.assert_called_once()
+    chunk_manager.list_spans.assert_not_called()
 
 
 @pytest.mark.unit

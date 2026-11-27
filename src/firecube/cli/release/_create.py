@@ -16,8 +16,11 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import click
 
+from firecube import ReleaseCreateResult, ReleasePlan
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._shared_options import dry_run_flag, require_confirmation, yes_flag
 from firecube.cli.release._common import (
@@ -29,7 +32,6 @@ from firecube.cli.release._common import (
     release_options,
 )
 from firecube.cli.release._render import create_payload, echo_plan, echo_record, plan_payload
-from firecube.operations import create_release_for_product
 
 
 @click.command(
@@ -140,15 +142,18 @@ def create(
     json_out = output_format == "json"
     report = echo_progress if json_out else click.echo
     if dry_run:
-        plan = create_release_for_product(
-            product,
-            version=version,
-            output=output_uri,
-            retain_versions=retain_versions,
-            note=note,
-            report=report,
-            warn=echo_warning,
-            dry_run=True,
+        # A dry run returns the plan.
+        plan = cast(
+            ReleasePlan,
+            product.release.create(
+                version=version,
+                output=output_uri,
+                retain_versions=retain_versions,
+                note=note,
+                report=report,
+                warn=echo_warning,
+                dry_run=True,
+            ),
         )
         if json_out:
             echo_json(plan_payload(plan))
@@ -157,14 +162,16 @@ def create(
         if plan.unmet:
             raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
         return
-    result = create_release_for_product(
-        product,
-        version=version,
-        output=output_uri,
-        retain_versions=retain_versions,
-        note=note,
-        report=report,
-        warn=echo_warning,
+    result = cast(
+        ReleaseCreateResult,
+        product.release.create(
+            version=version,
+            output=output_uri,
+            retain_versions=retain_versions,
+            note=note,
+            report=report,
+            warn=echo_warning,
+        ),
     )
     if json_out:
         echo_json(create_payload(result))

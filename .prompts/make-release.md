@@ -153,34 +153,34 @@ else
 fi
 ```
 
-Organize into:
+The entry follows Keep a Changelog 1.1.0 strictly, as section 8 of
+`.prompts/docs-policy.md` states:
 
-- Added
-- Changed
-- Fixed
-- Removed
-- Migration Notes
-- Stats
+- Use only these `###` headings, in this order: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. Use each at most once per version. Omit it when empty.
+- Write one entry per user-visible consequence. State the consequence first and the mechanism in one clause.
+- Write a migration step as a sentence inside the `Changed` or `Removed` entry that requires it.
+- Do not add statistics, test counts, coverage numbers, internal refactors with no user-visible effect, commit hashes or extra headings.
+- A version with no tag has no comparison link at the foot of the file.
 
-Use the section only when it has real content. Keep user-facing behavior first.
-Put internal refactors only when they affect users, plugin authors, operators,
-release artifacts, or public contracts.
-
-For `Stats`, use the current release checks and CI output. Include:
-
-- test count summary, for example `pytest: 1234 passed`
-- type-check result, for example `pyright: 0 errors`
-- coverage percentage from the pytest coverage `TOTAL` line
-- docs build result
-- package/container build result, when run
-
-Do not invent stats. If a stat is unavailable, write the check result and why the
-number is unavailable.
+Leave out a commit that changes nothing a user, plugin author or operator can
+observe. Test counts, coverage and build results belong in the release report
+and the GitHub release notes, never in `CHANGELOG.md`.
 
 ### 3. Release Notes
 
 Prepare release notes from the changelog entry. Keep them shorter than the
 changelog and focused on user, plugin-author, and operator consequences.
+
+The release notes and the report may carry the check results. Include:
+
+- test count summary, for example `pytest: 1234 passed`
+- type-check result, for example `pyright: 0 errors`
+- coverage percentage from the pytest coverage `TOTAL` line
+- docs build result
+- package or container build result, when run
+
+Do not invent a number. If a result is unavailable, write the check result and
+why the number is unavailable.
 
 ### 4. Commit Release Edits
 
@@ -242,7 +242,7 @@ published artifact.
 Return:
 
 - version
-- checks run and result
+- checks run and result, with the test count, coverage and build results (these go here, not into `CHANGELOG.md`)
 - files changed
 - release notes draft
 - remaining manual steps

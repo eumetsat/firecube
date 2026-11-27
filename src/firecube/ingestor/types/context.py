@@ -563,6 +563,11 @@ class IngestResult:
     (``storage_result``), the effective write mode (``write_mode_applied``),
     and a manifest summary (``manifest``) before returning the result to
     the caller.
+
+    ``run_id`` names the run the engine executed: the run record under
+    ``.firecube/runs/`` carries the same id, the pod run id in a slot-window run.
+    A dry run records nothing and reports the id it planned. A result built
+    outside the engine may leave it ``None``.
     """
 
     output_format: str
@@ -573,6 +578,7 @@ class IngestResult:
     storage_result: StorageWriteResult | None = None
     write_mode_applied: str | None = None
     manifest: dict | None = None
+    run_id: str | None = None
 
     def __init__(
         self,
@@ -585,6 +591,7 @@ class IngestResult:
         storage_result: StorageWriteResult | None = None,
         write_mode_applied: str | None = None,
         manifest: dict | None = None,
+        run_id: str | None = None,
     ) -> None:
         self.output_format = output_format
         self.outputs = _coerce_output_paths(outputs, output_format=output_format)
@@ -594,6 +601,7 @@ class IngestResult:
         self.storage_result = storage_result
         self.write_mode_applied = write_mode_applied
         self.manifest = manifest
+        self.run_id = run_id
 
     @property
     def output_path(self) -> Path | str | None:

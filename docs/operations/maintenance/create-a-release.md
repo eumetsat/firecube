@@ -627,16 +627,16 @@ there reports the pins as lost, or refuses the driver.
 
 ## Read A Pinned Release From Python
 
-`open_release_store(product, version)` in `firecube.operations` returns a read-only
-Zarr store. Every read names the version identifier that the release pins. Take
-the `Product` from `open_product`.
+`product.release.open_store(version)` returns a read-only Zarr store. Every read
+names the version identifier that the release pins. Take the `Product` from
+`firecube.open_product`.
 
 ```python
 import zarr
-from firecube.operations import open_product, open_release_store
+import firecube
 
-with open_product("s3://my-bucket/products/MY_PRODUCT.zarr", format="zarr") as product:
-    store = open_release_store(product, "3.0.0")
+with firecube.open_product("s3://my-bucket/products/MY_PRODUCT.zarr", format="zarr") as product:
+    store = product.release.open_store("3.0.0")
     group = zarr.open_group(store=store, mode="r")
 ```
 
@@ -644,7 +644,7 @@ The store lists the payload objects of the release only. It does not list the
 objects under `.firecube/`. A key that the release lacks reads as absent. A write
 raises `PermissionError`. The store holds no claim, so you close nothing.
 
-The function raises these errors:
+The method raises these errors:
 
 - `ReleaseNotFoundError`: no such release.
 - `ReleaseNotPinnedError`: the release is copied. The error has the attributes

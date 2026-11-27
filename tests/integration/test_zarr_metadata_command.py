@@ -40,9 +40,10 @@ import zarr
 from click.testing import CliRunner
 from numcodecs import Blosc, Zstd
 
-import firecube.cli.zarr.metadata._apply as apply_module
+import firecube._product.zarr as product_zarr
 import firecube.maintenance.zarr.metadata.adopt as adopt_module
 import firecube.maintenance.zarr.metadata.run as run_module
+from firecube import open_product
 from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
 from firecube.core.controlplane import ChunkManager
@@ -59,12 +60,10 @@ from firecube.core.errors import (
     ProductLabelMissingError,
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
-from firecube.core.product.open import open_product
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.zarr.guard import metadata_authority
 from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
 from firecube.maintenance.zarr.metadata.revision_history import value_digest
-from firecube.operations import upgrade_product
 from tests.helpers.cli_hints import run_hint
 from tests.helpers.kill import KILLED, run_command
 from tests.helpers.maintenance import hold_exclusive_maintenance
@@ -938,9 +937,9 @@ def test_step_already_applied_by_hand_is_adopted_not_executed(tmp_path, fmt):
 
 
 def _installed(monkeypatch, **changes):
-    real = apply_module.load_zarr_metadata_revisions
+    real = product_zarr.load_zarr_metadata_revisions
     monkeypatch.setattr(
-        apply_module,
+        product_zarr,
         "load_zarr_metadata_revisions",
         lambda: [dataclasses.replace(s, **changes) if s.id == RETITLE else s for s in real()],
     )
@@ -1387,6 +1386,9 @@ def test_upgrade_dry_run_lists_the_plan_and_changes_no_file_of_the_store(tmp_pat
 
 @pytest.mark.parametrize("name", ["write_mode", "execution"])
 def test_upgrade_library_call_refuses_a_write_mode_or_execution_params(tmp_path, name):
+    # The product's `zarr.upgrade` has no such parameter; the maintenance function still refuses them.
+    from firecube.maintenance.zarr.upgrade import upgrade_product
+
     store = _v2_matrix(tmp_path)
     before = _tree(store)
     given: dict[str, Any] = {name: "direct" if name == "write_mode" else object()}
@@ -1402,7 +1404,7 @@ def test_upgrade_library_call_on_an_unlabelled_store_raises_and_writes_nothing(t
         _open(store) as product,
         pytest.raises(ProductLabelMissingError, match="records no product label"),
     ):
-        upgrade_product(product)
+        product.zarr.upgrade()
     assert _tree(store) == before
 
 
@@ -1816,7 +1818,7 @@ def test_upgrade_compares_the_configured_endpoint_when_the_ambient_one_holds_an_
         ) as product:
             adopt_module.adopt_product(product)
         with open_product(uri, format="zarr", driver=binding) as product:
-            assert upgrade_product(product).outcome == "upgraded"
+            assert product.zarr.upgrade().outcome == "upgraded"
 
         expected = {p: d for p, d in _tree(reference, firecube=False).items() if d is not None}
         assert _bucket_files(clients[configured], bucket) == expected
@@ -2275,9 +2277,8 @@ def test_interrupted_restore_records_the_run_failed_frees_the_claim_and_a_rerun_
 
 HARD_EXIT = """
 import os, sys
+from firecube import open_product
 from firecube.core.controlplane import ChunkManager
-from firecube.core.product.open import open_product
-from firecube.operations import restore_snapshot_for_product
 
 real = ChunkManager.take_snapshot
 def take_then_die(self, *args, **kwargs):
@@ -2285,7 +2286,7 @@ def take_then_die(self, *args, **kwargs):
     os._exit(99)
 ChunkManager.take_snapshot = take_then_die
 with open_product(sys.argv[1], format="zarr") as product:
-    restore_snapshot_for_product(product, sys.argv[2])
+    product.snapshot.restore(sys.argv[2])
 """
 
 
@@ -2378,15 +2379,14 @@ def test_missing_document_a_revision_created_is_not_taken_for_an_applied_step(tm
 
 HARD_EXIT_BEFORE_COMPLETION = """
 import os, sys
+from firecube import open_product
 from firecube.core.controlplane import ChunkManager
-from firecube.core.product.open import open_product
-from firecube.operations import restore_snapshot_for_product
 
 def die(self, *args, **kwargs):
     os._exit(99)
 ChunkManager.record_maintenance_completed = die
 with open_product(sys.argv[1], format="zarr") as product:
-    restore_snapshot_for_product(product, sys.argv[2])
+    product.snapshot.restore(sys.argv[2])
 """
 
 

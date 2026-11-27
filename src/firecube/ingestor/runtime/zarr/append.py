@@ -58,6 +58,7 @@ from firecube.ingestor.runtime.zarr.append_services import (
     AppendTimestampState,
     AppendWriteExecutor,
     _normalise_time_values,
+    _verify_dataset_has_time_dim,
     assert_incoming_monotonic,
 )
 from firecube.ingestor.runtime.zarr.root_group import refuse_reserved_attrs_of_group
@@ -543,6 +544,7 @@ def _write_batch(
     ds = dataset_for_batch(group, batch)
     if ds is None:
         return None, touched, skipped_total
+    _verify_dataset_has_time_dim(ds, append_dim)
     count = int(ds.sizes.get(append_dim, 0))
     if count <= 0:
         return None, touched, skipped_total

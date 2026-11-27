@@ -23,6 +23,7 @@ from typing import Any
 
 import click
 
+from firecube import SnapshotPlan, SnapshotRecord
 from firecube.core.controlplane.metadata_snapshots import (
     ManifestEntry,
     NodeDiff,
@@ -30,7 +31,6 @@ from firecube.core.controlplane.metadata_snapshots import (
     SnapshotDiff,
 )
 from firecube.core.zarr.metadata_documents import ABSENT
-from firecube.operations import SnapshotPlan, SnapshotRecord
 
 _MAX_VALUE_CHARS = 120
 _DIGEST_SHOWN = len("sha256:") + 12

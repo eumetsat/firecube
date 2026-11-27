@@ -81,13 +81,13 @@ type RevisionsReader = Callable[[Product, bool], tuple[RevisionRun, ...]]
 class RevisionReaderNotBoundError(ConfigurationError):
     """The product was opened without the reader of metadata revision runs.
 
-    Open the product with `firecube.operations.open_product` to list its revisions.
+    Open the product with `firecube.open_product` to list its revisions.
     """
 
     def __init__(self) -> None:
         super().__init__(
             "This product was opened without the reader of metadata revision runs. "
-            "Open it with firecube.operations.open_product."
+            "Open it with firecube.open_product."
         )
 
     def __reduce__(self) -> tuple[Any, ...]:
@@ -325,7 +325,7 @@ class ProductRecords:
         Raises:
             MigrationRefusedError: A revision run, its journal or a restore record cannot be read.
             RevisionReaderNotBoundError: The product was not opened with
-                `firecube.operations.open_product`.
+                `firecube.open_product`.
         """
         if self._revisions_reader is None:
             raise RevisionReaderNotBoundError

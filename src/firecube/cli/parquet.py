@@ -23,6 +23,7 @@ from pathlib import Path
 import click
 import duckdb
 
+from firecube import StorageDriverConfig, StorageUri, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import render
 from firecube.cli._exit_codes import ExitCode
@@ -34,7 +35,6 @@ from firecube.cli._shared_options import (
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
 from firecube.core.filesystem import StorageFilesystem
-from firecube.operations import StorageDriverConfig, StorageUri, open_product
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})

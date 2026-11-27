@@ -20,6 +20,7 @@ import json
 
 import click
 
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import render
 from firecube.cli._exit_codes import ExitCode
@@ -34,7 +35,6 @@ from firecube.cli._uri_policy import (
     validate_uri_storage_coherence,
 )
 from firecube.core.zarr.validation import validate_group_with_fs
-from firecube.operations import StorageDriverConfig, open_product
 from firecube.plugin_sdk import compare_zarr_stores, strict_compare_zarr_stores
 
 

@@ -43,6 +43,7 @@ from zarr.core.metadata.v3 import RegularChunkGridMetadata
 import firecube.maintenance.zarr.rechunk.copy as rk_copy
 import firecube.maintenance.zarr.rechunk.plan as rk_plan
 import firecube.maintenance.zarr.rechunk.publish as rk_publish
+from firecube import STORED, ArrayLayout, LayoutProfile, LayoutRule, open_product
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
@@ -50,7 +51,6 @@ from firecube.core.controlplane.types import (
     compute_resolved_index_identity_hash,
 )
 from firecube.core.errors import ConfigurationError
-from firecube.core.product.open import open_product
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.crosswalk import check_rows
 from firecube.core.zarr.guard import metadata_authority
@@ -62,7 +62,6 @@ from firecube.core.zarr.metadata_documents import (
 )
 from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
 from firecube.maintenance.release import pinned_store
-from firecube.operations import STORED, ArrayLayout, LayoutProfile, LayoutRule, rechunk_product
 from tests.integration._staged_helpers import s3_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
@@ -706,8 +705,7 @@ def _rechunk_with_scratch(src: Path, dst: Path, scratch: Path) -> None:
         open_product(src.as_uri(), format="zarr") as product,
         pytest.raises(ConfigurationError) as raised,
     ):
-        rechunk_product(
-            product,
+        product.zarr.rechunk(
             target=dst.as_uri(),
             profile=profile,
             memory_budget=1 << 20,
@@ -735,6 +733,10 @@ def test_rechunk_refuses_a_scratch_reached_through_a_symlink_alias(tmp_path: Pat
 
 @pytest.mark.parametrize("name", ["write_mode", "execution", "scratch"])
 def test_library_call_refuses_write_mode_execution_and_scratch_in_target(cube0, tmp_path, name):
+    # The product's `zarr.rechunk` has no write_mode or execution parameter; the maintenance
+    # function still refuses them.
+    from firecube.maintenance.zarr.rechunk import rechunk_product
+
     dst = tmp_path / "t.zarr"
     refused = {
         name: {"write_mode": "direct", "execution": object(), "scratch": f"{dst.as_uri()}/s"}[name]

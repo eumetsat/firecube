@@ -43,7 +43,7 @@ class Product:
 
     `open_product` builds it; do not construct it yourself. `.records` reads the
     control-plane records. `.session` and `.manager` expose `StorageSession` and
-    `ChunkManager`. They serve the engine and the operations and are not part of the
+    `ChunkManager`. They serve the engine and the product methods and are not part of the
     public contract.
 
     Attributes:
@@ -130,13 +130,14 @@ def open_product(
     product_name: str | None = None,
     require_label: bool = True,
     revisions_reader: RevisionsReader | None = None,
+    product_class: type[Product] = Product,
 ) -> Iterator[Product]:
     """Open the product at `target` and yield its handle for the block.
 
     The store's recorded label is read before the handle exists, so a refusal writes
     nothing. When the block ends, also on an exception, the manager the handle built is
     closed. No storage setting is resolved from the process environment, and nothing is
-    exported to it.
+    exported to it. The handle is an instance of `product_class`.
 
     Args:
         target: The product URI. A string is parsed as a `StorageUri`.
@@ -148,8 +149,10 @@ def open_product(
         require_label: Refuse a store that records no label. When `False`, such a
             store opens under `product_name`, else under the normalised URI.
         revisions_reader: Reads the metadata revision runs for `Product.records`. The
-            public `firecube.operations.open_product` binds it; `None` leaves
+            public `open_product` binds it; `None` leaves
             `list_applied_metadata_revisions` unavailable.
+        product_class: The class of the handle, `Product` or a subclass that keeps its
+            constructor. The public `open_product` passes the subclass with the methods.
 
     Yields:
         The handle of the open product.
@@ -177,7 +180,7 @@ def open_product(
     )
     identity = ProductIdentity.from_uri(uri, format=format, product_name=label)
     session = StorageSession(StorageBinding(identity=identity, driver=driver_config))
-    product = Product(identity, session, revisions_reader)
+    product = product_class(identity, session, revisions_reader)
     try:
         yield product
     finally:

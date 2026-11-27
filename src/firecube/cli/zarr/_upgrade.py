@@ -20,6 +20,7 @@ from typing import Any
 
 import click
 
+from firecube import UpgradeResult
 from firecube.cli._shared_options import dry_run_flag, require_confirmation, yes_flag
 from firecube.cli.zarr._common import (
     echo_json,
@@ -29,7 +30,6 @@ from firecube.cli.zarr._common import (
     open_target,
     product_options,
 )
-from firecube.operations import UpgradeResult, upgrade_product
 
 
 def _payload(result: UpgradeResult) -> dict[str, Any]:
@@ -105,8 +105,7 @@ def upgrade(
     )
     require_confirmation("zarr upgrade", confirmed=yes_i_really_mean_it, dry_run=dry_run)
     json_out = output_format == "json"
-    result = upgrade_product(
-        product,
+    result = product.zarr.upgrade(
         dry_run=dry_run,
         report=echo_progress if json_out else echo_report,
         warn=echo_warning,

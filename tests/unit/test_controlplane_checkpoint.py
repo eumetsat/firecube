@@ -44,6 +44,9 @@ from typing import Any, cast
 import pytest
 
 from firecube.core.controlplane import ChunkManager, SpanCoverage
+from firecube.core.controlplane._event_processor import apply_events
+from firecube.core.controlplane._ledger import winners
+from firecube.core.controlplane._projection import _apply_overwrite_ranges_to_active_coverage
 from firecube.core.controlplane.claims import FilesystemClaimService
 from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
@@ -826,6 +829,15 @@ def _asked(parent: Path, windows: tuple[tuple[int, int], ...]) -> dict[str, Any]
         }
 
 
+def _recorded(tmp_path: Path, run_id: str, batch: str, group: str, ranges: list[list[int]], **meta: Any) -> None:  # fmt: skip
+    """A run of one span, named by `run_id`, `batch` and `group`, over slots `ranges`; it completes."""
+    cover = SpanCoverage(group=group, arrays=["v"], time_index_ranges=ranges)
+    with closing(_manager(tmp_path)) as m:
+        _start(m, tmp_path, run_id)
+        m.record_span(PRODUCT, run_id, batch, group, "active", coverage=cover, meta=meta)
+        m.record_run_terminal(product=PRODUCT, run_id=run_id, output_path="", output_format="zarr", size=0, meta={"plugin": "p"}, status="complete", error=None)  # fmt: skip
+
+
 _WIDE = (0, 31)  # cells 0 to 30: slots 0 to 247, one span of run rA
 Shape = tuple[list[Callable[[Path], None]], tuple[tuple[int, int], ...], Callable[[dict[str, Any]], bool]]  # fmt: skip
 SHAPES: dict[str, Shape] = {  # (the steps, the windows asked, what the answer must hold)
@@ -951,6 +963,48 @@ def test_a_checkpoint_reader_answers_as_the_full_fold_for_each_shape_the_probe_f
 
     assert through_checkpoint == _asked(tmp_path / "fold", windows)
     assert holds(through_checkpoint), through_checkpoint
+
+
+@pytest.mark.parametrize("checkpoint_after_the_first_span_too", [True, False])
+def test_a_span_that_takes_the_key_of_another_leaves_the_checkpoint_answering_as_the_unfiltered_fold(
+    tmp_path: Path, checkpoint_after_the_first_span_too: bool
+) -> None:
+    """Run "a", batch "b", group "c_d" and run "a_b", batch "c", group "d" share the key `span_a_b_c_d`.
+
+    The first overwrites slots 5 to 9 of a seed span; the second takes its key. The reference is the
+    fold of every winning entry with no footprint filter, so the seed span is whole again. The history
+    holds a checkpoint after the first span as well as after the second, or one after the second only.
+    """
+    _recorded(tmp_path, "seed", "single", "c_d", [[0, 20]])
+    _recorded(tmp_path, "a", "b", "c_d", [[100, 109]], overwrites_index_ranges=[[5, 9]])
+    if checkpoint_after_the_first_span_too:
+        _checkpoint_at_head(tmp_path)
+    _recorded(tmp_path, "a_b", "c", "d", [[1000, 1009]])
+    _checkpoint_at_head(tmp_path)
+
+    with closing(_manager(tmp_path)) as fast, closing(_manager(tmp_path)) as fold:
+
+        def full_fold(_product: str, **_: Any) -> Any:
+            entries = fold.repo.ledger(PRODUCT).entries()
+            won, records = winners(entries), {}
+            for entry in entries:
+                if entry.puts_spans_in_effect and won.get(entry.key) == entry:
+                    apply_events(records, fold.repo._read_entry_events(PRODUCT, entry), fold.repo.log)  # fmt: skip
+            return _apply_overwrite_ranges_to_active_coverage(records)
+
+        fold.repo._projection._load_current_state = full_fold  # type: ignore[method-assign]
+        fold.repo.checkpoint_summary = lambda *a, **kw: None  # type: ignore[method-assign]
+
+        def ask(m: ChunkManager) -> tuple[list[tuple[str, Any]], Any]:
+            found = m.spans_overlapping(product=PRODUCT, group="c_d", start=5, end=10)
+            return [(s.key, s.slot_ranges) for s in found], m.slot_coverage(product=PRODUCT)
+
+        overlap = [("span_seed_single_c_d", ((0, 21),))]
+        coverage = {"c_d": ((0, 21),), "d": ((1000, 1010),)}
+
+        assert ask(fold) == (overlap, coverage)
+        assert {s.key for s in fold.list_spans(product=PRODUCT)} == {"span_seed_single_c_d", "span_a_b_c_d"}  # fmt: skip
+        assert ask(fast) == (overlap, coverage)
 
 
 def test_footprint_of_the_entry_that_removes_an_overwriter_names_the_slots_it_overwrote(
@@ -1136,7 +1190,9 @@ def test_failed_run_question_counts_a_run_id_whose_earlier_attempt_recorded_a_sp
 def test_a_manifest_of_summary_2_is_not_trusted_and_the_next_writer_rebuilds_it(
     tmp_path: Path,
 ) -> None:
-    """Summary 2 counted a failed run by its own footprint, so its count says no span for `r`; a reader must read on, and the next checkpoint is summary 3."""
+    """Summary 2 counted a failed run by its own footprint, so its count says no span for `r`; a reader must read on, and the next checkpoint is the current summary version."""
+    from firecube.core.controlplane._checkpoint import SUMMARY_VERSION
+
     _two_attempts(tmp_path, first_completes=False)
     _checkpoint_at_head(tmp_path)
     path = _manifest_path(tmp_path, _head(tmp_path))
@@ -1153,6 +1209,6 @@ def test_a_manifest_of_summary_2_is_not_trusted_and_the_next_writer_rebuilds_it(
         assert m.failed_runs_may_hold_spans(product=PRODUCT) is True
     _grow(tmp_path, {}, 10 - _head(tmp_path))
     current = json.loads(_manifest_path(tmp_path, _verified_checkpoint(tmp_path)).read_text())
-    assert (current["summary"], current["failed"] > 0) == (3, True)
+    assert (current["summary"], current["failed"] > 0) == (SUMMARY_VERSION, True)
     with closing(_manager(tmp_path)) as m:
         assert m.failed_runs_may_hold_spans(product=PRODUCT) is True

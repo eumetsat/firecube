@@ -854,6 +854,7 @@ class PipelineExecutor:
                 output_format=str(ctx.output_format or ""),
                 metrics={},
                 outputs=OutputPaths(primary=str(ctx.target)),
+                run_id=ctx.run_id,
             )
 
         runner = PipelineRunner()
@@ -1000,6 +1001,7 @@ class PipelineExecutor:
                 metrics=merged_metrics,
                 outputs=merged_outputs,
                 spans_recorded=True,
+                run_id=ctx.run_id,
             )
 
     def complete_output(

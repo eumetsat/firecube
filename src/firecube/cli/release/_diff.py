@@ -20,7 +20,6 @@ import click
 
 from firecube.cli.release._common import echo_json, open_target, release_options
 from firecube.cli.release._render import echo_release_diff, release_diff_payload
-from firecube.operations import diff_release_for_product
 
 
 @click.command(
@@ -71,7 +70,7 @@ def diff(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    result = diff_release_for_product(product, version, other)
+    result = product.release.diff(version, other)
     if output_format == "json":
         echo_json(release_diff_payload(result))
         return

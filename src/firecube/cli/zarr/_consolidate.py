@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import click
 
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import echo_rendered, exit_with_error
 from firecube.cli._exit_codes import ExitCode
@@ -30,7 +31,6 @@ from firecube.cli._uri_policy import (
     apply_smart_default,
     parse_and_validate_uri,
 )
-from firecube.operations import StorageDriverConfig, open_product
 
 
 @click.command(
@@ -104,8 +104,6 @@ def consolidate_time_coord(
     Use it for existing cubes with chunks=(1,) on the time coordinate.
     Always run with --dry-run first. Exits 1 when no group has a time coordinate.
     """
-    from firecube.operations import consolidate_time_coords
-
     target_uri = parse_and_validate_uri(target, param_hint="--target")
     storage_type = apply_smart_default(target_uri, storage_type)
     if chunk_size is not None and chunk_size <= 0:
@@ -128,9 +126,7 @@ def consolidate_time_coord(
     with open_product(
         target_uri, format="zarr", driver=StorageDriverConfig.from_storage_config(storage_config)
     ) as product:
-        summary = consolidate_time_coords(
-            product,
-            storage_config=storage_config,
+        summary = product.zarr.consolidate_time_coord(
             chunk_size=chunk_size,
             time_dim=time_dim,
             dry_run=dry_run,

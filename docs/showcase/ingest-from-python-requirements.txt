@@ -1,0 +1,7 @@
+# Python 3.12. Ingest-from-Python notebook.
+# The firecube pin is set when the release that ships `open_product` is published.
+firecube==NEXT_RELEASE
+xarray==2026.7.0
+numpy==2.5.0
+pandas==3.0.5
+h5netcdf==1.8.1

@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, Literal
 
 import click
 
+from firecube import Product, StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import render
 from firecube.cli._shared_options import (
@@ -36,9 +38,6 @@ from firecube.cli._typed_options import coerce_options_for_plugin
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
 from firecube.core.errors import Message, Param
 from firecube.ingestor.errors import RemovedConfigKeyError
-from firecube.ingestor.runtime.configure import configure_ingestor
-from firecube.operations import Product, StorageDriverConfig, open_product
-from firecube.plugin_sdk import ExecutionParams, PluginContext
 
 logger = logging.getLogger("firecube.cli.zarr")
 
@@ -164,38 +163,24 @@ def merge_step_options(options: Iterable[str]) -> dict[str, Any]:
     return {k: v[0] if len(v) == 1 else v for k, v in pairs.items()}
 
 
-def _configure_ingestor_for_cli(
-    ingestor: Any,
-    *,
-    target: str,
-    options: Sequence[tuple[str, object]] = (),
-    run_id: str,
-    source: str = "",
-    sources: tuple[str, ...] = (),
-    storage: Any = None,
-    input_filters: list[str] | None = None,
-    stac_search: dict[str, Any] | None = None,
-    execution: ExecutionParams | None = None,
-) -> PluginContext:
-    """Build and configure a PluginContext for CLI zarr commands.
+def plugin_options(plugin_cls: type, options: Sequence[tuple[str, object]]) -> dict[str, object]:
+    """Coerce the `--option` pairs against the schema of the plugin that `plugin_cls` builds.
 
-    Mirrors the tier-configuration path used by `ingest`. Coerces plugin
-    options through `coerce_options_for_plugin`, then delegates to
-    `configure_ingestor`. ``execution`` becomes the context's `ExecutionParams`.
+    The schema is looked up under the name an instance of `plugin_cls` takes, as the
+    plugin's own configuration does.
     """
-    coerced_options = coerce_options_for_plugin(ingestor.name, tuple(options))
+    name = str(getattr(plugin_cls, "name", plugin_cls.__name__.lower()))
+    return dict(coerce_options_for_plugin(name, tuple(options)))
+
+
+@contextmanager
+def removed_key_as_usage_error() -> Iterator[None]:
+    """Turn a removed configuration key that a plugin configuration refuses into a usage error.
+
+    Raises:
+        click.UsageError: The block raised `RemovedConfigKeyError`.
+    """
     try:
-        return configure_ingestor(
-            ingestor,
-            target=target,
-            options=dict(coerced_options),
-            run_id=run_id,
-            source=source,
-            sources=sources,
-            storage=storage,
-            input_filters=input_filters,
-            stac_search=stac_search,
-            execution=execution,
-        )
+        yield
     except RemovedConfigKeyError as exc:
         raise click.UsageError(render(exc)) from exc
