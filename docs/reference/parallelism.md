@@ -6,7 +6,7 @@ This reference covers the public types used to declare and resolve direct-Zarr i
 
 `ResolvedIndexRecord` is the on-disk control-plane record written after the engine resolves an `IndexSpec`.
 
-{{ render_api_summary("firecube.sdk", [
+{{ render_api_summary("firecube.plugin_sdk", [
     "TimeAxis",
     "AxisSpec",
     "IndexSpec",
@@ -23,35 +23,35 @@ This reference covers the public types used to declare and resolve direct-Zarr i
 
 ## Index Types
 
-Import these from `firecube.sdk`.
+Import these from `firecube.plugin_sdk`.
 
-::: firecube.sdk.TimeAxis
+::: firecube.plugin_sdk.TimeAxis
 
-::: firecube.sdk.AxisSpec
+::: firecube.plugin_sdk.AxisSpec
 
-::: firecube.sdk.IndexSpec
+::: firecube.plugin_sdk.IndexSpec
 
-::: firecube.sdk.IntegerAxis
+::: firecube.plugin_sdk.IntegerAxis
 
-::: firecube.sdk.IrregularTimeAxis
+::: firecube.plugin_sdk.IrregularTimeAxis
 
-::: firecube.sdk.AUTO
+::: firecube.plugin_sdk.AUTO
 
-::: firecube.sdk.RegularTimeAxis
+::: firecube.plugin_sdk.RegularTimeAxis
 
-::: firecube.sdk.ItemInfo
+::: firecube.plugin_sdk.ItemInfo
 
-::: firecube.sdk.ResolvedIndex
+::: firecube.plugin_sdk.ResolvedIndex
 
-::: firecube.sdk.ResolvedIndexRecord
+::: firecube.plugin_sdk.ResolvedIndexRecord
 
-::: firecube.sdk.resolve_index_spec
+::: firecube.plugin_sdk.resolve_index_spec
 
 ## Time Conversion
 
-Import `coerce_to_epoch_s()` from `firecube.sdk`.
+Import `coerce_to_epoch_s()` from `firecube.plugin_sdk`.
 
-::: firecube.sdk.coerce_to_epoch_s
+::: firecube.plugin_sdk.coerce_to_epoch_s
 
 ## See Also
 

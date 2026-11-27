@@ -79,7 +79,7 @@ from firecube.ingestor.runtime.zarr.strategies.indexed_region import (
 from firecube.ingestor.runtime.zarr.write import derive_effective_codecs_for_spec
 from firecube.ingestor.runtime.zarr.write_session import ZarrWriteSession
 from firecube.ingestor.types import write_mode_policy
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AxisSpec,
     BaseIngestor,
     ConfigurationError,

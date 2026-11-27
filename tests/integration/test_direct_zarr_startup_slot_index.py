@@ -50,7 +50,7 @@ from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.errors import ConfigurationError
 from firecube.ingestor.runtime.parallel_execution_state import _ParallelExecutionState
 from firecube.ingestor.templates import direct_zarr
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     PipelineBatch,

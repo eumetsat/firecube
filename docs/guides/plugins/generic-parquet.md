@@ -37,7 +37,7 @@ from typing import ClassVar
 import pyarrow as pa
 import pyarrow.csv
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     GenericParquetIngestor,
     PipelineBatch,
     PluginContext,

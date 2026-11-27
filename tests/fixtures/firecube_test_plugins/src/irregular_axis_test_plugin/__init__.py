@@ -43,7 +43,7 @@ from typing import Any, ClassVar
 import numpy as np
 from regular_axis_test_plugin import RegularAxisCalendarConfig, RegularAxisCalendarIngestor
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AUTO,
     DirectZarrIngestor,
     IndexSpec,

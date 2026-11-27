@@ -31,7 +31,7 @@ from firecube.ingestor.types.context import (
     PluginContext,
     RuntimeIngestContext,
 )
-from firecube.sdk import ZarrTemplateConfig
+from firecube.plugin_sdk import ZarrTemplateConfig
 
 
 class _BaseProbe(BaseIngestor):

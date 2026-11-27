@@ -41,7 +41,7 @@ from firecube.ingestor.runtime.preallocate import (
 from firecube.ingestor.templates.config import TemplateConfig
 from firecube.ingestor.templates.direct_zarr import DirectZarrIngestor
 from firecube.ingestor.types.context import IngestContext, PluginContext
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     ConfigurationError,
     IndexSpec,
     ItemInfo,

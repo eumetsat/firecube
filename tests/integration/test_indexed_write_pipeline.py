@@ -44,7 +44,7 @@ from firecube.cli.main import cli
 from firecube.core.index_resolve import resolve_index_spec
 from firecube.ingestor.registry import loader as _loader
 from firecube.ingestor.templates.direct_zarr import _compile_indexed_write
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AUTO,
     DirectZarrIngestor,
     IndexedWrite,

@@ -61,7 +61,7 @@ from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.types import RunAlreadyTerminalError
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.ingestor.registry import loader as _loader
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexSpec,
     ItemInfo,

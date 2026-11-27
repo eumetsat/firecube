@@ -59,7 +59,7 @@ from firecube.ingestor.types.context import (
     StorageContext,
 )
 from firecube.ingestor.types.result_metrics import StorageMetrics
-from firecube.sdk import IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
+from firecube.plugin_sdk import IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
 from tests.helpers.storage import begin_write_session, make_test_binding
 
 

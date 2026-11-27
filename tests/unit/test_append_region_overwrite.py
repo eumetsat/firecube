@@ -30,7 +30,7 @@ from firecube.ingestor.errors import AppendOverwriteRefused, SchemaDriftError
 from firecube.ingestor.runtime.zarr.append import append_time_groups
 from firecube.ingestor.runtime.zarr.append_failure import AppendBatchFailed
 from firecube.ingestor.runtime.zarr.write import write_dataset_to_zarr
-from firecube.sdk import ConfigurationError
+from firecube.plugin_sdk import ConfigurationError
 
 pytestmark = pytest.mark.unit
 

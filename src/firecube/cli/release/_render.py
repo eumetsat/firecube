@@ -31,7 +31,7 @@ from firecube.operations import (
     ReleaseExportResult,
     ReleasePlan,
 )
-from firecube.sdk import ReleaseRecord
+from firecube.plugin_sdk import ReleaseRecord
 
 if TYPE_CHECKING:
     from firecube.operations import ExtentChange, ObjectVerification

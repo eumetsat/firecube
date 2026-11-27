@@ -44,7 +44,7 @@ import shutil
 from pathlib import Path
 from typing import ClassVar
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     BaseIngestor,
     OutputPaths,
     PipelineBatch,

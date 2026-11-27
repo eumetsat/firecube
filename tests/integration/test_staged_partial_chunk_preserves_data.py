@@ -52,7 +52,7 @@ from pytest_mock import MockerFixture
 from firecube.cli.main import cli
 from firecube.ingestor.registry import loader as _loader
 from firecube.ingestor.runtime.zarr import append as append_module
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     GenericZarrIngestor,

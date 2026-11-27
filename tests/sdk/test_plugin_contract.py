@@ -33,7 +33,7 @@ FORBIDDEN_PREFIXES = [
 
 ALLOWED_PREFIXES = [
     "firecube.ingestor.extensions",
-    "firecube.sdk",
+    "firecube.plugin_sdk",
 ]
 
 PLUGIN_ROOTS = (

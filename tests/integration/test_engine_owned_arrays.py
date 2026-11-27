@@ -30,7 +30,7 @@ from firecube.core.zarr.guard.engine_owned import (
 )
 from firecube.core.zarr.guard.metadata_authority import MetadataAuthority, MetadataScope
 from firecube.ingestor.registry import loader
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexedWrite,
     IndexSpec,

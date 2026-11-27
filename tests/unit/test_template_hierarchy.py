@@ -20,7 +20,7 @@ from typing import Any, cast
 
 import pytest
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     BaseIngestor,
     ExecutionParams,
     PipelineBatch,

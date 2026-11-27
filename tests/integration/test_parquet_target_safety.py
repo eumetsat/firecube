@@ -23,7 +23,7 @@ import pytest
 from firecube.core.storage.completion import StorageCompleter
 from firecube.ingestor.errors import ResumeConflictError
 from firecube.ingestor.runtime.engine import PipelineFailedBatchesError
-from firecube.sdk import ExecutionParams, GenericParquetIngestor, PluginContext
+from firecube.plugin_sdk import ExecutionParams, GenericParquetIngestor, PluginContext
 from tests.helpers.storage import make_test_context
 
 pytestmark = pytest.mark.integration

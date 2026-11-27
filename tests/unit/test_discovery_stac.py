@@ -255,7 +255,7 @@ def test_sdk_import_does_not_load_the_stac_client():
         [
             sys.executable,
             "-c",
-            "import sys, firecube.sdk; print('pystac_client' in sys.modules)",
+            "import sys, firecube.plugin_sdk; print('pystac_client' in sys.modules)",
         ],
         capture_output=True,
         text=True,

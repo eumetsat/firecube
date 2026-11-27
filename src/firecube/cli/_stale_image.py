@@ -20,7 +20,7 @@ import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from firecube.sdk import IngestResult
+    from firecube.plugin_sdk import IngestResult
 
 log = logging.getLogger("firecube.cli")
 

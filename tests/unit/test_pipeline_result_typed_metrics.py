@@ -14,7 +14,7 @@
 
 from pathlib import Path
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     OutputPaths,
     PipelineBatch,
     PipelineMetrics,

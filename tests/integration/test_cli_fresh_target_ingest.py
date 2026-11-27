@@ -35,7 +35,7 @@ from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import WriteDomain
 from firecube.ingestor.registry import loader
-from firecube.sdk import GenericParquetIngestor
+from firecube.plugin_sdk import GenericParquetIngestor
 from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_binding
 

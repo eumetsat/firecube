@@ -16,7 +16,7 @@
 
 A Zarr metadata revision reads a `StoreView` and returns a `ZarrMetadataPlan`. The
 executor owns every read and write. A plan changes node attributes only, so a metadata
-revision never moves or rewrites a chunk. Plugins import these names from `firecube.sdk`.
+revision never moves or rewrites a chunk. Plugins import these names from `firecube.plugin_sdk`.
 """
 
 from __future__ import annotations

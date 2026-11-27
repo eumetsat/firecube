@@ -30,7 +30,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, ClassVar
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexSpec,
     PipelineBatch,

@@ -28,7 +28,7 @@ import zarr
 from firecube.ingestor.runtime.zarr.strategies.indexed_region import IndexedRegionStrategy
 from firecube.ingestor.templates.direct_zarr import _setup_global_zarr_schema
 from firecube.ingestor.types.context import PipelineBatch
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     WriteIntent,

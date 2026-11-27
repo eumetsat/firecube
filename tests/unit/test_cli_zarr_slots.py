@@ -42,7 +42,7 @@ from firecube.ingestor.runtime.slot_plan import (
     SlotPlanCeilingError,
     plan_slots,
 )
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     PipelineBatch,
     PluginConfig,

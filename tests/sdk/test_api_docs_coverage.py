@@ -51,7 +51,7 @@ PUBLIC_MODULES = (
     "firecube.core.api",
     "firecube.ingestor.extensions",
     "firecube.operations",
-    "firecube.sdk",
+    "firecube.plugin_sdk",
 )
 
 # Exports deliberately kept out of the public API reference. Each entry needs
@@ -127,7 +127,7 @@ INTENTIONALLY_UNDOCUMENTED: dict[str, dict[str, str]] = {
     # No sdk reference directive is planned for these names, so no reference page
     # documents them yet. Remove an entry when a directive lands (the check fails
     # on a documented, allowlisted name).
-    "firecube.sdk": {
+    "firecube.plugin_sdk": {
         "CatalogGroupInfo": "no reference directive documents this name yet",
         "IngestContext": "no reference directive documents this name yet",
         "Ingestor": "no reference directive documents this name yet",
@@ -152,8 +152,8 @@ def _ignore_old_door_deprecation_message() -> Iterator[None]:
             "ignore",
             message=(
                 r"firecube\.(?:core|ingestor)\.api is deprecated and will be removed in v0\.2\.0\. "
-                r"Import from firecube\.sdk instead\."
-                r"(?: firecube\.sdk does not carry \S+; open an issue if your plugin needs it\.)?$"
+                r"Import from firecube\.plugin_sdk instead\."
+                r"(?: firecube\.plugin_sdk does not carry \S+; open an issue if your plugin needs it\.)?$"
             ),
             category=DeprecationWarning,
         )

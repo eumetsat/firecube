@@ -29,7 +29,7 @@ from firecube.core.zarr._reserved_root_attrs import (
     assert_root_attrs_safe,
 )
 from firecube.ingestor.registry import loader
-from firecube.sdk import WriteIntent, ZarrGroupSpec
+from firecube.plugin_sdk import WriteIntent, ZarrGroupSpec
 
 
 def test_reserved_root_attrs_exact_frozenset() -> None:

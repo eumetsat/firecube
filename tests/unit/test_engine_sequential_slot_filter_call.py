@@ -25,7 +25,7 @@ import pytest
 from firecube.core.index_spec import IndexSpec, ItemInfo, RegularTimeAxis
 from firecube.ingestor.runtime import engine as engine_module
 from firecube.ingestor.runtime.batching import BatchPlanner
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     IngestContext,

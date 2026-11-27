@@ -40,7 +40,7 @@ from firecube.ingestor.types.context import (
     PluginContext,
     StorageContext,
 )
-from firecube.sdk import ExecutionParams
+from firecube.plugin_sdk import ExecutionParams
 from tests.helpers.storage import make_test_binding, make_test_session
 
 pytestmark = pytest.mark.integration

@@ -14,7 +14,7 @@
 
 """Deprecated import path for Firecube core utilities. It will be removed in v0.2.0.
 
-Import from `firecube.sdk` instead. The first name read through this module raises one
+Import from `firecube.plugin_sdk` instead. The first name read through this module raises one
 `DeprecationWarning` per process.
 """
 
@@ -290,7 +290,7 @@ _SOURCES: dict[str, tuple[str, ...]] = {
 }
 # Names whose definition carries another name.
 _RENAMED = {"compute_group_identity_hash": "_compute_group_identity_hash"}
-# Names firecube.sdk does not carry, listed here because firecube.core must not import the sdk.
+# Names firecube.plugin_sdk does not carry, listed here because firecube.core must not import the sdk.
 _NOT_IN_SDK = frozenset(
     {
         "ATTR_CONSOLIDATED_AT",
@@ -318,11 +318,11 @@ _warned = False
 
 
 def _message(name: str) -> str:
-    text = (
-        f"{__name__} is deprecated and will be removed in v0.2.0. Import from firecube.sdk instead."
-    )
+    text = f"{__name__} is deprecated and will be removed in v0.2.0. Import from firecube.plugin_sdk instead."
     if name in _NOT_IN_SDK:
-        text += f" firecube.sdk does not carry {name}; open an issue if your plugin needs it."
+        text += (
+            f" firecube.plugin_sdk does not carry {name}; open an issue if your plugin needs it."
+        )
     return text
 
 

@@ -30,7 +30,7 @@ from firecube.ingestor.types.context import (
     RuntimeIngestContext,
     StorageContext,
 )
-from firecube.sdk import BaseIngestor, ExecutionParams, OutputPaths
+from firecube.plugin_sdk import BaseIngestor, ExecutionParams, OutputPaths
 from tests.helpers.storage import make_test_binding, make_test_session
 
 

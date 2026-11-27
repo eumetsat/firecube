@@ -31,7 +31,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexSpec,
     ItemInfo,

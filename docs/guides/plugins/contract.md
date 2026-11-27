@@ -8,7 +8,7 @@ class through package metadata.
 The generated ingestor already contains the decorator and product name. The
 [`register_ingestor`](../../reference/templates.md#registration) decorator
 sets `cls.name`; do not repeat the same value in a `name` class attribute.
-Import every Firecube name from `firecube.sdk`.
+Import every Firecube name from `firecube.plugin_sdk`.
 
 Every concrete plugin class must declare a non-empty
 `PRODUCT_NAME: ClassVar[str]`. Use `PluginConfig` only when the product needs
@@ -45,27 +45,27 @@ ingestion using representative input data for the selected plugin path.
 | Mistake | Fix |
 |---|---|
 | Adding `name = "my_plugin"` beside the decorator | Keep only `@register_ingestor("my_plugin")`. |
-| Importing from a deep Firecube module | Import from `firecube.sdk`. |
-| Importing from `firecube.ingestor.api` or `firecube.core.api` | Import from `firecube.sdk`. See [Move To firecube.sdk](#move-to-firecubesdk). |
+| Importing from a deep Firecube module | Import from `firecube.plugin_sdk`. |
+| Importing from `firecube.ingestor.api` or `firecube.core.api` | Import from `firecube.plugin_sdk`. See [Move To firecube.plugin_sdk](#move-to-firecubeplugin_sdk). |
 | Using a different entry-point key | Use the registered plugin name as the entry-point key. |
 
-## Move To firecube.sdk
+## Move To firecube.plugin_sdk
 
 The modules `firecube.ingestor.api` and `firecube.core.api` are deprecated. They keep every name until v0.2.0. The first use of any name of either module raises a `DeprecationWarning`. The module warns once per process. The warning names v0.2.0 as the removal release.
 
 1. Replace the import path in the package and in its tests:
 
     ```bash
-    sed -i.bak 's/firecube\.\(ingestor\|core\)\.api/firecube.sdk/g' $(git ls-files '*.py')
+    sed -i.bak 's/firecube\.\(ingestor\|core\)\.api/firecube.plugin_sdk/g' $(git ls-files '*.py')
     ```
 
     The option `-i.bak` works on GNU and BSD `sed`. It leaves a `.bak` copy of each file. Delete the copies when the tests pass.
 
 2. Run the tests of the plugin.
-3. If an import fails, the name is not in `firecube.sdk`. For example, `StorageConfig` is not in it. Put that one import back on the old module. The name stays there until v0.2.0.
-4. [Open an issue](https://github.com/eumetsat/firecube/issues) that asks for the name in `firecube.sdk`. Give the name and say what your plugin needs it for.
+3. If an import fails, the name is not in `firecube.plugin_sdk`. For example, `StorageConfig` is not in it. Put that one import back on the old module. The name stays there until v0.2.0.
+4. [Open an issue](https://github.com/eumetsat/firecube/issues) that asks for the name in `firecube.plugin_sdk`. Give the name and say what your plugin needs it for.
 
-A use of a name that is not in `firecube.sdk` raises a `DeprecationWarning` that names it. Use that warning to find the imports that must stay.
+A use of a name that is not in `firecube.plugin_sdk` raises a `DeprecationWarning` that names it. Use that warning to find the imports that must stay.
 
 ## Next Steps
 

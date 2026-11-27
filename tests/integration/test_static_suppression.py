@@ -25,7 +25,7 @@ from zarr.storage import LocalStore
 from firecube.ingestor.errors import ConfigurationError
 from firecube.ingestor.runtime.zarr.strategies.indexed_region import IndexedRegionStrategy
 from firecube.ingestor.templates.direct_zarr import WriteIntent, ZarrArraySpec, ZarrGroupSpec
-from firecube.sdk import FIRECUBE_STATIC_WRITTEN_ATTR, ExecutionParams
+from firecube.plugin_sdk import FIRECUBE_STATIC_WRITTEN_ATTR, ExecutionParams
 
 pytestmark = pytest.mark.integration
 

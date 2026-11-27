@@ -34,7 +34,7 @@ from firecube.core.runtime import resolve_storage_config
 from firecube.ingestor.registry import loader
 from firecube.ingestor.runtime.configure import configure_ingestor
 from firecube.ingestor.runtime.preallocate import preallocate_product
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AUTO,
     DirectZarrIngestor,
     IndexSpec,

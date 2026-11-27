@@ -27,11 +27,11 @@ import pytest
 from click.testing import CliRunner
 
 import firecube.cli.zarr._common as zarr_common
-import firecube.sdk as api
+import firecube.plugin_sdk as api
 from firecube.cli.main import cli
 from firecube.core.errors import ConfigurationError, MissingProductNameError
 from firecube.core.product.identity import resolve_product_name
-from firecube.sdk import IngestContext, IngestResult, OutputPaths
+from firecube.plugin_sdk import IngestContext, IngestResult, OutputPaths
 from tests.helpers.ledger import ledger_entries
 from tests.helpers.storage import make_test_context
 

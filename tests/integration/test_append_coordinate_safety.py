@@ -27,7 +27,7 @@ from firecube.ingestor.errors import AppendOverwriteRefused, SchemaDriftReingest
 from firecube.ingestor.runtime.engine import PipelineFailedBatchesError
 from firecube.ingestor.runtime.zarr.append_failure import AppendBatchFailed
 from firecube.ingestor.runtime.zarr.strategies.append import AppendStrategy
-from firecube.sdk import ExecutionParams, GenericZarrIngestor, PluginContext
+from firecube.plugin_sdk import ExecutionParams, GenericZarrIngestor, PluginContext
 from tests.helpers.storage import make_local_session, make_test_context
 
 pytestmark = pytest.mark.integration

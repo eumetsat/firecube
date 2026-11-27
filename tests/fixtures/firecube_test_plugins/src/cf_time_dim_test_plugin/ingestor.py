@@ -19,7 +19,7 @@ from typing import ClassVar
 import numpy as np
 import xarray as xr
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     GenericZarrIngestor,
     PipelineBatch,

@@ -8,7 +8,7 @@ revision changes attributes in the Zarr metadata documents of a product. It
 never moves or rewrites a chunk. A change that moves chunks, such as a renamed
 dimension, is not a Zarr metadata revision.
 
-The public types are in `firecube.sdk`. Each link in this guide goes
+The public types are in `firecube.plugin_sdk`. Each link in this guide goes
 to the generated entry of one type in the
 [Zarr Metadata Revision reference](../../reference/zarr-metadata-revision.md). The operator applies
 the metadata revision as described in [Change Zarr Metadata](../../operations/maintenance/zarr-metadata.md).
@@ -27,7 +27,7 @@ objects.
 from collections.abc import Mapping
 from typing import Any
 
-from firecube.sdk import ABSENT, AttributePatch, StoreView, ZarrMetadataPlan
+from firecube.plugin_sdk import ABSENT, AttributePatch, StoreView, ZarrMetadataPlan
 
 
 class NameVariables:
@@ -54,20 +54,20 @@ class NameVariables:
 ```
 
 Declare the three class attributes `id`, `depends_on` and `descriptive_keys` of
-[`ZarrMetadataRevision`](../../reference/zarr-metadata-revision.md#firecube.sdk.ZarrMetadataRevision).
+[`ZarrMetadataRevision`](../../reference/zarr-metadata-revision.md#firecube.plugin_sdk.ZarrMetadataRevision).
 Name the `id` `<namespace>:<from>-><to>`, as in `my-plugin:0.1.0->0.2.0`.
 Firecube enforces one rule on the `id`: it must equal the entry-point name.
 The form is a naming convention.
 
 Read the store only through the
-[`StoreView`](../../reference/zarr-metadata-revision.md#firecube.sdk.StoreView).
+[`StoreView`](../../reference/zarr-metadata-revision.md#firecube.plugin_sdk.StoreView).
 A field that the document lacks holds
-[`ABSENT`](../../reference/zarr-metadata-revision.md#firecube.sdk.ABSENT).
+[`ABSENT`](../../reference/zarr-metadata-revision.md#firecube.plugin_sdk.ABSENT).
 Test `node.attributes is ABSENT` before you read it.
 
 Return the changes as
-[`AttributePatch`](../../reference/zarr-metadata-revision.md#firecube.sdk.AttributePatch)
-objects. Keep [`plan`](../../reference/zarr-metadata-revision.md#firecube.sdk.ZarrMetadataRevision.plan)
+[`AttributePatch`](../../reference/zarr-metadata-revision.md#firecube.plugin_sdk.AttributePatch)
+objects. Keep [`plan`](../../reference/zarr-metadata-revision.md#firecube.plugin_sdk.ZarrMetadataRevision.plan)
 pure.
 
 Give each value in `set` as plain JSON: a string, a number, a boolean, `None`, a
@@ -334,7 +334,7 @@ The root group now holds `processing_level` `L3` and the attribute
 
 ## Next Steps
 
-- **[`ZarrMetadataRevision`](../../reference/zarr-metadata-revision.md#firecube.sdk.ZarrMetadataRevision)**: the contract of a metadata revision
+- **[`ZarrMetadataRevision`](../../reference/zarr-metadata-revision.md#firecube.plugin_sdk.ZarrMetadataRevision)**: the contract of a metadata revision
 - **[Change Zarr Metadata](../../operations/maintenance/zarr-metadata.md)**: apply, resume and inspect a metadata revision
 - **[Create A Release](../../operations/maintenance/create-a-release.md)**: name the state after a metadata revision
 - **[Declare The Schema And Index](direct-zarr.md)**: the root attributes that a plugin must not declare

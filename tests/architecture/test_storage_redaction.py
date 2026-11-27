@@ -52,7 +52,7 @@ from firecube.ingestor.types.context import (
     RuntimeIngestContext,
     StorageContext,
 )
-from firecube.sdk import IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
+from firecube.plugin_sdk import IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
 
 SENTINEL_ACCESS_KEY = "SENTINEL_ACCESS_KEY_DO_NOT_USE"
 SENTINEL_SECRET_KEY = "SENTINEL_SECRET_KEY_DO_NOT_USE"

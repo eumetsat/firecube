@@ -29,7 +29,7 @@ import pytest
 
 from firecube.core.index_spec import IndexSpec, ItemInfo, RegularTimeAxis
 from firecube.ingestor.runtime.index_binding import resolve_index_spec_for_ingestor
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     PipelineBatch,
     PluginContext,
@@ -137,7 +137,7 @@ def test_resolved_index_different_per_context() -> None:
 def test_as_legacy_slot_index_model_byte_parity() -> None:
     """as_legacy_slot_index_model produces a byte-identical SlotIndexModel."""
     from firecube.core.slot_index import SlotAxis, SlotIndexModel
-    from firecube.sdk import normalize_epoch_iso
+    from firecube.plugin_sdk import normalize_epoch_iso
 
     plugin = _IntegrationPlugin.__new__(_IntegrationPlugin)
     ctx = cast(PluginContext, _plugin_ctx())

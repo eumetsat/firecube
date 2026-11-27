@@ -38,7 +38,7 @@ from firecube.core.errors import Message, Param
 from firecube.ingestor.errors import RemovedConfigKeyError
 from firecube.ingestor.runtime.configure import configure_ingestor
 from firecube.operations import Product, StorageDriverConfig, open_product
-from firecube.sdk import ExecutionParams, PluginContext
+from firecube.plugin_sdk import ExecutionParams, PluginContext
 
 logger = logging.getLogger("firecube.cli.zarr")
 

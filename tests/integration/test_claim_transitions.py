@@ -55,7 +55,7 @@ from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.runtime.zarr import append as append_module
 from firecube.ingestor.runtime.zarr.append import append_time_groups
 from firecube.ingestor.runtime.zarr.write_session import ZarrWriteSession
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     GenericParquetIngestor,

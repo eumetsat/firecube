@@ -30,7 +30,7 @@ from click.testing import CliRunner
 from firecube.cli.main import cli
 from firecube.core.zarr._sealing_markers import ATTR_PREALLOCATED
 from firecube.ingestor.registry import loader as _loader
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexSpec,
     PluginContext,

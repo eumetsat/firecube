@@ -14,7 +14,7 @@
 
 """Internal storage write-coordination protocols.
 
-Not part of firecube.sdk.
+Not part of firecube.plugin_sdk.
 """
 
 from __future__ import annotations

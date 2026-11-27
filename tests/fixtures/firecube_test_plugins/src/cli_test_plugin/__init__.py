@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AttributePatch,
     BaseIngestor,
     OutputPaths,

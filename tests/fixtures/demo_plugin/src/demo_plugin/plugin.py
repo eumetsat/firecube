@@ -14,7 +14,13 @@
 
 from dataclasses import dataclass
 
-from firecube.sdk import BaseIngestor, IngestContext, IngestResult, PluginConfig, register_ingestor
+from firecube.plugin_sdk import (
+    BaseIngestor,
+    IngestContext,
+    IngestResult,
+    PluginConfig,
+    register_ingestor,
+)
 
 
 @dataclass

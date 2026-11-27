@@ -29,7 +29,7 @@ from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.operations import StoredLayout
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     ConfigurationError,
     StrictDifferenceKind,
     compare_zarr_stores,
@@ -548,7 +548,7 @@ def test_strict_compare_refuses_a_bound_driver_that_contradicts_the_named_one(
 @pytest.mark.contract
 @pytest.mark.parametrize("name", ["LayoutDifference", "StoredLayout"])
 def test_sdk_does_not_export_the_layout_types_operations_owns(name: str) -> None:
-    import firecube.sdk as sdk
+    import firecube.plugin_sdk as sdk
 
     assert not hasattr(sdk, name)
     assert name not in getattr(sdk, "__all__", [])

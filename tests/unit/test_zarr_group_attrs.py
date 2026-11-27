@@ -62,7 +62,7 @@ from firecube.ingestor.templates.direct_zarr import (
     _compute_schema_hash,
     _setup_global_zarr_schema,
 )
-from firecube.sdk import ZarrArraySpec, ZarrGroupSpec
+from firecube.plugin_sdk import ZarrArraySpec, ZarrGroupSpec
 from tests.helpers.storage import make_test_binding
 
 _ATTRS = {"title": "demo dataset", "owner": "team-x"}

@@ -104,7 +104,7 @@ from typing import Any, ClassVar
 import numpy as np
 import xarray as xr
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     GenericZarrIngestor,
     PluginContext,
     register_ingestor,

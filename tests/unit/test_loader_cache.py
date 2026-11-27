@@ -17,7 +17,7 @@ from unittest.mock import patch
 import pytest
 
 from firecube.ingestor.registry import loader
-from firecube.sdk import IngestContext, IngestResult
+from firecube.plugin_sdk import IngestContext, IngestResult
 
 
 @pytest.fixture(autouse=True)

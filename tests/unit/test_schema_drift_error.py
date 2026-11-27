@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from firecube import sdk
+from firecube import plugin_sdk as sdk
 from firecube.core.errors import (
     ConfigurationError,
     FirecubeError,

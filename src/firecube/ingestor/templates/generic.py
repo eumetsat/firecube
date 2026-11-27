@@ -36,7 +36,7 @@ from firecube.ingestor.runtime.zarr.ordered_gate import ExclusiveSection, Ordere
 from firecube.ingestor.templates._parquet import relative_data_path
 from firecube.ingestor.templates.config import validate_zarr_writer_dict
 from firecube.ingestor.types import write_mode_policy
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     BaseIngestor,
     ConfigurationError,
     OutputPaths,

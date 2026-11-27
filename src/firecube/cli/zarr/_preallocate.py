@@ -180,7 +180,7 @@ def preallocate(
     from firecube.ingestor.runtime.preallocate import SlotWindowError
     from firecube.ingestor.runtime.producer import capture_producer
     from firecube.operations import preallocate_product
-    from firecube.sdk import BaseIngestor, ExecutionParams
+    from firecube.plugin_sdk import BaseIngestor, ExecutionParams
 
     target_uri = parse_and_validate_uri(target, param_hint="--target")
     storage_type = apply_smart_default(target_uri, storage_type)

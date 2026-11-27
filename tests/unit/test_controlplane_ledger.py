@@ -83,7 +83,7 @@ from firecube.ingestor.runtime.recording import SpanRecorder
 from firecube.ingestor.types.context import IngestResult, OutputPaths, ResultMetrics
 from firecube.ingestor.types.result_metrics import PipelineMetrics, StorageMetrics
 from firecube.maintenance._run import MaintenanceRun, RunRecordFields
-from firecube.sdk import ExecutionParams, GenericParquetIngestor, GenericZarrIngestor
+from firecube.plugin_sdk import ExecutionParams, GenericParquetIngestor, GenericZarrIngestor
 from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_binding, make_test_context
 from tests.unit._helpers.counting_fs import count_driver_requests

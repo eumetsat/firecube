@@ -11,7 +11,7 @@ The module `firecube.operations` holds the Python functions that do what the `fi
 - Build multi-resolution levels.
 - Consolidate time coordinates.
 
-Use this module in scripts, pipelines and tools that manage products from Python. A plugin does not need it, because a plugin imports from `firecube.sdk`.
+Use this module in scripts, pipelines and tools that manage products from Python. A plugin does not need it, because a plugin imports from `firecube.plugin_sdk`.
 
 Open a product with `open_product`, used as a context manager. It gives a `Product`. Pass the `Product` as the first argument of an operation.
 

@@ -2,7 +2,7 @@
 
 Firecube has two public Python modules.
 
-- `firecube.sdk` is for plugin authors. Import from it to build a plugin. It provides templates, hooks, context and result types, array specs, errors, and storage and time helpers.
+- `firecube.plugin_sdk` is for plugin authors. Import from it to build a plugin. It provides templates, hooks, context and result types, array specs, errors, and storage and time helpers.
 - `firecube.operations` is for scripts and tools. It holds the Python functions that do what the `firecube` commands do on a finished product.
 
 Plugins can also import the optional module `firecube.ingestor.extensions`. It holds regridding and DuckDB helpers.
@@ -11,9 +11,9 @@ Import only from these modules. Other Firecube modules can change without notice
 
 !!! warning "Deprecated modules"
 
-    The modules `firecube.ingestor.api` and `firecube.core.api` are deprecated. Import from `firecube.sdk` instead. Firecube will remove both modules in v0.2.0.
+    The modules `firecube.ingestor.api` and `firecube.core.api` are deprecated. Import from `firecube.plugin_sdk` instead. Firecube will remove both modules in v0.2.0.
 
-The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`. The Operations page documents `firecube.operations`.
+The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.extensions`. The Operations page documents `firecube.operations`.
 
 <div class="grid cards" markdown>
 
@@ -21,7 +21,7 @@ The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`.
 
     ---
 
-    The import rule for `firecube.sdk`, the deprecated `api` modules, and a
+    The import rule for `firecube.plugin_sdk`, the deprecated `api` modules, and a
     map of the Plugin SDK pages.
 
     [:octicons-arrow-right-24: Plugin SDK](plugin-sdk.md)
@@ -102,7 +102,7 @@ The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`.
     ---
 
     URI parsing, filesystem access, time conversion, and netCDF/HDF5
-    preparation helpers from `firecube.sdk`.
+    preparation helpers from `firecube.plugin_sdk`.
 
     [:octicons-arrow-right-24: Core Utilities](core-utilities.md)
 

@@ -46,7 +46,7 @@ from firecube.ingestor.runtime.zarr.resume_cache import (
     get_resume_cache_entry,
     put_resume_cache_entry,
 )
-from firecube.sdk import ExecutionParams, GenericZarrIngestor, PluginContext
+from firecube.plugin_sdk import ExecutionParams, GenericZarrIngestor, PluginContext
 from tests.helpers.storage import local_zarr_handle, make_local_session, make_test_context
 
 pytestmark = pytest.mark.unit

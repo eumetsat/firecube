@@ -32,7 +32,7 @@ from firecube.ingestor.runtime.configure import (
     TierConfigurator,
     determine_execution_mode,
 )
-from firecube.sdk import BaseIngestor, ExecutionParams, IngestContext
+from firecube.plugin_sdk import BaseIngestor, ExecutionParams, IngestContext
 
 pytestmark = pytest.mark.unit
 

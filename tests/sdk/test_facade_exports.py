@@ -23,8 +23,8 @@ import pytest
 
 _P2_MESSAGE = (
     r"firecube\.(?:core|ingestor)\.api is deprecated and will be removed in v0\.2\.0\. "
-    r"Import from firecube\.sdk instead\."
-    r"(?: firecube\.sdk does not carry \S+; open an issue if your plugin needs it\.)?$"
+    r"Import from firecube\.plugin_sdk instead\."
+    r"(?: firecube\.plugin_sdk does not carry \S+; open an issue if your plugin needs it\.)?$"
 )
 
 
@@ -106,7 +106,7 @@ def test_resolve_index_spec_reexported_from_ingestor_api(old_doors) -> None:
 @pytest.mark.contract
 def test_sdk_import_loads_no_cli_module_and_no_click() -> None:
     code = (
-        "import sys, firecube.sdk\n"
+        "import sys, firecube.plugin_sdk\n"
         "bad = sorted(m for m in sys.modules if m == 'click' or m.startswith(('click.', 'firecube.cli')))\n"
         "print(bad)\n"
     )
@@ -132,15 +132,15 @@ _EXTERNALLY_IMPORTED_NAMES = frozenset(_EXTERNAL_NAMES_TEXT.split())
 
 @pytest.mark.contract
 def test_sdk_carries_every_externally_imported_name() -> None:
-    import firecube.sdk as sdk
+    import firecube.plugin_sdk as sdk
 
     assert len(_EXTERNALLY_IMPORTED_NAMES) == 32
     assert not _EXTERNALLY_IMPORTED_NAMES - set(sdk.__all__)
 
 
 _OLD = "firecube.ingestor.api"
-_TEXT = "DeprecationWarning: {} is deprecated and will be removed in v0.2.0. Import from firecube.sdk instead."
-_NOT_CARRIED = " firecube.sdk does not carry {}; open an issue if your plugin needs it."
+_TEXT = "DeprecationWarning: {} is deprecated and will be removed in v0.2.0. Import from firecube.plugin_sdk instead."
+_NOT_CARRIED = " firecube.plugin_sdk does not carry {}; open an issue if your plugin needs it."
 
 
 def _run(tmp_path, *body: str) -> tuple[list[list], dict, str]:
@@ -213,5 +213,8 @@ def test_star_import_binds_the_real_objects_and_warns_once(tmp_path) -> None:
 
 @pytest.mark.contract
 def test_same_names_from_sdk_warn_nothing(tmp_path) -> None:
-    body = ("from firecube.sdk import register_ingestor, TimeAxis", "from firecube.sdk import *")
+    body = (
+        "from firecube.plugin_sdk import register_ingestor, TimeAxis",
+        "from firecube.plugin_sdk import *",
+    )
     assert _run(tmp_path, *body)[0] == []

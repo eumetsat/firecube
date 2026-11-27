@@ -42,7 +42,7 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.ingestor.registry import loader as _loader
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexedWrite,
     IndexSpec,

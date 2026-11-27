@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 ALLOWED_TEMPLATES_FIRECUBE_PREFIXES = (
-    "firecube.sdk",
+    "firecube.plugin_sdk",
     "firecube.core.archive.tensogram._compat",  # require_tensogram guard, out of sdk
     "firecube.core.controlplane.types",  # WriteDomain, out of sdk
     "firecube.core.index_resolve",  # group identity hash helper, out of sdk
@@ -50,7 +50,7 @@ ALLOWED_TEMPLATES_FIRECUBE_PREFIXES = (
 )
 
 ALLOWED_PLUGINS_FIRECUBE_PREFIXES = (
-    "firecube.sdk",
+    "firecube.plugin_sdk",
     "firecube.ingestor.extensions",
     "firecube.plugins",
 )

@@ -40,7 +40,7 @@ from firecube.core.index_resolve import resolve_index_spec
 from firecube.ingestor.templates.direct_zarr import (
     _compile_indexed_write,  # type: ignore[attr-defined]
 )
-from firecube.sdk import IndexedWrite, IndexSpec, RegularTimeAxis
+from firecube.plugin_sdk import IndexedWrite, IndexSpec, RegularTimeAxis
 
 
 def _fake_ctx() -> Any:

@@ -60,7 +60,7 @@ from firecube.core.product.resolver import ProductResolver
 from firecube.ingestor.registry.loader import discover_ingestors
 from firecube.ingestor.runtime.configure import ensure_run_id
 from firecube.operations import StorageDriverConfig, StorageUri, open_product, resolve_slot_window
-from firecube.sdk import BaseIngestor, ExecutionParams, IngestContext, StorageContext
+from firecube.plugin_sdk import BaseIngestor, ExecutionParams, IngestContext, StorageContext
 
 log = logging.getLogger("firecube.cli")
 

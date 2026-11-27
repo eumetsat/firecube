@@ -118,7 +118,7 @@ An unexpected error exits with code 70. The command prints one error line and on
 
 ### StorageConfig
 
-`StorageConfig` is not in `firecube.sdk`. Its import path
+`StorageConfig` is not in `firecube.plugin_sdk`. Its import path
 `from firecube.core.api import StorageConfig` is deprecated until v0.2.0.
 
 ::: firecube.core.api.StorageConfig
@@ -130,13 +130,13 @@ An unexpected error exits with code 70. The command prints one error line and on
 
 ### EngineConfig
 
-Public import: `from firecube.sdk import EngineConfig`
+Public import: `from firecube.plugin_sdk import EngineConfig`
 
 See [Discover Source Data](../guides/plugins/source-discovery.md)
 for input-filter commands and
 [Configuration Model](../concepts/configuration.md) for configuration precedence.
 
-::: firecube.sdk.EngineConfig
+::: firecube.plugin_sdk.EngineConfig
     options:
         show_root_heading: false
         show_source: false
@@ -145,13 +145,13 @@ for input-filter commands and
 
 ### TemplateConfig
 
-Public import: `from firecube.sdk import TemplateConfig`
+Public import: `from firecube.plugin_sdk import TemplateConfig`
 
 Base class of the template config tier. Each template declares its config
 dataclass through `template_config_class`; the dataclass fields become
 validated `--option key=value` settings.
 
-::: firecube.sdk.TemplateConfig
+::: firecube.plugin_sdk.TemplateConfig
     options:
         show_root_heading: false
         docstring_section_style: table
@@ -159,9 +159,9 @@ validated `--option key=value` settings.
 
 ### ZarrTemplateConfig
 
-Public import: `from firecube.sdk import ZarrTemplateConfig`
+Public import: `from firecube.plugin_sdk import ZarrTemplateConfig`
 
-::: firecube.sdk.ZarrTemplateConfig
+::: firecube.plugin_sdk.ZarrTemplateConfig
     options:
         show_root_heading: false
         show_source: false
@@ -170,13 +170,13 @@ Public import: `from firecube.sdk import ZarrTemplateConfig`
 
 ### ParquetTemplateConfig
 
-Public import: `from firecube.sdk import ParquetTemplateConfig`
+Public import: `from firecube.plugin_sdk import ParquetTemplateConfig`
 
 The current default Parquet writer does not apply `parquet_partition_by` or
 `parquet_row_group_size`. Do not configure these fields until the corresponding
 writer support is implemented.
 
-::: firecube.sdk.ParquetTemplateConfig
+::: firecube.plugin_sdk.ParquetTemplateConfig
     options:
         show_root_heading: false
         show_source: false
@@ -185,9 +185,9 @@ writer support is implemented.
 
 ### TensogramTemplateConfig
 
-Public import: `from firecube.sdk import TensogramTemplateConfig`
+Public import: `from firecube.plugin_sdk import TensogramTemplateConfig`
 
-::: firecube.sdk.TensogramTemplateConfig
+::: firecube.plugin_sdk.TensogramTemplateConfig
     options:
         show_root_heading: false
         show_source: false
@@ -196,11 +196,11 @@ Public import: `from firecube.sdk import TensogramTemplateConfig`
 
 ### PluginConfig
 
-Public import: `from firecube.sdk import PluginConfig`
+Public import: `from firecube.plugin_sdk import PluginConfig`
 
 Plugin authors subclass this dataclass to declare product-specific options.
 
-::: firecube.sdk.PluginConfig
+::: firecube.plugin_sdk.PluginConfig
     options:
         show_root_heading: false
         show_source: false

@@ -26,7 +26,7 @@ Fourteen checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.operati
 5. Every ``cli/`` module stays at or under ``CLI_MODULE_LINE_CEILING`` lines.
 6. Only ``cli/_uri_policy.py`` parses URIs; other ``cli/`` calls are rows keyed by function.
 7. ``cli/`` imports from ``firecube`` only ``firecube.cli``, ``firecube.operations``,
-   ``firecube.sdk`` and ``firecube.core.errors``; imports
+   ``firecube.plugin_sdk`` and ``firecube.core.errors``; imports
    under ``TYPE_CHECKING`` and inside functions count. Other imports are rows.
 8. No ``cli/`` module constructs ``ChunkManager``; a command reaches the control plane through
    ``product.manager`` (row table ``_CHUNK_MANAGER_ROWS``, empty).
@@ -114,7 +114,7 @@ _PUBLIC_SURFACE = frozenset(
     {
         "firecube.cli",
         "firecube.operations",
-        "firecube.sdk",
+        "firecube.plugin_sdk",
         "firecube.core.errors",
     }
 )

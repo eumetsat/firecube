@@ -23,7 +23,7 @@ import xarray as xr
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     GenericParquetIngestor,
     GenericTensogramIngestor,
     GenericZarrIngestor,

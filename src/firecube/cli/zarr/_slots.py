@@ -49,7 +49,7 @@ from firecube.ingestor.registry.loader import discover_ingestors
 from firecube.ingestor.runtime import slot_plan
 from firecube.ingestor.templates.direct_zarr import DirectZarrIngestor
 from firecube.operations import StorageDriverConfig, create_ingestor, open_product, plan_slots
-from firecube.sdk import ExecutionParams
+from firecube.plugin_sdk import ExecutionParams
 
 if TYPE_CHECKING:
     from firecube.core.config import StorageConfig

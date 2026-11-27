@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from firecube.operations import IndexVerification
-    from firecube.sdk import PluginContext
+    from firecube.plugin_sdk import PluginContext
 
 logger = logging.getLogger(__name__)
 

@@ -48,7 +48,7 @@ wins:
 ```python
 from dataclasses import dataclass, field
 
-from firecube.sdk import GenericZarrIngestor, ZarrTemplateConfig
+from firecube.plugin_sdk import GenericZarrIngestor, ZarrTemplateConfig
 
 
 @dataclass

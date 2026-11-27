@@ -48,7 +48,7 @@ import pytest
 import xarray as xr
 import zarr
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     GenericParquetIngestor,

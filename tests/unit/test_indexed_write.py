@@ -22,7 +22,7 @@ Locks the public API surface for coordinate-keyed write intents:
 - No ``.static()`` or ``.coordinate()`` factory — those live on ``WriteIntent``
   or are engine-owned respectively.
 - The dataclass is frozen; instances cannot be mutated post-construction.
-- ``firecube.sdk`` re-exports the type.
+- ``firecube.plugin_sdk`` re-exports the type.
 """
 
 from __future__ import annotations
@@ -118,6 +118,6 @@ def test_write_intent_builders_and_exports(subtests: Any, tmp_path: Path) -> Non
             iw.group = "other"  # type: ignore[misc]
 
     with table_row(subtests, "exported_from_sdk", tmp_path):
-        from firecube.sdk import IndexedWrite as SdkIndexedWrite
+        from firecube.plugin_sdk import IndexedWrite as SdkIndexedWrite
 
         assert SdkIndexedWrite is IndexedWrite

@@ -23,7 +23,7 @@ import pytest
 
 from firecube.core import index_spec
 from firecube.core.index_spec import _canonical_coordinate_value
-from firecube.sdk import AUTO, IrregularTimeAxis, ItemInfo, RegularTimeAxis
+from firecube.plugin_sdk import AUTO, IrregularTimeAxis, ItemInfo, RegularTimeAxis
 from tests.helpers.rows import table_row
 
 

@@ -46,7 +46,7 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.ingestor.devtools.scaffolding import _load_template, create_plugin_structure
-from firecube.sdk import IndexSpec, PipelineResult, ZarrTemplateConfig, resolve_index_spec
+from firecube.plugin_sdk import IndexSpec, PipelineResult, ZarrTemplateConfig, resolve_index_spec
 
 TEMPLATES = ["base", "zarr", "parquet", "direct_zarr"]
 
@@ -186,7 +186,7 @@ def test_generated_python_files_import_firecube_only_through_the_sdk(
                 modules.update(alias.name for alias in node.names)
 
     firecube_modules = {m for m in modules if m == "firecube" or m.startswith("firecube.")}
-    assert firecube_modules == {"firecube.sdk"}
+    assert firecube_modules == {"firecube.plugin_sdk"}
 
 
 def _run_generated_boundary_test(root: Path) -> subprocess.CompletedProcess[str]:

@@ -30,7 +30,7 @@ from typing import Any
 
 from firecube.ingestor.config.engine import EngineConfig
 from firecube.ingestor.registry.loader import discover_ingestors, get_ingestor
-from firecube.sdk import PluginConfig, TemplateConfig
+from firecube.plugin_sdk import PluginConfig, TemplateConfig
 
 
 @dataclass
