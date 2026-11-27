@@ -2366,9 +2366,9 @@ class ChunkManager:
                 if settled.outcome is AbandonOutcome.RENEWED:
                     renewed = True
                     continue
+                ended_attempts.add(view.attempt)
                 if settled.outcome is AbandonOutcome.NO_MARKER:
                     continue  # whoever removed the marker ended the attempt
-                ended_attempts.add(view.attempt)
                 winner = settled.winner
                 run_meta = control.join(RUNS_DIRNAME, run_id, "run.json")
                 record = read_run_record(fs, run_meta, run_id)
@@ -2404,16 +2404,18 @@ class ChunkManager:
                         ),
                     )
                 abandoned = abandoned or settled.outcome is AbandonOutcome.ABANDONED
-            # A run whose run.json names an unended attempt the sweep did not end is live.
-            live_elsewhere = False
-            if abandoned and not ended_before:
-                latest = read_run_record(fs, control.join(RUNS_DIRNAME, run_id, "run.json"), run_id)
-                live_elsewhere = (
-                    latest is not None
-                    and not latest.record.is_terminal
-                    and latest.attempt is not None
-                    and latest.attempt not in ended_attempts
+            # A run whose listing holds a marker that is no tombstone, not done and not ended by
+            # this sweep has a live attempt. The listing is the one the sweep already holds.
+            live_elsewhere = (
+                abandoned
+                and not ended_before
+                and any(
+                    not view.tomb
+                    and not (view.document or {}).get("done")
+                    and view.attempt not in ended_attempts
+                    for view in markers
                 )
+            )
             ends_run = abandoned and not ended_before and not live_elsewhere
             if damaged:
                 result.skipped_damaged.append(run_id)
@@ -2450,7 +2452,7 @@ class ChunkManager:
                     continue
                 if all(self._remove_swept_marker(fs, view) for view in stale):
                     removed.add(run_id)
-                else:
+                elif run_id not in result.skipped_fresh:
                     result.skipped_fresh.append(run_id)
         ended = set(result.previewed) if dry_run else removed
         self._release_ended_run_claims(

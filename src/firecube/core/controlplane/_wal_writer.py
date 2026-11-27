@@ -224,6 +224,9 @@ class ManifestWalWriter:
         self._ended: dict[tuple[str, str], str] = {}
         # The attempt this writer ended in the ledger layout, and in which state.
         self._ended_attempts: dict[tuple[str, str], tuple[str, str]] = {}
+        # Runs whose cached attempt another attempt replaced: each later record refuses
+        # until this process starts the run again.
+        self._superseded: set[tuple[str, str]] = set()
         # One terminal record of a run at a time in this process: they share its writer.
         self._terminal_locks: dict[tuple[str, str], threading.RLock] = {}
         self._terminal_locks_guard = threading.Lock()
@@ -1163,8 +1166,18 @@ class ManifestWalWriter:
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
     ) -> RunEventWriter:
-        self._repo._ensure_product_control_root(product)
+        """Return the cached writer of the run, or a new one that joins or starts an attempt.
+
+        `resume_existing` joins the attempt `run.json` names; a run whose attempt another one
+        replaced refuses instead. A new writer without it starts a new attempt.
+
+        Raises:
+            RunAlreadyTerminalError: `resume_existing` and the run's attempt was replaced.
+        """
         key = (product, run_id)
+        if resume_existing and key in self._superseded:
+            raise self._superseded_error(product, run_id)
+        self._repo._ensure_product_control_root(product)
         writer = self._repo._writers.get(key)
         if writer is not None:
             return writer
@@ -1209,6 +1222,9 @@ class ManifestWalWriter:
                 before_start=lambda: self._require_ledger_layout(product, control_path_uri),
                 after_numbered=self._repo.checkpoint_hook(product),
             )
+        if not resume_existing:
+            # This process started the run again, in an attempt of its own.
+            self._superseded.discard(key)
         self._repo._writers[key] = writer
         return writer
 
@@ -1276,19 +1292,33 @@ class ManifestWalWriter:
             writer.close()
 
     def _refuse_another_attempt(self, *, product: str, run_id: str) -> None:
-        """Refuse a terminal record of a cached attempt whose `run.json` names another attempt.
+        """Refuse a terminal record of a run whose attempt in this process another one replaced.
 
         A restart took the run over after it abandoned this attempt; the refusal writes nothing.
         """
+        if (product, run_id) in self._superseded or self._supersede_if_replaced(product, run_id):
+            raise self._superseded_error(product, run_id)
+
+    def _supersede_if_replaced(self, product: str, run_id: str) -> bool:
+        """Return True when `run.json` names another attempt than the cached writer's.
+
+        The writer is then dropped, and the run refuses each later record until this process
+        starts it again.
+        """
         writer = self._repo._writers.get((product, run_id))
         if not isinstance(writer, LedgerRunWriter) or writer.attempt is None:
-            return
+            return False
         fs, control = self._repo._control_fs(product)
         found = read_run_record(fs, control.join(types.RUNS_DIRNAME, run_id, "run.json"), run_id)
-        if found is None or found.attempt == writer.attempt:
-            return
+        if found is None or (found.attempt or LEGACY_ATTEMPT) == writer.attempt:
+            return False
+        self._superseded.add((product, run_id))
         self._drop_writer(product, run_id)
-        raise RunAlreadyTerminalError(
+        return True
+
+    @staticmethod
+    def _superseded_error(product: str, run_id: str) -> RunAlreadyTerminalError:
+        return RunAlreadyTerminalError(
             Message(
                 "Run {run_id} of {product} was started again by another attempt, which "
                 "abandoned this one, so this process records no outcome for it.",
@@ -1328,7 +1358,8 @@ class ManifestWalWriter:
 
         The cached writer never sees another process's record, and its flush rewrites run.json.
         A terminal status this writer recorded itself passes, as does a run with no record at all.
-        A refusal drops the cached writer and writes nothing.
+        A refusal drops the cached writer and writes nothing. When `run.json` names another
+        attempt than that writer's, each later record of the run refuses too.
         Raises ControlPlaneCorruptionError when the run is damaged, such as a run.json that is
         missing beside the run's event segments or that holds a non-numeric `updated_at`:
         its status cannot be trusted, so its cached writer must not flush.
@@ -1354,7 +1385,8 @@ class ManifestWalWriter:
             )
         if not record.is_terminal or self._ended.get((product, run_id)) == record.state:
             return
-        self._drop_writer(product, run_id)
+        if not self._supersede_if_replaced(product, run_id):
+            self._drop_writer(product, run_id)
         if record.state is RunState.ABANDONED:
             message = Message(
                 "Run {run_id} of {product} was abandoned by another process, so this process "

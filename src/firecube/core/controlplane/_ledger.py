@@ -29,7 +29,8 @@ A completion writes `seen` and `op` into its marker by compare-and-swap, refuses
 tombstone, creates its entry at the next free number, and reads back the entries from
 `seen + 1` to its own. The first terminal entry of an attempt wins, so an abandon numbered
 first makes the completion void. An abandon tombstones the marker of exactly one attempt,
-then numbers `abandon:<attempt>` and reads back whether a completion came first.
+then numbers `abandon:<attempt>` and reads back whether a completion came first. The
+token of `LEGACY_ATTEMPT`, which every upgraded run shares, is `abandon:<attempt>:<run id>`.
 
 The marker heartbeat thread renews `hb` every 30 s by compare-and-swap. A refused renewal is
 read back, and only a tombstone tells the attempt it is abandoned. A marker is stale 120 s
@@ -1019,7 +1020,7 @@ def tombstone(
         update: dict[str, Any] = {**document, "tomb": True}
         if not document.get("op"):
             head = ledger.head() if head is None else head
-            update.update(op=abandon_token(attempt), seen=head)
+            update.update(op=abandon_token(run_id, attempt), seen=head)
         try:
             validator = _conditional(fs).compare_replace(uri, validator, _encode(update))
         except PreconditionFailed:
@@ -1028,9 +1029,13 @@ def tombstone(
     raise ManifestError(f"Attempt marker {uri.to_str()} kept changing under its abandon")
 
 
-def abandon_token(attempt: str) -> str:
-    """Return the token of the abandon of `attempt`."""
-    return f"{LedgerKind.ABANDON.value}:{attempt}"
+def abandon_token(run_id: str, attempt: str) -> str:
+    """Return the token of the abandon of `attempt` of run `run_id`.
+
+    Every upgraded run shares `LEGACY_ATTEMPT`, so its token appends the run id.
+    """
+    token = f"{LedgerKind.ABANDON.value}:{attempt}"
+    return f"{token}:{run_id}" if attempt == LEGACY_ATTEMPT else token
 
 
 def number_abandon(ledger: Ledger, view: MarkerView | None, run_id: str, attempt: str) -> Settled:
@@ -1040,7 +1045,7 @@ def number_abandon(ledger: Ledger, view: MarkerView | None, run_id: str, attempt
     own = ledger.append(
         {
             "kind": LedgerKind.ABANDON.value,
-            "op": abandon_token(attempt),
+            "op": abandon_token(run_id, attempt),
             "run_id": run_id,
             "attempt": attempt,
             "seen": None,
@@ -1292,9 +1297,9 @@ class LedgerRunWriter(RunEventWriter):
                     continue
                 self._last_meta_write = time.time()
                 return
-            previous = found.attempt
-            if previous is not None and not found.record.is_terminal:
-                self._abandon_previous(previous)
+            if not found.record.is_terminal:
+                # A record that names no attempt belongs to the legacy attempt of an upgraded run.
+                self._abandon_previous(found.attempt or LEGACY_ATTEMPT)
             try:
                 self._run_validator = _conditional(self._fs).compare_replace(
                     self._run_meta_uri, found.validator, data
@@ -1800,7 +1805,7 @@ class LedgerRunWriter(RunEventWriter):
             op, seen = stored.get("op"), stored.get("seen")
             if (
                 not isinstance(op, str)
-                or op == abandon_token(self._attempt)
+                or op == abandon_token(self._run_id, self._attempt)
                 or not isinstance(seen, int)
                 or isinstance(seen, bool)
             ):

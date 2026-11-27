@@ -176,9 +176,10 @@ Abandoned stale runs for MY_PRODUCT:
 A `Left claim` line marks a claim that the sweep kept. Do not clear it
 blindly. See [Claims the Sweep Leaves](#claims-the-sweep-leaves).
 
-The list under `Abandoned:` holds only runs that have no live attempt left.
-If a newer attempt of a run is live, the sweep does not abandon the run. The
-output lists it under `Skipped fresh:` instead:
+The list under `Abandoned:` holds the runs that had no live attempt when the
+sweep listed the markers. If a newer attempt of a run is already live at that
+time, the sweep does not abandon the run. The output lists it under
+`Skipped fresh:` instead:
 
 ```text
   Skipped fresh:
@@ -186,6 +187,10 @@ output lists it under `Skipped fresh:` instead:
 ```
 
 Leave such a run alone. Its new process is writing.
+
+The sweep decides from the marker listing that it captured when it started.
+A restart that starts after that capture is not in the listing. The sweep can
+then list the run under `Abandoned:` while its new attempt runs.
 
 Clear the remaining stale claims:
 

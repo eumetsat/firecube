@@ -402,11 +402,11 @@ def history(tmp_path_factory: pytest.TempPathFactory) -> Callable[[int, Path], P
     return copy_into
 
 
-# --- numbering, completion, abandon (rules 1 to 12) ---------------------------------------------
+# --- numbering, completion, abandon (spec rules 1 to 12) ---------------------------------------------
 
 
 @pytest.mark.parametrize("answer", ["412", "409"])
-def test_symptom_p23_rule01_p23fix_e1a_a_refused_create_means_the_number_is_taken(
+def test_a_refused_create_means_the_number_is_taken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
 ) -> None:
     """A create that another writer won, answered 412 or 409, takes the next number, not the same."""
@@ -431,7 +431,7 @@ def test_symptom_p23_rule01_p23fix_e1a_a_refused_create_means_the_number_is_take
     ]  # fmt: skip
 
 
-def test_symptom_p23_rule02_p23fix_e1a_a_run_is_complete_by_its_entry_without_run_json(
+def test_a_run_is_complete_by_its_entry_without_run_json(
     tmp_path: Path,
 ) -> None:
     """A writer that dies after its entry and before run.json leaves a complete run in every question."""
@@ -469,7 +469,7 @@ def _assert_no_missed_conflict(parent: Path, run_id: str = "a") -> None:
     m.close()
 
 
-def test_symptom_p23_rule03_p23fix_e1a_a_kill_between_any_two_steps_misses_no_conflict(
+def test_a_kill_between_any_two_steps_misses_no_conflict(
     tmp_path: Path,
 ) -> None:
     """The start order and the end order of a run hold under a kill before every write."""
@@ -497,7 +497,7 @@ def test_symptom_p23_rule03_p23fix_e1a_a_kill_between_any_two_steps_misses_no_co
         _assert_no_missed_conflict(root)
 
 
-def test_symptom_p23_rule04_p23fix_e1a_a_restart_abandons_the_attempt_its_marker_names(
+def test_a_restart_abandons_the_attempt_its_marker_names(
     tmp_path: Path,
 ) -> None:
     """Two attempts of one run id have one marker each, and the restart tombstones the first."""
@@ -517,7 +517,7 @@ def test_symptom_p23_rule04_p23fix_e1a_a_restart_abandons_the_attempt_its_marker
 
 
 @pytest.mark.parametrize("state", ["live", "completed_first"])
-def test_symptom_p23_rule05_p23fix_e1a_an_abandon_tombstones_one_attempt_and_the_first_end_wins(
+def test_an_abandon_tombstones_one_attempt_and_the_first_end_wins(
     tmp_path: Path, state: str
 ) -> None:
     """An abandon of a live run leaves a tombstone and an entry; one of a finished run changes nothing."""
@@ -543,7 +543,7 @@ def test_symptom_p23_rule05_p23fix_e1a_an_abandon_tombstones_one_attempt_and_the
 
 
 @pytest.mark.parametrize("case", ["seen_and_op", "tombstone_refuses", "late_after_h_entries"])
-def test_symptom_p23_rule06_p23fix_e1a_a_completion_checks_its_marker_and_the_window_h(
+def test_a_completion_checks_its_marker_and_the_window_h(
     tmp_path: Path, tap: Tap, case: str
 ) -> None:
     """The marker holds seen and op before the create; a tombstone or more than H entries void it."""
@@ -587,15 +587,15 @@ def _lose_to_an_abandon(
         r"^create_if_absent ledger/",
         lambda _: other.abandon_run(product=PRODUCT, run_id=run_id, reason="r"),
     )
-    with pytest.raises(FirecubeError) as caught:  # the family, not one class: the plan fixes exit 1
+    with pytest.raises(
+        FirecubeError
+    ) as caught:  # the family, not one class: spec rule 7 fixes exit 1
         finish(m, run_id)
     assert fired, "no ledger entry was created"
     return m, calls, caught.value
 
 
-def test_symptom_p23_rule07_p23fix_e1a_the_completer_reads_back_before_it_writes_run_json(
-    tmp_path: Path, tap: Tap
-) -> None:
+def test_the_completer_reads_back_before_it_writes_run_json(tmp_path: Path, tap: Tap) -> None:
     """After its create the completer reads the ledger before it writes run.json."""
     _, calls, _ = _lose_to_an_abandon(tap, tmp_path, "a")
     created = max(i for i, (name, _, key) in enumerate(calls) if name == "create_if_absent" and key.startswith("ledger/"))  # fmt: skip
@@ -603,9 +603,7 @@ def test_symptom_p23_rule07_p23fix_e1a_the_completer_reads_back_before_it_writes
     assert any(kind == "read" and key.startswith("ledger/") for _, kind, key in calls[created + 1 : written])  # fmt: skip
 
 
-def test_symptom_p23_void_completion_p23fix_e1a_a_completion_that_loses_to_an_abandon_exits_abandoned(
-    tmp_path: Path, tap: Tap
-) -> None:
+def test_a_completion_that_loses_to_an_abandon_exits_abandoned(tmp_path: Path, tap: Tap) -> None:
     """A completion that an abandon beat writes run.json abandoned and names the abandon and the rerun."""
     store = tmp_path / STORE
     m, _, error = _lose_to_an_abandon(tap, tmp_path, "void-run")
@@ -618,7 +616,7 @@ def test_symptom_p23_void_completion_p23fix_e1a_a_completion_that_loses_to_an_ab
 
 
 @pytest.mark.parametrize("marker_state", ["tombstoned", "stale_tombstone"])
-def test_symptom_p23_rule08_p23fix_e1a_the_admission_refuses_on_every_marker_while_it_stays(
+def test_the_admission_refuses_on_every_marker_while_it_stays(
     tmp_path: Path, marker_state: str
 ) -> None:
     """An abandoned run leaves its marker, fresh or stale, and the maintenance admission refuses on it."""
@@ -638,7 +636,7 @@ def test_symptom_p23_rule08_p23fix_e1a_the_admission_refuses_on_every_marker_whi
     [(True, False), (True, True), (False, False)],
     ids=["force_reingest", "force_reingest_refused_once", "plain_completion"],
 )
-def test_symptom_p23_rule09_p23fix_e1b_only_a_state_dependent_entry_plans_again(
+def test_only_a_state_dependent_entry_plans_again(
     tmp_path: Path, tap: Tap, force_reingest: bool, refused_create: bool
 ) -> None:
     """A force_reingest planned at base 1 reads every entry up to its create and replaces what x added.
@@ -646,7 +644,7 @@ def test_symptom_p23_rule09_p23fix_e1b_only_a_state_dependent_entry_plans_again(
     The interval is placed right after the writer's first read under ledger/ has returned, which
     shows it entry 1 only, and before its next storage call, whatever that call is and however many
     listings the writer makes: other writers take number 2 (x, touching g slots 0 to 10 as the run
-    it replaces does) and number 3 (y, disjoint, group h). P4 owes reads of entries base + 1 to
+    it replaces does) and number 3 (y, disjoint, group h). Spec rule 9 owes reads of entries base + 1 to
     c - 1 before each create, so entries 2 and 3 must be read before the create that succeeds, not
     before an earlier create at candidate 2 whose interval is empty. The row is satisfiable by a
     single-read writer (refused at 2, relists, reads 2 and 3, creates at 4), by a double-listing
@@ -750,7 +748,7 @@ def test_symptom_p23_rule09_p23fix_e1b_only_a_state_dependent_entry_plans_again(
     assert 1 <= entry["base"] <= entry["n"] - 1
 
 
-def test_symptom_p23_rule09_limit_p23fix_e1b_a_removal_planned_again_too_often_records_failed_and_changes_nothing(
+def test_a_removal_planned_again_too_often_records_failed_and_changes_nothing(
     tmp_path: Path, tap: Tap
 ) -> None:
     """Every create loses to a run on the same slots: past the replan limit the removal gives up."""
@@ -778,7 +776,7 @@ def test_symptom_p23_rule09_limit_p23fix_e1b_a_removal_planned_again_too_often_r
     assert "replace" not in {e["kind"] for e in entries(store)}
 
 
-def test_symptom_p23_rule09_base_p23fix_e1b_a_force_reingest_planned_before_a_rival_replaces_its_span(
+def test_a_force_reingest_planned_before_a_rival_replaces_its_span(
     tmp_path: Path, tap: Tap
 ) -> None:
     """A run on the same slots takes the number the force_reingest is about to create."""
@@ -814,7 +812,7 @@ def test_symptom_p23_rule09_base_p23fix_e1b_a_force_reingest_planned_before_a_ri
 
 
 @pytest.mark.parametrize("read_set", [{}, {"g": []}, {"g": [[0, 3]]}])
-def test_symptom_p23_rule09_unknown_p23fix_e1b_an_entry_with_an_unknown_footprint_always_touches(
+def test_an_entry_with_an_unknown_footprint_always_touches(
     read_set: dict[str, list[list[int]]],
 ) -> None:
     """An entry whose footprint is null is read as touching every plan, an empty read set too."""
@@ -827,7 +825,7 @@ def test_symptom_p23_rule09_unknown_p23fix_e1b_an_entry_with_an_unknown_footprin
 
 
 @pytest.mark.parametrize("question", ["overlapping", "group"])
-def test_symptom_p23_rule10_p23fix_e2_a_question_reads_only_the_blocks_of_the_spans_it_touches(
+def test_a_question_reads_only_the_blocks_of_the_spans_it_touches(
     tmp_path: Path, tap: Tap, question: str
 ) -> None:
     """After a checkpoint, a question about one group and one slot range reads no other block."""
@@ -853,9 +851,7 @@ def test_symptom_p23_rule10_p23fix_e2_a_question_reads_only_the_blocks_of_the_sp
 
 
 @pytest.mark.parametrize("fillers", [0, 9, 8], ids=["no_checkpoint", "move_in_the_tail", "move_under_the_checkpoint"])  # fmt: skip
-def test_symptom_p23_reused_run_id_p23fix_e2_a_span_that_moved_is_answered_at_its_new_slots_only(
-    tmp_path: Path, fillers: int
-) -> None:
+def test_a_span_that_moved_is_answered_at_its_new_slots_only(tmp_path: Path, fillers: int) -> None:
     """A run id reused so that its span moves from slots 0 to 10 to slots 600 to 610 (another block), with or without a checkpoint.
 
     The entry that moves it misses the slots 0 to 10, so a reader that asks about them folds that
@@ -880,7 +876,7 @@ def test_symptom_p23_reused_run_id_p23fix_e2_a_span_that_moved_is_answered_at_it
     reader.close()
 
 
-def test_symptom_p23_rule11_p23fix_e1a_recovery_completes_a_numbered_attempt_or_abandons_it(
+def test_recovery_completes_a_numbered_attempt_or_abandons_it(
     tmp_path: Path,
 ) -> None:
     """The sweep finishes an attempt found by its op, and abandons one that never numbered."""
@@ -907,7 +903,7 @@ def test_symptom_p23_rule11_p23fix_e1a_recovery_completes_a_numbered_attempt_or_
         assert markers(store, "a") == []
 
 
-def test_symptom_p23_recovery_window_p23fix_e1a_a_completion_found_after_more_than_h_later_entries(
+def test_the_sweep_recovers_a_died_completion_as_complete_after_more_than_h_later_entries(
     tmp_path: Path,
 ) -> None:
     """A completion that died before run.json is recovered as complete after 1001 later entries."""
@@ -930,7 +926,7 @@ def test_symptom_p23_recovery_window_p23fix_e1a_a_completion_found_after_more_th
 
 
 @pytest.mark.parametrize("landed", [True, False])
-def test_symptom_p23_rule12_p23fix_e1a_a_lost_response_is_read_back_by_its_token(
+def test_a_lost_response_is_read_back_by_its_token(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, landed: bool
 ) -> None:
     """A create whose response was lost takes one number: the entry with the own token is the own."""
@@ -954,12 +950,10 @@ def test_symptom_p23_rule12_p23fix_e1a_a_lost_response_is_read_back_by_its_token
     assert run_json(store, "a")["status"] == "complete"
 
 
-# --- reads, listings, upgrade-independent rules (16 to 18) ---------------------------------------
+# --- reads, listings, upgrade-independent rules (spec rules 16 to 18) ---------------------------------------
 
 
-def test_symptom_p23_rule16_p23fix_e1a_an_entry_that_misses_the_slice_is_folded_without_its_run(
-    tmp_path: Path, tap: Tap
-) -> None:
+def test_an_entry_that_misses_the_slice_is_folded_without_its_run(tmp_path: Path, tap: Tap) -> None:
     """A question about slots 100 to 110 of group g reads the run of no entry whose footprint misses them."""
     m = open_manager(tmp_path)
     for index in range(5):
@@ -978,7 +972,7 @@ def test_symptom_p23_rule16_p23fix_e1a_an_entry_that_misses_the_slice_is_folded_
 
 
 @pytest.mark.parametrize("case", ["gap_stays", "listing_lags"])
-def test_symptom_p23_rule17_p23fix_e1a_a_gap_ends_the_tail_and_a_lagging_listing_is_listed_again(
+def test_a_gap_ends_the_tail_and_a_lagging_listing_is_listed_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """A listing with entry 4 and no entry 3 is listed again; a gap that stays ends the tail at 2."""
@@ -1015,10 +1009,10 @@ def test_symptom_p23_rule17_p23fix_e1a_a_gap_ends_the_tail_and_a_lagging_listing
         assert lagged and coverage == {"g": ((0, 40),)}
 
 
-def test_symptom_p23_rule17_p23fix_e4_has_runs_is_true_when_entry_1_is_missing(
+def test_has_runs_is_true_when_entry_1_is_missing(
     tmp_path: Path,
 ) -> None:
-    """Entries 2 and 3 name numbered runs, so a gap at entry 1 never reads as a store with no run (rule 20)."""
+    """Entries 2 and 3 name numbered runs, so a gap at entry 1 never reads as a store with no run, as spec rule 20 requires."""
     m = open_manager(tmp_path)
     for name in "abc":
         run(m, name, "g")
@@ -1029,7 +1023,7 @@ def test_symptom_p23_rule17_p23fix_e4_has_runs_is_true_when_entry_1_is_missing(
         assert reader.has_runs(product=PRODUCT)
 
 
-def test_symptom_p23_p23fix_e4_a_history_read_scope_belongs_to_the_thread_that_opened_it(
+def test_a_history_read_scope_belongs_to_the_thread_that_opened_it(
     tmp_path: Path,
 ) -> None:
     """A scope answers at the head its own thread first read, whatever another thread's scope read."""
@@ -1086,7 +1080,7 @@ QUESTIONS: dict[str, Callable[[ChunkManager], Any]] = {
 
 @pytest.mark.parametrize("checkpointed", [False, True], ids=["by_replay", "through_checkpoint"])
 @pytest.mark.parametrize("question", sorted(QUESTIONS))
-def test_symptom_p23_p23fix_e4_every_question_in_a_scope_answers_at_the_pinned_head(
+def test_every_question_in_a_scope_answers_at_the_pinned_head(
     tmp_path: Path, question: str, checkpointed: bool
 ) -> None:
     """A run another manager completes between two questions of one scope changes neither answer."""
@@ -1105,7 +1099,7 @@ def test_symptom_p23_p23fix_e4_every_question_in_a_scope_answers_at_the_pinned_h
         assert ask(m) != before, "the run that b recorded is not visible to this question"
 
 
-def test_symptom_p23_p23fix_e4_a_scope_pinned_at_a_checkpoint_keeps_its_head_when_the_block_is_lost(
+def test_a_scope_pinned_at_a_checkpoint_keeps_its_head_when_the_block_is_lost(
     tmp_path: Path,
 ) -> None:
     """Replacing the span at the next entry and losing the pinned block leaves the scope's answer as it was."""
@@ -1127,7 +1121,7 @@ def test_symptom_p23_p23fix_e4_a_scope_pinned_at_a_checkpoint_keeps_its_head_whe
             assert [(s.key, s.slot_ranges) for s in after] == [(pinned[0].key, ((0, 10),))]
 
 
-def test_symptom_p23_p23fix_e4_a_scope_that_found_no_store_keeps_that_view_when_a_writer_creates_one(
+def test_a_scope_that_found_no_store_keeps_that_view_when_a_writer_creates_one(
     tmp_path: Path,
 ) -> None:
     """A scope opened on a product with no `schema.json` still finds no run after a writer creates the store."""
@@ -1142,7 +1136,7 @@ def test_symptom_p23_p23fix_e4_a_scope_that_found_no_store_keeps_that_view_when_
         assert m.has_runs(product=PRODUCT)
 
 
-def test_symptom_p23_rule18_p23fix_e1a_a_commit_lists_only_the_newest_shard(
+def test_a_commit_lists_only_the_newest_shard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, history: Callable[[int, Path], Path]
 ) -> None:
     """At 1010 and at 2010 prior runs one commit lists the same names, of its own shard only."""
@@ -1164,7 +1158,7 @@ def test_symptom_p23_rule18_p23fix_e1a_a_commit_lists_only_the_newest_shard(
     assert listed[1010] == listed[2010], listed
 
 
-def test_symptom_p23_rule18_boundary_p23fix_e2_a_tail_across_a_shard_boundary_lists_two_shards(
+def test_a_tail_across_a_shard_boundary_lists_two_shards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, history: Callable[[int, Path], Path]
 ) -> None:
     """A tail from entry 1991 to 2003 lists at most 2 x 1000 names and no shard before the checkpoint's."""
@@ -1189,12 +1183,10 @@ def test_symptom_p23_rule18_boundary_p23fix_e2_a_tail_across_a_shard_boundary_li
     assert sum(names for _, names in shards) <= 2000, shards
 
 
-# --- upgrade (rule 19 and the upgrade rows) -----------------------------------------------------
+# --- upgrade (spec rule 19 and the upgrade rows) -----------------------------------------------------
 
 
-def test_symptom_p23_rule19_p23fix_e3_the_upgrade_swaps_schema_json_by_compare_and_swap(
-    tmp_path: Path, tap: Tap
-) -> None:
+def test_the_upgrade_swaps_schema_json_by_compare_and_swap(tmp_path: Path, tap: Tap) -> None:
     """Another upgrader's schema.json written before the swap is kept, and the swap is not an error."""
     store = fixture_store(tmp_path, "v018-minimal")
     other = {"schema_version": "v3", "layout": "ledger-v1", "created_at": 1, "by": "other"}
@@ -1232,7 +1224,7 @@ def _first_ingest_of_an_old_store(
     return store, m
 
 
-def test_symptom_p23_upgrade_v018_p23fix_e3_a_v018_store_is_correct_on_its_first_ingest(
+def test_first_ingest_of_a_v018_store_numbers_each_ended_run_once_and_keeps_coverage_and_failed_status(
     tmp_path: Path,
 ) -> None:
     """Every ended run of a v0.1.8 store is numbered once, its failed run still counts as a run."""
@@ -1243,7 +1235,7 @@ def test_symptom_p23_upgrade_v018_p23fix_e3_a_v018_store_is_correct_on_its_first
     ]
 
 
-def test_symptom_p23_upgrade_branch_p23fix_e3_a_store_of_the_branch_is_correct_on_its_first_ingest(
+def test_first_ingest_of_a_branch_store_numbers_ended_runs_once_and_removes_the_old_layout_directories(
     tmp_path: Path,
 ) -> None:
     """Ended runs of a pre-ledger store of this branch are numbered once; active/ and compact/ go."""
@@ -1265,7 +1257,7 @@ def _upgraded_state(store: Path) -> dict[str, Any]:
     }
 
 
-def test_symptom_p23_upgrade_crash_p23fix_e3_a_kill_between_steps_leaves_the_same_upgrade(
+def test_a_kill_between_steps_leaves_the_same_upgrade(
     tmp_path: Path,
 ) -> None:
     """A kill before the first write of each upgrade step leaves a store the next writer upgrades alike."""
@@ -1292,7 +1284,7 @@ def test_symptom_p23_upgrade_crash_p23fix_e3_a_kill_between_steps_leaves_the_sam
 
 
 @pytest.mark.concurrency
-def test_symptom_p23_upgrade_concurrent_p23fix_e3_twelve_upgraders_number_every_run_once(
+def test_twelve_upgraders_number_every_run_once(
     tmp_path: Path,
 ) -> None:
     """Twelve processes that start at once on a v0.1.8 store leave the fold of one upgrader."""
@@ -1315,9 +1307,7 @@ def test_symptom_p23_upgrade_concurrent_p23fix_e3_twelve_upgraders_number_every_
     assert reader.slot_coverage(product=PRODUCT) == one.slot_coverage(product=PRODUCT)
 
 
-def test_symptom_p23_upgrade_new_run_p23fix_e3_an_upgrader_that_scans_late_numbers_nothing_more(
-    tmp_path: Path, tap: Tap
-) -> None:
+def test_an_upgrader_that_scans_late_numbers_nothing_more(tmp_path: Path, tap: Tap) -> None:
     """An upgrader that lists runs/ after another upgrader finished and a new run completed stops."""
     store = fixture_store(tmp_path, "v018-minimal")
     elsewhere = open_manager(tmp_path)
@@ -1330,9 +1320,7 @@ def test_symptom_p23_upgrade_new_run_p23fix_e3_an_upgrader_that_scans_late_numbe
     assert sorted(ids) == sorted([*OLD_RUNS, "ledger-upgrade", "x", "y"]), ids
 
 
-def test_symptom_p23_upgrade_late_steps_p23fix_e3_a_late_upgrader_writes_removes_and_numbers_nothing(
-    tmp_path: Path, tap: Tap
-) -> None:
+def test_a_late_upgrader_writes_removes_and_numbers_nothing(tmp_path: Path, tap: Tap) -> None:
     """An upgrader that scanned before another finished writes no marker, no second fence, removes nothing."""
     store = fixture_store(tmp_path, "v018-minimal")
     elsewhere, numbering, seen_schema = open_manager(tmp_path), [], []
@@ -1368,7 +1356,7 @@ def test_symptom_p23_upgrade_late_steps_p23fix_e3_a_late_upgrader_writes_removes
     assert all((fc(store) / old / "sentinel").exists() for old in ("active", "compact"))
 
 
-def test_symptom_p23_fresh_store_p23fix_e3_two_writers_on_an_empty_target_start_no_upgrade(
+def test_two_writers_on_an_empty_target_start_no_upgrade(
     tmp_path: Path,
 ) -> None:
     """Two writers that start at once on an empty target both leave schema.json v3 and no upgrade fence."""
@@ -1399,7 +1387,7 @@ def test_symptom_p23_fresh_store_p23fix_e3_two_writers_on_an_empty_target_start_
         *("snapshot-dry", "snapshot-inventory-dry", "multires-dry"),
     ],
 )
-def test_symptom_p23_upgrade_unknown_layout_p23fix_e3_a_writer_refuses_a_layout_it_does_not_know(
+def test_a_writer_refuses_a_layout_it_does_not_know(
     tmp_path: Path, command: str, schema: str, named: str
 ) -> None:
     """Every writing entry point exits 1, names the layout and leaves every byte of the target as it was.
@@ -1456,7 +1444,7 @@ def test_symptom_p23_upgrade_unknown_layout_p23fix_e3_a_writer_refuses_a_layout_
 @pytest.mark.parametrize(
     "call", ["blob", "journal", "inventory", "release", "current"],
 )  # fmt: skip
-def test_symptom_p23_upgrade_unknown_layout_p23fix_e3_a_control_plane_writer_refuses_a_layout_it_does_not_know(
+def test_a_control_plane_writer_refuses_a_layout_it_does_not_know(
     tmp_path: Path, call: str
 ) -> None:
     """A blob, journal, inventory or release write names the layout and changes no byte of the store.
@@ -1501,7 +1489,7 @@ def test_symptom_p23_upgrade_unknown_layout_p23fix_e3_a_control_plane_writer_ref
         assert tree() == before
 
 
-def test_symptom_p23_a6_p23fix_e3_the_first_maintenance_run_on_a_v2_store_scans_runs_once(
+def test_the_first_maintenance_run_on_a_v2_store_scans_runs_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The admission of a maintenance run on a v0.1.8 store lists runs/ once, and upgrades the store."""
@@ -1520,7 +1508,7 @@ def test_symptom_p23_a6_p23fix_e3_the_first_maintenance_run_on_a_v2_store_scans_
     assert json.loads((fc(store) / "schema.json").read_text())["layout"] == "ledger-v1"
 
 
-def test_symptom_p23_inventory_schema_p23fix_e3_documents_before_and_after_an_upgrade_skip_schema_json(
+def test_documents_before_and_after_an_upgrade_skip_schema_json(
     tmp_path: Path,
 ) -> None:
     """A metadata capture names the same documents before and after an upgrade; no inventory lists schema.json."""
@@ -1583,9 +1571,7 @@ _CARRIER_RETIRED = pytest.mark.parametrize("replaced", [True, False], ids=["repl
 
 
 @_CARRIER_RETIRED
-def test_symptom_p23_upgrade_overwrite_p23fix_e3_a_v018_carrier_retired_keeps_the_old_span_trimmed(
-    tmp_path: Path, replaced: bool
-) -> None:
+def test_a_v018_carrier_retired_keeps_the_old_span_trimmed(tmp_path: Path, replaced: bool) -> None:
     """The old span keeps the slots the carrier left it for good, whatever happens to the carrier."""
     m = _carrier_retired(tmp_path, replaced)
 
@@ -1595,16 +1581,14 @@ def test_symptom_p23_upgrade_overwrite_p23fix_e3_a_v018_carrier_retired_keeps_th
 
 
 @_CARRIER_RETIRED
-def test_symptom_p23_upgrade_overwrite_p23fix_e3_a_v018_carrier_retired_leaves_its_slots_uncovered(
-    tmp_path: Path, replaced: bool
-) -> None:
+def test_a_v018_carrier_retired_leaves_its_slots_uncovered(tmp_path: Path, replaced: bool) -> None:
     """Once the carrier, or its replacement, is removed its payload is gone: no span covers its slots."""
     m = _carrier_retired(tmp_path, replaced)
 
     assert m.slot_coverage(product=PRODUCT) == {"grp": ((0, 4), (6, 10))}
 
 
-def test_symptom_p23_upgrade_late_completion_p23fix_e3_an_old_started_run_completed_after_the_upgrade_keeps_its_spans(
+def test_an_old_started_run_completed_after_the_upgrade_keeps_its_spans(
     tmp_path: Path,
 ) -> None:
     """A run started by v0.1.8 and completed by this version stays complete over the spans it recorded."""
@@ -1622,6 +1606,47 @@ def test_symptom_p23_upgrade_late_completion_p23fix_e3_an_old_started_run_comple
     assert [s.slot_ranges for s in m.spans_of_run(product=PRODUCT, run_id="run-started")] == [((40, 50),)]  # fmt: skip
     assert m.slot_coverage(product=PRODUCT) == {"grp": ((0, 50),)}
     assert run_json(store, "run-started")["status"] == "complete"
+
+
+def test_a_carried_over_run_takes_a_span_and_completes_without_a_restart(tmp_path: Path) -> None:
+    """A writer joining a run the upgrade carried over is not refused: the span lands and the run completes."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    m = open_manager(tmp_path)
+    run(m, "new", "grp", (30, 40))  # the first write upgrades the store
+
+    span(m, "run-started", "grp", 60, 70)
+    finish(m, "run-started")
+
+    assert run_json(store, "run-started")["status"] == "complete"
+    assert [s.slot_ranges for s in m.spans_of_run(product=PRODUCT, run_id="run-started")] == [((60, 70),)]  # fmt: skip
+
+
+def test_a_fresh_manager_records_an_event_into_a_carried_over_run_without_refusal(
+    tmp_path: Path,
+) -> None:
+    """A manager that never saw the run before the upgrade records an audit event into it, then completes it."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    upgrader = open_manager(tmp_path)
+    run(upgrader, "new", "grp", (30, 40))  # the first write upgrades the store
+    upgrader.close()
+    fresh = open_manager(tmp_path)
+
+    fresh.record_schema_verification(
+        product=PRODUCT,
+        run_id="run-started",
+        group="grp",
+        plugin="t",
+        schema_hash="h",
+        verified_at="2024-01-01T00:00:00",
+        expected_time_count=1,
+    )
+    finish(fresh, "run-started")
+
+    assert run_json(store, "run-started")["status"] == "complete"
+    segments = sorted((fc(store) / "runs/run-started").glob("events-*.jsonl"))
+    logged = [json.loads(line) for p in segments for line in p.read_text().splitlines()]
+    verified = [e for e in logged if e.get("event_type") == "schema_verification"]
+    assert [(e["record"]["run_id"], e["record"]["group"], e["record"]["schema_hash"]) for e in verified] == [("run-started", "grp", "h")], logged  # fmt: skip
 
 
 def test_legacy_marker_restart_abandons_the_legacy_attempt_and_the_sweep_leaves_it_complete(
@@ -1647,7 +1672,47 @@ def test_legacy_marker_restart_abandons_the_legacy_attempt_and_the_sweep_leaves_
     assert legacy not in markers(store, "run-started")
 
 
-def test_symptom_p23_upgrade_sweep_p23fix_e3_the_sweep_of_an_old_started_run_leaves_its_run_json_abandoned(
+def test_legacy_abandon_concurrent_restarts_of_two_runs_number_both_legacy_abandons(
+    tmp_path: Path, subtests: Any
+) -> None:
+    """Two upgraded runs restarted at one ledger head each get their own legacy abandon, before their restart."""
+    store = fixture_store(tmp_path, "v018-minimal")
+    first, second = open_manager(tmp_path), open_manager(tmp_path)
+    fs, control = first.repo._control_fs(STORE)
+    RunEventWriter(fs=fs, control_uri=control, product=STORE, run_id="other").close()
+    run(first, "new", "grp", (30, 40))  # the first write upgrades the store
+    ledger = importlib.import_module("firecube.core.controlplane._ledger")
+    real, fired = ledger.number_abandon, []
+
+    def restart_other_first(book: Any, view: Any, run_id: str, attempt: str) -> Any:
+        if not fired:
+            fired.append(True)
+            start(second, "other")
+        return real(book, view, run_id, attempt)
+
+    try:
+        with patch.object(ledger, "number_abandon", restart_other_first):
+            start(first, "run-started")
+        finish(first, "run-started")
+        finish(second, "other")
+    finally:
+        first.close()
+        second.close()
+
+    log = entries(store)
+    for run_id in ("run-started", "other"):
+        with subtests.test(msg=run_id):
+            own = [e for e in log if e["run_id"] == run_id]
+            legacy = [
+                i
+                for i, e in enumerate(own)
+                if e["kind"] == "abandon" and e.get("attempt") == ledger.LEGACY_ATTEMPT
+            ]
+            assert len(legacy) == 1, (run_id, kinds(store))
+            assert [e["kind"] for e in own[legacy[0] :]] == ["abandon", "complete"], (run_id, kinds(store))  # fmt: skip
+
+
+def test_the_sweep_of_an_old_started_run_leaves_its_run_json_abandoned(
     tmp_path: Path,
 ) -> None:
     """The first write is the sweep itself: the stale v0.1.8 run ends abandoned in run.json and in the ledger."""
@@ -1662,7 +1727,7 @@ def test_symptom_p23_upgrade_sweep_p23fix_e3_the_sweep_of_an_old_started_run_lea
     assert markers(store, "run-started") == []
 
 
-def test_symptom_p23_upgrade_scan_once_p23fix_e3_an_unstamped_v018_store_lists_runs_once_on_its_first_write(
+def test_an_unstamped_v018_store_lists_runs_once_on_its_first_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The v0.1.8 store holds no product.json: the label check and the upgrade share one listing of runs/."""
@@ -1677,7 +1742,7 @@ def test_symptom_p23_upgrade_scan_once_p23fix_e3_an_unstamped_v018_store_lists_r
     assert len(scans) == 1, scans
 
 
-def test_symptom_p23_upgrade_damaged_schema_p23fix_e3_a_store_of_runs_with_a_damaged_schema_json_is_not_upgraded(
+def test_a_store_of_runs_with_a_damaged_schema_json_is_not_upgraded(
     tmp_path: Path,
 ) -> None:
     """Bytes that are no JSON name no layout: the writer refuses, and does not replace the document."""
@@ -1691,7 +1756,7 @@ def test_symptom_p23_upgrade_damaged_schema_p23fix_e3_a_store_of_runs_with_a_dam
     assert not (fc(store) / "ledger").exists() and kinds(store) == []
 
 
-def test_symptom_p23_upgrade_empty_schema_p23fix_e3_an_empty_schema_json_reads_as_the_old_layout_and_upgrades(
+def test_an_empty_schema_json_reads_as_the_old_layout_and_upgrades(
     tmp_path: Path,
 ) -> None:
     """A schema.json that holds `{}` names no layout; the store has runs, so the first writer upgrades it."""
@@ -1750,7 +1815,7 @@ def _stop_upgrade_at(monkeypatch: pytest.MonkeyPatch, method: str, *, after: boo
     monkeypatch.setattr(LegacyUpgrade, method, cut)
 
 
-def test_symptom_p23_b1_p23fix_e3_a_foreign_checkpoint_at_the_head_is_replaced_by_the_rebuilt_one(
+def test_a_foreign_checkpoint_at_the_head_is_replaced_by_the_rebuilt_one(
     tmp_path: Path,
 ) -> None:
     """A self-consistent checkpoint of other spans at the upgrade's head number never hides the history."""
@@ -1768,7 +1833,7 @@ def test_symptom_p23_b1_p23fix_e3_a_foreign_checkpoint_at_the_head_is_replaced_b
     assert _manifests(store) == [f"00000000/{5:020d}.json"], "a foreign manifest still stands"
 
 
-def test_symptom_p23_b1_p23fix_e3_a_foreign_manifest_at_a_later_number_is_gone_when_the_ledger_reaches_it(
+def test_a_foreign_manifest_at_a_later_number_is_gone_when_the_ledger_reaches_it(
     tmp_path: Path,
 ) -> None:
     """The checkpoint a writer makes at number 9 is its own, not the foreign manifest that sat there."""
@@ -1790,7 +1855,7 @@ def test_symptom_p23_b1_p23fix_e3_a_foreign_manifest_at_a_later_number_is_gone_w
     assert coverage["grp"] == ((0, 30),)
 
 
-def test_symptom_p23_b1_p23fix_e3_a_checkpoint_a_crashed_upgrader_left_is_kept_byte_for_byte(
+def test_a_checkpoint_a_crashed_upgrader_left_is_kept_byte_for_byte(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rerun of an upgrade that died before the swap rebuilds the same manifest and leaves it alone."""
@@ -1819,7 +1884,7 @@ def test_symptom_p23_b1_p23fix_e3_a_checkpoint_a_crashed_upgrader_left_is_kept_b
     [("refused", ManifestError), ("lost", ControlPlaneCorruptionError)],
     ids=["swap_refused_every_time", "swap_reports_success_and_lands_nothing"],
 )
-def test_symptom_p23_b1_p23fix_e3_a_manifest_that_cannot_be_replaced_leaves_the_store_v2(
+def test_a_manifest_that_cannot_be_replaced_leaves_the_store_v2(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, error: type[Exception]
 ) -> None:
     """The layout is not committed while a foreign manifest at the head stands; the next writer upgrades."""
@@ -1855,7 +1920,7 @@ def _rename_old_run(store: Path, old: str, new: str) -> None:
 
 
 @pytest.mark.parametrize("later_failed", [True, False], ids=["with_a_later_failed_run", "alone"])
-def test_symptom_p23_b3_p23fix_e3_a_legacy_run_named_fence_is_numbered_beside_the_fence_run(
+def test_a_legacy_run_named_fence_is_numbered_beside_the_fence_run(
     tmp_path: Path, later_failed: bool
 ) -> None:
     """The token of the fence is no run's token: both entries stand once and the legacy record is untouched."""
@@ -1877,7 +1942,7 @@ def test_symptom_p23_b3_p23fix_e3_a_legacy_run_named_fence_is_numbered_beside_th
     assert (fc(store) / "runs/ledger-upgrade").is_dir()
 
 
-def test_symptom_p23_b3_p23fix_e3_a_legacy_run_named_ledger_upgrade_keeps_its_entry_and_the_fence_takes_another_id(
+def test_a_legacy_run_named_ledger_upgrade_keeps_its_entry_and_the_fence_takes_another_id(
     tmp_path: Path,
 ) -> None:
     """The fence run never takes the id of a run the cube holds, so its record is not the fence's."""
@@ -1897,7 +1962,7 @@ def test_symptom_p23_b3_p23fix_e3_a_legacy_run_named_ledger_upgrade_keeps_its_en
 @pytest.mark.parametrize(
     "edit", [{"kind": "complete"}, {"run_id": "other-run"}], ids=["kind", "run"]
 )
-def test_symptom_p23_b3_p23fix_e3_an_entry_with_the_fence_token_for_another_kind_or_run_is_refused(
+def test_an_entry_with_the_fence_token_for_another_kind_or_run_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edit: dict[str, str]
 ) -> None:
     """An entry that carries the fence's token but is not the fence stops the upgrade; schema.json stays v2."""
@@ -1937,11 +2002,11 @@ def test_wedged_upgrade_message_names_the_run_that_ended_and_the_recovery_headin
     assert "run the command again" not in text
 
 
-# --- lifecycle rules 21 to 27 ---------------------------------------------------------------------
+# --- lifecycle, spec rules 21 to 27 ---------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(("case", "shift", "stale"), [("fresh_marker_old_run_json", 0, False), ("shift_121", 121, True), ("shift_119", 119, False)])  # fmt: skip
-def test_symptom_p23_rule21_p23fix_e1a_the_heartbeat_of_an_attempt_is_its_marker_hb(
+def test_the_heartbeat_of_an_attempt_is_its_marker_hb(
     tmp_path: Path, case: str, shift: int, stale: bool
 ) -> None:
     """A run is stale 120 s after the hb of its marker, whatever the updated_at of its run.json says."""
@@ -1959,7 +2024,7 @@ def test_symptom_p23_rule21_p23fix_e1a_the_heartbeat_of_an_attempt_is_its_marker
     assert found == (["a"] if stale else [])
 
 
-def test_symptom_p23_rule22_p23fix_e1a_run_json_is_written_only_by_the_attempt_it_names(
+def test_run_json_is_written_only_by_the_attempt_it_names(
     tmp_path: Path,
 ) -> None:
     """The old attempt of a restarted run id cannot overwrite the run.json of the new one."""
@@ -2029,9 +2094,7 @@ def test_superseded_attempt_span_is_refused_and_stays_out_of_the_new_attempt(
     assert '"group"' not in written, "the replaced process wrote a span event into the new attempt"
 
 
-def test_symptom_p23_rule23_p23fix_e1a_an_abandon_that_a_completion_beat_reports_it(
-    tmp_path: Path, tap: Tap
-) -> None:
+def test_an_abandon_that_a_completion_beat_reports_it(tmp_path: Path, tap: Tap) -> None:
     """The abandoner reads back, sees the completion came first, changes nothing more and says so."""
     store, m, other = tmp_path / STORE, open_manager(tmp_path), open_manager(tmp_path)
     start(m, "a")
@@ -2068,7 +2131,7 @@ def test_symptom_p23_rule23_p23fix_e1a_an_abandon_that_a_completion_beat_reports
     assert len(m.spans_of_run(product=PRODUCT, run_id="a")) == 1
 
 
-def test_symptom_p23_rule24_p23fix_e1a_removing_a_tombstone_first_makes_sure_of_an_abandon_entry(
+def test_removing_a_tombstone_first_makes_sure_of_an_abandon_entry(
     tmp_path: Path,
 ) -> None:
     """An abandoner that died after its tombstone leaves a marker; the sweep numbers the abandon first."""
@@ -2088,7 +2151,7 @@ def test_symptom_p23_rule24_p23fix_e1a_removing_a_tombstone_first_makes_sure_of_
     assert markers(store, "a") == []
 
 
-def test_symptom_p23_rule25_after_entry_error_p23fix_e1a_an_error_after_the_entry_records_no_failure(
+def test_an_error_after_the_entry_records_no_failure(
     tmp_path: Path, tap: Tap, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A run.json write that raises after the entry exits 0 with a warning; the next writer finishes it."""
@@ -2119,9 +2182,7 @@ def test_symptom_p23_rule25_after_entry_error_p23fix_e1a_an_error_after_the_entr
 
 
 @pytest.mark.parametrize("case", ["ledger_head", "parquet_template"])
-def test_symptom_p23_rule26_p23fix_e1a_a_run_refused_before_its_first_write_takes_no_number(
-    tmp_path: Path, case: str
-) -> None:
+def test_a_run_refused_before_its_first_write_takes_no_number(tmp_path: Path, case: str) -> None:
     """The exclusive claim refuses a run: the ledger head stays, the run is failed, a fresh target stays fresh."""
     if case == "ledger_head":
         m, other, store = open_manager(tmp_path), open_manager(tmp_path), tmp_path / STORE
@@ -2162,7 +2223,7 @@ def test_symptom_p23_rule26_p23fix_e1a_a_run_refused_before_its_first_write_take
     assert list((tmp_path / "parquet_safety").glob("*.parquet"))
 
 
-def test_symptom_p23_rule27_p23fix_e1a_markers_are_flat_names_and_the_listing_does_not_grow(
+def test_markers_are_flat_names_and_the_listing_does_not_grow(
     tmp_path: Path,
 ) -> None:
     """A live run is one flat key under attempts/, and 1000 finished runs leave that listing empty."""
@@ -2197,9 +2258,7 @@ def test_symptom_p23_rule27_p23fix_e1a_markers_are_flat_names_and_the_listing_do
         ),
     ],
 )
-def test_symptom_p23_concurrency_p23fix_e1a_twelve_processes_take_each_number_once(
-    tmp_path: Path, where: str
-) -> None:
+def test_twelve_processes_take_each_number_once(tmp_path: Path, where: str) -> None:
     """Twelve processes of twenty commits each give the numbers 1 to 240 once, and the fold of them."""
     s3 = None
     if where == "ceph":
@@ -2227,11 +2286,11 @@ def test_symptom_p23_concurrency_p23fix_e1a_twelve_processes_take_each_number_on
                 )
 
 
-# --- repairs of the first review: footprint, read-back, sweep fence, heartbeat, lock --------------
+# --- footprint, read-back, sweep fence, heartbeat, lock --------------
 
 
 @pytest.mark.parametrize("later", [False, True], ids=["span_before_join", "spans_both_sides"])
-def test_symptom_p23_b1_p23fix_e1a_a_run_written_by_two_managers_keeps_the_footprint_of_its_spans(
+def test_a_run_written_by_two_managers_keeps_the_footprint_of_its_spans(
     tmp_path: Path, later: bool
 ) -> None:
     """The footprint of a run that changed hands is that of one writer; a lost one misses a conflict."""
@@ -2254,7 +2313,7 @@ def test_symptom_p23_b1_p23fix_e1a_a_run_written_by_two_managers_keeps_the_footp
     assert second.spans_overlapping(product=PRODUCT, group="g", start=low, end=low + 10)
 
 
-def test_symptom_p23_b1_p23fix_e1a_an_unreadable_segment_before_the_join_makes_the_footprint_unknown(
+def test_an_unreadable_segment_before_the_join_makes_the_footprint_unknown(
     tmp_path: Path, tap: Tap
 ) -> None:
     """A footprint that cannot be rebuilt is null, so the span still overlaps; it is never empty."""
@@ -2279,7 +2338,7 @@ def test_symptom_p23_b1_p23fix_e1a_an_unreadable_segment_before_the_join_makes_t
     ("keeps_failing", "then"),
     [(False, "nothing"), (True, "failure"), (True, "failure_elsewhere"), (True, "abandon")],
 )
-def test_symptom_p23_b2_p23fix_e1a_a_completion_whose_read_back_fails_stays_a_completion(
+def test_a_completion_whose_read_back_fails_stays_a_completion(
     tmp_path: Path, tap: Tap, keeps_failing: bool, then: str
 ) -> None:
     """After its entry exists no failure, abandon or later writer turns a completion into anything else."""
@@ -2331,7 +2390,7 @@ def test_symptom_p23_b2_p23fix_e1a_a_completion_whose_read_back_fails_stays_a_co
     ["renewal_alone", "claim_and_renewal", "claim_before_tombstone", "claim_after_tombstone",
      "claim_after_final_listing", "marker_changes_after_tombstone", "marker_changes_before_delete"],
 )  # fmt: skip
-def test_symptom_p23_b3_p23fix_e1a_the_sweep_keeps_a_marker_while_its_run_may_still_hold_a_claim(
+def test_the_sweep_keeps_a_marker_while_its_run_may_still_hold_a_claim(
     tmp_path: Path, tap: Tap, case: str
 ) -> None:
     """A renewal or a claim that lands during the sweep never leaves a held claim without its marker."""
@@ -2380,7 +2439,7 @@ def test_symptom_p23_b3_p23fix_e1a_the_sweep_keeps_a_marker_while_its_run_may_st
 
 
 @pytest.mark.parametrize("case", ["tombstoned_refuses", "live_claim_survives_sweep"])
-def test_symptom_p23_b3_stall_p23fix_e1a_the_claim_fence_never_waits_for_a_stalled_heartbeat_write(
+def test_the_claim_fence_never_waits_for_a_stalled_heartbeat_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """A claim is answered while the marker's heartbeat write hangs; a granted one keeps the marker."""
@@ -2438,7 +2497,7 @@ def test_symptom_p23_b3_stall_p23fix_e1a_the_claim_fence_never_waits_for_a_stall
 @pytest.mark.parametrize(
     ("category", "name"), [("zarr_append", "{group}"), ("zarr_schema_global", "{group}:setup")]
 )
-def test_symptom_p23_b3_fence_p23fix_f3_an_ended_attempt_takes_no_append_or_schema_claim(
+def test_an_ended_attempt_takes_no_append_or_schema_claim(
     tmp_path: Path, category: str, name: str, group: str, ended: str
 ) -> None:
     """A marker-covered claim of an attempt whose marker is tombstoned or gone is refused and not kept."""
@@ -2461,7 +2520,7 @@ def test_symptom_p23_b3_fence_p23fix_f3_an_ended_attempt_takes_no_append_or_sche
 
 
 @pytest.mark.parametrize("group", ["new_group", "a/b", "/F024"])
-def test_symptom_p23_b3_fence_p23fix_f3_an_ingest_swept_before_its_first_append_claim_writes_no_payload(
+def test_an_ingest_swept_before_its_first_append_claim_writes_no_payload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, group: str
 ) -> None:
     """The sweep removes a paused ingest's marker before its append claim on an unstored group."""
@@ -2523,7 +2582,7 @@ def test_symptom_p23_b3_fence_p23fix_f3_an_ingest_swept_before_its_first_append_
     assert not list((tmp_path / label).rglob("value/zarr.json")), "the swept ingest wrote a payload"
 
 
-def test_symptom_p23_n1_p23fix_e1a_a_failed_start_leaves_no_heartbeat_renewing_its_marker(
+def test_a_failed_start_leaves_no_heartbeat_renewing_its_marker(
     tmp_path: Path, tap: Tap, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """After a start that raised and a closed manager, nothing keeps the marker fresh."""
@@ -2548,7 +2607,7 @@ def test_symptom_p23_n1_p23fix_e1a_a_failed_start_leaves_no_heartbeat_renewing_i
     assert [t.name for t in new if t.name.startswith("firecube-attempt")] == []
 
 
-def test_symptom_p23_lock_p23fix_e1a_two_finishes_of_one_run_in_one_manager_number_one_completion(
+def test_two_finishes_of_one_run_in_one_manager_number_one_completion(
     tmp_path: Path, tap: Tap
 ) -> None:
     """The second finisher waits for the first and ends in the same state; neither fails."""
@@ -2582,7 +2641,7 @@ def test_symptom_p23_lock_p23fix_e1a_two_finishes_of_one_run_in_one_manager_numb
     assert run_json(store, "a")["status"] == "complete" and markers(store, "a") == []
 
 
-# --- the lifecycle under interleavings of its storage calls (P15, P20) ---------------------------
+# --- the lifecycle under interleavings of its storage calls ---------------------------
 
 ACTORS = ("complete", "abandon", "restart", "sweep", "recover", "admit", "heartbeat")
 SKEW = {"sweep": 4000.0, "recover": 200.0}  # seconds a sweeper's clock runs ahead of the owners'
@@ -2832,14 +2891,14 @@ def stranded(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, int]:
     [*itertools.combinations_with_replacement(ACTORS, 2), ("heartbeat", "touch"), ()],
     ids=lambda g: "+".join(g) or "triples",
 )
-def test_symptom_p23_interleave_p23fix_e1a_no_interleaving_of_the_lifecycle_breaks_an_invariant(
+def test_no_interleaving_of_the_lifecycle_breaks_an_invariant(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     stranded: tuple[Path, int],
     scope: str,
     group: tuple[str, ...],
 ) -> None:
-    """Each pair of actors (exhaustive up to 12 steps, else 100 draws) and three seeded ones hold P15.
+    """Each pair of actors (exhaustive up to 12 steps, else 100 draws) and three seeded ones keep every invariant of the lifecycle.
 
     Some histories start nine entries in, so a checkpoint writer races the others: the answers
     after the history are those of the fold of every entry (`won`).
@@ -2903,7 +2962,7 @@ def test_symptom_p23_interleave_p23fix_e1a_no_interleaving_of_the_lifecycle_brea
             )
 
 
-# --- the checkpoint against the rules of the ledger (rules 5, 14, 15 and 20; P2) ----------------
+# --- the checkpoint against the rules of the ledger (spec rules 5, 14, 15 and 20) ----------------
 
 
 def asked(parent: Path, *, runs: bool = True) -> dict[str, Any]:
@@ -3008,7 +3067,7 @@ def twice_ended(
 
 
 @pytest.mark.parametrize("where", ["second_in_the_tail", "both_folded"])
-def test_symptom_p23_rule05_p23fix_e2_two_terminal_entries_of_one_attempt_answer_as_the_fold_of_entry_1(
+def test_two_terminal_entries_of_one_attempt_answer_as_the_fold_of_entry_1(
     tmp_path: Path, twice_ended: tuple[str, Callable[[Path], Path]], where: str
 ) -> None:
     """The first terminal entry of an attempt wins, whether the second is in the tail or in the checkpoint."""
@@ -3029,7 +3088,7 @@ def test_symptom_p23_rule05_p23fix_e2_two_terminal_entries_of_one_attempt_answer
     assert through_checkpoint["coverage"] == {"g": ((0, 10),)}, "the second end of the attempt took effect"  # fmt: skip
 
 
-def test_symptom_p23_rule14_p23fix_e2_the_manifest_of_a_checkpoint_is_the_same_from_any_base(
+def test_the_manifest_of_a_checkpoint_is_the_same_from_any_base(
     tmp_path: Path, twice_ended: tuple[str, Callable[[Path], Path]]
 ) -> None:
     """Checkpoint 11 folded from checkpoint 10 and from nothing is the same file, duplicate end included."""
@@ -3045,7 +3104,7 @@ def test_symptom_p23_rule14_p23fix_e2_the_manifest_of_a_checkpoint_is_the_same_f
 
 
 @pytest.mark.parametrize("hint_at", [9000, 999, 1999])
-def test_symptom_p23_rule15_p23fix_e2_a_hint_off_the_head_numbers_the_next_entry_at_head_plus_one(
+def test_a_hint_off_the_head_numbers_the_next_entry_at_head_plus_one(
     tmp_path: Path, history: Callable[[int, Path], Path], hint_at: int
 ) -> None:
     """A hint beyond the head, or at the end of a shard behind it, loses no entry and pins no hint."""
@@ -3077,8 +3136,10 @@ class _Stop(BaseException):
 
 
 @pytest.mark.parametrize("error", [OSError, _ClientError, _Stop])
-def test_symptom_p23_final_b1_audit_failure_after_commit(tmp_path: Path, error: type) -> None:
-    """D22: an Exception from the audit append after the terminal entry commits warns and never fails the run."""
+def test_audit_failure_after_commit_warns_and_never_fails_the_run(
+    tmp_path: Path, error: type
+) -> None:
+    """An Exception from the audit append after the terminal entry commits warns and never fails the run."""
     store = tmp_path / STORE
     m = open_manager(tmp_path)
     real = FsspecFilesystem.create_if_absent

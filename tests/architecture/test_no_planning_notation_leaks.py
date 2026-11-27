@@ -66,6 +66,59 @@ def test_no_planning_notation_leaks_in_src_firecube() -> None:
     assert hits == [], "planning-notation leaks still present:\n" + "\n".join(hits)
 
 
+TESTS_ROOT = REPO_ROOT / "tests"
+
+# Plan tags in test function names, parametrize ids and case ids.
+TEST_NAME_TAG_PATTERNS = [
+    r"symptom_",
+    r"p[0-9]+fix",
+    r"_rule[0-9]{2}",
+    r"test_p[0-9]+_",
+    r"_pr[0-9]+_",
+]
+
+# Plan tags in comments and docstrings.
+TEST_TEXT_TAG_PATTERNS = [
+    r"\((P|D)[0-9]+[a-z]?\)",
+    r"\(rule [0-9]+\)",
+]
+
+
+def _plan_tag_hits(label: str, text: str) -> list[str]:
+    compiled = [re.compile(pattern) for pattern in TEST_NAME_TAG_PATTERNS + TEST_TEXT_TAG_PATTERNS]
+    return [
+        f"{label}:{line_number}: {line.strip()}"
+        for line_number, line in enumerate(text.splitlines(), start=1)
+        if any(pattern.search(line) for pattern in compiled)
+    ]
+
+
+def _test_sources() -> list[Path]:
+    # This file is skipped: its patterns and samples contain the tags it hunts.
+    return [
+        path for path in _python_sources(TESTS_ROOT) if path.resolve() != Path(__file__).resolve()
+    ]
+
+
+def test_no_plan_tags_in_tests() -> None:
+    """Test names, ids, comments and docstrings under ``tests/`` carry no plan tag."""
+    hits: list[str] = []
+    for path in _test_sources():
+        hits.extend(_plan_tag_hits(str(path.relative_to(REPO_ROOT)), path.read_text("utf-8")))
+
+    assert hits == [], "plan tags still present under tests/:\n" + "\n".join(hits)
+
+
+def test_plan_tag_check_flags_tagged_samples_and_passes_clean_ones() -> None:
+    """The tag check reports tagged names and comments and stays silent on clean text."""
+    tagged = "def test_x_symptom_p23_y_p23fix_e1a(): pass\n# see (P12) and (rule 8)\n"
+    # (B7), (A6) and (B3) are fixture-plugin stage labels, not plan tags.
+    clean = "def test_backoff_caps_at_retry_ceiling(): pass\n# see the ceiling (B7) (A6) (B3)\n"
+
+    assert len(_plan_tag_hits("sample", tagged)) == 2
+    assert _plan_tag_hits("sample", clean) == []
+
+
 def test_false_positive_sources_are_not_flagged() -> None:
     """CF-1.8 citations and Prometheus mentions are not planning notation."""
     hits = _collect_hits(

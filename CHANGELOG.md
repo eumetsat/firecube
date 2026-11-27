@@ -491,8 +491,12 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     exit code is 1. The refusal of an ingest to a fresh output names no run and
     no command.
   - A damaged run that has event segments also stops the commands that read the
-    spans. These are `chunks list`, `chunks compact rebuild` and an ingest that
-    appends. Each exits 1, names the run and prints the abandon command.
+    spans. These are `chunks list` and `chunks compact rebuild`. Each exits 1,
+    names the run and prints the abandon command.
+  - An ingest with `validate_zarr=true` or `force_reingest=true` reads the
+    spans too, and a damaged segment stops it the same way. A `force_reingest`
+    with no slice keys meets the segment only after its payload writes. A plain
+    `resume_existing` append reads no history and is not stopped.
   - The printed abandon command carries `--yes-i-really-mean-it` when the run
     has event segments. Without segments it carries no such flag. Every refusal
     that prints the command follows this rule.
@@ -654,6 +658,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     that entry. No automatic recovery exists.
   - The restore refuses an archive with a damaged ledger before it writes. The
     dry run refuses it too. An example is a checkpoint with no ledger entry.
+  - A restore that the command refuses without `--overwrite` does not upgrade
+    the existing target. A dry run does not upgrade it either. A restore with
+    `--overwrite` upgrades an existing target of the old layout before its
+    admission checks.
   - A Tensogram archive records the ledger number of each run. The restore
     replays the runs in that order.
 - A maintenance command now checks the product with one listing of
@@ -722,6 +730,15 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   batch. It reads the state chunks that a batch overlaps, and no others. A staged
   run lists no payload-discovery key under `.firecube/` when it finds the Zarr
   groups of a target.
+  - GenericZarr writes the attribute `firecube_tail_generation` on the time
+    array. It replaces the value with a new token each time it cuts the tail of
+    a failed batch back to the length before the batch. A store without the
+    attribute is at the first generation.
+  - A run compares the token before it reuses its copy of the time coordinate.
+    Therefore a tail that was cut and then appended back to the same length is
+    not reused.
+  - A tool that compares the attributes of the time array sees the new
+    attribute after a failed batch.
 - `ChunkManager` renames its read methods. This affects code that reaches it
   through `product.manager` or `firecube.core.controlplane`. Read through
   `product.records` instead.
@@ -857,6 +874,11 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - Firecube ignores the old `.firecube/snapshots/` directory and
     `.firecube/LATEST.json`. Delete these files if you no longer need them.
   - The metric names do not change.
+  - The text output of `rebuild` now says "checkpoint", not "compact cache".
+    - A rebuild prints `Rebuilt checkpoint for <product>`.
+    - A dry run prints `Would rebuild checkpoint for product`.
+    - A refusal prints `Cannot rebuild checkpoint for <product>`.
+    - Change a script that matches the old text to match the new text.
 - `-t/--target` is now the one spelling of the product URI on every command
   that takes one. `firecube zarr preallocate` and `firecube zarr slots` now take
   `-t` as the short form.
@@ -1194,6 +1216,35 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   a non-zero code, although the restore was complete. Any error of that write
   becomes the warning, a storage client error of the obstore driver included.
   An interrupt still stops the command (decision of 2026-11-23).
+- A restart can replace the attempt of a run that another process still holds.
+  Once Firecube detects the replacement, that process records nothing more for
+  the run. Firecube detects it when it refuses the completion of that process.
+  - The process records the run again only if it starts the run again.
+  - A failure record or a span event of the old process no longer reaches the
+    new attempt after that refusal. Before, the failure record numbered a
+    failed entry for the new attempt.
+  - Before the detection, the old process can still write an event segment of
+    its own attempt.
+  - The new attempt completes the run as usual.
+- A restart of a run that the upgrade carried over now abandons the legacy
+  attempt of that run first, as any restart does. After the run completes, the
+  stale sweep removes the legacy marker and leaves the run `complete`.
+  - Two such runs that restart at the same time each abandon their own legacy
+    attempt.
+- The refusal after an interrupted upgrade now names the cause. It says that the
+  upgrade stopped after its fence. It names the run of an older release that
+  ended after that. It says that `schema.json` still names the old layout.
+  - The message no longer tells you to run the command again. Do not run it
+    again.
+  - It names the recovery "An upgrade interrupted while an older writer ran" on
+    the page `docs/operations/chunk-manager/recover.md`. Follow that recovery
+    with every writer stopped.
+  - The error class does not change.
+- `firecube chunks runs abandon --all-stale` no longer lists a run as abandoned
+  when a newer attempt of that run is already running at the time the sweep
+  lists the markers. It lists the run under "Skipped fresh". Before, it listed
+  the run under the abandoned runs. A restart that starts after that listing
+  can still appear as abandoned.
 
 ## [0.1.8] - 2026-11-02
 

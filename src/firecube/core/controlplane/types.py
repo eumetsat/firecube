@@ -464,9 +464,11 @@ class AbandonSweepResult:
     Attributes:
         previewed: Run ids that were stale when the sweep listed them. A dry run leaves out
             a run whose exclusive maintenance claim is fresh in the claim listing.
-        abandoned: Run ids the sweep abandoned that have no live attempt left.
+        abandoned: Run ids the sweep abandoned that have no live attempt left in the marker
+            listing it captured at its start. A restart after that capture is not in the listing.
         skipped_fresh: Run ids whose heartbeat refreshed before the abandon, whose
-            exclusive maintenance claim is fresh, or that a newer live attempt still runs.
+            exclusive maintenance claim is fresh, or that a live attempt in the captured
+            marker listing still runs.
         skipped_already_terminal: Run ids that were terminal or gone before the abandon.
         skipped_damaged: Run ids whose run record is damaged. Their age cannot be trusted, so
             the sweep leaves them; abandon each by its id.

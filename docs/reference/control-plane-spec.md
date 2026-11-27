@@ -507,7 +507,11 @@ The kinds mean:
 - `maintenance`: a maintenance run ended. The run counts as complete.
 
 A writer builds the token as `<kind>:<attempt>`. The entries of the upgrade
-use `upgrade:<run id>`. The fence entry uses `upgrade-fence`.
+use `upgrade:<run id>`. The fence entry uses `upgrade-fence`. One exception
+applies to the abandon of the legacy attempt of an upgraded run. Every upgraded
+run shares the legacy attempt. That abandon therefore uses the token
+`abandon:<attempt>:<run id>`. The abandons of two different upgraded runs have different tokens.
+Every other kind keeps the token `<kind>:<attempt>`.
 
 ### Fold
 
@@ -523,7 +527,7 @@ number before the first gap.
 1. A writer MUST take a number by create-if-absent. A refusal with HTTP 412 or HTTP 409 means that another entry took the number.
 2. A run is complete if and only if its completion entry exists and takes effect in the fold. `run.json` follows the entry and holds information only.
 3. A run starts in this order: `schema.json`, marker, `run.json`, first segment. A run ends in this order: ledger entry, `run.json`, marker removal, claim release. A crash between two steps MAY leave a false refusal. It MUST NOT leave a missed conflict.
-4. Each attempt MUST own one marker. A restart under a run id MUST first abandon the attempt that the marker of that run names.
+4. Each attempt MUST own one marker. A restart under a run id MUST first abandon the attempt that the marker of that run names. This includes the legacy attempt of a run that the upgrade carried over. A restart of such a run abandons that legacy attempt first.
 5. An abandon of one attempt MUST tombstone the marker of that attempt by compare-and-swap. Then it MUST number an abandon entry. The first terminal entry of an attempt wins. An abandon has no effect on spans. Three API boundaries apply. The sweep step that settles one attempt numbers nothing when the marker is gone. The abandon of one run by `--run-id` numbers an abandon when the attempt has no winning entry, even if no marker exists. The abandon of a damaged run tombstones every marker that it lists for the run.
 6. A completion MUST write `seen` and `op` into its marker by compare-and-swap. It MUST check that the marker is not a tombstone. Only then does it create its entry. A terminal entry of any kind is void when its `seen` is not `null` and its number is more than 1000 above `seen`.
 7. After the create, the completer MUST read back whether its entry takes effect. If the entry is void, the completer MUST write `run.json` as `abandoned` and exit with code 1. The message names the abandon and the command to run again.
@@ -541,7 +545,7 @@ number before the first gap.
 19. The upgrade MUST number only runs of the old layout and its own fence run. It MUST read `schema.json` again before it numbers, and it MUST replace `schema.json` by compare-and-swap.
 20. If the fast path cannot decide, the full replay MUST decide. A missing or damaged checkpoint MUST NOT mean that no conflict exists.
 21. The heartbeat of an attempt is the `hb` of its marker. One thread of the attempt MUST renew it every 30 seconds from the creation of the marker to the exit. The marker is stale 120 seconds after `hb`. A refused renewal is read back. Only a tombstone or a missing marker ends the heartbeat.
-22. A writer MUST write `run.json` only by compare-and-swap and only while it names the attempt of that writer. A restart takes `run.json` over after it abandoned the earlier attempt. The earlier attempt then stops.
+22. A writer MUST write `run.json` only by compare-and-swap and only while it names the attempt of that writer. A restart takes `run.json` over after it abandoned the earlier attempt. The earlier attempt then stops. A process that learns that `run.json` names another attempt than its own MUST record nothing more for that run. Every later record for that run in that process is refused with `RunAlreadyTerminalError` and writes nothing. The refusal lasts until that process starts the run again.
 23. An abandoner MUST read back whether its abandon took effect. A void abandon changes nothing more. It reports that the run completed first and exits with code 1.
 24. Whoever removes a tombstoned marker MUST first make sure that its attempt has a terminal entry.
 25. After the entry of a completion takes effect, an error in a later step MUST NOT record a failure. The command exits with code 0 and prints a warning that names the step. The next writer or the stale sweep finishes the step.
@@ -749,6 +753,7 @@ ledger layout. It follows these rules:
 - The sweep re-reads the marker before it removes it. A driver with compare-and-delete deletes against the version that it read. A driver without it removes the marker with a plain delete after the re-read. A change between that re-read and the delete is then not detected.
 - Before it removes a tombstoned marker, the sweep makes sure that the attempt has a terminal entry.
 - A dry run writes nothing and reports what the sweep would do.
+- The sweep classifies each run from the marker listing that it captured at its start. The sweep lists a run as skipped fresh when that listing holds a live marker of a newer attempt of the run. The `abandoned` list holds the runs for which that listing holds no live attempt after the sweep settles the stale ones. A restart after the capture is not in that listing. Such a run can therefore appear in `abandoned` while its new attempt runs.
 
 ### Delete admission
 
