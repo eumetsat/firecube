@@ -115,6 +115,14 @@ def _ctx_product_name(ctx: PluginContext, default: str) -> str:
     return default
 
 
+def _output_filesystem(ctx: PluginContext) -> tuple[Any, Any] | None:
+    """The bound output's product root URI and storage filesystem; ``None`` when none is bound."""
+    storage = ctx.storage
+    if storage is None or storage.output is None:
+        return None
+    return storage.output.product.product_uri, storage.output.fs()
+
+
 def _normalized_fill_value(fill_value: Any) -> Any:
     if fill_value is None:
         return None
@@ -1658,9 +1666,20 @@ class DirectZarrIngestor(BaseIngestor):
             open_final_store=lambda: self._final_store(ctx),
             claim_latch=self._run_claim_latch,
             written_slots=self._slots_a_resume_skips(ctx, product),
+            open_final_filesystem=lambda: _output_filesystem(ctx),
+            write_empty_chunks=self._zarr_write_empty_chunks(ctx),
         )
         self._zarr_write_session = session
         return session
+
+    def _zarr_write_empty_chunks(self, ctx: PluginContext) -> bool:
+        """The ``zarr_write_empty_chunks`` setting of the run's template config; ``False`` without one."""
+        template_config = getattr(
+            getattr(ctx, "config", None),
+            "template_config",
+            getattr(self, "template_config", None),
+        )
+        return bool(getattr(template_config, "zarr_write_empty_chunks", False))
 
     def _slots_a_resume_skips(
         self, ctx: PluginContext, product: str
@@ -1758,7 +1777,8 @@ class DirectZarrIngestor(BaseIngestor):
         Called by the engine just before a staged run is promoted. The target
         has not been touched yet, so a refusal leaves it as it was. Catches
         what the window check cannot see before writing: serial runs, and rows
-        or channels a slot's writes leave out.
+        or channels a slot's writes leave out. A run outside a slot window
+        first merges the target's stored cells into such units where it can.
         """
         self._write_session().verify_promotion()
 
@@ -1770,7 +1790,9 @@ class DirectZarrIngestor(BaseIngestor):
         deletes from the target the ones it left all fill (zarr stores no
         object for them) and publishes the ``zarr.json`` documents under the
         session's authority over the target. It leaves alone the seeded chunks
-        of a time coordinate the target marks managed.
+        of a time coordinate the target marks managed. It puts each unit
+        `_refuse_incomplete_staged_units` merged only over the target object
+        that merge read.
         """
         return self._write_session().staged_promotion_units(
             time_coord_name=self._resolve_time_dim_name()
@@ -1931,11 +1953,7 @@ class DirectZarrIngestor(BaseIngestor):
                 "zarr_region_write_concurrency",
                 1,
             )
-            zarr_write_empty_chunks = getattr(
-                concurrency_template_config,
-                "zarr_write_empty_chunks",
-                False,
-            )
+            zarr_write_empty_chunks = self._zarr_write_empty_chunks(ctx)
             zarr_unit_write_buffer = getattr(
                 concurrency_template_config,
                 "zarr_unit_write_buffer",

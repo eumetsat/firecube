@@ -150,17 +150,19 @@ With `force_reingest`, the run replaces written slots with the incoming values.
 Firecube records each replacement in the control plane. If you set both options,
 `force_reingest` wins and the run skips nothing.
 
-A resume refuses three cases:
+A resume refuses two cases:
 
 - In direct write mode, a slot that the plugin addresses with a negative time
   index. A resume cannot judge such an index. Use an absolute index or
   `force_reingest`.
-- In staged write mode, a chunk that a direct run wrote only in part. A staged
-  resume of only the covered slots completes. If the remaining writes leave a
-  touched chunk incomplete after the skip, Firecube refuses the run at
-  promotion with `written only in part`.
 - A store with a damaged event segment of a complete run. A resume reads which
   slots complete runs cover, so it cannot proceed on such a segment.
+
+In staged write mode, a resume can write only part of a stored unit that the
+target holds. Firecube merges the stored cells of the target into that unit, so
+the resume completes. The run record still shows only the slots that the run
+wrote. [Chunk Ownership](chunk-ownership.md#staged-runs) explains the merge and
+its limits.
 
 ## Serial Store Growth
 

@@ -991,9 +991,18 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - A slot that a finished run wrote in part is skipped whole. To complete such a
     slot, or to extend it with another variable, run with `force_reingest`.
   - A resume over a slot window is no longer refused.
-  - A resume in staged write mode is refused at promotion when it would leave a
-    chunk that it touched incomplete. Complete the chunk in direct write mode,
-    or run with `force_reingest`.
+  - A resume in staged write mode that writes a chunk only in part keeps the
+    stored slots of the chunk and completes.
+  - The promotion still refuses the resume when it cannot merge. Then complete
+    the chunk in direct write mode, or run with `force_reingest`. The cases
+    that stay refused are:
+    - A strided write into the chunk.
+    - A target driver without conditional writes.
+    - A unit above 1 GiB decoded.
+    - A target array that encodes its units otherwise than the workspace array.
+    - A clipped unit that the target outgrew.
+    - A target object that has no array metadata.
+    - A slot window that fills a stored unit only in part.
   - A resume in direct write mode is refused when a one-dimensional
     `WriteIntent` of the plugin has a negative time index. The refusal applies
     while the skip is active: `resume_existing` without `force_reingest`, and
@@ -1325,6 +1334,22 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   checkpoint write. Until that write, `spans_overlapping` can still return no
   span for such a collision. The replay that filters by footprint also misses
   it. Stores of v0.1.8 hold no checkpoint, so they need no action.
+- A staged DirectZarr run that writes a chunk or shard only in part now
+  completes. Before, the promotion refused it with `written only in part`. The
+  run reads the stored cells of the target for the cells that it did not write.
+  It promotes the merged unit with a conditional write. A resume over a
+  chunk that a direct run wrote in part keeps the stored slots.
+  - If the target object changed after the run read it, the promotion is
+    refused and the target keeps the changed object. Run again.
+  - A conflict on a later merged unit leaves the earlier merged units
+    published. The run is recorded as failed.
+  - The merge needs a target driver with conditional writes, and a unit of at
+    most 1 GiB decoded. Otherwise the refusal stays. Use `--write-mode direct`.
+  - A merged shard with absent inner chunks is larger than the shard of the
+    target. Every decoded cell is the same.
+  - On a local target, the conditional write leaves `.firecube-claims.lock` in
+    the directory of each merged unit. The inventory, snapshot, release and
+    archive commands skip the file.
 
 ## [0.1.8] - 2026-11-02
 

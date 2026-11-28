@@ -830,6 +830,16 @@ def test_obstore_release_refuses_a_name_its_listing_hides_and_writes_nothing(tmp
     assert _record_files(store) == before  # no inventory, no release record
 
 
+def test_release_inventory_lists_no_guard_file_of_a_data_directory(tmp_path):
+    store = _store(tmp_path, 3)
+    (store / "temp" / ".firecube-claims.lock").write_bytes(b"")
+
+    inventory = _inventory(store, _release(store, "1.0", tmp_path / "one.zip"))
+
+    assert ARRAY_DOC[3] in inventory
+    assert [key for key in inventory if key.rsplit("/", 1)[-1] == ".firecube-claims.lock"] == []
+
+
 @pytest.mark.parametrize("name", ["a#b", "#tag", "x#1y"])
 def test_obstore_release_keeps_a_hash_name_its_listing_always_showed(tmp_path, name):
     store = _store(tmp_path, 3)

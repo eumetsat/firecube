@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -79,6 +79,9 @@ class StagedPromotionUnits:
             the target marks as preallocated or coordinate-managed.
             Promotion neither puts nor compares their data objects; it
             publishes their ``zarr.json`` as any other.
+        conditional_units: ``{key: validator}`` of the data objects promotion
+            publishes only over the target object generation read before,
+            ``None`` for an object absent at that read; ``None`` for no such object.
     """
 
     workspace: str
@@ -88,6 +91,7 @@ class StagedPromotionUnits:
     publish_metadata: Callable[[str, bytes], bool | None]
     ledger_arrays: frozenset[str] = frozenset()
     managed_coordinates: frozenset[str] = frozenset()
+    conditional_units: Mapping[str, str | None] | None = None
 
 
 def _same_root(left: str, right: StorageUri) -> bool:
@@ -114,7 +118,8 @@ def _promote(
     data object of a ledger array that no recorded write covers.
 
     Raises:
-        StorageError: The roots differ or the plan cannot be proved.
+        StorageError: The roots differ, the plan cannot be proved, or the
+            publication fails, a refused conditional put included.
         ConfigurationError: The plan holds such an uncovered data object.
     """
     from firecube.core.zarr.guard.promotion_plan import unclaimed_data_objects
@@ -134,6 +139,7 @@ def _promote(
             written_units=staged_units.written,
             absent_units=staged_units.absent,
             managed_coordinates=staged_units.managed_coordinates,
+            conditional_units=staged_units.conditional_units,
         )
     except ValueError as exc:
         raise StorageError(f"staged promotion refused, target untouched: {exc}") from exc

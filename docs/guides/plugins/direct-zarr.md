@@ -360,18 +360,69 @@ slots as `timestamps_skipped`.
 If you pass both options, `force_reingest` wins and the run skips nothing.
 Firecube records each replaced span.
 
-A resume refuses three cases:
+A resume refuses two cases:
 
 - In direct write mode, a write that addresses a slot with a negative time index.
   Emit an absolute index, or use `force_reingest`.
-- In staged write mode, a chunk that a direct run wrote only in part. A staged
-  resume of only the covered slots completes. If the remaining writes leave a
-  touched chunk incomplete, Firecube refuses the run at promotion with
-  `written only in part`.
 - A store with a damaged event segment of a complete run.
+
+A staged resume can write only some slots of a stored unit that the target
+already holds. Firecube then merges the stored cells of the target into the
+unit. See [Write Part Of A Stored Unit In Staged Mode](#write-part-of-a-stored-unit-in-staged-mode).
 
 For the reasons behind these rules, see
 [Re-Running A Product](../../concepts/output-formats/zarr/direct-region.md#re-running-a-product).
+
+## Write Part Of A Stored Unit In Staged Mode
+
+A stored unit is a shard for a sharded array. Otherwise, it is a chunk. In staged
+write mode, a run that is not a slot window can write only part of a stored unit.
+This happens in a resume and in a `force_reingest` of some slots. The run
+completes, and the cells that the run did not write keep the values that the
+target stores.
+
+Firecube merges the cells before the coverage check. It reads the stored object
+of the unit once. It copies the stored cells into the workspace cells that the
+run did not write. It promotes the merged unit with a conditional put. The put
+replaces the object if the object existed at the read. The put creates the object
+if it did not. The spans, the coverage and the run record show only the slots
+that the run wrote.
+
+Firecube refuses the promotion, and names the key, when the target object changed
+after the merge read. If a later merged unit conflicts, earlier merged units can
+stay published. On an `s3` target the conditional put is a request that the store
+checks. On a local target the put excludes only writers that take the guard file
+`.firecube-claims.lock`. A plain Zarr chunk write does not take it, so the put
+does not exclude that write.
+
+On a local target the conditional put leaves `.firecube-claims.lock` in the
+directory of each merged unit. Snapshot, release, archive and rechunk skip the
+file.
+
+A merged unit that is entirely fill is stored as an object, even when the array
+does not keep empty chunks. A later direct write of fill to that unit removes the
+object, unless `zarr_write_empty_chunks` is on for the array. Release and archive
+carry the object into their artifact. A rechunk omits the object from the output
+product. If the unit holds a NaN with other bits than the NaN fill, the rechunk
+keeps the object to preserve those bits.
+
+### Fix A Staged Refusal
+
+A staged run still refuses some partly written units. Find the cause in the
+message, and apply the fix.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `written only in part` | A write into the unit is strided, or the unit is clipped and the target outgrew it. | Write every cell of the unit, or use `--write-mode direct`. |
+| `written only in part` and `offers no conditional write` | The storage driver of the target has no conditional write. | Use `--write-mode direct`. |
+| `written only in part` and `MAX_MERGED_UNIT_BYTES` | The decoded unit is above 1073741824 bytes (1 GiB). | Use `--write-mode direct`. |
+| `written only in part` and `another layout than the workspace array` | The target array differs in dtype, chunks, shards, codecs, chunk key encoding or fill value. | Use `--write-mode direct`. |
+| `staged promotion refused, target untouched` | The target array has grown into a clipped unit after the run started. | Rerun when the writer of the target has finished. |
+| `holds only part of them` | A staged slot window splits a stored unit. | Plan the windows with `firecube zarr slots`. |
+| `has no source item for slots` | A staged slot window owns the unit, but its source does not fill the unit. | Supply a source item for every slot of the unit, or use `--write-mode direct`. |
+
+A staged slot window never merges. Firecube refuses both slot-window cases before
+the first batch.
 
 ## Run It In Parallel
 
@@ -384,8 +435,9 @@ reproduces the parallel setup with a public plugin and real observations.
 
 Each worker must own disjoint ranges of whole stored units. A stored unit is a
 shard for a sharded array. Otherwise, it is a chunk. Use `firecube zarr slots`
-to plan ranges. In staged mode, write every cell of each unit you touch. Use
-`--write-mode direct` for partial-unit updates. See
+to plan ranges. In staged mode, a slot window must own every unit it touches and
+must fill each unit from its source. A staged slot window never merges. Use
+`--write-mode direct` for partial-unit updates in a slot window. See
 [Chunk Ownership Refusals](../../operations/parallel-zarr-writes.md#chunk-ownership-refusals)
 for the refusals and their fixes.
 

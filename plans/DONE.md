@@ -1,5 +1,24 @@
 # Done
 
+## 2026-11-28 — A staged run merges the stored cells of the target into a unit it writes only in part
+
+**Decision.** The maintainer decided on 2026-11-28 to merge with a conditional put, and not to improve the refusal message. This entry says what was built. It states no gate result.
+
+- Merge: a staged run that is not a slot window reads the target object of each unit that it writes only in part. The read comes before the coverage check. The run writes the stored cells into the workspace cells that it did not write. `merge_stored_cells` in `src/firecube/ingestor/runtime/zarr/staged_metadata.py` does this, called from `ZarrWriteSession.verify_promotion`.
+- Conditional put: `StorageSession.plan_promotion` takes `conditional_units`, and `PlannedObject` has the fields `expected_validator` and `conditional`. `publish_plan` publishes the conditional puts first, one at a time, in key order. It uses `compare_replace` for a unit that the target held and `create_if_absent` for one that it did not. A target object that changed after the merge read refuses the promotion.
+- Records: spans, coverage and the ledger keep only the slots that the run wrote.
+- Size bound: `MAX_MERGED_UNIT_BYTES` is 1 GiB of decoded unit. A larger unit keeps the refusal.
+- Refusals that stay:
+    - A strided write.
+    - A target driver without conditional writes.
+    - A target array that is encoded otherwise than the workspace array.
+    - A clipped unit that the target outgrew.
+    - A slot window that fills a unit only in part.
+- Guard file: the local conditional put leaves `.firecube-claims.lock` in the directory of a merged unit. The inventories skip that file anywhere in a product.
+- Open: `plans/TODO.md`, section "Open after the staged merge (2026-11-28)". The rules are in `plans/DESIGN.md`, "Chunk-ownership rule for pod-written arrays".
+
+---
+
 ## 2026-11-27 — The product is the door: methods on the product, `p.ingest` and the plugin door renamed
 
 **Decision.** The maintainer ruled the design and decisions 1 to 22 on 2026-11-23, and decisions 23 to 30 on 2026-11-27. The work is on the branch `132-zarr-layout-migration`, on top of the closing plan of 2026-11-26. This entry says what was built. It states no gate result and no parity result. The gates and the runs on real stores run after this entry, and a later entry records them.

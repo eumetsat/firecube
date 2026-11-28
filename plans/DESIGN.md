@@ -295,9 +295,28 @@ The rule is enforced on the stored layout. It is never inferred from declaration
   - At pod startup, the check refuses before any write outside `.firecube/`.
   - Per batch, the check refuses before the writes of that batch. Earlier batches of the run may already have written.
   - The check also refuses an existing store with an unsafe layout, for example an undeclared array that was preallocated dense. The check does not change the store.
-- Staged promotion check: promotion replaces whole objects, so every promoted unit must be written completely in all dimensions. Sparse writes into a promoted unit are not supported; they would need seeding.
-  - A window run is refused before its batches.
-  - A serial run, or a run with partially written rows or channels, is refused just before promotion, after the workspace writes, with the target untouched.
+- Staged promotion check: promotion replaces whole objects, so every promoted unit must hold a value for every cell.
+  - A slot-window run that fills a stored unit only in part is refused before its batches. Concurrent pods would share that unit.
+  - A run that is not a slot window and writes a unit only in part merges first. `merge_stored_cells` in `src/firecube/ingestor/runtime/zarr/staged_metadata.py` runs in `ZarrWriteSession.verify_promotion`, after the drain and before the coverage check.
+  - For each such unit, the merge reads the target object once with `read_snapshot`. It decodes exactly those bytes. It writes the decoded cells into the workspace cells that the run did not write. A cell that the target never stored stays at fill.
+  - The merged unit is promoted with a conditional put on the validator of that read. The put is `compare_replace` if the target object existed, and `create_if_absent` if it did not. A target object that changed after the read refuses the promotion.
+  - The ledger, the spans and the coverage record only the slots that the run wrote. A merged cell never reaches them.
+  - The refusal `written only in part` stays in six cases. The target is untouched in each.
+    - A strided write into the unit. It is touched and never recorded as written.
+    - A target driver without the `ConditionalWrite` capability.
+    - A unit above the merge size bound, below.
+    - A target array that encodes its units otherwise than the workspace array: dtype, chunks, shards, codecs, chunk key encoding or fill value.
+    - A clipped unit that the target array outgrew. The unit is one that the workspace array ends inside.
+    - A target object that has no array document.
+  - A slot window stays refused before its batches in two cases. One is a window that splits a stored unit. The other is a window that owns the unit and has no source item for some of its slots.
+  - Merge size bound: the constant `MAX_MERGED_UNIT_BYTES` in `staged_metadata.py` is `1 << 30`, 1 GiB of decoded unit. The check runs before any read of the target. The decode alone measured about 2.5 times the decoded unit in peak memory. The merge holds more than the decode, so the bound is conservative. A merged unit is one conditional put, and S3 caps a single put at 5 GiB. The refusal names the bound and `--write-mode direct`.
+  - Merged encoding: a merged unit is written with empty inner chunks kept. A merged shard with absent inner chunks is therefore larger than the shard of the target. Every decoded cell has the same bits.
+  - All-fill unit: a merged unit whose result is entirely fill is stored as an object, even when the array does not keep empty chunks. The merge never deletes a unit, because a deleted workspace object would leave an older target object in place.
+    - A later direct write of fill to that unit removes the object, unless `zarr_write_empty_chunks` is on for the array (default `False`). A probe on a local store showed the removal.
+    - `firecube zarr rechunk` omits the object from its output product. The output equals the source on decoded values.
+    - If the unit holds a NaN with other bits than a NaN fill, `rechunk` keeps the object to preserve those bits (`_keeps_nan_bits` in `src/firecube/maintenance/zarr/rechunk/copy.py`).
+    - `firecube release create` and `firecube archive create` carry the object into their artifact, and `firecube archive restore` restores it.
+  - A serial run that no merge covers is refused just before promotion. The same holds for a run with partly written rows or channels. The refusal comes after the workspace writes, and the target stays untouched.
 
 Threads inside one process (`pipeline_workers`) are serialised by a lock table. The table is per process. It covers the read-modify-write of one (store, array, unit). The batches of a run share its schema claim. A static array runs its marker check, write and stamp under one whole-array lock. A concurrent batch with a different payload therefore raises `SchemaDriftError`. Safety across processes comes from the ownership rule, not from locks.
 
@@ -355,6 +374,9 @@ Threads inside one process (`pipeline_workers`) are serialised by a lock table. 
   - Root and ancestor group creation in ingest (`ensure_group_ancestors`), whatever claim the group holds. `firecube zarr preallocate` adopts the materialization claim for its root and ancestor creation when it holds one (`CLAIM`). Without that claim it is `PROCESS_LOCAL`.
 - Staged promotion of a DirectZarr run publishes a delta, not the workspace tree.
   - It PUTs every changed object.
+  - It publishes the merged units first, as conditional PUTs. They go one at a time, in key order, each as one whole-bytes request of any size. `multipart_threshold` does not apply. The other data objects follow in the pool.
+  - A conditional put that the target refuses stops the publication. No further operation starts, and no `zarr.json` is published. A driver without `ConditionalWrite` refuses a plan with a conditional put before any operation.
+  - It never plans a merged unit as a DELETE or as UNCHANGED.
   - It DELETEs the target object of a unit that the run wrote entirely as fill, so the old target values do not survive. It deletes only when the array handle does not keep empty chunks and the ledger proves the unit written. It never deletes a time-coordinate, static or engine-owned unit.
   - It publishes the `zarr.json` documents last, and only when every data operation succeeded.
   - It publishes no data object of a managed time coordinate and compares none. Seeding copies the coordinate's chunks into the workspace as a snapshot. `zarr preallocate` may have filled the target since. A PUT of the copy would revert that fill.
@@ -384,6 +406,9 @@ Not guaranteed:
 - Write-once of a static array across processes.
 - A payload committed by a batch that outlives a timed-out `close` fails at recording (the session is terminal), and promotion is refused. A workspace retained after such a close needs operator cleanup.
 - A target that grows into a clipped unit after the promotion check and before the put is not detected. Closing that window needs a cross-process claim.
+- On a local target, the guard of a conditional put excludes only writers that take it. A plain zarr chunk write that completes before the compare of the put is detected. A plain write that lands after the compare and before the replace (`compare_replace` in `src/firecube/core/filesystem/conditional.py`) is lost.
+- The conditional put of a merged unit leaves `.firecube-claims.lock` in each directory of the unit. The inventories, and so snapshot, release and archive, skip the file (`_is_writer_temporary` in `src/firecube/core/controlplane/inventories.py`).
+- A conflict on a later merged unit leaves the earlier merged units published. The run is recorded failed and covers none of its slots. A staged resume then completes the run.
 - Group `zarr.json` documents are published from the workspace as they are. A root attribute written to the final target after the last seed is overwritten by promotion.
 - Coordinate-chunk seeding checks whether the workspace already holds a chunk, then copies it from the target. The check and the copy are not atomic, and the chunk of the target can change between them.
 - The whole-array lock and the unit locks do not exclude each other. An array is written under unit locks or under a whole-array hold, never both. Static arrays and an unmarked time coordinate use the whole-array hold, and a write inside it takes no unit lock. Pod-written time-indexed arrays use unit locks.

@@ -104,14 +104,13 @@ def _is_writer_temporary(key: str) -> bool:
     """Return whether *key* names a publication temporary, an atomic-writer temporary or a guard.
 
     The guard is the permanent `.firecube-claims.lock` a local conditional write leaves in
-    its directory below `.firecube/`; both drivers leave it out of a listing.
+    its directory, anywhere in the product, data directories included; both drivers leave
+    it out of a listing. An atomic-writer temporary counts only below `.firecube/`.
     """
     name = key.rsplit("/", 1)[-1]
-    if is_publication_temp(key):
+    if is_publication_temp(key) or is_guard_file(key):
         return True
-    return key.startswith(_CONTROL_PREFIX) and (
-        _ATOMIC_WRITER_TEMP.fullmatch(name) is not None or is_guard_file(key)
-    )
+    return key.startswith(_CONTROL_PREFIX) and _ATOMIC_WRITER_TEMP.fullmatch(name) is not None
 
 
 def _run_records_prefix(run_id: str) -> str:
@@ -124,8 +123,8 @@ def excluded_from_inventory(
 ) -> bool:
     """Return whether an inventory of *product_root* leaves *key* out, or refuse the key.
 
-    Claims, local publication temporaries, atomic-writer temporaries and guard files below
-    `.firecube/` are left out. With *exclude_run*, so are the keys under
+    Claims, local publication temporaries, atomic-writer temporaries below `.firecube/` and
+    guard files anywhere in the product are left out. With *exclude_run*, so are the keys under
     `.firecube/runs/<exclude_run>/` and the run's attempt markers, which its end removes.
     A leftover key of the old `.firecube/active/` stays listed, so an older inventory still copies.
 

@@ -21,7 +21,7 @@ import shutil
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, SupportsIndex, cast
@@ -345,6 +345,7 @@ class StorageSession:
         written_units: Collection[str],
         absent_units: Collection[str],
         managed_coordinates: Collection[str] = (),
+        conditional_units: Mapping[str, str | None] | None = None,
     ) -> PromotionPlan:
         """Plan the publication of the local staged tree ``src`` onto ``dst``.
 
@@ -357,9 +358,14 @@ class StorageSession:
                 (every cell equals the fill value); they become deletes.
             managed_coordinates: ``group/array`` paths of the time coordinates
                 the target marks as preallocated or coordinate-managed.
+            conditional_units: ``{key: validator}`` of data objects to publish
+                only over the target object generation the caller read, with
+                ``None`` for an object absent at that read.
 
         Returns:
             The plan of :func:`~firecube.core.zarr.guard.promotion_plan.build_promotion_plan`.
+            Each conditional unit is a conditional put, even when the target
+            holds the same bytes; the plan never reads its target object.
             A data object of a managed coordinate is unchanged, and the plan
             never reads its target object. Any other object the run did not write is
             unchanged when the target holds
@@ -401,6 +407,7 @@ class StorageSession:
             absent_units=absent_units,
             is_unchanged=_is_unchanged,
             managed_coordinates=managed_coordinates,
+            conditional_units=conditional_units,
         )
 
     def publish_plan(
@@ -417,10 +424,21 @@ class StorageSession:
 
         Every key is checked before anything runs: a key that is not a
         canonical relative key under ``dst`` (empty, absolute, an empty, ``.``
-        or ``..`` segment, a backslash), a key listed twice, a delete of a
-        ``zarr.json`` or a put the workspace lacks refuses the whole plan.
+        or         ``..`` segment, a backslash), a key listed twice, a delete of a
+        ``zarr.json``, a put the workspace lacks, a conditional entry that is
+        not a data put, or a validator on an entry that is not conditional
+        refuses the whole plan. A driver without the ``ConditionalWrite``
+        capability refuses a plan with a conditional put.
 
-        Data objects go first, in a pool of ``parallel_workers`` threads: a
+        Conditional puts go first, one at a time in key order, each as one
+        whole-bytes request whatever its size (``multipart_threshold`` does
+        not apply): ``compare_replace`` when the entry carries a validator,
+        ``create_if_absent`` when it carries none. A target object changed
+        since that validator was read, or present where none was, refuses
+        the promotion naming the key, and no further operation starts;
+        conditional puts published before it stay published.
+
+        The other data objects follow, in a pool of ``parallel_workers`` threads: a
         put copies the workspace object through the driver's whole-object
         publication, a delete removes exactly that one object (the key is
         never expanded as a pattern, and a store's refusal fails the
@@ -459,6 +477,7 @@ class StorageSession:
                 ones not done.
             ValueError: ``src`` is not a local directory.
         """
+        from firecube.core.filesystem.protocol import ConditionalWrite
         from firecube.core.zarr.guard.promotion_plan import PromotionAction
 
         source_path = _local_tree_root(src, "publish_plan")
@@ -466,7 +485,14 @@ class StorageSession:
         _refuse_unsafe_plan(plan, operations, source_path)
         if any(obj.action is PromotionAction.DELETE for obj in operations):
             _literal_delete(self.fs())  # refuses, before any operation, a driver without one
-        data = [obj for obj in operations if not obj.is_metadata]
+        conditional = sorted((obj for obj in operations if obj.conditional), key=lambda o: o.key)
+        if conditional and ConditionalWrite not in self.fs().capabilities():
+            raise StorageError(
+                f"promotion plan refused, the {self.driver.driver} driver offers no "
+                f"conditional write for {len(conditional)} conditional put(s): "
+                f"{[obj.key for obj in conditional[:20]]!r}"
+            )
+        data = [obj for obj in operations if not obj.is_metadata and not obj.conditional]
         metadata = [obj for obj in operations if obj.is_metadata]
 
         def _metadata_to_publish(fs: Any, key: str) -> bytes:
@@ -528,7 +554,17 @@ class StorageSession:
                 raise
 
         first_error: BaseException | None = None
-        if data:
+        if conditional:  # one at a time, before any other operation; no worker runs yet
+            fs = self.fs()
+            for obj in conditional:
+                try:
+                    counters["bytes"] += _conditional_put(fs, dst, source_path, obj)
+                except BaseException as exc:
+                    first_error = exc
+                    break
+                counters["puts"] += 1
+                done.add(obj.key)
+        if data and first_error is None:
             worker_ctx = contextvars.copy_context()
             workers = max(1, min(parallel_workers, len(data)))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -632,6 +668,51 @@ def _refuse_unsafe_plan(
         raise StorageError(
             f"promotion plan refused, puts objects the workspace lacks: {missing[:20]!r}"
         )
+    misplanned = [
+        obj.key
+        for obj in plan.objects
+        if (obj.conditional and (obj.action is not PromotionAction.PUT or obj.is_metadata))
+        or (not obj.conditional and obj.expected_validator is not None)
+    ]
+    if misplanned:
+        raise StorageError(
+            "promotion plan refused, conditional entries that are not conditional data puts: "
+            f"{misplanned[:20]!r}"
+        )
+
+
+def _conditional_put(fs: Any, dst: StorageUri, source_path: Path, obj: PlannedObject) -> int:
+    """Publish the workspace object of ``obj`` over the target generation it names; return its size.
+
+    One whole-bytes ``compare_replace`` when ``obj`` carries a validator, else
+    one ``create_if_absent``; ``fs`` must offer ``ConditionalWrite``.
+
+    Raises:
+        StorageError: The target object changed since the validator was read,
+            or exists although it was absent at the read; nothing was written.
+        Exception: Any other failure of the driver, raised as the driver raises it.
+    """
+    from firecube.core.filesystem.protocol import PreconditionFailed
+
+    payload = (source_path / obj.key).read_bytes()
+    target = dst.join(obj.key)
+    if obj.expected_validator is None:
+        try:
+            fs.create_if_absent(target, payload)
+        except (FileExistsError, PreconditionFailed) as exc:
+            raise StorageError(
+                f"conditional put of {obj.key} refused: a target object appeared after "
+                f"the read that found none ({exc})"
+            ) from exc
+    else:
+        try:
+            fs.compare_replace(target, obj.expected_validator, payload)
+        except PreconditionFailed as exc:
+            raise StorageError(
+                f"conditional put of {obj.key} refused: the target object changed since "
+                f"its validator was read ({exc})"
+            ) from exc
+    return len(payload)
 
 
 def _literal_delete(fs: Any, *, operation: str = "promotion") -> Callable[[StorageUri], None]:

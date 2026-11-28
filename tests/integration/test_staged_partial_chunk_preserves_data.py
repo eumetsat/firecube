@@ -48,10 +48,20 @@ import xarray as xr
 import zarr
 from click.testing import CliRunner
 from pytest_mock import MockerFixture
+from zarr.storage import LocalStore
 
 from firecube.cli.main import cli
+from firecube.core.errors import ConfigurationError
+from firecube.core.storage.session import StorageSession
+from firecube.core.storage.uri import StorageUri
+from firecube.core.zarr.guard.unit_ownership import (
+    StagedSlotWrite,
+    require_staged_units_fully_written,
+)
 from firecube.ingestor.registry import loader as _loader
 from firecube.ingestor.runtime.zarr import append as append_module
+from firecube.ingestor.runtime.zarr import staged_metadata
+from firecube.ingestor.runtime.zarr.staged_metadata import merge_stored_cells
 from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
@@ -64,7 +74,13 @@ from firecube.plugin_sdk import (
     ZarrArraySpec,
     ZarrGroupSpec,
 )
-from tests.helpers.storage import make_test_context
+from tests.helpers.storage import make_test_binding, make_test_context
+from tests.integration._staged_helpers import (
+    MergeProbe,
+    check_staged_resume_keeps_stored_slots,
+    probe_ingest,
+    slot_digests,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -587,3 +603,143 @@ def test_staged_unit_write_buffer_promotes_same_target_as_unbuffered(
     assert np.asarray(values[:, 0, 0]).tolist() == [0.0, 0.0, 22.0, 13.0, 14.0, 15.0, 16.0, 17.0]
     rewritten = {k for k in trees["on"] if k.startswith(("data/values/c/0/", "data/values/c/1/"))}
     assert rewritten == ({"data/values/c/0/0/0", "data/values/c/1/0/0"} if keep_empty else set())
+
+
+def test_staged_resume_over_partly_stored_chunk_keeps_stored_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run 2 completes over a chunk that holds run 1's slots, and records only its own."""
+    target = tmp_path / "merge.zarr"
+
+    check_staged_resume_keeps_stored_slots(
+        monkeypatch,
+        target.as_uri(),
+        lambda: zarr.open_array(str(target), path="data/values", mode="r"),
+    )
+
+
+def test_sharded_staged_resume_over_partly_stored_shard_keeps_stored_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same resume over one shard that spans slots 0 to 99."""
+    target = tmp_path / "merge.zarr"
+
+    check_staged_resume_keeps_stored_slots(
+        monkeypatch,
+        target.as_uri(),
+        lambda: zarr.open_array(str(target), path="data/values", mode="r"),
+        shards=100,
+    )
+
+
+def _values(target: Path) -> Any:
+    return zarr.open_array(str(target), path="data/values", mode="r")
+
+
+def _refused_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: dict[int, float]
+) -> tuple[str, bool]:
+    """Store slots 0 to 23, stage *staged* over them: the refusal, and whether the target is as it was."""
+    target = tmp_path / "merge.zarr"
+    stored = {slot: 10.0 + slot for slot in range(24)}
+    assert probe_ingest(monkeypatch, target.as_uri(), stored, write_mode="direct").exit_code == 0
+    before = slot_digests(_values(target))
+    result = probe_ingest(monkeypatch, target.as_uri(), staged, write_mode="staged", resume=True)
+    assert result.exit_code != 0, "the run was not refused"
+    return f"{result.output}{result.exception}", slot_digests(_values(target)) == before
+
+
+def test_staged_strided_write_into_a_stored_chunk_stays_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(MergeProbe, "stride", 2)
+
+    text, unchanged = _refused_resume(tmp_path, monkeypatch, {30: 7.0})
+
+    assert "written only in part" in text, text[-700:]
+    assert unchanged, "a slot of the target changed"
+
+
+def test_staged_merge_above_the_size_bound_stays_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(staged_metadata, "MAX_MERGED_UNIT_BYTES", 1000)  # the unit holds 4000
+
+    text, unchanged = _refused_resume(tmp_path, monkeypatch, {s: 100.0 + s for s in range(48)})
+
+    assert "written only in part" in text and "MAX_MERGED_UNIT_BYTES of 1000" in text, text[-700:]
+    assert "--write-mode direct" in text, text[-700:]
+    assert unchanged, "a slot of the target changed"
+
+
+def test_staged_merge_into_an_absent_target_chunk_never_resurrects_workspace_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A workspace kept between runs holds slot 0 = 10.0; the target dropped it, so slot 0 stays fill."""
+    target, options = tmp_path / "merge.zarr", [f"workspace={tmp_path / 'ws'}"]
+    runs = [
+        ({0: 9.0}, {"write_mode": "direct"}),
+        ({0: 10.0}, {"write_mode": "staged", "force": True}),
+        ({0: 0.0}, {"write_mode": "direct", "force": True}),
+        ({1: 20.0}, {"write_mode": "staged", "resume": True}),
+    ]
+    results = [
+        probe_ingest(monkeypatch, target.as_uri(), values, options=options, **how)
+        for values, how in runs
+    ]
+
+    assert [r.exit_code for r in results] == [0, 0, 0, 0], [r.output[-300:] for r in results]
+
+    assert np.asarray(_values(target)[:2]).tolist() == [[0.0] * 10, [20.0] * 10]
+
+
+def test_staged_merge_keeps_a_target_shard_with_other_inner_chunks_refused(tmp_path: Path) -> None:
+    """The target and the workspace shard the same cells into different inner chunks: no merge."""
+    target, workspace = tmp_path / "target.zarr", tmp_path / "workspace.zarr"
+    arrays = [
+        zarr.open_group(str(root), mode="w", zarr_format=3).create_array(
+            "a", shape=(8, 4), chunks=(inner, 4), shards=(4, 4), dtype="int16", fill_value=0
+        )
+        for root, inner in ((target, 2), (workspace, 1))
+    ]
+    stored = np.arange(32, dtype="int16").reshape(8, 4) + 10
+    arrays[0][:], arrays[1][0] = stored, 99
+    write = [StagedSlotWrite("a", 0)]
+    fs = StorageSession(make_test_binding(tmp_path, product="target.zarr")).fs()
+
+    merge = merge_stored_cells(
+        workspace_uri=str(workspace),
+        touched=write,
+        written=write,
+        target_uri=StorageUri.from_local_path(target),
+        filesystem=fs,
+        target_store=LocalStore(str(target)),
+        write_empty_chunks=False,
+    )
+
+    with pytest.raises(ConfigurationError, match="written only in part"):
+        merged, notes = frozenset(merge.validators), merge.notes
+        root = zarr.open_group(str(workspace), mode="r")
+        require_staged_units_fully_written(root, write, write, merged=merged, notes=notes)
+    assert np.asarray(arrays[0][:]).tolist() == stored.tolist()
+
+
+def test_staged_merge_of_a_sharded_unit_keeps_the_bits_of_untouched_nan_cells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Slots 0 to 9 hold a NaN that is not the canonical one; a merge for slot 25 keeps its bits."""
+    target, nan = tmp_path / "merge.zarr", float(np.uint32(0x7FC00001).view(np.float32))
+    monkeypatch.setattr(MergeProbe, "fill", float("nan"))
+    stored = dict.fromkeys(range(10), nan) | dict.fromkeys(range(10, 20), 11.0)
+    cli = {"shards": 100, "options": ["zarr_write_empty_chunks=true"]}  # keep the all-NaN chunk
+    uri = target.as_uri()
+    assert probe_ingest(monkeypatch, uri, stored, write_mode="direct", **cli).exit_code == 0
+
+    cli |= {"write_mode": "staged", "resume": True, "options": []}
+    result = probe_ingest(monkeypatch, uri, {25: 29.0}, **cli)
+
+    assert result.exit_code == 0, result.output[-700:]
+    cells = np.asarray(_values(target)[:30])
+    assert cells[:10].view(np.uint32).tolist() == [[0x7FC00001] * 10] * 10
+    assert cells[10:20].tolist() == [[11.0] * 10] * 10
+    assert cells[25].tolist() == [29.0] * 10

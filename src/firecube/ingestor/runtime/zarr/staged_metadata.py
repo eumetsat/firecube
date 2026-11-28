@@ -35,28 +35,49 @@ A refused authority (`MetadataAuthorityError`) always propagates, in strict
 and best-effort mode alike, and leaves no document or directory behind.
 Without one, the documents are written as plain files. Coordinate chunks are
 object copies either way.
+
+`merge_stored_cells` is the DirectZarr counterpart of `seed_touched_data_chunks`
+at promotion: it copies the target's stored cells into the workspace units a
+run wrote only in part, and returns the validator of each target object it read.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Coroutine
+import math
+from collections.abc import Coroutine, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import zarr
-from zarr.storage import LocalStore
+from zarr.buffer import default_buffer_prototype
+from zarr.storage import LocalStore, MemoryStore, StorePath
 
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr._zarr_compat import sync
-from firecube.core.zarr.guard.chunk_geometry import chunk_index_to_region
+from firecube.core.zarr.guard._unit_locks import _store_identity
+from firecube.core.zarr.guard.chunk_geometry import (
+    Bounds,
+    chunk_index_to_region,
+    incompletely_written_units,
+    unit_bounds,
+    units_touched,
+)
+from firecube.core.zarr.guard.guarded_write import guarded_write, unit_store_key
 from firecube.core.zarr.guard.metadata_authority import (
     MetadataAuthority,
     MetadataAuthorityError,
     publish_document_if_absent,
     update_document,
+)
+from firecube.core.zarr.guard.unit_ownership import (
+    StagedSlotWrite,
+    WriteFootprint,
+    stored_write_unit,
+    target_outgrows_unit,
 )
 from firecube.ingestor.errors import SeedingFailedError, StagedMetadataError
 
@@ -67,6 +88,293 @@ log = logging.getLogger(__name__)
 
 _CONTROL_PLANE_DIR = ".firecube"
 _GROUP_METADATA_NAMES = frozenset({"zarr.json", ".zgroup"})
+
+MAX_MERGED_UNIT_BYTES = 1 << 30
+"""Largest decoded unit, in bytes, whose stored cells a staged run merges before promotion.
+
+Measured, the decode alone peaked at about 2.5 times the decoded unit. A merge
+holds more than the decode, the workspace cells and the encode included, so the
+bound is conservative by design. The merged unit is published as one conditional
+PUT, and S3 caps a single PUT at 5 GiB. A larger unit keeps the "written only in
+part" refusal, which names this bound.
+"""
+
+
+@dataclass
+class StoredCellsMerge:
+    """What `merge_stored_cells` did to the workspace units a staged run wrote only in part.
+
+    Attributes:
+        validators: ``{object key: validator}`` of each merged unit: the
+            validator of the target object the merge read, ``None`` when the
+            target held no object at that read.
+        notes: Per ``group/array`` path, why units of it were left unmerged,
+            for the refusal to name.
+    """
+
+    validators: dict[str, str | None] = field(default_factory=dict)
+    notes: dict[str, str] = field(default_factory=dict)
+
+
+def merge_stored_cells(
+    *,
+    workspace_uri: str,
+    touched: Sequence[StagedSlotWrite],
+    written: Sequence[StagedSlotWrite],
+    target_uri: StorageUri,
+    filesystem: Any,
+    target_store: Any,
+    write_empty_chunks: bool,
+) -> StoredCellsMerge:
+    """Write the target's stored cells into each workspace unit the run wrote only in part.
+
+    Call it once the run's writes have drained and the run admits no more.
+    For each such unit it reads the target object once with ``read_snapshot``
+    of *filesystem* and decodes exactly those bytes. It writes the decoded
+    cells outside the run's written boxes into the workspace under the unit's
+    lock, and leaves the cells the target never stored at fill. The workspace's
+    own cells outside the written boxes never count. A merged unit is written
+    with ``write_empty_chunks`` on, so it always holds a workspace object and
+    keeps the bits of every inner chunk.
+
+    Some units stay unmerged, and the caller's refusal holds for them:
+
+    - a unit holding a touched write that never completed, such as a strided write;
+    - a unit the target array reaches into past the workspace extent;
+    - a unit whose decoded size exceeds `MAX_MERGED_UNIT_BYTES`;
+    - every unit of an array the target encodes otherwise (`_same_encoding`);
+    - a unit whose target object has no array document;
+    - every unit, when *filesystem* offers no ``ConditionalWrite``.
+
+    Args:
+        workspace_uri: The local staged workspace product root.
+        touched: Every slot write the run attempted.
+        written: The slot writes known to have completed.
+        target_uri: The target product root; keys are relative to it.
+        filesystem: The target's storage filesystem.
+        target_store: A zarr Store over the target, for its array metadata.
+        write_empty_chunks: The setting the run's payload writes apply; the
+            decode scratch follows it, the merged write does not.
+
+    Returns:
+        The validator of each merged unit and the notes on the unmerged ones.
+    """
+    from firecube.core.filesystem.protocol import ConditionalWrite
+    from firecube.core.uris import is_remote_target, local_path_from_target
+
+    result = StoredCellsMerge()
+    if is_remote_target(workspace_uri):
+        return result  # a staged workspace is local; a remote one merges nothing
+    try:
+        root = zarr.open_group(
+            store=LocalStore(str(local_path_from_target(workspace_uri))),
+            mode="r+",
+            zarr_format=3,
+            use_consolidated=False,
+        )
+    except FileNotFoundError:
+        return result
+    conditional = ConditionalWrite in filesystem.capabilities()
+    identity = _store_identity(workspace_uri, None)
+    partial_units = 0
+    for path in sorted({write.array_path for write in touched}):
+        arr = _get_child(root, path)
+        if arr is None or arr.ndim == 0:
+            continue
+        shape = tuple(int(n) for n in arr.shape)
+        unit_shape, unit_kind = stored_write_unit(arr)
+        touched_boxes = [w.bounds(shape) for w in touched if w.array_path == path]
+        written_boxes = [w.bounds(shape) for w in written if w.array_path == path]
+        partial = incompletely_written_units(
+            array_shape=shape, unit_shape=unit_shape, touched=touched_boxes, written=written_boxes
+        )
+        if not partial:
+            continue
+        partial_units += len(partial)
+        if not conditional:
+            result.notes[path] = (
+                "the target's storage driver offers no conditional write, so the run cannot "
+                "merge the target's stored cells into them"
+            )
+            continue
+        completed = set(written_boxes)
+        strided = {
+            unit
+            for box in touched_boxes
+            if box not in completed
+            for unit in units_touched(box, unit_shape)
+        }
+        candidates = [unit for unit in partial if unit not in strided]
+        if not candidates:
+            continue
+        unit_bytes = math.prod(unit_shape) * np.dtype(arr.dtype).itemsize
+        if unit_bytes > MAX_MERGED_UNIT_BYTES:  # judged before anything of the target is read
+            result.notes[path] = (
+                f"{len(candidates)} such {unit_kind}(s) hold {unit_bytes} bytes decoded, above "
+                f"the merge bound MAX_MERGED_UNIT_BYTES of {MAX_MERGED_UNIT_BYTES} bytes, so "
+                "the run does not merge the target's stored cells into them"
+            )
+            continue
+        target_arr = _target_array(target_store, path)
+        if target_arr is not None and not _same_encoding(target_arr, arr):
+            result.notes[path] = (
+                "the target array stores its units in another layout than the workspace "
+                "array (dtype, chunks, shards, codecs, chunk key encoding or fill value), so "
+                "the run does not merge the target's stored cells into them"
+            )
+            continue
+        layout_differs = 0
+        for unit in candidates:
+            if (
+                target_arr is not None
+                and target_arr.ndim == arr.ndim
+                and target_outgrows_unit(unit, unit_shape, shape, target_arr.shape)
+            ):
+                continue
+            key = unit_store_key(arr, unit)
+            merged, validator = _merge_unit(
+                arr,
+                unit,
+                key,
+                written_boxes,
+                target_arr=target_arr,
+                target_uri=target_uri,
+                filesystem=filesystem,
+                store=identity,
+                write_empty_chunks=write_empty_chunks,
+            )
+            if not merged:
+                layout_differs += 1
+                continue
+            result.validators[key] = validator
+        if layout_differs:
+            result.notes[path] = (
+                f"the target stores {layout_differs} of them without an array document, so "
+                "the run does not merge their stored cells"
+            )
+    if partial_units:
+        log.info(
+            "staged promotion: merged the target's stored cells into %d of %d unit(s) "
+            "the run wrote only in part",
+            len(result.validators),
+            partial_units,
+        )
+    return result
+
+
+def _target_array(target_store: Any, path: str) -> Any | None:
+    """The target array at *path*, read-only; ``None`` when the target holds none."""
+    try:
+        return zarr.open_array(store=target_store, path=path, mode="r", zarr_format=3)
+    except FileNotFoundError:
+        return None
+
+
+_LAYOUT_FREE_FIELDS = frozenset({"shape", "attributes", "dimension_names"})
+
+
+def _same_encoding(target_arr: Any, arr: Any) -> bool:
+    """Tell whether two arrays encode a unit's cells into the same bytes.
+
+    Every metadata field but shape, attributes and dimension names must agree:
+    dtype, chunk grid, chunk key encoding, codecs with their inner chunks and
+    index location, fill value and storage transformers.
+    """
+
+    def fields(array: Any) -> dict[str, Any]:
+        document = array.metadata.to_dict()
+        return {key: value for key, value in document.items() if key not in _LAYOUT_FREE_FIELDS}
+
+    return fields(target_arr) == fields(arr)
+
+
+def _merge_unit(
+    arr: Any,
+    unit: tuple[int, ...],
+    key: str,
+    written_boxes: Sequence[Bounds],
+    *,
+    target_arr: Any | None,
+    target_uri: StorageUri,
+    filesystem: Any,
+    store: str,
+    write_empty_chunks: bool,
+) -> tuple[bool, str | None]:
+    """Merge one unit; return whether it merged and the validator of the target object read.
+
+    The target object is read once. Its bytes are decoded through a scratch
+    array, never read again from the target, so the cells and the validator
+    are of one generation. A target without an object starts the unit from
+    fill, never from a workspace object. A target object whose array document
+    is missing leaves the unit unmerged; the caller has checked the encoding.
+
+    The run's written boxes are copied over those cells, and the whole unit is
+    written with ``write_empty_chunks`` on: the unit always holds an object,
+    and an inner chunk the fill test passes, such as NaNs of other bits, keeps
+    its bits.
+    """
+    shape = tuple(int(n) for n in arr.shape)
+    unit_shape, _ = stored_write_unit(arr)
+    bounds = unit_bounds(unit, unit_shape, shape)
+    region = tuple(slice(start, stop) for start, stop in bounds)
+    unit_cells = tuple(stop - start for start, stop in bounds)
+    try:
+        payload, validator = filesystem.read_snapshot(target_uri.join(key))
+    except FileNotFoundError:
+        payload, validator = None, None
+    if payload is None:
+        stored = np.full(unit_cells, arr.metadata.fill_value, dtype=np.dtype(arr.dtype))
+    elif target_arr is None:
+        return False, None
+    else:
+        stored = _decode_unit(target_arr.metadata, unit_cells, bytes(payload), write_empty_chunks)
+        payload = None  # the captured bytes are decoded; drop them before the next read
+    cells = _overlay_written_cells(stored, np.asarray(arr[region]), bounds, written_boxes)
+    guarded_write(
+        arr, WriteFootprint(arr.path, bounds), region, cells, store=store, write_empty_chunks=True
+    )
+    return True, validator
+
+
+def _overlay_written_cells(
+    stored: np.ndarray, run_cells: np.ndarray, bounds: Bounds, written_boxes: Sequence[Bounds]
+) -> np.ndarray:
+    """Copy the cells of *run_cells* inside the written boxes onto *stored*; return *stored*.
+
+    Both arrays hold the cells of the unit whose array cells are *bounds*.
+    """
+    for box in written_boxes:
+        part = tuple(
+            (max(b0, u0), min(b1, u1)) for (b0, b1), (u0, u1) in zip(box, bounds, strict=True)
+        )
+        if all(start < stop for start, stop in part):
+            local = tuple(
+                slice(start - origin, stop - origin)
+                for (start, stop), (origin, _) in zip(part, bounds, strict=True)
+            )
+            stored[local] = run_cells[local]
+    return stored
+
+
+def _decode_unit(
+    metadata: Any, shape: tuple[int, ...], payload: bytes, write_empty_chunks: bool
+) -> np.ndarray:
+    """Decode *payload*, one stored unit's object, into its cells of *shape*.
+
+    The scratch array has *metadata* reshaped to the unit and lives in a
+    private in-memory store, so no other object is read.
+    """
+    store = MemoryStore()
+    scratch = zarr.Array(
+        zarr.AsyncArray(
+            metadata=metadata.update_attributes({}).update_shape(shape),
+            store_path=StorePath(store, ""),
+            config={"write_empty_chunks": write_empty_chunks},
+        )
+    )
+    scratch_key = scratch.metadata.encode_chunk_key((0,) * len(shape))
+    sync(store.set(scratch_key, default_buffer_prototype().buffer.from_bytes(payload)))
+    return np.array(scratch[...])
 
 
 def seed_touched_data_chunks(

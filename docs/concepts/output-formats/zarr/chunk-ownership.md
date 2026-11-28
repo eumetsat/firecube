@@ -91,7 +91,23 @@ These arrays are exempt: the time coordinate, engine-owned arrays, and static ar
 
 ## Staged Runs
 
-A staged run promotes whole units. It must write every cell of each unit that it touches. Firecube refuses to promote a unit that the run wrote only in part, and the target stays unchanged. With `--write-mode direct`, a run can update part of a unit.
+A staged run promotes whole units. A promotion replaces the whole object of a unit. A unit that holds cells the run did not write would therefore reset those cells to the fill value.
+
+Firecube prevents this for a run that is not a slot window. Before it checks coverage, it reads the stored object of each partly written unit once. It writes the stored cells into the workspace cells that the run did not write. It then promotes the merged unit with a conditional put. The put replaces the object if the object existed at the read. The put creates the object if it did not. The spans, the coverage and the run record show only the slots that the run wrote.
+
+The conditional put has limits:
+
+- If the target object changed after the merge read, Firecube refuses the promotion and names the key.
+- If a later merged unit conflicts, earlier merged units can stay published.
+- On an `s3` target, the store checks the put. On a local target, the put excludes only writers that take the guard file `.firecube-claims.lock`. A plain Zarr chunk write is not excluded.
+
+On a local target the put leaves the guard file in the directory of each merged unit. Snapshot, release, archive and rechunk skip it.
+
+A merged unit that is entirely fill is stored as an object, even when the array does not keep empty chunks. A later direct write of fill to that unit erases the object, unless `zarr_write_empty_chunks` is on for the array. A rechunk omits the object from its output product. If the unit holds a NaN with other bits than the NaN fill, the rechunk keeps the object to preserve those bits.
+
+A merge is not safe in some cases, so Firecube keeps the refusal there. These are a strided write, a storage driver without conditional writes, and a unit above the merge size bound. The refusal also stays for a target array with another encoding than the workspace array. A clipped unit that the target outgrew is also refused. A slot window never merges, because concurrent workers would share the unit. Firecube refuses a window that splits a unit, and a window whose source does not fill a unit, before the first batch. [Fix A Staged Refusal](../../../guides/plugins/direct-zarr.md#fix-a-staged-refusal) lists each message and its fix.
+
+With `--write-mode direct`, a run can update part of a unit without a merge.
 
 ## One-Slot Ranges
 

@@ -21,7 +21,7 @@ promotes. These functions read the stored layout and refuse; they write nothing.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from operator import index as operator_index
 from typing import Any
@@ -187,18 +187,26 @@ def _axis_index(value: Any, length: int) -> int:
 
 
 def require_staged_units_fully_written(
-    root: Any | None, touched: Sequence[StagedSlotWrite], written: Sequence[StagedSlotWrite]
+    root: Any | None,
+    touched: Sequence[StagedSlotWrite],
+    written: Sequence[StagedSlotWrite],
+    *,
+    merged: Collection[str] = (),
+    notes: Mapping[str, str] | None = None,
 ) -> None:
     """Refuse promotion of a workspace unit the run did not write in every cell.
 
     Promotion copies whole workspace objects over the target, so a unit the
     run wrote only in part would reset the target's other cells to the fill
-    value.
+    value. A unit whose workspace object already holds the target's stored
+    cells in every cell the run did not write is covered.
 
     Args:
         root: The staged workspace, opened (``None``: nothing to promote).
         touched: Every slot write the run attempted.
         written: The slot writes known to have completed.
+        merged: Object keys of the units that hold the target's stored cells.
+        notes: Per ``group/array`` path, a sentence the refusal adds to its detail.
 
     Raises:
         ConfigurationError: One line per array with a partly written unit.
@@ -210,20 +218,26 @@ def require_staged_units_fully_written(
             continue
         shape = tuple(int(n) for n in arr.shape)
         unit_shape, unit_kind = stored_write_unit(arr)
-        units = incompletely_written_units(
-            array_shape=shape,
-            unit_shape=unit_shape,
-            touched=[w.bounds(shape) for w in touched if w.array_path == path],
-            written=[w.bounds(shape) for w in written if w.array_path == path],
-        )
+        units = [
+            unit
+            for unit in incompletely_written_units(
+                array_shape=shape,
+                unit_shape=unit_shape,
+                touched=[w.bounds(shape) for w in touched if w.array_path == path],
+                written=[w.bounds(shape) for w in written if w.array_path == path],
+            )
+            if _unit_object_key(arr, unit) not in merged
+        ]
         if units:
+            detail = f"{len(units)} {unit_kind}(s) are written only in part"
+            note = (notes or {}).get(path)
             problems.append(
                 staged_partial_unit_refusal(
                     array_path=path,
                     unit_kind=unit_kind,
                     unit_shape=unit_shape,
                     unit_cells=unit_bounds(units[0], unit_shape, shape),
-                    detail=f"{len(units)} {unit_kind}(s) are written only in part",
+                    detail=detail if not note else f"{detail}; {note}",
                 )
             )
     if problems:
@@ -263,8 +277,10 @@ def staged_unit_object_keys(root: Any | None, touched: Sequence[StagedSlotWrite]
     Only meaningful after :func:`require_staged_units_fully_written` has
     passed: every key returned then belongs to a unit the run wrote in every
     cell of the workspace extent, whether or not zarr left an object for it
-    in the workspace. A unit the workspace array ends inside is proved only
-    up to that extent; see :func:`require_target_within_clipped_units`.
+    in the workspace, or to a merged unit whose workspace object holds the
+    target's stored cells in the others. A unit the workspace array ends
+    inside is proved only up to that extent; see
+    :func:`require_target_within_clipped_units`.
 
     Args:
         root: The staged workspace, opened (``None``: no keys).
@@ -321,10 +337,7 @@ def require_target_within_clipped_units(
             continue
         target = tuple(int(n) for n in target)
         for unit in clipped:
-            if any(
-                (i + 1) * s > n and t > n
-                for i, s, n, t in zip(unit, unit_shape, shape, target, strict=True)
-            ):
+            if target_outgrows_unit(unit, unit_shape, shape, target):
                 problems.append(
                     f"{arr.path}: {unit_kind} {_unit_object_key(arr, unit)} ends past the "
                     f"workspace array's extent {shape} and the target array has grown into it "
@@ -337,6 +350,26 @@ def require_target_within_clipped_units(
         raise ConfigurationError(
             "staged promotion refused, target untouched: " + "\n".join(problems)
         )
+
+
+def target_outgrows_unit(
+    unit: Sequence[int],
+    unit_shape: Sequence[int],
+    shape: Sequence[int],
+    target_shape: Sequence[int],
+) -> bool:
+    """Tell whether the target reaches past the workspace extent where the workspace ends inside *unit*.
+
+    Args:
+        unit: Index of the unit in the grid of stored units.
+        unit_shape: Shape of one stored unit.
+        shape: Shape of the workspace array.
+        target_shape: Shape of the target array, of the same rank.
+    """
+    return any(
+        (i + 1) * s > n and t > n
+        for i, s, n, t in zip(unit, unit_shape, shape, target_shape, strict=True)
+    )
 
 
 def require_planned_slots_fill_units(

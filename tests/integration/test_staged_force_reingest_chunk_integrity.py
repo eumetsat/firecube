@@ -46,6 +46,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+import zarr
 
 from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.errors import SchemaDriftError
@@ -53,6 +54,7 @@ from firecube.ingestor.runtime.zarr.append import append_time_groups
 from firecube.ingestor.runtime.zarr.append_failure import AppendBatchFailed
 from firecube.ingestor.runtime.zarr.staged_metadata import seed_staged_store_metadata
 from tests.helpers.storage import local_zarr_handle, make_local_session, make_test_session
+from tests.integration._staged_helpers import probe_ingest, slot_digests
 
 pytestmark = pytest.mark.integration
 
@@ -543,6 +545,32 @@ def test_region_overwrite_attr_change_stays_silent(
 
     assert _attr_drift_warnings(caplog) == []
     assert _read_final(final).attrs["title"] == "first"
+
+
+def test_staged_force_reingest_to_fill_over_a_merged_chunk_leaves_fill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A staged rewrite of the only stored slot of a chunk to fill leaves the chunk at fill.
+
+    Slot 0 holds data that no run recorded, the rest of its chunk is fill.
+    The run writes fill to slot 0, so the chunk merged from the target is
+    all fill and zarr leaves no workspace object for it. The target must not
+    keep its old object.
+    """
+    target = tmp_path / "merge.zarr"
+    stored = probe_ingest(monkeypatch, target.as_uri(), {150: 10.0}, write_mode="direct")
+    assert stored.exit_code == 0, f"{stored.output}{stored.exception!r}"
+    values = zarr.open_array(str(target), path="data/values", mode="r+")
+    values[0] = 5.0
+    other_chunk = slot_digests(values)[150]
+
+    result = probe_ingest(monkeypatch, target.as_uri(), {0: 0.0}, write_mode="staged", force=True)
+
+    assert result.exit_code == 0, f"{result.output[-700:]}{result.exception!r}"
+    digests = slot_digests(zarr.open_array(str(target), path="data/values", mode="r"))
+    fill_slot = slot_digests(np.zeros((1, 10), dtype=np.float32))[0]
+    assert digests[0] == fill_slot, "slot 0 still holds the old object's data"
+    assert digests[150] == other_chunk, "the other chunk's stored slot changed"
 
 
 def test_mixed_batch_append_warns_once_region_batch_silent(

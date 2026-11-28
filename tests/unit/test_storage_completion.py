@@ -29,8 +29,10 @@ import zarr
 from zarr.core.buffer import cpu
 from zarr.storage import LocalStore
 
-from firecube.core.errors import ConfigurationError, SchemaDriftError
+from firecube.core.errors import ConfigurationError, SchemaDriftError, StorageError
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
+from firecube.core.filesystem.protocol import AtomicPublish, PreconditionFailed
+from firecube.core.product.open import open_product
 from firecube.core.storage import StorageWriteResult
 from firecube.core.storage.completion import StagedPromotionUnits
 from firecube.core.storage.session import StorageSession
@@ -61,6 +63,13 @@ from firecube.ingestor.types.context import (
 from firecube.ingestor.types.result_metrics import StorageMetrics
 from firecube.plugin_sdk import IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
 from tests.helpers.storage import begin_write_session, make_test_binding
+from tests.integration._staged_helpers import (
+    after_merge_read,
+    probe_ingest,
+    record_compare_replace,
+    run_records,
+    slot_digests,
+)
 
 
 class _Host:
@@ -1035,6 +1044,72 @@ def test_staged_promotion_keeps_a_managed_coordinate_of_a_group_the_run_never_wr
     assert _stat(target)["h/timestamp/c/1"] == before["h/timestamp/c/1"]
 
 
+_FIRST_UNIT, _SECOND_UNIT = "data/values/c/0/0", "data/values/c/1/0"
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["stale-validator", "absent-then-created", "no-conditional-write", "second-key-stale"],
+)
+def test_publish_plan_refuses_a_conditional_put_whose_target_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A conditional put never replaces an object its read did not see, and nothing else runs."""
+    target = tmp_path / "product.zarr"
+    workspace = tmp_path / "staged" / "product.zarr"
+    _product(target, [10.0, 11.0, 12.0, 13.0])
+    shutil.copytree(target, workspace)
+    _product(workspace, [20.0, 21.0, 22.0, 23.0])
+    session = StorageSession(make_test_binding(tmp_path))
+    src, dst = StorageUri.from_local_path(workspace), StorageUri.from_local_path(target)
+    stored = zarr.open_array(str(target), path="data/values", mode="r+")
+    if case == "absent-then-created":
+        (target / _FIRST_UNIT).unlink()
+
+    def read_validator(key: str) -> str | None:
+        try:
+            return cast(Any, session.fs()).read_snapshot(dst.join(key))[1]
+        except FileNotFoundError:
+            return None
+
+    conditional = {_FIRST_UNIT: read_validator(_FIRST_UNIT)}
+    if case == "second-key-stale":
+        conditional[_SECOND_UNIT] = read_validator(_SECOND_UNIT)
+        stored[2:4] = 99.0
+    elif case == "stale-validator":
+        stored[0:2] = 99.0
+    elif case == "absent-then-created":
+        (target / _FIRST_UNIT).write_bytes(b"interleaved")
+    else:
+        monkeypatch.setattr(FsspecFilesystem, "capabilities", lambda self: {AtomicPublish})
+
+    def objects() -> dict[str, tuple[int, int, int]]:
+        return {k: v for k, v in _stat(target).items() if not k.endswith(".firecube-claims.lock")}
+
+    before = objects()
+    named = {"no-conditional-write": "(?i)conditional", "second-key-stale": _SECOND_UNIT}.get(
+        case, _FIRST_UNIT
+    )
+    with pytest.raises(StorageError, match=named):
+        plan = session.plan_promotion(
+            src,
+            dst,
+            written_units={_FIRST_UNIT, _SECOND_UNIT},
+            absent_units=set(),
+            conditional_units=conditional,
+        )
+        session.publish_plan(plan, src, dst)
+
+    published = {_FIRST_UNIT} if case == "second-key-stale" else set()
+    after = objects()
+    assert {k: v for k, v in after.items() if k not in published} == {
+        k: v for k, v in before.items() if k not in published
+    }
+    assert {key: (target / key).read_bytes() for key in published} == {
+        key: (workspace / key).read_bytes() for key in published
+    }
+
+
 def test_staged_promotion_refuses_a_coordinate_with_both_markers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1049,3 +1124,48 @@ def test_staged_promotion_refuses_a_coordinate_with_both_markers(
     session.close()
 
     assert _stat(target) == before
+
+
+@pytest.mark.parametrize("units", [1, 2], ids=["one-unit", "two-units"])
+def test_promotion_refuses_a_merged_chunk_changed_after_the_merge_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, units: int
+) -> None:
+    """A peer rewrites the last merged chunk after the read; an earlier merged chunk is published."""
+    target = tmp_path / "merge.zarr"
+    parts = [(0, 24, 48), (100, 124, 148)][:units]
+    stored = {s: 10.0 + s for lo, mid, _ in parts for s in range(lo, mid)}
+    resumed = {s: 100.0 + s for lo, _, hi in parts for s in range(lo, hi)}
+    peer_slot, last_unit = 5 + 100 * (units - 1), f"data/values/c/{units - 1}/0"
+    assert probe_ingest(monkeypatch, target.as_uri(), stored, write_mode="direct").exit_code == 0
+    before = slot_digests(zarr.open_array(str(target), path="data/values", mode="r"))
+
+    def interleave() -> None:
+        peer = zarr.open_array(str(target), path="data/values", mode="r+")
+        peer[peer_slot] = 777.0
+
+    fired = after_merge_read(monkeypatch, FsspecFilesystem, last_unit, interleave)
+    puts = record_compare_replace(monkeypatch, FsspecFilesystem, last_unit)
+    result = probe_ingest(monkeypatch, target.as_uri(), resumed, write_mode="staged", resume=True)
+
+    text = f"{result.output}{result.exception}"
+    refused_in_part = "written only in part" in text
+    assert not refused_in_part, f"refused for the wrong reason: {text[-700:]}"
+    assert last_unit in text, text[-700:]
+    assert len(fired) == 1, "the merge never read the chunk through read_snapshot"
+    assert puts[-1:] == [PreconditionFailed], "the chunk's conditional replace was not refused"
+    stored_array = zarr.open_array(str(target), path="data/values", mode="r")
+    after = slot_digests(stored_array)
+    changed = [i for i, (was, now) in enumerate(zip(before, after, strict=True)) if was != now]
+    assert changed == [*(range(24, 48) if units == 2 else []), peer_slot]
+    assert stored_array[peer_slot, 0] == 777.0
+    assert run_records(target.as_uri())[-1][0] == "failed"
+    with open_product(target.as_uri(), format="zarr", require_label=False) as product:
+        coverage = product.records.slot_coverage("data")
+    assert coverage == {"data": ((0, 24), (100, 124))[:units]}
+
+    retry = probe_ingest(monkeypatch, target.as_uri(), resumed, write_mode="staged", resume=True)
+
+    assert retry.exit_code == 0, f"{retry.output}{retry.exception!r}"
+    expected = {**resumed, **stored, peer_slot: 777.0}
+    final = zarr.open_array(str(target), path="data/values", mode="r")
+    assert np.asarray(final[:, 0]).tolist() == [expected.get(s, 0.0) for s in range(final.shape[0])]
