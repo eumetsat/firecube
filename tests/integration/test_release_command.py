@@ -44,6 +44,7 @@ from firecube.core.errors import ManifestError
 from firecube.core.filesystem import create_filesystem, fsspec_backend, obstore_backend
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
+from firecube.core.product.open import open_product as open_core
 from firecube.core.storage.uri import StorageUri
 from firecube.maintenance.release import verify_release_for_product
 from firecube.maintenance.release.admission import (
@@ -138,6 +139,26 @@ def test_snapshot_diff_names_exactly_the_hand_edited_attribute(tmp_path, fmt):
     assert ARRAY_DOC[fmt] in json.dumps(_json(store, "snapshot", "show", after))
     assert "not a snapshot id" in _cli(store, "snapshot", "show", "zz", exit_code=1).output
     _cli(store, "snapshot", "show", "0" * 64, exit_code=1)  # well formed, but none exists
+
+
+@FORMATS
+def test_product_snapshot_diff_returns_a_frozen_diff_naming_the_hand_edited_attribute(
+    tmp_path, fmt
+):
+    store = _store(tmp_path, fmt)
+    before = _json(store, "snapshot", "take")["snapshot_id"]
+    _hand_edit(store, ARRAY_DOC[fmt])
+    after = _json(store, "snapshot", "take")["snapshot_id"]
+    with open_product(store.as_uri(), format="zarr") as product:
+        same = product.snapshot.diff(before, before)
+        diff = product.snapshot.diff(before, after)
+    assert (same.added, same.removed, same.changed, same.nodes, same.unparsed) == ((),) * 5
+    assert (diff.before, diff.after, diff.changed) == (before, after, (ARRAY_DOC[fmt],))
+    assert [(n.path, dict(n.attributes_added)) for n in diff.nodes] == [("temp", {"hand_edit": 1})]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        diff.after = before  # pyright: ignore[reportAttributeAccessIssue]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        diff.nodes[0].path = "x"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_snapshot_take_dry_run_plan_carries_the_label_and_writes_no_snapshot(tmp_path):
@@ -745,7 +766,7 @@ def test_verify_never_reads_the_live_cube(tmp_path, name, damage):
 def test_verify_release_for_product_holds_unless_the_artifact_is_gone(tmp_path, damage):
     store, artifact = _store(tmp_path, 3), tmp_path / "a.zip"
     _release(store, "1.0", artifact)
-    with open_product(store.as_uri(), format="zarr") as product:
+    with open_core(store.as_uri(), format="zarr") as product:
         clean = verify_release_for_product(product)
         if damage == "artifact-deleted":
             artifact.unlink()

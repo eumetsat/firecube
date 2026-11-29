@@ -883,7 +883,9 @@ COST_ROWS = [
         _DELETE_OP,
         lambda t, s: SCHEMA_READ + _question(t, s, 2) + 2 * _commit(s),
         True,
-        3,  # one question, then the commits of the maintenance run and of the delete
+        # one question, the commits of the maintenance run and of the delete, and two ledger
+        # head lookups of the stale-plan checks (maintainer-approved, plan product-surface m1)
+        5,
         id="cost_chunks_delete",
     ),
     pytest.param(_commit_op, lambda t, s: s - 1, True, 1, id="cost_commit"),

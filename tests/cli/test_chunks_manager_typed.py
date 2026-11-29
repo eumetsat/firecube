@@ -33,6 +33,7 @@ import inspect
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from firecube.cli.chunks import _delete as delete_module
@@ -41,6 +42,7 @@ from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
 from firecube.core.controlplane.deletion import DeletionEngine
 from firecube.core.controlplane.manager import ChunkManager
+from firecube.core.controlplane.types import SpanInfo
 from tests.helpers.chunks import bound
 
 
@@ -80,28 +82,21 @@ def test_deletion_engine_execute_deletion_signature_accepts_typed_storage_config
     )
 
 
-def test_delete_command_passes_no_storage_config_to_manager(monkeypatch: Any) -> None:
+@pytest.mark.contract
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_delete_command_passes_no_storage_config_to_manager(
+    monkeypatch: Any, dry_run: bool
+) -> None:
     cfg = StorageConfig(storage_type="s3")
     captured: dict[str, object] = {}
 
     class FakeManager:
         def create_deletion_plan(self, **kwargs: Any) -> Any:
-            if kwargs:
-                chunk = SimpleNamespace(product="product", key="chunk-1", size=12)
-                return SimpleNamespace(
-                    chunks=[chunk],
-                    total_size=12,
-                    products_affected={"product"},
-                    manifest_files=set(),
-                    bases={},
-                )
-            return SimpleNamespace(
-                chunks=[],
-                total_size=0,
-                products_affected=set(),
-                manifest_files=set(),
-                bases={},
-            )
+            chunk = SpanInfo(
+                key="chunk-1", product="TEST_PRODUCT.zarr", chunk_type="chunk", size=12,
+                timestamp=1.0, manifest_path="m",
+            )  # fmt: skip
+            return SimpleNamespace(chunks=[chunk], bases={})
 
         def execute_deletion(
             self,
@@ -111,33 +106,33 @@ def test_delete_command_passes_no_storage_config_to_manager(monkeypatch: Any) ->
             delete_manifest: bool,
             storage_config: StorageConfig | None,
             dry_run: bool,
+            generations: Any = None,
         ) -> dict[str, object]:
-            captured["storage_config"] = storage_config
-            captured["delete_storage"] = delete_storage
-            captured["delete_manifest"] = delete_manifest
-            captured["dry_run"] = dry_run
-            return {
-                "would_delete_chunks": len(plan.chunks),
-                "would_delete_size_bytes": plan.total_size,
-                "products_affected": sorted(plan.products_affected),
-                "records_without_storage": 0,
-            }
+            captured.update(
+                storage_config=storage_config,
+                delete_storage=delete_storage,
+                delete_manifest=delete_manifest,
+                dry_run=dry_run,
+            )
+            return {"deleted_chunks": len(plan.chunks), "deleted_size_bytes": plan.total_size}
 
     monkeypatch.setattr(
         delete_module, "scoped_products", lambda *args, **kwargs: [bound(FakeManager())]
     )
 
-    result = CliRunner().invoke(
-        cli,
-        ["chunks", "delete", "--target", "file:///tmp/product", "--dry-run"],
-        obj={"storage_config": cfg},
-    )
+    args = ["chunks", "delete", "--target", "file:///tmp/product"]
+    flag = "--dry-run" if dry_run else "--yes-i-really-mean-it"
+    result = CliRunner().invoke(cli, [*args, flag], obj={"storage_config": cfg})
 
     assert result.exit_code == 0, result.output
-    assert captured == {
-        "storage_config": None,
-        "delete_storage": True,
-        "delete_manifest": True,
-        "dry_run": True,
-    }
-    assert "DRY RUN - Would delete:" in result.output
+    if dry_run:
+        # A dry run prints from the plan; the manager's execution is never called.
+        assert captured == {}
+        assert "DRY RUN - Would delete:" in result.output
+    else:
+        assert captured == {
+            "storage_config": None,
+            "delete_storage": True,
+            "delete_manifest": True,
+            "dry_run": False,
+        }

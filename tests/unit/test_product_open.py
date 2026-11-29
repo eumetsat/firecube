@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from pathlib import Path
@@ -22,10 +23,11 @@ import zarr
 from click.testing import CliRunner
 
 import firecube
+from firecube import Product
 from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.releases import CURRENT_REF_KEY
 from firecube.core.errors import ProductLabelMismatchError, ProductLabelMissingError
-from firecube.core.product.open import Product, open_product
+from firecube.core.product.open import open_product
 from firecube.core.product.records import RevisionReaderNotBoundError
 from firecube.core.storage.uri import StorageUri
 from firecube.core.uris import local_path_from_target
@@ -157,9 +159,12 @@ def quiet_history(
 @pytest.fixture
 def history(quiet_history: SimpleNamespace) -> Iterator[tuple[SimpleNamespace, Product]]:
     uri = StorageUri.from_local_path(quiet_history.root / HISTORY_PRODUCT).to_str()
-    with firecube.open_product(uri, format="zarr") as product:
-        snapshot_id = product.manager.list_snapshots(quiet_history.product)[0].snapshot_id
-        yield SimpleNamespace(**vars(quiet_history), snapshot_id=snapshot_id), product
+    with (
+        firecube.open_product(uri, format="zarr") as product,
+        open_product(uri, format="zarr") as core,
+    ):
+        snapshot_id = product.records.list_snapshots()[0].snapshot_id
+        yield SimpleNamespace(**vars(quiet_history), snapshot_id=snapshot_id, core=core), product
 
 
 _AGE_FIELDS = ("started_at", "timestamp", "acquired_at", "taken_at", "created_at")
@@ -344,7 +349,7 @@ def test_product_records_answers_as_the_manager_method_it_delegates_to(
 ) -> None:
     h, product = history
     view, manager, may_be_empty = _ASKS[name]
-    answer, expected = view(product.records, h), manager(product.manager, h)
+    answer, expected = view(product.records, h), manager(h.core.manager, h)
     assert may_be_empty or expected not in (None, (), [], {}, False)
     _check(name, answer, expected)
 
@@ -409,6 +414,7 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "Product",
         "restore_archive",
         "discover",
+        "list_products",
         "load_zarr_metadata_revisions",
         # the family classes
         "ProductArchive",
@@ -417,6 +423,13 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "ProductZarr",
         "ProductZarrMetadata",
         "ProductZarrIndex",
+        "ProductChunks",
+        "ProductChunkRuns",
+        "ProductChunkClaims",
+        "ProductChunkCompact",
+        "ProductAdvise",
+        "ProductCatalog",
+        "ProductParquet",
         # the definition types
         "ZarrArraySpec",
         "ZarrGroupSpec",
@@ -460,6 +473,7 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "ObjectVerification",
         "PreallocateDryRunGroup",
         "PreallocateHost",
+        "ProductLocation",
         "ProductRecords",
         "RechunkPlan",
         "RechunkResult",
@@ -487,6 +501,29 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "ZarrMetadataRevisionResult",
         "ZarrMetadataRevisionRun",
         "ZarrMultiresBuilder",
+        "ChunkDeletionPlan",
+        "ChunkDeletionResult",
+        "SpanDeletionPlan",
+        "SpanDeletionResult",
+        "RunAbandonResult",
+        "StaleRunSweep",
+        "ClaimClearResult",
+        "StaleClaimSweep",
+        "CheckpointResult",
+        "CheckpointStatus",
+        "SnapshotDiff",
+        "NodeDiff",
+        "ZarrValidation",
+        "BatchSizeAdvice",
+        "ComplianceReport",
+        "ComplianceFinding",
+        "ParquetValidation",
+        "ParquetFileIssue",
+        "ParquetConsolidation",
+        "IngestResult",
+        "DiscoveryRequest",
+        "SourceItem",
+        "ResolvedIndexRecord",
     }
     exported = set(firecube.__all__)
     gone = {
@@ -499,6 +536,23 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "ChunkManager",
     }
     assert (exported - expected, expected - exported, exported & gone) == (set(), set(), set())
+
+
+@pytest.mark.contract
+def test_import_firecube_loads_no_maintenance_or_ingestor_module() -> None:
+    src = str(Path(firecube.__file__).parent.parent)
+    code = (
+        "import sys, firecube; print(firecube.__file__); "
+        "print(sorted(m for p in ('firecube.maintenance', 'firecube.ingestor') "
+        "for m in sys.modules if m == p or m.startswith(p + '.')))"
+    )
+    env = {**os.environ, "PYTHONPATH": src}
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env
+    )
+    child_file, loaded = out.stdout.splitlines()
+    assert child_file == firecube.__file__, "child imported a different firecube"
+    assert loaded == "[]", f"import firecube loaded: {loaded}"
 
 
 # Parity of `Product.ingest` with `firecube ingest`: the same input into two fresh targets.
@@ -830,3 +884,248 @@ def test_product_zarr_index_verify_and_a_consolidation_dry_run_answer_with_typed
     assert summary.scanned >= 1
     assert summary.consolidated_groups == ()
     assert _tree(store) == before
+
+
+# The closed handle (ruling 2) and the one door of the ingest rules (rulings 5, 8).
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda p: p.ingest(_DIRECT_PLUGIN, sources=(), write_mode="direct"),
+        lambda p: p.adopt(dry_run=True),
+    ],
+    ids=["ingest", "adopt"],
+)
+def test_closed_product_refuses_ingest_and_adopt(sandbox: Path, use: Callable[[Any], Any]) -> None:
+    target = sandbox / "s"
+    with firecube.open_product(
+        target.as_uri(), format="zarr", require_label=False, product_name=_DIRECT_PRODUCT
+    ) as product:
+        pass
+    before = _tree(sandbox)
+    with pytest.raises(RuntimeError, match="closed"):
+        use(product)
+    assert _tree(sandbox) == before
+
+
+@pytest.mark.contract
+def test_closed_product_refuses_archive_create(sandbox: Path) -> None:
+    uri = _store(sandbox, "closed")
+    with firecube.open_product(uri, format="zarr") as product:
+        pass
+    archive = sandbox / "out.zip"
+    before = _tree(sandbox)
+    with pytest.raises(RuntimeError, match="closed"):
+        product.archive.create(archive.as_uri())
+    assert _tree(sandbox) == before
+    assert not archive.exists()
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("family", "use"),
+    [
+        ("archive", lambda f: f.create("file:///absent/out.zip")),
+        ("release", lambda f: f.verify()),
+        ("snapshot", lambda f: f.diff("a", "b")),
+        ("zarr", lambda f: f.upgrade(dry_run=True)),
+        ("zarr", lambda f: f.metadata),
+        ("chunks", lambda f: f.delete_plan()),
+        ("advise", lambda f: f.batch_size(group="g")),
+        ("catalog", lambda f: f.intake("p", collection_id="c")),
+        ("parquet", lambda f: f.validate()),
+        ("records", lambda f: f.has_runs()),
+    ],
+)
+def test_closed_product_refuses_retained_family(sandbox: Path, family: str, use: Any) -> None:
+    uri = _store(sandbox, "closed")
+    with firecube.open_product(uri, format="zarr") as product:
+        retained = getattr(product, family)
+    before = _tree(sandbox)
+    with pytest.raises(RuntimeError, match="closed"):
+        use(retained)
+    with pytest.raises(RuntimeError, match="closed"):
+        getattr(product, family)
+    assert _tree(sandbox) == before
+
+
+@pytest.mark.contract
+def test_public_product_has_no_session_or_manager() -> None:
+    assert not {"session", "manager"} & set(dir(Product))
+
+
+@pytest.mark.contract
+def test_closed_product_keeps_identity_and_label(tmp_path: Path) -> None:
+    uri = _store(tmp_path, "closed")
+    with firecube.open_product(uri, format="zarr") as product:
+        inside = (product.label, product.identity.product_uri.to_str(), product.identity.format)
+    assert (product.label, product.identity.product_uri.to_str(), product.identity.format) == inside
+    assert inside == ("closed", uri, "zarr")
+
+
+@pytest.mark.contract
+def test_ingest_refuses_run_id_in_options(sandbox: Path) -> None:
+    target = sandbox / "s"
+    with firecube.open_product(
+        target.as_uri(), format="zarr", require_label=False, product_name=_DIRECT_PRODUCT
+    ) as product:
+        before = _tree(sandbox)
+        with pytest.raises(ValueError, match="run_id"):
+            product.ingest(
+                _DIRECT_PLUGIN,
+                sources=(),
+                write_mode="direct",
+                options={**_NO_PROGRESS, "run_id": "chosen-by-caller"},
+            )
+    assert _tree(sandbox) == before
+    assert not list(target.glob(".firecube/runs/*/run.json"))
+
+
+# What `firecube ingest` printed at c12827b6 for each rule now in `Product.ingest` (guard
+# baseline.json). The key list is the exact baseline text: a new `precip_daily` option changes it.
+_USAGE = "Usage: cli ingest [OPTIONS] PLUGIN\nTry 'cli ingest --help' for help.\n\nError: "
+_KEYS = (
+    "Valid keys (34): allow_empty_source, cleanup_workspace, dask_scheduler, dask_write_threads, "
+    "duckdb_persist_batches, extract_workers, force_reingest, incremental, input_filters, layout, "
+    "no_progress, pipeline_batch_size, pipeline_workers, resume_existing, skip_preflight, "
+    "stac_search, upload_workers, validate_zarr, validate_zarr_group, validate_zarr_max_chunks, "
+    "validate_zarr_on_timeout, validate_zarr_timeout_s, workspace, zarr_async_concurrency, "
+    "zarr_chunk_shape, zarr_codecs, zarr_compression, zarr_consolidate, "
+    "zarr_region_write_concurrency, zarr_shard_shape, zarr_sharding, zarr_time_encoding, "
+    "zarr_unit_write_buffer, zarr_write_empty_chunks\n"
+    "Hint: run `firecube ingest precip_daily --show-options` to inspect. "
+    "Experimental options must use the x_ prefix (e.g. --option x_foo=...).\n"
+)
+_EXEC = "'write_mode' is an execution parameter, not an option or a plugin configuration key. "
+# (CLI arguments, config-file line, exit code, stderr, "error class:ingest_rule")
+# fmt: off
+_ROWS = [
+    ("run_override_probe --dry-run", "", 2, _USAGE + "--dry-run needs a BaseIngestor plugin that keeps run(): run_override_probe\n", "DryRunPluginError:dry_run"),
+    ("precip_daily --input-data {work}/no_dir", "", 1, "Error: Input data not found: file://<WORK>/no_dir\n", "SourceNotFoundError:source"),
+    ("precip_daily --option upload_workers=0", "", 2, _USAGE + "Invalid value: upload_workers must be at least 1.\n", "UploadWorkersError:upload_workers"),
+    ("precip_daily", 'write_mode = "staged"', 2, "Error: " + _EXEC + "Pass --write-mode instead; an SDK caller sets IngestContext.execution.\n", "ReservedOptionError:reserved_options"),
+]
+# fmt: on
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    "row", _ROWS, ids=["dry_run", "local_source", "upload_workers", "reserved_key_in_config_file"]
+)
+def test_cli_prints_the_baseline_text_for_the_error_product_ingest_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: tuple[Any, ...]
+) -> None:
+    from firecube._product import product as product_module
+    from firecube.cli.main import cli
+
+    argv, config, code, stderr, rule = row
+    raised: list[Exception] = []
+    real = product_module.run_ingest
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return real(*args, **kwargs)
+        except Exception as exc:
+            raised.append(exc)
+            raise
+
+    monkeypatch.setattr(product_module, "run_ingest", spy)
+    monkeypatch.setitem(loader.AVAILABLE_INGESTORS, "run_override_probe", _RunOverridingIngestor)
+    (tmp_path / "c.toml").write_text(f"[plugins.precip_daily]\n{config}\n")
+    args = [
+        "--config-file",
+        str(tmp_path / "c.toml"),
+        "ingest",
+        *argv.format(work=tmp_path.as_uri()).split(),
+    ]
+    done = CliRunner().invoke(
+        cli, [*args, "-t", (tmp_path / "s").as_uri(), "--write-mode", "direct"]
+    )
+    seen = (done.exit_code, done.stdout, done.stderr.replace(str(tmp_path), "<WORK>"))
+    assert seen == (code, "", stderr)
+    assert [f"{type(e).__name__}:{getattr(e, 'ingest_rule', None)}" for e in raised] == [rule]
+
+
+@pytest.mark.contract
+def test_cli_option_run_id_is_refused_by_the_parser_before_the_library_with_the_baseline_text(
+    tmp_path: Path,
+) -> None:
+    from firecube.cli.main import cli
+
+    args = ["ingest", "precip_daily", "-t", (tmp_path / "s").as_uri(), "--write-mode", "direct"]
+    done = CliRunner().invoke(cli, [*args, "--option", "run_id=r1"])
+    text = _USAGE + "Invalid value: Unknown option 'run_id' for plugin 'precip_daily'.\n" + _KEYS
+    assert (done.exit_code, done.stdout, done.stderr) == (2, "", text)
+
+
+@pytest.mark.contract
+def test_missing_write_mode_error_names_product_ingest(sandbox: Path) -> None:
+    with (
+        firecube.open_product(
+            (sandbox / "s").as_uri(), format="zarr", require_label=False
+        ) as product,
+        pytest.raises(TypeError, match=r"\bProduct\.ingest\(\)") as raised,
+    ):
+        product.ingest(_DIRECT_PLUGIN, sources=())  # pyright: ignore[reportCallIssue]
+    assert "_IngestMethod" not in str(raised.value)
+
+
+@pytest.fixture
+def archivable(tmp_path: Path) -> Iterator[Any]:
+    zarr.open_group(str(tmp_path / "s"), mode="w", zarr_format=3).create_array(
+        "t", data=np.ones((4, 3)), chunks=(1, 3)
+    )
+    uri = (tmp_path / "s").as_uri()
+    with firecube.open_product(uri, format="zarr", product_name="s", require_label=False) as p:
+        p.adopt()
+        yield p
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("name", "fmt", "expected"),
+    [("a.zip", None, "zip"), ("a.tgm", None, "tensogram"), ("a.dat", "zip", "zip"),
+     ("b.zip", "tensogram", "tensogram"), ("b.tgm", "zip", "zip")],
+)  # fmt: skip
+def test_archive_format_follows_the_suffix_unless_format_overrides_it(
+    tmp_path: Path, archivable: Any, name: str, fmt: str | None, expected: str
+) -> None:
+    uri = (tmp_path / name).as_uri()
+    assert archivable.archive.create(uri, format=fmt).archive_format == expected
+    firecube.restore_archive(uri, (tmp_path / "r").as_uri(), format=fmt)
+    assert np.asarray(zarr.open_group(str(tmp_path / "r"), mode="r")["t"][:]).sum() == 12  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("template", ["file://{}/a.dat", "{}/a.zip"], ids=["suffix", "plain_path"])
+def test_archive_refuses_an_unknown_suffix_and_a_plain_path(
+    tmp_path: Path, archivable: Any, template: str
+) -> None:
+    with pytest.raises(ValueError, match=r"format|file://"):
+        archivable.archive.create(template.format(tmp_path))
+    with pytest.raises(ValueError, match=r"format|file://"):
+        firecube.restore_archive(template.format(tmp_path), (tmp_path / "r").as_uri())
+
+
+@pytest.mark.contract
+def test_archive_uri_is_recorded_as_given_in_events_journal_and_predecessor(
+    tmp_path: Path, archivable: Any
+) -> None:
+    full, inc = f"file://{tmp_path}//full.zip", f"file://{tmp_path}//inc.zip"
+    first = archivable.archive.create(full)
+    (tmp_path / "s/t/c/0/0").write_bytes(b"re-ingested")
+    archivable.archive.create(inc, since=first.snapshot)
+    firecube.restore_archive(full, (tmp_path / "r").as_uri())
+    logs = tmp_path.glob("*/.firecube/runs/archive-*/[ep]*")  # events and the create journal
+    docs = [json.loads(ln) for f in logs for ln in f.read_text().splitlines()]
+    metas = [d["record"]["meta"] for d in docs if "record" in d]
+    assert {m["target_archive"] for m in metas if "target_archive" in m} == {full, inc}
+    assert {m["source_archive"] for m in metas if "source_archive" in m} == {full}
+    with zipfile.ZipFile(tmp_path / "inc.zip") as z:
+        assert json.loads(z.read("firecube-archive.json"))["previous_backup_uri"] == full
+    assert {(d["archive"], d["predecessor"]) for d in docs if "archive" in d} == {
+        (full, None),
+        (inc, full),
+    }

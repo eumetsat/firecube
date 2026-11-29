@@ -16,6 +16,10 @@
 
 Enforces:
 1. `firecube.core` must NOT import `firecube.ingestor`, `firecube.maintenance` or `firecube.plugins`.
+2. `firecube.core` must NOT import `firecube._product` or `firecube.cli`: the public
+   `Product` class and the command line sit above core. This module enforces the
+   `firecube._product` half. The `firecube.cli` half is enforced by
+   `test_cli_boundary.py::test_no_firecube_cli_import_below_cli`.
 """
 
 import ast
@@ -42,6 +46,49 @@ def get_imports(file_path: Path) -> list[str]:
         elif isinstance(node, ast.ImportFrom) and node.module:
             imports.append(node.module)
     return imports
+
+
+def get_product_imports(file_path: Path) -> list[str]:
+    """Return the imports of a file that reach `firecube._product`, in every form.
+
+    Relative imports are resolved against the package of the file (its directory, for
+    a plain module and for an `__init__.py` alike). `from firecube import _product`
+    and `from .. import _product` count. `firecube._products` does not.
+    """
+    try:
+        tree = ast.parse(file_path.read_text())
+    except SyntaxError:
+        return []
+
+    package = ["firecube", *file_path.relative_to(PROJECT_ROOT / "src" / "firecube").parent.parts]
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - (node.level - 1)] if node.level else []
+            base = [*base, *(node.module.split(".") if node.module else [])]
+            names = [".".join(base)] + [".".join([*base, alias.name]) for alias in node.names]
+        else:
+            continue
+        found.extend(
+            n for n in names if n == "firecube._product" or n.startswith("firecube._product.")
+        )
+    return found
+
+
+def test_core_does_not_import_product():
+    """Ensure no core module imports `firecube._product`."""
+    core_dir = PROJECT_ROOT / "src" / "firecube" / "core"
+
+    offenders = [
+        f"{path.relative_to(PROJECT_ROOT)}: imports {imp}"
+        for path in sorted(core_dir.rglob("*.py"))
+        if "tests" not in path.parts
+        for imp in get_product_imports(path)
+    ]
+
+    assert offenders == []
 
 
 def test_core_independence():

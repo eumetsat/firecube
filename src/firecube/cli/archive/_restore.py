@@ -141,7 +141,8 @@ def restore(
         raise click.ClickException(
             "Restoring a .zip archive to a remote target is not yet supported"
         )
-    archive_abs = _local_archive(archive) if is_zip else archive_uri.path
+    if is_zip:
+        _local_archive(archive)
 
     _require_overwrite_confirmation(overwrite=overwrite, yes_i_really_mean_it=yes_i_really_mean_it)
 
@@ -159,8 +160,7 @@ def restore(
     restored = restore_archive(
         archive,
         target_uri,
-        archive_path=archive_abs,
-        archive_format="zip" if is_zip else "tensogram",
+        format="zip" if is_zip else "tensogram",
         product_name=product_name,
         driver=StorageDriverConfig.from_storage_config(storage_config),
         overwrite=overwrite,

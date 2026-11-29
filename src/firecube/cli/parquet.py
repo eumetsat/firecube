@@ -17,15 +17,11 @@
 from __future__ import annotations
 
 import json
-import time
-from pathlib import Path
 
 import click
-import duckdb
 
-from firecube import StorageDriverConfig, StorageUri, open_product
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
-from firecube.cli._errors import render
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._observability import start_observability
 from firecube.cli._shared_options import (
@@ -34,7 +30,7 @@ from firecube.cli._shared_options import (
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.core.filesystem import StorageFilesystem
+from firecube.core.errors import StorageError
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -48,66 +44,6 @@ def parquet(ctx: click.Context) -> None:
     """
     start_observability(ctx, "firecube-parquet")
     ctx.ensure_object(dict)
-
-
-def _sql_string_body(value: str) -> str:
-    """Return ``value`` with each ``'`` doubled, for use inside a SQL string literal."""
-    return value.replace("'", "''")
-
-
-def _list_parquet_files(fs: StorageFilesystem, root: StorageUri) -> list[StorageUri]:
-    if not root.path or root.path == "/":
-        return []
-
-    try:
-        if fs.exists(root) and not fs.isdir(root):
-            return [root]
-    except Exception:
-        pass
-
-    try:
-        candidates = fs.find(root)
-    except Exception:
-        candidates = []
-
-    files = [p for p in candidates if isinstance(p, StorageUri) and p.path.endswith(".parquet")]
-    if files:
-        return sorted(set(files), key=lambda u: u.to_str())
-
-    if root.path.endswith(".parquet"):
-        return [root]
-
-    return []
-
-
-def _check_parquet_magic(fs: StorageFilesystem, path: StorageUri) -> tuple[bool, str]:
-    """Minimal Parquet validity check without DuckDB/PyArrow: 'PAR1' magic bytes.
-
-    Uses ``fs.info(path)["size"]`` plus a positive-offset ``seek(size - 4)`` so
-    the check works uniformly across the fsspec and obstore drivers (the
-    previous ``seek(-4, 2)`` form relied on fsspec-specific seek semantics).
-    """
-    try:
-        size = int(fs.info(path).get("size") or 0)
-    except Exception as exc:
-        return False, f"Failed to stat: {render(exc)}"
-
-    if size < 8:
-        return False, "File too small to be a Parquet"
-
-    try:
-        with fs.open(path, "rb") as handle:
-            head = handle.read(4)
-            handle.seek(size - 4)
-            tail = handle.read(4)
-    except Exception as exc:
-        return False, f"Failed to open/read: {render(exc)}"
-
-    if head != b"PAR1":
-        return False, "Missing PAR1 header"
-    if tail != b"PAR1":
-        return False, "Missing PAR1 footer"
-    return True, ""
 
 
 @parquet.command(
@@ -153,17 +89,11 @@ def validate(
     product = ctx.with_resource(
         open_product(target_uri, format="parquet", driver=driver_config, require_label=False)
     )
-    session = product.session
 
-    store_uri = product.identity.product_uri
-    store_uri_str = store_uri.to_str()
-    fs = session.fs()
-
-    start = time.time()
-    # Discovery treats any `.parquet` root as a file, so existence is checked first.
-    missing = not fs.exists(store_uri)
-    files = [] if missing else _list_parquet_files(fs, store_uri)
-    if not files:
+    result = product.parquet.validate()
+    store_uri_str = result.store_uri
+    if result.files_checked == 0:
+        missing = not result.exists
         click.echo(
             json.dumps(
                 {
@@ -179,19 +109,14 @@ def validate(
         )
         raise click.exceptions.Exit(ExitCode.RUNTIME_ERROR if missing else ExitCode.CHECK_FAILED)
 
-    bad: list[dict[str, str]] = []
-    for path in files:
-        ok, reason = _check_parquet_magic(fs, path)
-        if not ok:
-            bad.append({"path": path.to_str(), "reason": reason})
-
+    bad = [{"path": issue.path, "reason": issue.reason} for issue in result.invalid_files]
     payload = {
         "product": target,
         "resolved": {"store_uri": store_uri_str, "root": store_uri_str},
         "valid": not bad,
-        "files_checked": len(files),
+        "files_checked": result.files_checked,
         "invalid_files": bad[:20],
-        "duration_s": round(time.time() - start, 3),
+        "duration_s": round(result.duration_s, 3),
     }
     click.echo(json.dumps(payload, indent=2))
     if bad:
@@ -260,42 +185,20 @@ def consolidate(
     product = ctx.with_resource(
         open_product(target_uri, format="parquet", driver=driver_config, require_label=False)
     )
-    session = product.session
-
-    store_uri = product.identity.product_uri.to_str()
-    output_path = str(Path(output_uri.path).resolve())
-
-    con = duckdb.connect()
-    session.duckdb.apply(con, output_uri=output_path)
-
-    # Construct input pattern
-    source = store_uri
-    if not source.endswith(".parquet") and not source.endswith("*"):
-        source = f"{source.rstrip('/')}/*.parquet"
-
-    click.echo(f"Consolidating {source} -> {output_path} ...")
-    start = time.time()
 
     try:
-        con.execute(f"""
-            COPY (SELECT * FROM '{_sql_string_body(source)}')
-            TO '{_sql_string_body(output_path)}'
-            (FORMAT 'parquet', COMPRESSION '{codec}')
-        """)
-
-        duration = time.time() - start
-        click.echo(
-            json.dumps(
-                {
-                    "status": "success",
-                    "source": target,
-                    "resolved_source": source,
-                    "output": output_path,
-                    "duration_s": duration,
-                },
-                indent=2,
-            )
+        result = product.parquet.consolidate(output=output_uri, codec=codec, report=click.echo)
+    except StorageError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        json.dumps(
+            {
+                "status": "success",
+                "source": target,
+                "resolved_source": result.source,
+                "output": result.output,
+                "duration_s": result.duration_s,
+            },
+            indent=2,
         )
-
-    except Exception as exc:
-        raise click.ClickException(f"Consolidation failed: {render(exc)}") from exc
+    )

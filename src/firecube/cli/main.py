@@ -18,8 +18,6 @@
 
 from __future__ import annotations
 
-import dataclasses
-import inspect
 import json
 import logging
 import os
@@ -29,7 +27,7 @@ from typing import Any
 
 import click
 
-from firecube import Product, StorageDriverConfig, StorageUri, open_product
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._command_schemas import IngestCommandConfig, resolve_product_name
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import enable_debug, render
@@ -64,10 +62,11 @@ from firecube.cli._uri_policy import (
     parse_and_validate_uri,
 )
 from firecube.core.config import get_plugin_defaults, load_config_file
+from firecube.core.errors import ConfigurationError
 from firecube.core.observability import set_current_span_attribute, span
 from firecube.ingestor.registry.loader import discover_ingestors
 from firecube.ingestor.runtime.configure import TierConfigurator
-from firecube.plugin_sdk import BaseIngestor, ExecutionParams, IngestContext
+from firecube.plugin_sdk import IngestContext
 
 log = logging.getLogger("firecube.cli")
 
@@ -82,31 +81,38 @@ _RUN_SETTING_KEYS = (
 )
 
 
-# The option keys `Product.ingest` refuses because one of its parameters sets them.
-_INGEST_RESERVED_KEYS = frozenset(
-    {f.name for f in dataclasses.fields(ExecutionParams)}
-    | (set(inspect.signature(Product.ingest).parameters) - {"self", "plugin", "options"})
-    | {"input_data"}
-)
+def _map_ingest_rule(
+    exc: Exception, plugin: str, ingestor_cls: type, options: Mapping[str, object]
+) -> None:
+    """Raise the command's own error for a rule `Product.ingest` refused; return for any other error.
 
-
-def _refuse_reserved_keys(ingestor_cls: type, options: Mapping[str, object]) -> None:
-    """Refuse options that `Product.ingest` reserves through the engine's own option validation.
-
-    The engine refused these keys before `Product.ingest` existed, so the command keeps its text.
+    A reserved option key keeps the engine's option-validation text, so the configurator
+    renders it. The engine refused these keys before `Product.ingest` existed.
 
     Raises:
+        click.UsageError: The dry run needs the engine's `run()`, or an option key is reserved.
+        click.BadParameter: `upload_workers` is below 1.
+        click.ClickException: A local source does not exist.
         ConfigurationError: `options` holds a removed key or an execution parameter.
         ValueError: `options` holds a key no configuration tier owns.
     """
-    if not _INGEST_RESERVED_KEYS & options.keys():
-        return
-    configurator = TierConfigurator(
-        getattr(ingestor_cls, "template_config_class", None),
-        getattr(ingestor_cls, "plugin_config_class", None),
-        plugin_name=str(getattr(ingestor_cls, "name", ingestor_cls.__name__.lower())),
-    )
-    configurator.configure(IngestContext(options=dict(options)))
+    rule = getattr(exc, "ingest_rule", None)
+    if rule == "dry_run":
+        raise click.UsageError(
+            f"--dry-run needs a BaseIngestor plugin that keeps run(): {plugin}"
+        ) from exc
+    if rule == "source":
+        raise click.ClickException(str(exc)) from exc
+    if rule == "upload_workers":
+        raise click.BadParameter("upload_workers must be at least 1.") from exc
+    if rule == "reserved_options":
+        configurator = TierConfigurator(
+            getattr(ingestor_cls, "template_config_class", None),
+            getattr(ingestor_cls, "plugin_config_class", None),
+            plugin_name=str(getattr(ingestor_cls, "name", ingestor_cls.__name__.lower())),
+        )
+        configurator.configure(IngestContext(options=dict(options)))
+        raise click.UsageError(str(exc)) from exc
 
 
 install_option_groups_patch()
@@ -787,10 +793,6 @@ def ingest(
     if show_options:
         _print_plugin_options(plugin, ingestor_cls)
         return
-    # Only the engine's own run() plans; another one would write.
-    if dry_run and getattr(ingestor_cls, "run", None) is not BaseIngestor.run:
-        raise click.UsageError(f"--dry-run needs a BaseIngestor plugin that keeps run(): {plugin}")
-
     explicit_config = ctx.obj.get("config_file")
     cfg = load_config_file(explicit_config, strict=explicit_config is not None)
     options = get_plugin_defaults(cfg, plugin)
@@ -805,13 +807,7 @@ def ingest(
         options["stac_search"] = stac_search
     sources = list(admitted)
     for value in sources:
-        source_uri = parse_and_validate_source_uri(value, param_hint="--input-data")
-        if (
-            isinstance(source_uri, StorageUri)
-            and source_uri.protocol == "file"
-            and not Path(source_uri.path).exists()
-        ):
-            raise click.ClickException(f"Input data not found: {value}")
+        parse_and_validate_source_uri(value, param_hint="--input-data")
 
     start_observability(ctx, f"firecube-ingestor-{plugin}")
     with span(
@@ -860,9 +856,7 @@ def ingest(
             upload_workers = int(options.get("upload_workers", 4))
         except (TypeError, ValueError) as exc:
             raise click.BadParameter("upload_workers must be an integer >= 1.") from exc
-        if upload_workers < 1:
-            raise click.BadParameter("upload_workers must be at least 1.")
-        _refuse_reserved_keys(ingestor_cls, options)
+        given_options = dict(options)
         options.pop("upload_workers", None)
         run_settings: dict[str, Any] = {
             key: options.pop(key) for key in _RUN_SETTING_KEYS if key in options
@@ -877,23 +871,27 @@ def ingest(
             ingest_cfg.write_mode,
             storage_config.storage_type,
         )
-        result = product.ingest(
-            plugin,
-            sources=sources,
-            write_mode=str(ingest_cfg.write_mode),
-            options=options,
-            upload_workers=upload_workers,
-            in_memory=ingest_cfg.in_memory,
-            slot_window=None
-            if resolved_slot_start is None or resolved_slot_end is None
-            else (resolved_slot_start, resolved_slot_end),
-            slot_group=resolved_slot_group,
-            slot_size=slot_size,
-            suppress_static_emission_for_non_owner=suppress_static_emission_for_non_owner,
-            static_owner_slot_start=static_owner_slot_start,
-            dry_run=dry_run,
-            **run_settings,
-        )
+        try:
+            result = product.ingest(
+                plugin,
+                sources=sources,
+                write_mode=str(ingest_cfg.write_mode),
+                options=options,
+                upload_workers=upload_workers,
+                in_memory=ingest_cfg.in_memory,
+                slot_window=None
+                if resolved_slot_start is None or resolved_slot_end is None
+                else (resolved_slot_start, resolved_slot_end),
+                slot_group=resolved_slot_group,
+                slot_size=slot_size,
+                suppress_static_emission_for_non_owner=suppress_static_emission_for_non_owner,
+                static_owner_slot_start=static_owner_slot_start,
+                dry_run=dry_run,
+                **run_settings,
+            )
+        except (ConfigurationError, ValueError, FileNotFoundError) as exc:
+            _map_ingest_rule(exc, plugin, ingestor_cls, given_options)
+            raise
         warn_if_consolidated_image_is_stale(result, plugin_target)
 
         if result.manifest:

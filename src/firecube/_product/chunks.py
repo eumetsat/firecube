@@ -1,0 +1,802 @@
+# Copyright 2025-2026 EUMETSAT
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The chunk record commands of an open product: deletion, runs, claims and the checkpoint.
+
+`ProductChunks` plans a deletion and executes exactly that plan. A plan names the product
+that made it, and another product refuses it. The confirmation stays with the caller.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit, urlunsplit
+
+from firecube.core.controlplane._wal_writer import record_generation
+from firecube.core.controlplane.deletion import RECORD_ONLY_TYPES
+from firecube.core.controlplane.types import DeletionPlan
+from firecube.core.errors import ConfigurationError
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+    from firecube.core.controlplane._wal_writer import Generation
+    from firecube.core.controlplane.types import SpanInfo
+    from firecube.core.product.identity import ProductIdentity
+    from firecube.core.product.open import Product
+
+
+@dataclass(frozen=True)
+class ChunkDeletionPlan:
+    """The chunk records one deletion removes, as `ProductChunks.delete_plan` found them.
+
+    Attributes:
+        identity: The identity of the product that made the plan.
+        chunks: The matched records, each key once, in the order the patterns found them.
+        total_size: The recorded size of the matched records, in bytes.
+        products_affected: The label of the product, or no label when nothing matched.
+        records_without_storage: The matched span, run and schema records; storage holds no
+            object of theirs.
+        bases: Per product label, the ledger head the records were read at. The deletion
+            checks every later entry.
+
+    The plan binds each record's generation: its write timestamp, its status and the extent it
+    covers. A deletion refuses a plan whose records changed, under its claim, again before
+    payload is deleted, and at the record commit. It does not catch a write of a planned key
+    between the last check and the change. Nor does it catch a successor with the planned
+    timestamp, status and extent.
+    """
+
+    identity: ProductIdentity
+    chunks: tuple[SpanInfo, ...]
+    total_size: int
+    products_affected: frozenset[str]
+    records_without_storage: int
+    bases: Mapping[str, int]
+    # The storage endpoint the product was read through; see `_store_endpoint`.
+    _endpoint: str | None = field(default=None, repr=False)
+    # Each planned key and its record's generation: write timestamp, status and extent.
+    _generations: tuple[tuple[str, Generation | None], ...] = field(default=(), repr=False)
+
+    @property
+    def count(self) -> int:
+        """The number of matched records."""
+        return len(self.chunks)
+
+
+@dataclass(frozen=True)
+class ChunkDeletionResult:
+    """What `ProductChunks.delete` removed.
+
+    Attributes:
+        deleted_chunks: The records removed from the control plane.
+        deleted_size_bytes: The recorded size of the removed records, in bytes.
+        records_without_storage: The planned span, run and schema records, which have no
+            storage object.
+        storage_errors: One line per storage object that could not be deleted.
+        manifest_errors: One line per record set that could not be updated.
+    """
+
+    deleted_chunks: int
+    deleted_size_bytes: int
+    records_without_storage: int
+    storage_errors: tuple[str, ...]
+    manifest_errors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class SpanDeletionPlan:
+    """The span records one span deletion acts on, as `ProductChunks.delete_span_plan` found them.
+
+    Attributes:
+        identity: The identity of the product that made the plan.
+        spans: The matched span records, newest first.
+
+    The plan binds each record's generation: its write timestamp, its status and the extent it
+    covers. A deletion refuses a plan whose records changed, under its claim, again before
+    payload is deleted, and at the record commit. It does not catch a write of a planned key
+    between the last check and the change. Nor does it catch a successor with the planned
+    timestamp, status and extent.
+    """
+
+    identity: ProductIdentity
+    spans: tuple[SpanInfo, ...]
+    # The storage endpoint the product was read through; see `_store_endpoint`.
+    _endpoint: str | None = field(default=None, repr=False)
+    # Each planned key and its active record's generation (write timestamp, status and
+    # extent), or None for a span that was not active.
+    _generations: tuple[tuple[str, Generation | None], ...] = field(default=(), repr=False)
+
+    @property
+    def count(self) -> int:
+        """The number of matched span records."""
+        return len(self.spans)
+
+
+@dataclass(frozen=True)
+class SpanDeletionResult:
+    """What `ProductChunks.delete_span` deleted, or would delete in a dry run.
+
+    Attributes:
+        deleted_keys: The chunk keys deleted from storage.
+        deleted_spans: The spans whose chunks were deleted.
+        region_filled_spans: The spans filled in place with the fill value.
+        dry_run: Whether the call was a dry run, which deletes nothing.
+        errors: One line per failure; a span with an error records nothing.
+        warnings: One line per skipped span or other notice.
+        collateral_spans: The keys of other spans that lost slots of the deleted chunks.
+    """
+
+    deleted_keys: int
+    deleted_spans: int
+    region_filled_spans: int
+    dry_run: bool
+    errors: tuple[str, ...]
+    warnings: tuple[str, ...]
+    collateral_spans: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RunAbandonResult:
+    """What `ProductChunkRuns.abandon` recorded and released.
+
+    Attributes:
+        run_id: The run.
+        status: The status the run records after the call.
+        abandoned: `False` when the run was terminal already and kept its status.
+        released_claims: The claim domains deleted, sorted.
+        skipped_claims: The claim domains left because their owner is ambiguous or changed, sorted.
+    """
+
+    run_id: str
+    status: str
+    abandoned: bool
+    released_claims: tuple[str, ...]
+    skipped_claims: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StaleRunSweep:
+    """What `ProductChunkRuns.abandon_stale` abandoned, skipped and released.
+
+    Attributes:
+        previewed: The runs that were stale when the sweep listed them.
+        abandoned: The runs the sweep abandoned; empty in a dry run.
+        skipped_fresh: The runs that a heartbeat, a fresh exclusive claim or a live attempt keeps.
+        skipped_already_terminal: The runs that were terminal or gone before the abandon.
+        skipped_damaged: The runs whose record is damaged; abandon each by its id.
+        released_claims: The claim domains deleted, sorted; in a dry run, those it would delete.
+        skipped_claims: The claim domains left, sorted; in a dry run, those it would leave.
+    """
+
+    previewed: tuple[str, ...]
+    abandoned: tuple[str, ...]
+    skipped_fresh: tuple[str, ...]
+    skipped_already_terminal: tuple[str, ...]
+    skipped_damaged: tuple[str, ...]
+    released_claims: tuple[str, ...]
+    skipped_claims: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ClaimClearResult:
+    """What `ProductChunkClaims.clear` did with one claim.
+
+    Attributes:
+        domain: The write-domain identifier of the claim.
+        cleared: `False` when no claim was held on the domain.
+    """
+
+    domain: str
+    cleared: bool
+
+
+@dataclass(frozen=True)
+class StaleClaimSweep:
+    """What `ProductChunkClaims.clear_stale` cleared and skipped.
+
+    Attributes:
+        previewed: The claim domains that were stale when the sweep listed them.
+        cleared: The claim domains cleared; empty in a dry run.
+        skipped_fresh: The claim domains renewed or retaken since the listing.
+        skipped_missing: The claim domains gone since the listing.
+    """
+
+    previewed: tuple[str, ...]
+    cleared: tuple[str, ...]
+    skipped_fresh: tuple[str, ...]
+    skipped_missing: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CheckpointResult:
+    """The checkpoint `ProductChunkCompact.rebuild` wrote.
+
+    Attributes:
+        product: The product label.
+        checkpoint: The ledger number of the checkpoint; 0 when the ledger holds no entry.
+        head: The ledger head.
+        written: Whether the call wrote the checkpoint; an unchanged one is not rewritten.
+        manifest: The URI of the checkpoint manifest, or `None` for checkpoint 0.
+        repaired: The block keys rewritten because they were damaged or missing.
+    """
+
+    product: str
+    checkpoint: int
+    head: int
+    written: bool
+    manifest: str | None
+    repaired: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CheckpointStatus:
+    """The checkpoint the hint names, as `ProductChunkCompact.status` read it.
+
+    Every field but `exists` is `None` when the product has no checkpoint.
+
+    Attributes:
+        exists: Whether the product has a checkpoint.
+        checkpoint: The ledger number of the checkpoint.
+        head: The ledger head.
+        tail: The number of ledger entries after the checkpoint.
+        manifest: The URI of the checkpoint manifest.
+        blocks: The number of blocks the manifest names.
+        active_spans: The number of active spans the checkpoint holds.
+        written_at: When the checkpoint was written, in ISO 8601 UTC.
+        age_seconds: The age of the checkpoint, in seconds.
+        age_human: The age of the checkpoint, for a reader.
+    """
+
+    exists: bool
+    checkpoint: int | None = None
+    head: int | None = None
+    tail: int | None = None
+    manifest: str | None = None
+    blocks: int | None = None
+    active_spans: int | None = None
+    written_at: str | None = None
+    age_seconds: float | None = None
+    age_human: str | None = None
+
+
+def _store_endpoint(product: Product) -> str | None:
+    """Return the endpoint URL a remote product is read through, without user info.
+
+    A local store has none: neither driver sends an endpoint for it. Credentials, region
+    and the driver choice are not part of it.
+    """
+    if not product.identity.product_uri.is_remote():
+        return None
+    endpoint = product.session.binding.driver.endpoint_url
+    if endpoint is None:
+        return None
+    parts = urlsplit(endpoint)
+    host = parts.hostname or ""
+    host = f"[{host}]" if ":" in host else host
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def _refuse_foreign_plan(
+    product: Product, identity: ProductIdentity, endpoint: str | None, method: str
+) -> None:
+    """Refuse a plan that another product made, or that the same URI made at another endpoint.
+
+    Raises:
+        ConfigurationError: `identity` or `endpoint` is not that of `product`.
+    """
+    if identity != product.identity:
+        raise ConfigurationError(
+            f"The plan was made by the product {identity.product_name!r} at "
+            f"{identity.product_uri.to_str()}, not by {product.label!r} at "
+            f"{product.identity.product_uri.to_str()}. Make the plan with this product's "
+            f"{method}."
+        )
+    own = _store_endpoint(product)
+    if endpoint != own:
+        raise ConfigurationError(
+            f"The plan was made by the product {identity.product_name!r} at "
+            f"{identity.product_uri.to_str()} through the endpoint {endpoint or 'default'}, "
+            f"not through {own or 'default'}. Make the plan with this product's {method}."
+        )
+
+
+class ProductChunks:
+    """The chunk record commands of one open product.
+
+    Reach it as `product.chunks`; do not construct it yourself. A deletion is two calls:
+    the plan, then its execution. Existing records are read through `product.records`.
+    After the block of `open_product` ends, every member raises `RuntimeError`.
+    """
+
+    __slots__ = ("_product",)
+
+    def __init__(self, product: Product) -> None:
+        """Bind the family to `product`.
+
+        Args:
+            product: The open product the commands act on.
+        """
+        self._product = product
+
+    @property
+    def runs(self) -> ProductChunkRuns:
+        """The run record commands of the product."""
+        self._product._require_open()
+        return ProductChunkRuns(self._product)
+
+    @property
+    def claims(self) -> ProductChunkClaims:
+        """The write claim commands of the product."""
+        self._product._require_open()
+        return ProductChunkClaims(self._product)
+
+    @property
+    def compact(self) -> ProductChunkCompact:
+        """The checkpoint commands of the product."""
+        self._product._require_open()
+        return ProductChunkCompact(self._product)
+
+    def delete_plan(
+        self,
+        *,
+        pattern: Sequence[str] = (),
+        before: datetime | None = None,
+        after: datetime | None = None,
+        time_overlaps: tuple[str, str] | None = None,
+        chunk_type: str | None = None,
+        meta: Mapping[str, Any] | None = None,
+        include_metadata: bool = False,
+    ) -> ChunkDeletionPlan:
+        """Find the chunk records that every filter admits; write nothing.
+
+        Args:
+            pattern: Glob patterns over the record keys; a key that any pattern matches is
+                planned once. Empty matches every key.
+            before: Keep only records written before this time.
+            after: Keep only records written after this time.
+            time_overlaps: Keep only spans whose data time overlaps `(start, end)`, ISO 8601.
+            chunk_type: Keep only records of this type, such as `chunk` or `meta`.
+            meta: Keep only records whose metadata holds each of these values.
+            include_metadata: Plan metadata records such as `zarr.json` too.
+
+        Returns:
+            The plan; its `count` is 0 when nothing matches.
+
+        Raises:
+            TypeError: `pattern` is a single string, not a sequence of patterns.
+            UnparseableSpanBoundsError: `time_overlaps` meets a span whose bounds do not parse.
+        """
+        self._product._require_open()
+        if isinstance(pattern, str):
+            raise TypeError("pattern takes a sequence of glob patterns, not one string")
+        product = self._product
+        manager = product.manager
+        wanted = dict(meta) if meta is not None else None
+        chunks: list[SpanInfo] = []
+        seen: set[str] = set()
+        # The earliest head any pattern's query read: every later entry is checked at commit.
+        bases: dict[str, int] = {}
+        for one in tuple(pattern) or (None,):
+            found = manager.create_deletion_plan(
+                pattern=one,
+                product=product.label,
+                before=before,
+                after=after,
+                chunk_type=chunk_type,
+                include_metadata=include_metadata,
+                meta=wanted,
+                time_overlaps=time_overlaps,
+                refuse_unparseable=time_overlaps is not None,
+            )
+            for name, head in found.bases.items():
+                bases[name] = min(head, bases.get(name, head))
+            for chunk in found.chunks:
+                if chunk.key not in seen:
+                    seen.add(chunk.key)
+                    chunks.append(chunk)
+        return ChunkDeletionPlan(
+            identity=product.identity,
+            chunks=tuple(chunks),
+            total_size=sum(chunk.size for chunk in chunks),
+            products_affected=frozenset({product.label}) if chunks else frozenset(),
+            records_without_storage=sum(
+                1 for chunk in chunks if chunk.chunk_type in RECORD_ONLY_TYPES
+            ),
+            bases=bases,
+            _endpoint=_store_endpoint(product),
+            _generations=tuple((chunk.key, record_generation(chunk)) for chunk in chunks),
+        )
+
+    def delete(
+        self,
+        plan: ChunkDeletionPlan,
+        *,
+        manifest_only: bool = False,
+        storage_only: bool = False,
+    ) -> ChunkDeletionResult:
+        """Delete exactly the records of `plan` and their storage objects, under a maintenance claim.
+
+        The call plans nothing again. It checks the planned records under its claim, again
+        before storage objects are deleted, and at the record commit. A record changed before
+        storage deletion refuses the call and keeps the planned storage objects and records.
+        The bookkeeping of the run can still change: a record found changed by the second check
+        is refused after the started record of the run is written, and a failed record follows.
+        A writer that publishes a planned key just after the last check can still lose its
+        storage objects; the call can then raise `StalePlanAfterDeletionError`. With
+        `storage_only`, the record commit and its check are skipped, so no such error is raised.
+
+        Args:
+            plan: The plan `delete_plan` of this product returned.
+            manifest_only: Remove the records only; keep the storage objects.
+            storage_only: Delete the storage objects only; keep the records.
+
+        Returns:
+            The removed records and the errors met.
+
+        Raises:
+            ConfigurationError: Another product or storage endpoint made `plan`, or both
+                `manifest_only` and `storage_only` are set.
+            StalePlanError: A planned record changed before storage deletion; the planned
+                storage objects and records stay. Make the plan again.
+            StalePlanAfterDeletionError: The record commit found a planned record changed after
+                storage deletion was attempted; the error names the attempted keys and leaves
+                the records as they are. `storage_only` never raises it.
+            ManifestError: A claim, an unfinished run or exclusive maintenance blocks the deletion.
+        """
+        self._product._require_open()
+        product = self._product
+        _refuse_foreign_plan(product, plan.identity, plan._endpoint, "delete_plan")
+        if manifest_only and storage_only:
+            raise ConfigurationError("Set at most one of manifest_only and storage_only.")
+        outcome = product.manager.execute_deletion(
+            DeletionPlan(
+                chunks=list(plan.chunks),
+                total_size=plan.total_size,
+                products_affected=set(plan.products_affected),
+                manifest_files={chunk.manifest_path for chunk in plan.chunks},
+                bases=dict(plan.bases),
+            ),
+            delete_storage=not manifest_only,
+            delete_manifest=not storage_only,
+            # The filesystem bound to the product deletes its objects; no [storage] base is used.
+            storage_config=None,
+            dry_run=False,
+            generations=dict(plan._generations),
+        )
+        return ChunkDeletionResult(
+            deleted_chunks=int(outcome.get("deleted_chunks", 0)),
+            deleted_size_bytes=int(outcome.get("deleted_size_bytes", 0)),
+            records_without_storage=int(outcome.get("records_without_storage", 0)),
+            storage_errors=tuple(outcome.get("storage_errors") or ()),
+            manifest_errors=tuple(outcome.get("manifest_errors") or ()),
+        )
+
+    def delete_span_plan(
+        self,
+        *,
+        run_id: str | None = None,
+        batch_id: str | None = None,
+        group: str | None = None,
+        meta: Mapping[str, Any] | None = None,
+        include_replaced: bool = False,
+    ) -> SpanDeletionPlan:
+        """Find the span records that every filter admits; write nothing.
+
+        Args:
+            run_id: Keep only spans that this run recorded.
+            batch_id: Keep only spans of this batch.
+            group: Keep only spans of this group.
+            meta: Keep only spans whose metadata holds each of these values. `run_id`,
+                `batch_id` and `group` override the same keys.
+            include_replaced: Keep spans already marked replaced too, to retry a partial deletion.
+
+        Returns:
+            The plan; its `count` is 0 when nothing matches.
+        """
+        self._product._require_open()
+        product = self._product
+        filters = {"run_id": run_id, "batch_id": batch_id, "group": group}
+        wanted = {**(meta or {}), **{k: v for k, v in filters.items() if v is not None}}
+        spans = product.manager.list_spans(
+            product=product.label,
+            chunk_type="span",
+            meta=wanted or None,
+            include_replaced=include_replaced,
+        )
+        return SpanDeletionPlan(
+            identity=product.identity,
+            spans=tuple(spans),
+            _endpoint=_store_endpoint(product),
+            _generations=tuple(
+                (span.key, record_generation(span) if span.is_active else None) for span in spans
+            ),
+        )
+
+    def delete_span(
+        self,
+        plan: SpanDeletionPlan,
+        *,
+        time_dim: str | None = None,
+        force: bool = False,
+        yes_i_really_mean_it: bool = False,
+        dry_run: bool = False,
+    ) -> SpanDeletionResult:
+        """Delete the stored chunks of exactly the spans of `plan`, under a maintenance claim.
+
+        The call plans nothing again. It checks the planned spans under its claim, again on
+        the view it acts on just before payload is deleted, and at the record commit. A span
+        changed before payload is deleted refuses the call and keeps the planned payload and
+        span records. The bookkeeping of the run can still change: a span found changed by the
+        second check is refused after the started record of the run is written, and a failed
+        record follows. A writer that publishes a planned key just after the last check can
+        still lose payload; the call can then raise `StalePlanAfterDeletionError`. A dry run
+        still takes the maintenance claim, and changes no record, chunk or state array.
+
+        Args:
+            plan: The plan `delete_span_plan` of this product returned.
+            time_dim: The time dimension name, for spans that record none in a cube
+                without a timestamp-state array.
+            force: Delete spans that are not chunk-aligned too.
+            yes_i_really_mean_it: Allow a forced deletion of chunks that other active
+                spans share.
+            dry_run: Count what the call would delete, and delete nothing.
+
+        Returns:
+            What was deleted, or would be in a dry run, with the errors and warnings met.
+
+        Raises:
+            ConfigurationError: Another product or storage endpoint made `plan`.
+            StalePlanError: A planned span changed before payload is deleted; the planned
+                payload and span records stay. Make the plan again.
+            StalePlanAfterDeletionError: The record commit found a planned span changed after
+                its payload was deleted; the error names the spans and leaves the records as
+                they are.
+            ManifestError: A claim, an unfinished run or exclusive maintenance blocks the deletion.
+            ValueError: `time_dim` contradicts the time dimension a span records or its
+                state array names; nothing is deleted.
+        """
+        self._product._require_open()
+        product = self._product
+        _refuse_foreign_plan(product, plan.identity, plan._endpoint, "delete_span_plan")
+        outcome = product.manager.delete_spans(
+            list(plan.spans),
+            dry_run=dry_run,
+            force=force,
+            yes_i_really_mean_it=yes_i_really_mean_it,
+            # A dry run that updated the state array would write the store.
+            update_manifest=not dry_run,
+            update_state=not dry_run,
+            time_dim_name=time_dim,
+            generations=dict(plan._generations),
+        )
+        return SpanDeletionResult(
+            deleted_keys=int(outcome.get("deleted_keys", 0)),
+            deleted_spans=int(outcome.get("deleted_spans", 0)),
+            region_filled_spans=int(outcome.get("region_filled_spans", 0)),
+            dry_run=dry_run,
+            errors=tuple(outcome.get("errors") or ()),
+            warnings=tuple(outcome.get("warnings") or ()),
+            collateral_spans=tuple(outcome.get("collateral_spans") or ()),
+        )
+
+
+class ProductChunkRuns:
+    """The run record commands of one open product.
+
+    Reach it as `product.chunks.runs`; do not construct it yourself. Runs are read
+    through `product.records`. After the block of `open_product` ends, every method
+    raises `RuntimeError`.
+    """
+
+    __slots__ = ("_product",)
+
+    def __init__(self, product: Product) -> None:
+        """Bind the family to `product`.
+
+        Args:
+            product: The open product the commands act on.
+        """
+        self._product = product
+
+    def abandon(self, run_id: str, *, reason: str) -> RunAbandonResult:
+        """Record a run abandoned and release the write claims it alone owns; data stays.
+
+        A terminal run keeps its status and still has its claims released.
+
+        Args:
+            run_id: The run to abandon.
+            reason: Why the run is abandoned; recorded with the abandon.
+
+        Returns:
+            The run's status and the claims released and left.
+
+        Raises:
+            ManifestError: The run is not recorded, or the claims cannot be listed after
+                the abandon is recorded; abandon it again to release them.
+            RunAlreadyTerminalError: The run's attempt completed before the abandon.
+        """
+        self._product._require_open()
+        product = self._product
+        outcome = product.manager.abandon_run(product=product.label, run_id=run_id, reason=reason)
+        return RunAbandonResult(
+            run_id=run_id,
+            status=str(outcome.get("status")),
+            abandoned=bool(outcome.get("abandoned")),
+            released_claims=tuple(outcome.get("released_claims") or ()),
+            skipped_claims=tuple(outcome.get("skipped_claims") or ()),
+        )
+
+    def abandon_stale(self, *, reason: str, dry_run: bool = False) -> StaleRunSweep:
+        """Abandon every stale unfinished run, each re-read before its abandon.
+
+        A damaged run is skipped, never abandoned on the ground of age. A stale claim
+        whose owner is one terminal run alone is released.
+
+        Args:
+            reason: Why the runs are abandoned; recorded with each abandon.
+            dry_run: Report what the sweep would abandon and release, and write nothing.
+
+        Returns:
+            The runs abandoned and skipped, and the claims released and left.
+
+        Raises:
+            ControlPlaneCorruptionError: Storage cannot read a run.
+            ManifestError: The claims cannot be listed; nothing is abandoned.
+        """
+        self._product._require_open()
+        product = self._product
+        found = product.manager.abandon_stale_runs(
+            product=product.label, reason=reason, dry_run=dry_run
+        )
+        return StaleRunSweep(
+            previewed=tuple(found.previewed),
+            abandoned=tuple(found.abandoned),
+            skipped_fresh=tuple(found.skipped_fresh),
+            skipped_already_terminal=tuple(found.skipped_already_terminal),
+            skipped_damaged=tuple(found.skipped_damaged),
+            released_claims=tuple(found.released_claims),
+            skipped_claims=tuple(found.skipped_claims),
+        )
+
+
+class ProductChunkClaims:
+    """The write claim commands of one open product.
+
+    Reach it as `product.chunks.claims`; do not construct it yourself. Claims are read
+    through `product.records`. After the block of `open_product` ends, every method
+    raises `RuntimeError`.
+    """
+
+    __slots__ = ("_product",)
+
+    def __init__(self, product: Product) -> None:
+        """Bind the family to `product`.
+
+        Args:
+            product: The open product the commands act on.
+        """
+        self._product = product
+
+    def clear(self, domain: str, *, force: bool = False) -> ClaimClearResult:
+        """Release the claim on `domain`; a fresh claim needs `force`.
+
+        Args:
+            domain: The full write-domain identifier.
+            force: Release the claim even while its heartbeat is fresh.
+
+        Returns:
+            Whether a claim was released.
+
+        Raises:
+            ClaimConflictError: The claim is fresh and `force` is not set, or another writer
+                changed it during the release.
+        """
+        self._product._require_open()
+        product = self._product
+        cleared = product.manager.clear_claim(product=product.label, domain_id=domain, force=force)
+        return ClaimClearResult(domain=domain, cleared=bool(cleared))
+
+    def clear_stale(self, *, dry_run: bool = False) -> StaleClaimSweep:
+        """Release every stale claim that is still stale and unchanged when re-read.
+
+        Args:
+            dry_run: List the stale claims, and release nothing.
+
+        Returns:
+            The claims listed, released and skipped.
+
+        Raises:
+            ProductLabelMismatchError: The store records another label.
+        """
+        self._product._require_open()
+        product = self._product
+        found = product.manager.clear_stale_claims(product=product.label, dry_run=dry_run)
+        return StaleClaimSweep(
+            previewed=tuple(found.previewed),
+            cleared=tuple(found.cleared),
+            skipped_fresh=tuple(found.skipped_fresh),
+            skipped_missing=tuple(found.skipped_missing),
+        )
+
+
+class ProductChunkCompact:
+    """The checkpoint commands of one open product.
+
+    Reach it as `product.chunks.compact`; do not construct it yourself. After the block
+    of `open_product` ends, every method raises `RuntimeError`.
+    """
+
+    __slots__ = ("_product",)
+
+    def __init__(self, product: Product) -> None:
+        """Bind the family to `product`.
+
+        Args:
+            product: The open product the commands act on.
+        """
+        self._product = product
+
+    def rebuild(self) -> CheckpointResult:
+        """Write the checkpoint at the ledger head, rebuilding a damaged or missing block.
+
+        Returns:
+            The checkpoint, the head and the repaired blocks.
+
+        Raises:
+            ProductLabelMismatchError: The store records another label; nothing is written.
+            LayoutUnknownError: The store names a layout this version does not write.
+            ManifestError: Claims or unfinished runs exist; nothing is written.
+        """
+        self._product._require_open()
+        product = self._product
+        found = product.manager.write_checkpoint(product.label)
+        return CheckpointResult(
+            product=str(found["product"]),
+            checkpoint=int(found["checkpoint"]),
+            head=int(found["head"]),
+            written=bool(found["written"]),
+            manifest=found["manifest"],
+            repaired=tuple(found["repaired"]),
+        )
+
+    def status(self) -> CheckpointStatus:
+        """Read the checkpoint the hint names, and its tail and age; write nothing.
+
+        Returns:
+            The checkpoint; `exists` is `False` when the product has none.
+
+        Raises:
+            ManifestError: The hint or the manifest it names is damaged.
+        """
+        self._product._require_open()
+        product = self._product
+        found = product.manager.compact_status(product.label)
+        if not found.get("exists"):
+            return CheckpointStatus(exists=False)
+        return CheckpointStatus(
+            exists=True,
+            checkpoint=found["checkpoint"],
+            head=found["head"],
+            tail=found["tail"],
+            manifest=found["manifest"],
+            blocks=found["blocks"],
+            active_spans=found["active_spans"],
+            written_at=found["written_at"],
+            age_seconds=found["age_seconds"],
+            age_human=found["age_human"],
+        )

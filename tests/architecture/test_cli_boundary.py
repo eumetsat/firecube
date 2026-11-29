@@ -28,14 +28,11 @@ Fourteen checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.__all__
 7. ``cli/`` imports from ``firecube`` only ``firecube`` itself, ``firecube.cli``,
    ``firecube.plugin_sdk`` and ``firecube.core.errors``; imports
    under ``TYPE_CHECKING`` and inside functions count. Other imports are rows.
-8. No ``cli/`` module constructs ``ChunkManager``; a command reaches the control plane through
-   ``product.manager`` (row table ``_CHUNK_MANAGER_ROWS``, empty).
+8. No ``cli/`` module constructs ``ChunkManager`` (row table ``_CHUNK_MANAGER_ROWS``, empty).
 9. No ``cli/`` module imports ``ChunkManager`` from ``firecube``, and the name is not
    in ``firecube.__all__``.
-10. The CLI read commands (``_READ_COMMANDS``: chunks list, chunks runs list, chunks claims
-    list, release list and show, snapshot list and show, zarr slots, zarr metadata list)
-    reach no ``.manager`` attribute, in the command function or a module-level helper of its
-    module; they read through ``product.records``. The other commands keep ``product.manager``.
+10. No ``cli/`` module reads ``.manager`` or ``.session`` or calls ``control_plane()``; a command
+    calls a public method of the product (row table ``_PRODUCT_INTERNALS_ROWS``, empty).
 11. No ``cli/`` module still imports from ``firecube.core`` what the read view exports
     (``_SURFACE_READ_VIEW_ROWS``, allowed until then, never required).
 12. Every ``WriteDomain`` category in ``src/firecube`` is in ``ADMISSION_CLAIM_DOMAINS`` or in
@@ -99,7 +96,7 @@ _CLI_TEXT_FILE_ROWS: dict[str, str] = {}
 _PRIVATE_IMPORT_ROWS: dict[tuple[str, str, int], str] = {}
 # path -> (cap, tag)
 _LINE_CEILING_ROWS: dict[str, tuple[int, str]] = {
-    "src/firecube/cli/main.py": (944, "UNTIL unscheduled: module is over the ceiling"),
+    "src/firecube/cli/main.py": (942, "UNTIL unscheduled: module is over the ceiling"),
 }
 _URI_CALL = re.compile(
     r"(?:\w+\.)*(urlparse|urlsplit|parse_uri|infer_target_protocol|is_remote_target|StorageUri\.parse"
@@ -120,13 +117,9 @@ _PUBLIC_SURFACE = frozenset(
 )
 # One row per file and module: "path below src/firecube/cli | imported module | reason".
 _SURFACE_PHASE_B = """
-advise.py | firecube.core.cf | advise on the facade
-advise.py | firecube.core.cf.validator | advise on the facade
 archive/_inspect.py | firecube.core.archive.tensogram.inspection | inspect dispatch
 archive/_inspect.py | firecube.core.archive.zip.archive | inspect dispatch
-chunks/_delete.py | firecube.core.controlplane.types | chunks multi-store
 chunks/_manager.py | firecube.core.config | chunks multi-store
-chunks/_manager.py | firecube.core.product.identity | chunks multi-store
 chunks/_manager.py | firecube.core.runtime | chunks multi-store
 index.py | firecube.core.time.calendar | derived coordinates
 index.py | firecube.core.zarr.time_decode | derived coordinates
@@ -134,7 +127,6 @@ main.py | firecube.core.config | ingest on the facade
 main.py | firecube.core.observability | ingest on the facade
 main.py | firecube.ingestor.registry.loader | ingest on the facade
 main.py | firecube.ingestor.runtime.configure | ingest on the facade
-parquet.py | firecube.core.filesystem | parquet on the facade
 """
 _SURFACE_UNSCHEDULED = """
 _ctx.py | firecube.core.config | config
@@ -153,7 +145,6 @@ _typed_options.py | firecube.ingestor.config.engine | plugin option tooling
 _typed_options.py | firecube.ingestor.errors | error classes
 _uri_policy.py | firecube.core.discovery | source admission
 archive/_create.py | firecube.core.config | config
-catalog.py | firecube.core.intake | catalog
 catalog.py | firecube.ingestor.registry.loader | plugin registry
 chunks/_claims.py | firecube.core.controlplane.types | claim rendering types
 chunks/_runs.py | firecube.core.controlplane.types | abandon-sweep rendering
@@ -174,10 +165,8 @@ zarr/_preallocate.py | firecube.ingestor.templates.direct_zarr | DirectZarrInges
 zarr/_slots.py | firecube.ingestor.registry.loader | plugin registry
 zarr/_slots.py | firecube.ingestor.runtime.slot_plan | slot-plan errors, PLAN_RANGE_CEILING
 zarr/_slots.py | firecube.ingestor.templates.direct_zarr | DirectZarrIngestor type check
-zarr/_validate.py | firecube.core.zarr.validation | validation
 """
-# path below src/firecube -> tag. A cli/ module that constructs ChunkManager itself. Empty: every
-# command reaches the control plane through `product.manager`.
+# path below src/firecube -> tag. A cli/ module that constructs ChunkManager itself. Empty.
 _CHUNK_MANAGER_ROWS: dict[str, str] = {}
 _SURFACE_ROWS: dict[str, str] = {
     f"{path} | {module}": f"UNTIL {owner}: {why}"
@@ -190,18 +179,9 @@ _SURFACE_ROWS: dict[str, str] = {
 _SURFACE_READ_VIEW_ROWS: dict[str, str] = {
     "chunks/_list.py | firecube.core.controlplane.types": "UNTIL read-view: SpanInfo import",
 }
-# The CLI read commands: id -> (module below src/firecube/cli, command function).
-_READ_COMMANDS: dict[str, tuple[str, str]] = {
-    "chunks-list": ("chunks/_list.py", "list_cmd"),
-    "chunks-runs-list": ("chunks/_runs.py", "list_cmd"),
-    "chunks-claims-list": ("chunks/_claims.py", "list_cmd"),
-    "release-list": ("release/_inspect.py", "list_cmd"),
-    "release-show": ("release/_inspect.py", "show"),
-    "snapshot-list": ("snapshot/_inspect.py", "list_cmd"),
-    "snapshot-show": ("snapshot/_inspect.py", "show"),
-    "zarr-slots": ("zarr/_slots.py", "slots"),
-    "zarr-metadata-list": ("zarr/metadata/_inspect.py", "list_cmd"),
-}
+# path from the repository root -> tag. A cli/ module that reads `.manager` or `.session` or calls
+# `control_plane()`. Empty: the public product has neither, and a command calls its methods.
+_PRODUCT_INTERNALS_ROWS: dict[str, str] = {}
 
 
 def _rel(path: Path) -> str:
@@ -226,8 +206,8 @@ def _imported_modules(
     """Yield ``(lineno, dotted module)`` for every import, relative ones resolved.
 
     With ``submodules``, ``from pkg import name`` also yields ``pkg.name`` when
-    that is a module file or package under ``src/firecube``; other names are
-    symbols, not modules.
+    that is a module file or a package directory (``cli/`` has no ``__init__.py``)
+    under ``src/firecube``; other names are symbols, not modules.
     """
     package = list(path.relative_to(_SRC_ROOT.parent).with_suffix("").parts)[:-1]
     for node in ast.walk(tree):
@@ -247,7 +227,7 @@ def _imported_modules(
                     target = f"{module}.{alias.name}"
                     base = _SRC_ROOT.joinpath(*target.split(".")[1:])
                     if target.startswith("firecube.") and (
-                        base.with_suffix(".py").is_file() or (base / "__init__.py").is_file()
+                        base.with_suffix(".py").is_file() or base.is_dir()  # cli/ has no __init__
                     ):
                         yield node.lineno, target
 
@@ -584,48 +564,49 @@ def test_cli_surface_rows_of_the_read_view_are_gone() -> None:
     _fail("cli/ still imports what the read view exports", still, [])
 
 
-def _manager_access_lines(path: Path, function: str) -> list[int]:
-    """Return the lines where a command function or an undecorated helper reaches `.manager`.
+def _product_internals_lines(tree: ast.Module) -> list[int]:
+    """Return the lines that read `.manager` or `.session`, or call `control_plane()`.
 
-    A helper is a module-level function that is no Click command. A `getattr(x, "manager")`
-    call counts as an access.
+    A `getattr(x, "manager")` or `getattr(x, "session")` call counts as a read.
     """
-    scope = [
-        node
-        for node in _parse(path).body
-        if isinstance(node, ast.FunctionDef)
-        and (
-            node.name == function
-            or not any("command" in ast.unparse(deco) for deco in node.decorator_list)
-        )
-    ]
+    # Product internals by name; any other name with one leading underscore counts too, unless
+    # it is read on `self` or `cls`. No cli/ module has such a read today.
+    names = {"manager", "session", "control_plane", "_handle", "_core_handle"}
+
+    def bad(name: object) -> bool:
+        return isinstance(name, str) and (name in names or re.match(r"_[^_]", name) is not None)
+
     return sorted(
         node.lineno
-        for fn in scope
-        for node in ast.walk(fn)
-        if (isinstance(node, ast.Attribute) and node.attr == "manager")
+        for node in ast.walk(tree)
+        if (
+            (isinstance(node, ast.Attribute) and bad(node.attr))
+            and not (node.attr not in names and getattr(node.value, "id", "") in {"self", "cls"})
+        )
+        or (isinstance(node, ast.Call) and _callee(node) == "control_plane")
         or (
             isinstance(node, ast.Call)
             and getattr(node.func, "id", "") == "getattr"
-            and any(isinstance(a, ast.Constant) and a.value == "manager" for a in node.args[1:])
+            and any(isinstance(a, ast.Constant) and bad(a.value) for a in node.args[1:2])
         )
     )
 
 
-@pytest.mark.parametrize("command", _READ_COMMANDS)
-def test_cli_read_view_read_commands_reach_no_manager(
-    command: str,
-) -> None:
-    module, function = _READ_COMMANDS[command]
-    path = _CLI_ROOT / module
-    assert function in {n.name for n in _parse(path).body if isinstance(n, ast.FunctionDef)}
+def test_cli_reaches_neither_manager_nor_session() -> None:
+    found = {
+        _rel(path): lines
+        for path in _py_files(_CLI_ROOT)
+        if (lines := _product_internals_lines(_parse(path)))
+    }
     _fail(
-        f"`{command}` must read through product.records",
+        "cli/ reaches product internals, call a public method of the product instead",
         [
-            f"{_rel(path)}:{line}: reaches .manager"
-            for line in _manager_access_lines(path, function)
+            f"{rel}:{line}: reads .manager or .session or calls control_plane()"
+            for rel, lines in found.items()
+            if rel not in _PRODUCT_INTERNALS_ROWS
+            for line in lines
         ],
-        [],
+        _stale_keys(_PRODUCT_INTERNALS_ROWS, set(found), "product internals path"),
     )
 
 
@@ -682,7 +663,7 @@ def test_cli_constructs_no_chunk_manager() -> None:
         if lines := _chunk_manager_construction_lines(_parse(path)):
             found[path.relative_to(_SRC_ROOT.parent).as_posix()] = lines
     offenders = [
-        f"src/{rel}:{line}: constructs ChunkManager, use product.manager"
+        f"src/{rel}:{line}: constructs ChunkManager, call a public method of the product"
         for rel, lines in found.items()
         if rel not in _CHUNK_MANAGER_ROWS
         for line in lines
@@ -720,6 +701,7 @@ def test_allowlist_tags_are_well_formed() -> None:
         *_PRIVATE_IMPORT_ROWS.values(),
         *_URI_PARSE_ROWS.values(),
         *_CHUNK_MANAGER_ROWS.values(),
+        *_PRODUCT_INTERNALS_ROWS.values(),
         *(tag for _cap, tag in _LINE_CEILING_ROWS.values()),
     ]
     bad = [f"malformed tag: {tag!r}" for tag in tags if not _TAG.match(tag)]

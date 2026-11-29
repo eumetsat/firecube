@@ -12,16 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The product handle with its ingest and maintenance methods, and the function that opens it."""
+"""The product handle with its ingest and maintenance methods, the function that opens it,
+and the function that lists the products under a base URI."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, cast
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
+from firecube._product.advise import ProductAdvise
 from firecube._product.archive import ProductArchive
-from firecube._product.ingest import _IngestMethod
+from firecube._product.catalog import ProductCatalog
+from firecube._product.chunks import ProductChunks
+from firecube._product.ingest import run_ingest
+from firecube._product.parquet import ProductParquet
 from firecube._product.release import ProductRelease
 from firecube._product.snapshot import ProductSnapshot
 from firecube._product.zarr import ProductZarr
@@ -29,90 +35,268 @@ from firecube.core.product import open as _core_open
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.session import StorageSession
+from firecube.core.storage.uri import StorageUri
 from firecube.maintenance.zarr.metadata import adopt_product, list_applied_zarr_metadata_revisions
 
 if TYPE_CHECKING:
-    from firecube.core.product.records import RevisionsReader
+    from firecube.core.product.records import ProductRecords
     from firecube.core.storage.driver_config import StorageDriverConfig
-    from firecube.core.storage.uri import StorageUri
+    from firecube.ingestor.contracts.interfaces import Ingestor
+    from firecube.ingestor.types.context import IngestResult
     from firecube.maintenance.zarr.metadata import AdoptionResult, ZarrMetadataRevisionRun
+
+# The path under the base URI that the scan opens; it names no product.
+_SCAN_LABEL = "__firecube_controlplane__"
 
 
 def _ignore_line(line: str) -> None:
     """Discard a progress or warning line."""
 
 
-class Product(_IngestMethod, _core_open.Product):
+class Product:
     """An open product store, with its ingest and maintenance commands as methods.
 
     `open_product` builds it; do not construct it yourself. `ingest` runs a plugin
-    into the store. The families mirror the command tree: `archive`, `release`,
-    `snapshot` and `zarr`. `records` reads the control-plane records.
+    into the store. The families mirror the command tree: `advise`, `archive`, `catalog`,
+    `chunks`, `parquet`, `release`, `snapshot` and `zarr`. `records` reads the control-plane
+    records.
+
+    After the block of `open_product` ends, `identity` and `label` stay readable. Every
+    other member raises `RuntimeError`, and so does every method of a family kept from the block.
     """
 
-    __slots__ = ("_named",)
+    __slots__ = ("_handle", "_named")
 
-    def __init__(
-        self,
-        identity: ProductIdentity,
-        session: StorageSession,
-        revisions_reader: RevisionsReader | None = None,
-    ) -> None:
-        """Bind the handle as the core does; `open_product` records whether the caller named it."""
-        super().__init__(identity, session, revisions_reader)
-        self._named = False
+    def __init__(self, handle: _core_open.Product, *, named: bool) -> None:
+        """Hold the core handle that `open_product` built.
+
+        Args:
+            handle: The core handle; the product reaches the store only through it.
+            named: Whether the caller of `open_product` gave a product name.
+        """
+        self._handle = handle
+        self._named = named
+
+    def _core_handle(self) -> _core_open.Product:
+        """Return the core handle, or refuse a product whose block has ended.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+        """
+        self._handle._require_open()
+        return self._handle
 
     def _bind_label(self, label: str) -> None:
-        """Rebind the handle to `label`, and close the manager it built under the old one."""
+        """Rebind the core handle to `label`, and close the manager it built under the old one."""
+        handle = self._core_handle()
         identity = ProductIdentity.from_uri(
-            self.identity.product_uri, format=self.identity.format, product_name=label
+            handle.identity.product_uri, format=handle.identity.format, product_name=label
         )
-        self.session = StorageSession(
-            StorageBinding(identity=identity, driver=self.session.binding.driver)
+        handle._session = StorageSession(
+            StorageBinding(identity=identity, driver=handle._session.binding.driver)
         )
-        self.identity = identity
-        manager, self._manager = self._manager, None
+        handle.identity = identity
+        manager, handle._manager = handle._manager, None
         if manager is not None:
             manager.close()
 
     @property
+    def identity(self) -> ProductIdentity:
+        """The product's URI, control root, format and label; readable after the block ends."""
+        return self._handle.identity
+
+    @property
+    def label(self) -> str:
+        """The product label of the store; readable after the block ends."""
+        return self._handle.label
+
+    @property
+    def records(self) -> ProductRecords:
+        """The read view of the store's control-plane records.
+
+        A question to a view kept from the block also raises `RuntimeError` after it ends.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+        """
+        return self._core_handle().records
+
+    @property
+    def advise(self) -> ProductAdvise:
+        """The read-only advice commands of the product; they need a product opened as zarr."""
+        return ProductAdvise(self._core_handle())
+
+    @property
     def archive(self) -> ProductArchive:
         """The archive commands of the product."""
-        return ProductArchive(self)
+        return ProductArchive(self._core_handle())
+
+    @property
+    def catalog(self) -> ProductCatalog:
+        """The catalog commands of the product."""
+        return ProductCatalog(self._core_handle())
+
+    @property
+    def chunks(self) -> ProductChunks:
+        """The chunk record commands of the product: deletion, runs, claims and the checkpoint."""
+        return ProductChunks(self._core_handle())
+
+    @property
+    def parquet(self) -> ProductParquet:
+        """The Parquet commands of the product; they need a product opened as parquet."""
+        return ProductParquet(self._core_handle())
 
     @property
     def release(self) -> ProductRelease:
         """The release commands of the product."""
-        return ProductRelease(self)
+        return ProductRelease(self._core_handle())
 
     @property
     def snapshot(self) -> ProductSnapshot:
         """The metadata snapshot commands of the product."""
-        return ProductSnapshot(self)
+        return ProductSnapshot(self._core_handle())
 
     @property
     def zarr(self) -> ProductZarr:
         """The Zarr maintenance commands of the product."""
-        return ProductZarr(self)
+        return ProductZarr(self._core_handle())
+
+    def ingest(
+        self,
+        plugin: type[Ingestor] | str,
+        *,
+        sources: str | Sequence[str],
+        write_mode: str,
+        options: Mapping[str, object] | None = None,
+        input_filters: list[str] | None = None,
+        stac_search: dict[str, Any] | None = None,
+        resume_existing: bool = False,
+        force_reingest: bool = False,
+        upload_workers: int = 4,
+        workspace: str | None = None,
+        cleanup_workspace: bool = False,
+        in_memory: bool = False,
+        slot_window: tuple[int, int] | None = None,
+        slot_group: str | None = None,
+        slot_size: int | None = None,
+        suppress_static_emission_for_non_owner: bool = False,
+        static_owner_slot_start: int | None = None,
+        dry_run: bool = False,
+    ) -> IngestResult:
+        """Run `plugin` into the product as one recorded run, and return its result.
+
+        The call builds one instance of the plugin and runs it with the keywords and
+        `options`. Every refusal of the call itself comes before the instance exists.
+
+        A store that records no label takes the plugin's `PRODUCT_NAME` when the handle
+        was opened without a name. The handle is rebound to that label.
+
+        Call it on the main thread. The engine records the run start there and raises
+        `ManifestError` on any other thread.
+
+        The run leaves its workspace directory in place. Set `cleanup_workspace` to
+        remove it when the run ends.
+
+        GenericZarr appends share one resume cache per process, keyed by store URI,
+        group and time dimension. A run updates its entries and never clears the cache.
+
+        Args:
+            plugin: The plugin class or its registered name, never an instance.
+            sources: One source URI or several, in order: `file://`, `s3://` or
+                `stac://`, or a local path. Pass `()` to a plugin that finds its own.
+            write_mode: `"direct"` writes the target in place; `"staged"` writes a
+                workspace copy, then publishes it. Required.
+            options: Typed plugin and engine options, keyed by option name.
+            input_filters: Input-file filters. Positive globs add to the built-in
+                formats; `!` globs exclude. `[]` restores the built-in selection.
+            stac_search: The STAC item search of every `stac://` source.
+            resume_existing: Continue a compatible incomplete or overlapping run. The
+                engine decides what a repeated time step does.
+            force_reingest: Re-process time steps that earlier runs wrote, and record
+                the replacement.
+            upload_workers: Upload workers of a staged run; at least 1.
+            workspace: The workspace directory. `None` creates a temporary one.
+            cleanup_workspace: Remove the workspace directory when the run ends.
+            in_memory: Run the plugin's DuckDB in memory.
+            slot_window: One `(slot_start, slot_end)` range that the plan of
+                `zarr.slots` yields; half-open.
+            slot_group: The group this run owns; pass the name of the plan the window
+                came from.
+            slot_size: The slot size the window was planned with; the run records it.
+            suppress_static_emission_for_non_owner: Skip static arrays unless the
+                window starts at `static_owner_slot_start`.
+            static_owner_slot_start: The start of the window that writes static arrays,
+                from the plan's `static_owner`.
+            dry_run: Plan the run and report what would block it; write nothing.
+
+        Returns:
+            The run's result. Its `run_id` names the run record under
+            `.firecube/runs/`. A plugin that overrides `run` returns its own result.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            TypeError: `plugin` is an instance, not a class or a name.
+            ValueError: `plugin` names no registered plugin, `write_mode` is unknown,
+                `upload_workers` is not an integer of at least 1, a source is empty,
+                `options` holds a key that a parameter sets, or the slot window is
+                invalid.
+            FileNotFoundError: A local source does not exist.
+            ConfigurationError: `dry_run` is set and the plugin overrides `run`, or the
+                options or the plugin's declarations are unusable.
+            MissingProductNameError: The store records no label, the handle has no name
+                and the plugin declares no `PRODUCT_NAME`.
+            ManifestError: The run starts on a thread other than the main thread.
+            ResumeConflictError: The run would write time steps a finished run wrote,
+                and neither `resume_existing` nor `force_reingest` is set.
+        """
+        return run_ingest(
+            self,
+            plugin,
+            sources=sources,
+            write_mode=write_mode,
+            options=options,
+            input_filters=input_filters,
+            stac_search=stac_search,
+            resume_existing=resume_existing,
+            force_reingest=force_reingest,
+            upload_workers=upload_workers,
+            workspace=workspace,
+            cleanup_workspace=cleanup_workspace,
+            in_memory=in_memory,
+            slot_window=slot_window,
+            slot_group=slot_group,
+            slot_size=slot_size,
+            suppress_static_emission_for_non_owner=suppress_static_emission_for_non_owner,
+            static_owner_slot_start=static_owner_slot_start,
+            dry_run=dry_run,
+        )
 
     def adopt(
         self,
         *,
         dry_run: bool = False,
-        report: Callable[[str], None] = _ignore_line,
-        warn: Callable[[str], None] = _ignore_line,
+        report: Callable[[str], None] | None = None,
+        warn: Callable[[str], None] | None = None,
     ) -> AdoptionResult:
         """Adopt the store's current metadata as the product's baseline.
 
         Args:
             dry_run: Report what the adoption would record, and write nothing.
-            report: Receives each progress line.
-            warn: Receives each warning line.
+            report: Receives each progress line; `None` discards them.
+            warn: Receives each warning line; `None` discards them.
 
         Returns:
             What the adoption recorded, or would record in a dry run.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
         """
-        return adopt_product(self, report=report, warn=warn, dry_run=dry_run)
+        return adopt_product(
+            self._core_handle(),
+            report=report if report is not None else _ignore_line,
+            warn=warn if warn is not None else _ignore_line,
+            dry_run=dry_run,
+        )
 
 
 def _read_revisions(
@@ -135,8 +319,9 @@ def open_product(
 
     The store's recorded label is read before the handle exists, so a refusal writes
     nothing. When the block ends, also on an exception, the manager the handle built is
-    closed. No storage setting is resolved from the process environment, and nothing is
-    exported to it. The handle's `records` can list the applied metadata revisions.
+    closed and the handle refuses further use. No storage setting is resolved from the
+    process environment, and nothing is exported to it. The handle's `records` can list
+    the applied metadata revisions.
 
     Args:
         target: The product URI. A string is parsed as a `StorageUri`.
@@ -166,10 +351,51 @@ def open_product(
         product_name=product_name,
         require_label=require_label,
         revisions_reader=_read_revisions,
-        product_class=Product,
-    ) as product:
-        # The core builds the handle from `product_class`, so it is this class.
-        handle = cast(Product, product)
+    ) as handle:
         # A given name is the caller's label, even when it equals the URI.
-        handle._named = product_name is not None
-        yield handle
+        yield Product(handle, named=product_name is not None)
+
+
+@dataclass(frozen=True)
+class ProductLocation:
+    """One product store that `list_products` found.
+
+    Attributes:
+        uri: The URI of the store.
+        label: The product label the store records, or `None` when it records none.
+    """
+
+    uri: StorageUri
+    label: str | None
+
+
+def list_products(
+    base: StorageUri | str, *, driver: StorageDriverConfig | None = None
+) -> tuple[ProductLocation, ...]:
+    """Find every product store with a control plane under `base`; write nothing.
+
+    A store that records no label is listed with label `None`; `open_product` refuses it
+    unless `require_label` is `False`.
+
+    Args:
+        base: The URI to scan. A string is parsed as a `StorageUri`.
+        driver: The storage driver settings. `None` uses the defaults: `fsspec`, no
+            endpoint, no credentials.
+
+    Returns:
+        The stores found, each with the label it records.
+
+    Raises:
+        ValueError: `base` is not a storage URI.
+        ManifestError: A store's stamp, run record or claim record cannot be read.
+        ProductLabelConflictError: An unstamped store's records name several labels.
+    """
+    uri = base if isinstance(base, StorageUri) else StorageUri.parse(base)
+    # The scan root names no product, so no label is expected of whatever is stored there.
+    with _core_open.open_product(
+        uri.join(_SCAN_LABEL), format="zarr", driver=driver, require_label=False
+    ) as scan_root:
+        return tuple(
+            ProductLocation(uri=found, label=label)
+            for found, label in scan_root.manager.discover_products()
+        )

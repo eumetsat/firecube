@@ -225,9 +225,8 @@ def create(
     )
 
     created = product.archive.create(
-        archive=archive,
-        archive_path=archive_abs,
-        archive_format=archive_format,
+        archive,
+        format=archive_format,
         overwrite=overwrite,
         group=group,
         variables=variable_list,

@@ -116,7 +116,7 @@ def _public_release(stored: StoredRelease) -> ReleaseRecord:
     )
 
 
-class _ManagerOwner(Protocol):
+class ManagerOwner(Protocol):
     """What the view reads through: a label and the control-plane manager bound to it."""
 
     @property
@@ -137,7 +137,7 @@ class ProductRecords:
 
     def __init__(
         self,
-        product: _ManagerOwner,
+        product: ManagerOwner,
         revisions_reader: Callable[[bool], tuple[RevisionRun, ...]] | None = None,
     ) -> None:
         """Bind the view to the manager and label of `product`.

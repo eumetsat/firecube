@@ -4,7 +4,7 @@ The top-level module `firecube` is the Python door to a product for its whole li
 
 Open a product with `firecube.open_product`, used as a context manager. It yields a `firecube.Product`. Act through the methods of that object. The method families mirror the `firecube` command tree.
 
-Exceptions are not re-exported from `firecube`. Most are in `firecube.core.errors`. See [Exceptions](exceptions.md). `Product.session` and `Product.manager` are internal. Do not use them.
+Exceptions are not re-exported from `firecube`. Most are in `firecube.core.errors`. See [Exceptions](exceptions.md).
 
 ## Opening a Product
 
@@ -16,22 +16,34 @@ Exceptions are not re-exported from `firecube`. Most are in `firecube.core.error
 
 ::: firecube.__version__
 
+## Listing Products
+
+The function `firecube.list_products` and its result type `ProductLocation` follow.
+
+::: firecube.list_products
+
+::: firecube.ProductLocation
+
 ## Product
 
-`Product` has one method family for each command group: `archive`, `release`, `snapshot` and `zarr`. It also has `adopt`, `ingest` and `records`. The sections below follow this order.
+`Product` has one method family for each command group: `advise`, `archive`, `catalog`, `chunks`, `parquet`, `release`, `snapshot` and `zarr`. It also has `adopt`, `ingest`, `records`, `identity` and `label`. The sections below follow this order.
 
 ::: firecube.Product
     options:
-      inherited_members: true
       members:
+        - identity
         - label
+        - records
         - archive
         - release
         - snapshot
         - zarr
-        - adopt
+        - chunks
+        - advise
+        - catalog
+        - parquet
         - ingest
-        - records
+        - adopt
 
 ## Archive
 
@@ -97,6 +109,10 @@ The family `Product.snapshot` holds the metadata snapshot commands.
 
 ::: firecube.SnapshotRestoreResult
 
+::: firecube.SnapshotDiff
+
+::: firecube.NodeDiff
+
 ## Zarr
 
 `Product.zarr` holds the Zarr maintenance commands. Its properties `metadata` and `index` return the two sub-families that follow.
@@ -104,6 +120,8 @@ The family `Product.snapshot` holds the metadata snapshot commands.
 ::: firecube.ProductZarr
 
 ::: firecube.UpgradeResult
+
+::: firecube.ZarrValidation
 
 ### Rechunk and Layout
 
@@ -163,13 +181,87 @@ The family `Product.zarr.metadata` works on the metadata documents of the store.
 
 ### Index
 
-The family `Product.zarr.index` works on the resolved-index record.
+The family `Product.zarr.index` works on the resolved-index record. Its record type, `ResolvedIndexRecord`, is on the [Parallelism](parallelism.md#firecube.plugin_sdk.ResolvedIndexRecord) page.
 
 ::: firecube.ProductZarrIndex
 
 ::: firecube.IndexRebuildResult
 
 ::: firecube.IndexVerification
+
+## Chunks
+
+The family `Product.chunks` holds the chunk record commands. Its properties `runs`, `claims` and `compact` return the sub-families that follow.
+
+::: firecube.ProductChunks
+
+::: firecube.ChunkDeletionPlan
+
+::: firecube.ChunkDeletionResult
+
+::: firecube.SpanDeletionPlan
+
+::: firecube.SpanDeletionResult
+
+### Chunk Runs
+
+The family `Product.chunks.runs` holds the run record commands.
+
+::: firecube.ProductChunkRuns
+
+::: firecube.RunAbandonResult
+
+::: firecube.StaleRunSweep
+
+### Chunk Claims
+
+The family `Product.chunks.claims` holds the write claim commands.
+
+::: firecube.ProductChunkClaims
+
+::: firecube.ClaimClearResult
+
+::: firecube.StaleClaimSweep
+
+### Chunk Checkpoint
+
+The family `Product.chunks.compact` holds the checkpoint commands.
+
+::: firecube.ProductChunkCompact
+
+::: firecube.CheckpointResult
+
+::: firecube.CheckpointStatus
+
+## Advise
+
+The family `Product.advise` holds the advice commands.
+
+::: firecube.ProductAdvise
+
+::: firecube.BatchSizeAdvice
+
+::: firecube.ComplianceReport
+
+::: firecube.ComplianceFinding
+
+## Catalog
+
+The family `Product.catalog` holds the catalog commands.
+
+::: firecube.ProductCatalog
+
+## Parquet
+
+The family `Product.parquet` holds the Parquet commands.
+
+::: firecube.ProductParquet
+
+::: firecube.ParquetValidation
+
+::: firecube.ParquetFileIssue
+
+::: firecube.ParquetConsolidation
 
 ## Adopt
 
@@ -186,7 +278,8 @@ Each definition type and the function `discover` has one entry, on the page that
 - [`TimeAxis`](parallelism.md#firecube.plugin_sdk.TimeAxis), [`AxisSpec`](parallelism.md#firecube.plugin_sdk.AxisSpec) and [`IndexSpec`](parallelism.md#firecube.plugin_sdk.IndexSpec).
 - [`IntegerAxis`](parallelism.md#firecube.plugin_sdk.IntegerAxis), [`IrregularTimeAxis`](parallelism.md#firecube.plugin_sdk.IrregularTimeAxis) and [`RegularTimeAxis`](parallelism.md#firecube.plugin_sdk.RegularTimeAxis).
 - [`ZarrGroupSpec`](templates.md#firecube.plugin_sdk.ZarrGroupSpec) and [`ZarrArraySpec`](templates.md#firecube.plugin_sdk.ZarrArraySpec).
-- [`discover`](core-utilities.md#firecube.plugin_sdk.discover).
+- [`discover`](core-utilities.md#firecube.plugin_sdk.discover), [`DiscoveryRequest`](core-utilities.md#firecube.plugin_sdk.DiscoveryRequest) and [`SourceItem`](core-utilities.md#firecube.plugin_sdk.SourceItem).
+- [`IngestResult`](context.md#firecube.plugin_sdk.IngestResult), the result type of `ingest`.
 
 ## Records
 
@@ -222,4 +315,5 @@ The constants of the layout types and of the sealing markers follow.
 - [Core Utilities](core-utilities.md)
 - [CLI Reference](cli.md)
 - [Exceptions](exceptions.md)
+- [`ManifestError`](exceptions.md#firecube.plugin_sdk.ManifestError)
 - [Storage Drivers](storage-drivers.md)

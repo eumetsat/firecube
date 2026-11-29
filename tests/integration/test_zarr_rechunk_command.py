@@ -51,6 +51,7 @@ from firecube.core.controlplane.types import (
     compute_resolved_index_identity_hash,
 )
 from firecube.core.errors import ConfigurationError
+from firecube.core.product.open import open_product as open_core
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.crosswalk import check_rows
 from firecube.core.zarr.guard import metadata_authority
@@ -742,7 +743,7 @@ def test_library_call_refuses_write_mode_execution_and_scratch_in_target(cube0, 
         name: {"write_mode": "direct", "execution": object(), "scratch": f"{dst.as_uri()}/s"}[name]
     }
     profile = LayoutProfile("p", (LayoutRule(ArrayLayout(STORED), array="*"),))
-    with open_product(cube0.as_uri(), format="zarr") as product, pytest.raises(ConfigurationError):
+    with open_core(cube0.as_uri(), format="zarr") as product, pytest.raises(ConfigurationError):
         rechunk_product(
             product, target=dst.as_uri(), profile=profile, memory_budget=1 << 20, **refused
         )
@@ -1207,7 +1208,7 @@ def _hours_cube(base: Path, cadences: dict[str, int]) -> Path:
         schema_version="v1", recorded_at="2024-01-01T00:00:00Z", recorded_by_run_id="probe",
         identity_hash=compute_resolved_index_identity_hash(index, None), index=index,
     )  # fmt: skip
-    with open_product(src.as_uri(), format="zarr") as product:
+    with open_core(src.as_uri(), format="zarr") as product:
         product.manager.ensure_resolved_index(product=product.label, record=record)
     _pin(src)
     return src

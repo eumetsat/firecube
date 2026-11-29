@@ -133,6 +133,8 @@ from firecube.core.zarr.guard.metadata_authority import (
 )
 
 if TYPE_CHECKING:
+    from firecube.core.controlplane._wal_writer import Generation
+
     # Methods import the snapshot module: it imports core.zarr.metadata_documents, which imports
     # this package, so a module-level import would be circular.
     from firecube.core.controlplane.metadata_snapshots import (
@@ -1591,11 +1593,13 @@ class ChunkManager:
         dry_run: bool = False,
         *,
         holder_run_id: str | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> dict[str, Any]:
         """Execute a deletion plan, optionally removing storage and manifest entries.
 
         Pass `holder_run_id` to delete as the owner of each product's exclusive maintenance
-        claim. See :meth:`DeletionEngine.execute_deletion`.
+        claim, and `generations` to refuse a plan whose records changed. See
+        :meth:`DeletionEngine.execute_deletion`.
         """
         return self.deletion_engine.execute_deletion(
             plan,
@@ -1604,6 +1608,7 @@ class ChunkManager:
             storage_config,
             dry_run,
             holder_run_id=holder_run_id,
+            generations=generations,
         )
 
     def delete_spans(
@@ -1617,13 +1622,15 @@ class ChunkManager:
         update_state: bool = True,
         time_dim_name: str | None = None,
         holder_run_id: str | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> dict[str, Any]:
         """Delete specific span records with optional dry-run and manifest updates.
 
         ``yes_i_really_mean_it`` acknowledges the collateral-span guard that
         blocks force-deletion when other active spans share the same physical
         chunk keys. Pass ``holder_run_id`` to delete as the owner of the product's
-        exclusive maintenance claim. See :meth:`DeletionEngine.delete_spans`.
+        exclusive maintenance claim, and ``generations`` to refuse spans that changed
+        since they were listed. See :meth:`DeletionEngine.delete_spans`.
         """
         return self.deletion_engine.delete_spans(
             spans,
@@ -1634,6 +1641,7 @@ class ChunkManager:
             update_state=update_state,
             time_dim_name=time_dim_name,
             holder_run_id=holder_run_id,
+            generations=generations,
         )
 
     def write_checkpoint(self, product: str) -> dict[str, Any]:

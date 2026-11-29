@@ -35,7 +35,14 @@ class _FakeSnapshotsManager:
 
     def write_checkpoint(self, product: str):
         self.rebuilt.append(product)
-        return {"checkpoint": 0}
+        return {
+            "product": product,
+            "checkpoint": 0,
+            "head": 0,
+            "written": False,
+            "manifest": None,
+            "repaired": [],
+        }
 
 
 def test_rebuild_help_advertises_dry_run_only():

@@ -14,13 +14,17 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import pytest
+import zarr
 from click.testing import CliRunner
 
-import firecube.cli.zarr._validate as zarr_cli
+import firecube
 from firecube.cli.main import cli
+from firecube.core.errors import ConfigurationError
 from firecube.core.storage.session import StorageSession
 from firecube.core.zarr.validation import ZarrValidationReport
 
@@ -81,7 +85,9 @@ def test_s3_uri_infers_storage_type(monkeypatch: Any) -> None:
         )
 
     monkeypatch.setattr(StorageSession, "fs", fake_fs)
-    monkeypatch.setattr(zarr_cli, "validate_group_with_fs", fake_validate_group_with_fs)
+    monkeypatch.setattr(
+        "firecube._product.zarr.validate_group_with_fs", fake_validate_group_with_fs
+    )
     monkeypatch.setattr("firecube.core.product.open._recorded_label", lambda *a, **k: None)
 
     result = _invoke_validate(["-t", "s3://bucket/x.zarr", "-g", "g1"])
@@ -125,3 +131,30 @@ def test_missing_group_clean_error(tmp_local_zarr: Path) -> None:
     assert "definitely-not-here" in result.output
     assert "Error:" in result.output
     assert "Traceback" not in result.output
+
+
+@pytest.mark.contract
+def test_validate_method_reports_valid_and_invalid_groups(tmp_local_zarr: Path) -> None:
+    root = zarr.open_group(str(tmp_local_zarr), mode="r+")
+    kw: dict[str, Any] = {"shape": (4,), "dtype": "i8", "chunks": (2,), "dimension_names": ["time"]}
+    for name in ("time", "y"):
+        cast(zarr.Group, root["g1"]).create_array(name, **kw)[:] = [1, 2, 3, 4]
+    root.create_group("bad").create_array("y", **kw)
+    with firecube.open_product(tmp_local_zarr.as_uri(), format="zarr", require_label=False) as p:
+        valid = p.zarr.validate(group="g1", time_dim="time")
+        invalid = p.zarr.validate(group="bad", time_dim="time")
+
+    assert valid.is_valid is True
+    assert invalid.is_valid is False
+    assert invalid.validity_issues == ("time coordinate bad/time: missing",)
+
+
+@pytest.mark.contract
+def test_zarr_validation_is_frozen_and_parquet_product_is_refused(tmp_local_zarr: Path) -> None:
+    with firecube.open_product(tmp_local_zarr.as_uri(), format="zarr", require_label=False) as p:
+        report = p.zarr.validate(group="g1")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        report.is_valid = True  # type: ignore[misc]
+    parquet = firecube.open_product(tmp_local_zarr.as_uri(), format="parquet", require_label=False)
+    with parquet as p, pytest.raises(ConfigurationError, match=r"'zarr'.*'parquet'"):
+        p.zarr.validate(group="g1")

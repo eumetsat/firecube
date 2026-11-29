@@ -41,6 +41,7 @@ from firecube.core.errors import (
     ProductLabelMismatchError,
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
+from firecube.core.product.open import open_product as open_core
 from firecube.core.zarr.guard import metadata_authority
 from firecube.core.zarr.metadata_documents import ABSENT, MetadataDocumentKind
 from firecube.maintenance.zarr.metadata.adopt import adopt_product
@@ -216,7 +217,7 @@ def _tree(root):
 
 
 def _open(root):
-    return open_product(root.as_uri(), format="zarr", product_name="p.zarr", require_label=False)
+    return open_core(root.as_uri(), format="zarr", product_name="p.zarr", require_label=False)
 
 
 @pytest.mark.parametrize("stamped", [False, True], ids=["unstamped", "stamped"])
@@ -437,7 +438,7 @@ def _revise(root):
 
 
 def _take(root):
-    with open_product(root.as_uri(), format="zarr") as product:
+    with open_core(root.as_uri(), format="zarr") as product:
         record = product.manager.take_snapshot("p.zarr", run_id=None, trigger="t", consistency="observation")  # fmt: skip
         return record.snapshot_id
 
@@ -494,7 +495,7 @@ def test_restore_puts_every_document_back_byte_for_byte_and_records_the_run(tmp_
     assert run_id == result.run_id
     assert (meta["op"], meta["status"], meta["snapshot"]) == ("snapshot_restore", "complete", snapshot_id)  # fmt: skip
     assert meta["before_snapshot"] == result.before_snapshot
-    with open_product(root.as_uri(), format="zarr") as product:
+    with open_core(root.as_uri(), format="zarr") as product:
         records = product.manager.list_snapshots("p.zarr")
     assert [(r.snapshot_id, r.trigger, r.consistency, r.run_id) for r in records] == [
         (snapshot_id, "t", "observation", None),
@@ -619,7 +620,9 @@ def test_restore_refuses_a_store_that_records_another_label_and_writes_nothing(t
     root = _cube(tmp_path, 3)
     snapshot_id = _take(root)
     _revise(root)
-    with _open(root) as product:
+    with open_product(
+        root.as_uri(), format="zarr", product_name="p.zarr", require_label=False
+    ) as product:
         (root / ".firecube/product.json").write_text(json.dumps({"product": "other"}))
         before = _tree(root)
         with pytest.raises(ProductLabelMismatchError):

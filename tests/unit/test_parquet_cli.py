@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from firecube.cli.parquet import _list_parquet_files
+from firecube._product.parquet import _list_parquet_files
 from firecube.core.storage.uri import StorageUri
 
 

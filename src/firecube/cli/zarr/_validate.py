@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from typing import Literal
 
 import click
 
@@ -34,7 +35,6 @@ from firecube.cli._uri_policy import (
     parse_and_validate_uri,
     validate_uri_storage_coherence,
 )
-from firecube.core.zarr.validation import validate_group_with_fs
 from firecube.plugin_sdk import compare_zarr_stores, strict_compare_zarr_stores
 
 
@@ -103,7 +103,7 @@ def validate(
     group_path: str,
     timeout_s: float | None,
     max_chunks: int | None,
-    on_timeout: str,
+    on_timeout: Literal["warn", "fail"],
     time_dim: str | None,
     storage_driver: str | None,
     storage_anonymous: bool | None,
@@ -130,18 +130,14 @@ def validate(
     product = ctx.with_resource(
         open_product(target_uri, format="zarr", driver=driver_config, require_label=False)
     )
-    identity = product.identity
 
-    fs = product.session.fs()
     try:
-        report = validate_group_with_fs(
-            fs,
-            identity.product_uri,
-            group_path,
-            timeout_s=timeout_s,
+        report = product.zarr.validate(
+            group=group_path,
+            timeout=timeout_s,
             max_chunks=max_chunks,
             on_timeout=on_timeout,
-            time_dim_name=time_dim,
+            time_dim=time_dim,
         )
     except FileNotFoundError as exc:
         raise click.ClickException(f"Group '{group_path}' not found in Zarr product.") from exc

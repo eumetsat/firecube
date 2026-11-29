@@ -41,7 +41,6 @@ import pytest
 import zarr
 from click.testing import CliRunner
 
-from firecube import open_product
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
@@ -50,6 +49,7 @@ from firecube.core.controlplane.types import (
     SpanCoverage,
     WriteDomain,
 )
+from firecube.core.product.open import open_product
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration

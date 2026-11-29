@@ -14,16 +14,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import FrozenInstanceError, dataclass
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 import zarr
 from click.testing import CliRunner, Result
 
+import firecube
+from firecube._product.advise import BatchSizeAdvice, GroupNotFoundError, NotAGroupError
 from firecube.cli.main import cli
+from firecube.core.errors import ConfigurationError
 from tests.helpers.rows import table_row
 
 
@@ -104,3 +108,35 @@ def test_advise_batch_size(subtests: Any, tmp_path: Path) -> None:
         assert result.exit_code == 4
         assert "Error:" in result.output
         assert "nonexistent.zarr does not exist" in result.output
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(("time_chunk", "recommended"), [(4, 4), (1, 10)])
+def test_batch_size_method_advises_chunk_aligned_size(tmp_path, time_chunk, recommended):
+    uri = _make_zarr_store(tmp_path, time_chunk=time_chunk).as_uri()
+    with firecube.open_product(uri, format="zarr", require_label=False) as p:
+        advice = p.advise.batch_size(group="SEVIRI_L15")
+
+    assert advice == BatchSizeAdvice("SEVIRI_L15", time_chunk, recommended)
+    with pytest.raises(FrozenInstanceError):
+        advice.recommended = 1  # type: ignore[misc]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("fmt", "group", "exc"),
+    [
+        ("zarr", "absent", GroupNotFoundError),
+        ("zarr", "SEVIRI_L15/temp", NotAGroupError),
+        ("parquet", "SEVIRI_L15", ConfigurationError),
+    ],
+    ids=["missing-group", "array-path", "parquet"],
+)
+def test_batch_size_method_refuses_bad_group_or_format(tmp_path: Path, fmt, group, exc) -> None:
+    uri = _make_zarr_store(tmp_path).as_uri()
+    match = r"'zarr'.*'parquet'" if exc is ConfigurationError else None
+    with (
+        firecube.open_product(uri, format=fmt, require_label=False) as p,
+        pytest.raises(exc, match=match),
+    ):
+        p.advise.batch_size(group=group)

@@ -29,6 +29,10 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
         ...
     ```
 
+    Use `p` inside the block only. After the block ends, `p.ingest`, `p.adopt`,
+    `p.records` and every family raise `RuntimeError`. The properties `p.identity`
+    and `p.label` stay readable.
+
 2. Call `p.ingest` inside the block. Pass the plugin as a class or as a registered
     name. Do not pass an instance. Pass `write_mode` as `"direct"` or `"staged"`.
 
@@ -42,6 +46,9 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
 
     The call raises `TypeError` when you omit `write_mode`. The library never picks
     a write mode for you.
+
+    Do not set `run_id` in `options`. The engine assigns the id. The call raises
+    `ValueError` and writes no run.
 
 3. Read `result.run_id`. The id names the run record of the store. Read the record
     with `p.records.read_run`.
@@ -91,6 +98,28 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
     )
     ```
 
+6. To archive the product, pass the archive once, as a `file://` URI. The suffix
+    `.zip` or `.tgm` selects the format. A plain path raises `ValueError`.
+
+    ```python
+    p.archive.create("file:///data/archives/MY_PRODUCT.zip")
+    ```
+
+    To restore the archive, call the function `firecube.restore_archive`. It takes the
+    archive and the target.
+
+    ```python
+    firecube.restore_archive(
+        "file:///data/archives/MY_PRODUCT.zip", "file:///data/restored/MY_PRODUCT.zarr"
+    )
+    ```
+
+    Pass `format="zip"` or `format="tensogram"` to override the suffix.
+
+    `p.archive.create` discards its warning lines unless you pass `warn=`. It has no
+    `report=` keyword. `firecube.restore_archive` discards its progress lines and its
+    warning lines unless you pass `report=` or `warn=`.
+
 ## Verify
 
 List the runs of the product. The run of your call has the status `complete`.
@@ -111,6 +140,9 @@ with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr
 | `FileNotFoundError` | A local source does not exist. | Fix the path in `sources`. |
 | `ProductLabelMissingError` | The store records no label. | Pass `require_label=False` to `open_product`. |
 | `ResumeConflictError` | The call would write time steps that a finished run wrote. | Add `resume_existing=True` or `force_reingest=True`. |
+| `RuntimeError` on `p.ingest`, `p.records` or a family | The `with` block of `open_product` ended. | Open the product again, and call inside the block. |
+| `ValueError` that names `run_id` | `options` holds `run_id`. | Remove `run_id` from `options`. |
+| `ValueError` on an archive | The archive is a plain path, or the suffix names no format. | Pass a `file://` URI that ends in `.zip` or `.tgm`, or pass `format=`. |
 
 ## Next Steps
 

@@ -20,7 +20,7 @@ import itertools
 import logging
 import math
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -29,6 +29,12 @@ from typing import TYPE_CHECKING, Any, cast
 
 from firecube.core.config import StorageConfig
 from firecube.core.controlplane._run_state import LedgerKind
+from firecube.core.controlplane._wal_writer import (
+    Generation,
+    StalePlanError,
+    refuse_changed_records,
+    stale_after_deletion,
+)
 from firecube.core.controlplane.ranges import (
     intersect_index_ranges,
     merge_index_ranges,
@@ -1054,6 +1060,29 @@ class DeletionEngine:
                     run_id,
                 )
 
+    def _refuse_stale_plan(
+        self, plan: DeletionPlan, generations: Mapping[str, Generation | None]
+    ) -> None:
+        """Refuse `plan` when a record it names changed since it was planned; write nothing.
+
+        A ledger product whose head is still the plan's base changed nothing, so only a moved
+        head, or a store without a base, reads the active records again.
+
+        Raises:
+            StalePlanError: A planned key's active record is not its planned generation.
+        """
+        for product in sorted({chunk.product for chunk in plan.chunks if chunk.product}):
+            planned = [chunk for chunk in plan.chunks if chunk.product == product]
+            base = plan.bases.get(product)
+            if base is not None and self.repo.ledger_view(product).head == base:
+                continue
+            records = self.repo.list_chunks(product=product)
+            if any(chunk.chunk_type == "run" for chunk in planned):
+                records = [*records, *self.repo.list_chunks(product=product, chunk_type="run")]
+            refuse_changed_records(
+                product, {chunk.key: generations.get(chunk.key) for chunk in planned}, records
+            )
+
     def execute_deletion(
         self,
         plan: DeletionPlan,
@@ -1063,6 +1092,7 @@ class DeletionEngine:
         dry_run: bool = False,
         *,
         holder_run_id: str | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> dict[str, Any]:
         """Execute a deletion plan.
 
@@ -1073,6 +1103,15 @@ class DeletionEngine:
         Pass ``holder_run_id`` to delete as the owner of each affected product's exclusive
         maintenance claim. The deletion is refused unless that run owns it. The maintenance
         record names the holder.
+
+        Pass ``generations``, each planned key's generation (see `refuse_changed_records`),
+        to refuse a plan whose records changed: under the maintenance claims before anything
+        is written, again just before storage objects are deleted, and at the record commit.
+
+        Raises:
+            StalePlanError: With ``generations``, a planned record changed since the plan.
+            StalePlanAfterDeletionError: With ``generations``, the record commit refused after
+                storage deletion was attempted; the error names the attempted keys.
         """
         storage_chunks = [c for c in plan.chunks if c.chunk_type not in RECORD_ONLY_TYPES]
         records_without_storage = plan.count - len(storage_chunks)
@@ -1112,6 +1151,8 @@ class DeletionEngine:
 
         started_products: list[str] = []
         try:
+            if generations is not None:
+                self._refuse_stale_plan(plan, generations)
             started_products = self._record_maintenance_started(
                 products=affected_products,
                 run_id=run_id,
@@ -1124,8 +1165,14 @@ class DeletionEngine:
             storage_errors = []
             manifest_errors = []
 
+            # The keys whose objects the deletion attempted; a storage error leaves some.
+            payload_attempted: list[str] = []
             if delete_storage and storage_chunks and (storage_config or self.filesystem):
+                if generations is not None:
+                    # The last check before an object is deleted.
+                    self._refuse_stale_plan(plan, generations)
                 storage_errors = self._delete_from_storage(storage_chunks, storage_config)
+                payload_attempted = [c.key for c in storage_chunks]
                 if not storage_errors:
                     pass
 
@@ -1138,9 +1185,22 @@ class DeletionEngine:
                     base = plan.bases.get(chunks[0].product)
                     planned = {} if base is None else {"base": base}
                     try:
-                        count, size = self.repo.remove_from_manifest(m_uri, chunks, **planned)
+                        if generations is None:
+                            count, size = self.repo.remove_from_manifest(m_uri, chunks, **planned)
+                        else:
+                            count, size = self.repo._wal_writer.remove_from_manifest(
+                                chunks,
+                                **planned,
+                                generations={c.key: generations.get(c.key) for c in chunks},
+                            )
                         deleted_chunks += count
                         deleted_size += size
+                    except StalePlanError as exc:
+                        if payload_attempted:
+                            raise stale_after_deletion(
+                                chunks[0].product, payload_attempted, exc
+                            ) from exc
+                        raise
                     except Exception as e:
                         msg = f"Failed to update manifest {m_uri}: {e}"
                         self.log.error(msg)
@@ -1899,12 +1959,23 @@ class DeletionEngine:
         update_state: bool = True,
         time_dim_name: str | None = None,
         holder_run_id: str | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> dict[str, Any]:
         """Delete Zarr concrete chunks from spans.
 
         Pass ``holder_run_id`` to delete as the owner of the product's exclusive maintenance
         claim. The deletion is refused unless that run owns it. The maintenance record names
         the holder.
+
+        Pass ``generations``, each listed key's generation (see `refuse_changed_records`), to
+        refuse spans that changed since they were listed: under the claim before anything is
+        written, again on the view the deletion acts on just before payload is deleted, and
+        at the record commit.
+
+        Raises:
+            StalePlanError: With ``generations``, a listed span changed since it was listed.
+            StalePlanAfterDeletionError: With ``generations``, the record commit refused after
+                payload was deleted; the error names those spans.
         """
         spans_list = list(spans)
         if not spans_list:
@@ -1948,6 +2019,12 @@ class DeletionEngine:
 
         started_products: list[str] = []
         try:
+            if generations is not None:
+                refuse_changed_records(
+                    product,
+                    generations,
+                    self.repo.list_chunks(product=product, chunk_type="span"),
+                )
             if not dry_run:
                 started_products = self._record_maintenance_started(
                     products=[product],
@@ -1975,6 +2052,9 @@ class DeletionEngine:
             target_span_keys = {s.key for s in spans_list}
             # The view the delete is planned on: the active spans after its claims are held.
             all_spans = self.repo.list_chunks(product=product, chunk_type="span")
+            if generations is not None:
+                # The last check before payload is deleted: the view the loop acts on.
+                refuse_changed_records(product, generations, all_spans)
             active_by_key = {s.key: s for s in all_spans if s.is_active}
             group_array_cache: dict[tuple[str, str], bool] = {}
             outcomes: list[dict[str, Any]] = []
@@ -2107,7 +2187,13 @@ class DeletionEngine:
                         replacement_timestamp=time.time(),
                         meta_updates_by_key=replacement_meta_updates_by_key,
                         kind=LedgerKind.DELETE,
+                        generations=generations,
                     )
+                except StalePlanError as exc:
+                    # Only with generations: the payload of these spans is already deleted.
+                    if replaced_span_keys:
+                        raise stale_after_deletion(product, replaced_span_keys, exc) from exc
+                    raise
                 except ManifestError as exc:
                     errors.append(f"Manifest update failed: {exc}")
 

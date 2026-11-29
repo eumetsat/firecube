@@ -19,11 +19,11 @@ from pathlib import Path
 
 import click
 
-from firecube import SpanInfo
+from firecube import Product, SpanInfo
 from firecube.cli._shared_options import all_products_flag, format_option, target_uri_option
 
 from ._common import parse_datetime, parse_meta_filters, parse_time_range
-from ._manager import BoundProduct, scoped_products
+from ._manager import scoped_products
 
 
 @click.command(
@@ -117,9 +117,9 @@ def list_cmd(
     meta = parse_meta_filters(meta_filters) if meta_filters else None
 
     products = scoped_products(ctx, workspace, target, all_products)
-    rows: list[tuple[BoundProduct, SpanInfo]] = []
+    rows: list[tuple[Product, SpanInfo]] = []
     # Two patterns can match one key. A key is unique within its store only.
-    seen: set[tuple[BoundProduct, str]] = set()
+    seen: set[tuple[Product, str]] = set()
     for p in pattern or (None,):
         matched = [
             (product, chunk)
@@ -336,4 +336,7 @@ def list_cmd(
     total_size_mb = sum(chunk.size_mb for chunk in all_chunks)
     click.echo(f"\nSummary: {len(all_chunks):,} chunks, {total_size_mb:.1f} MB total")
     if len(listed) > 1:
-        click.echo(f"Products: {', '.join(f'{p.label} ({p.uri.to_str()})' for p in listed)}")
+        click.echo(
+            "Products: "
+            + ", ".join(f"{p.label} ({p.identity.product_uri.to_str()})" for p in listed)
+        )

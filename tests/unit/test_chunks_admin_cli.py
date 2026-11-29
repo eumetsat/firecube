@@ -14,16 +14,30 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
+from contextlib import contextmanager
+from types import SimpleNamespace
+from typing import Any
 
+import pytest
+import zarr
 from click.testing import CliRunner
 
+from firecube import open_product
+from firecube._product import chunks as chunks_module
 from firecube.cli.chunks._claims import claims_group
 from firecube.cli.chunks._compact import compact_group
 from firecube.cli.chunks._runs import runs_group
 from firecube.core.controlplane import ChunkManager
-from firecube.core.controlplane.types import ClaimInfo, RunInfo
+from firecube.core.controlplane import types as cp
+from firecube.core.controlplane._wal_writer import StalePlanAfterDeletionError, StalePlanError
+from firecube.core.controlplane.deletion import DeletionEngine
+from firecube.core.controlplane.types import ClaimInfo, RunInfo, SpanCoverage, SpanInfo
+from firecube.core.errors import ConfigurationError, ManifestError
+from firecube.core.product.open import open_product as open_core_product
+from firecube.core.storage.driver_config import StorageDriverConfig
 from tests.helpers.chunks import bound
 from tests.helpers.storage import make_test_binding
 
@@ -54,7 +68,14 @@ class _FakeClaimsManager:
 
 class _FakeSnapshotManager:
     def write_checkpoint(self, product):
-        return {"product": product, "checkpoint": 123}
+        return {
+            "product": product,
+            "checkpoint": 123,
+            "head": 123,
+            "written": True,
+            "manifest": None,
+            "repaired": [],
+        }
 
 
 class _FakeRunsManager:
@@ -249,3 +270,232 @@ def test_chunks_runs_abandon(monkeypatch):
 
     assert result.exit_code == 0
     assert manager.abandoned == [("TEST_PRODUCT.zarr", "run-001", "stale")]
+
+
+METHODS = ["delete", "delete_span"]
+
+
+@contextmanager
+def _store(path):
+    """A product at `path` holding one span of run "old" over slots 0 and 1."""
+    root = zarr.open_group(str(path), mode="w", zarr_format=3, use_consolidated=False)
+    root.create_array("data/value", shape=(3,), chunks=(1,), dtype="f4", dimension_names=("timestamp",))[:] = 1.0  # fmt: skip
+    with open_product(path.as_uri(), format="zarr", product_name="same", require_label=False) as p:
+        _record(p, "old", 0, 1)
+        yield p
+
+
+@contextmanager
+def _manager(p):
+    uri, label = p.identity.product_uri, p.label
+    with open_core_product(uri, format="zarr", product_name=label, require_label=False) as core:
+        yield core.manager
+
+
+def _run_args(p, run_id) -> dict[str, Any]:
+    uri = p.identity.product_uri.to_str()
+    return {"product": p.label, "run_id": run_id, "output_path": uri, "output_format": "zarr", "size": 0, "meta": {}}  # fmt: skip
+
+
+def _record(p, run_id, first, last=None):
+    ranges = [[first, first if last is None else last]]
+    coverage = SpanCoverage(group="data", arrays=["data/value"], aligned=True, time_index_ranges=ranges, time_dim_name="timestamp")  # fmt: skip
+    with _manager(p) as m:
+        m.record_run_started(**_run_args(p, run_id))
+        m.record_span(product=p.label, run_id=run_id, batch_id="b", group="data", status="active", coverage=coverage, meta={"group": "data"})  # fmt: skip
+        m.record_run_terminal(**_run_args(p, run_id), status="complete")
+
+
+def _record_chunk(p, stamp):
+    record = {"type": "chunk", "key": "data/value/c/0", "size": 4, "timestamp": stamp, "status": "active", "schema_version": cp.SCHEMA_VERSION}  # fmt: skip
+    with _manager(p) as m:
+        m.record_run_started(**_run_args(p, "chunk-run"))
+        m.repo._writer(p.label, "chunk-run", resume_existing=True).append(cp.EVENT_RECORD_UPSERT, record, meta={}, flush=True)  # fmt: skip
+        m.record_run_terminal(**_run_args(p, "chunk-run"), status="complete")
+
+
+def _plan(p, method):
+    return p.chunks.delete_plan(chunk_type="span") if method == "delete" else p.chunks.delete_span_plan()  # fmt: skip
+
+
+def _run(p, method, plan):
+    return p.chunks.delete(plan, manifest_only=True) if method == "delete" else p.chunks.delete_span(plan)  # fmt: skip
+
+
+def _state(p, path):
+    spans = [(s.key, s.timestamp, s.slot_ranges) for s in p.records.list_spans(chunk_type="span")]
+    return spans, sorted(f.name for f in (path / "data/value/c").iterdir())
+
+
+@pytest.fixture
+def product(tmp_path):
+    with _store(tmp_path / "a") as p:
+        yield p
+
+
+def _trim(p):
+    (old,) = p.records.list_spans(chunk_type="span")
+    with _manager(p) as m:
+        m.repo._wal_writer.record_span_removals(
+            product=p.label, removals={old.key: [[0, 0]]}, replacement_timestamp=time.time()
+        )
+    (new,) = p.records.list_spans(chunk_type="span")
+    assert new.timestamp == old.timestamp and new.slot_ranges != old.slot_ranges
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("method", METHODS)
+def test_delete_executes_its_plan_and_leaves_a_span_added_since(product, tmp_path, method):
+    plan = _plan(product, method)
+    _record(product, "new", 2)
+
+    _run(product, method, plan)
+
+    assert {s.meta["run_id"] for s in product.records.list_spans(chunk_type="span")} == {"new"}
+    if method == "delete_span":
+        assert [f.name for f in (tmp_path / "a/data/value/c").iterdir()] == ["2"]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("method", METHODS)
+def test_a_plan_of_another_store_is_refused_and_changes_nothing(product, tmp_path, method):
+    with _store(tmp_path / "b") as other:
+        plan = _plan(other, method)
+        before = _state(product, tmp_path / "a"), _state(other, tmp_path / "b")
+
+        with pytest.raises(ConfigurationError):
+            _run(product, method, plan)
+
+        assert (_state(product, tmp_path / "a"), _state(other, tmp_path / "b")) == before
+
+
+class _Recorder:
+    def __init__(self):
+        self.calls = []
+        span = SpanInfo(key="k", product="same", chunk_type="span", size=0, timestamp=1.0, manifest_path="m")  # fmt: skip
+        self.create_deletion_plan = lambda **kw: SimpleNamespace(chunks=[span], bases={})
+        self.list_spans = lambda **kw: [span]
+        self.execute_deletion = lambda plan, **kw: self.calls.append("delete") or {}
+        self.delete_spans = lambda spans, **kw: self.calls.append("delete_span") or {}
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("method", METHODS)
+def test_a_plan_is_refused_by_the_same_store_reached_through_another_port(method):
+    uri = "s3://bucket/same.zarr"  # one store; the endpoints share a host and differ in port
+    first, second = _Recorder(), _Recorder()
+    one = bound(first, "same", uri, StorageDriverConfig(endpoint_url="http://moto.local:5001"))
+    two = bound(second, "same", uri, StorageDriverConfig(endpoint_url="http://moto.local:5002"))
+    plan_one, plan_two = _plan(one, method), _plan(two, method)
+
+    _run(one, method, plan_one)
+    with pytest.raises(ConfigurationError):
+        _run(one, method, plan_two)
+    with pytest.raises(ConfigurationError):
+        _run(two, method, plan_one)
+    assert (first.calls, second.calls) == ([method], [])
+    _run(two, method, plan_two)
+    assert second.calls == [method]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda p: _record(p, "old", 1),  # a successor at the planned key
+        _trim,  # the same timestamp, another extent
+        lambda p: p.chunks.delete(p.chunks.delete_plan(chunk_type="span"), manifest_only=True),
+    ],
+    ids=["successor", "trim", "removed"],
+)
+def test_a_changed_span_refuses_its_plan_and_changes_nothing(product, tmp_path, method, change):
+    plan = _plan(product, method)
+    change(product)
+    before = _state(product, tmp_path / "a")
+
+    with pytest.raises(StalePlanError):
+        _run(product, method, plan)
+
+    assert _state(product, tmp_path / "a") == before
+
+
+@pytest.mark.contract
+def test_a_planned_run_record_survives_unrelated_ledger_activity(product):
+    plan = product.chunks.delete_plan(chunk_type="run")
+    assert [c.key for c in plan.chunks] == ["run_old"]
+    _record(product, "other", 2)
+
+    product.chunks.delete(plan, manifest_only=True)
+
+    runs = {r.key for r in product.records.list_spans(chunk_type="run")}
+    assert "run_other" in runs and "run_old" not in runs
+
+
+@pytest.mark.contract
+def test_a_span_plan_with_replaced_spans_is_still_accepted(product):
+    product.chunks.delete_span(product.chunks.delete_span_plan())
+    plan = product.chunks.delete_span_plan(include_replaced=True)
+
+    assert [s.status for s in plan.spans] == ["replaced"]
+    assert not product.chunks.delete_span(plan).errors
+
+
+@pytest.mark.contract
+def test_a_late_successor_raises_after_deletion_and_keeps_its_records(
+    product, tmp_path, monkeypatch
+):
+    payload = tmp_path / "a/data/value/c/0"
+    _record_chunk(product, 1.0)
+    plan = product.chunks.delete_plan(chunk_type="chunk")
+    delete_from_storage = DeletionEngine._delete_from_storage
+
+    def successor_lands(self, *args, **kwargs):
+        payload.write_bytes(b"successor")
+        _record_chunk(product, 2.0)
+        return delete_from_storage(self, *args, **kwargs)
+
+    monkeypatch.setattr(DeletionEngine, "_delete_from_storage", successor_lands)
+    with pytest.raises(StalePlanAfterDeletionError) as refused:
+        product.chunks.delete(plan)
+
+    assert refused.value.deleted == ("data/value/c/0",)
+    assert isinstance(refused.value, StalePlanError) and isinstance(refused.value, ManifestError)
+    assert [c.timestamp for c in product.records.list_spans(chunk_type="chunk")] == [2.0]
+
+
+@pytest.mark.contract
+def test_dry_run_sweeps_write_nothing(product, tmp_path, monkeypatch):
+    domain = cp.WriteDomain(product=product.label, category="zarr_group", name="held")
+    with _manager(product) as m:
+        m.record_run_started(**_run_args(product, "live"))
+        held = m.acquire_claim(product=product.label, domain=domain, owner_id="held")
+        files = lambda: {f: f.read_bytes() for f in (tmp_path / "a").rglob("*") if f.is_file()}  # noqa: E731
+        before = files()
+        monkeypatch.setattr(time, "time", lambda now=time.time: now() + 10**7)
+
+        runs = product.chunks.runs.abandon_stale(reason="r", dry_run=True)
+        claims = product.chunks.claims.clear_stale(dry_run=True)
+
+        assert runs.previewed == ("live",) and runs.abandoned == ()
+        assert claims.previewed == (domain.identifier,) and claims.cleared == ()
+        assert files() == before and held
+
+
+@pytest.mark.contract
+def test_claims_clear_without_a_claim_reports_not_cleared(product):
+    assert product.chunks.claims.clear("same:zarr_group:none").cleared is False
+
+
+@pytest.mark.contract
+def test_compact_status_reports_no_checkpoint_before_a_rebuild(product):
+    assert product.chunks.compact.status().exists is False
+    product.chunks.compact.rebuild()
+    assert product.chunks.compact.status().exists is True
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("cls", [c for c in vars(chunks_module).values() if dataclasses.is_dataclass(c) and c.__module__ == chunks_module.__name__], ids=lambda c: c.__name__)  # fmt: skip
+def test_chunk_result_types_refuse_assignment(cls):
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(object.__new__(cls), dataclasses.fields(cls)[0].name, None)

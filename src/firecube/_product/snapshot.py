@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         SnapshotPreview,
         SnapshotRecord,
     )
+    from firecube.core.controlplane.snapshot_diff import SnapshotDiff
     from firecube.core.product.open import Product
     from firecube.maintenance.zarr.metadata import SnapshotRestoreResult
 
@@ -40,7 +41,8 @@ class ProductSnapshot:
     """The metadata snapshot commands of one open product.
 
     Reach it as `product.snapshot`; do not construct it yourself. Existing snapshots
-    are read through `product.records`.
+    are read through `product.records`. After the block of `open_product` ends, every
+    method raises `RuntimeError`.
     """
 
     __slots__ = ("_product",)
@@ -99,6 +101,7 @@ class ProductSnapshot:
             ValueError: `trigger` is empty, or `consistency` does not fit a snapshot with no run id.
             ProductLabelMismatchError: The store records another label.
         """
+        self._product._require_open()
         return take_snapshot_for_product(
             self._product,
             dry_run=dry_run,
@@ -107,13 +110,33 @@ class ProductSnapshot:
             inventory=inventory,
         )
 
+    def diff(self, before: str, after: str) -> SnapshotDiff:
+        """Compare two snapshots by document path and, for changed nodes, by parsed facets.
+
+        The call reads the snapshots and writes nothing.
+
+        Args:
+            before: The record id of the earlier snapshot, or `latest`.
+            after: The record id of the later snapshot, or `latest`.
+
+        Returns:
+            The documents added, removed and changed, and the parsed differences of each changed node.
+
+        Raises:
+            ManifestError: An id is malformed or names no snapshot.
+            ControlPlaneCorruptionError: A stored file does not match its id or does not parse.
+        """
+        self._product._require_open()
+        product = self._product
+        return product.manager.diff_snapshots(product.label, before, after)
+
     def restore(
         self,
         snapshot_id: str,
         *,
         dry_run: bool = False,
-        report: Callable[[str], None] = _ignore_line,
-        warn: Callable[[str], None] = _ignore_line,
+        report: Callable[[str], None] | None = None,
+        warn: Callable[[str], None] | None = None,
     ) -> SnapshotRestoreResult:
         """Put the Zarr metadata documents of one snapshot back onto the product, as one run.
 
@@ -123,8 +146,8 @@ class ProductSnapshot:
         Args:
             snapshot_id: The record id of the snapshot. The alias `latest` is refused.
             dry_run: Report the documents the run would write and remove, and write nothing.
-            report: Receives progress and plan lines.
-            warn: Receives each bookkeeping warning line.
+            report: Receives progress and plan lines; `None` discards them.
+            warn: Receives each bookkeeping warning line; `None` discards them.
 
         Returns:
             The outcome, the run, the before snapshot and the documents written and removed.
@@ -134,6 +157,11 @@ class ProductSnapshot:
             ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run blocks it.
             MetadataStateError: A document changed after the plan read it.
         """
+        self._product._require_open()
         return restore_snapshot_for_product(
-            self._product, snapshot_id, dry_run=dry_run, report=report, warn=warn
+            self._product,
+            snapshot_id,
+            dry_run=dry_run,
+            report=report if report is not None else _ignore_line,
+            warn=warn if warn is not None else _ignore_line,
         )

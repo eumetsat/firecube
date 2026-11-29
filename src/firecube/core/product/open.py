@@ -44,14 +44,13 @@ class Product:
     `open_product` builds it; do not construct it yourself. `.records` reads the
     control-plane records. `.session` and `.manager` expose `StorageSession` and
     `ChunkManager`. They serve the engine and the product methods and are not part of the
-    public contract.
+    public contract. Both refuse after the block of `open_product` has ended.
 
     Attributes:
         identity: The product's URI, control root, format and label.
-        session: The storage session bound to `identity`.
     """
 
-    __slots__ = ("_closed", "_manager", "_records", "_revisions_reader", "identity", "session")
+    __slots__ = ("_closed", "_manager", "_records", "_revisions_reader", "_session", "identity")
 
     def __init__(
         self,
@@ -68,7 +67,7 @@ class Product:
                 `list_applied_metadata_revisions` unavailable.
         """
         self.identity = identity
-        self.session = session
+        self._session = session
         self._revisions_reader = revisions_reader
         self._manager: ChunkManager | None = None
         self._records: ProductRecords | None = None
@@ -96,10 +95,31 @@ class Product:
         return self._records
 
     @property
+    def session(self) -> StorageSession:
+        """The storage session bound to `identity`.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+        """
+        self._require_open()
+        return self._session
+
+    @property
     def manager(self) -> ChunkManager:
         """The control-plane manager of the store, built on first use.
 
         `open_product` closes it when the block ends.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+        """
+        self._require_open()
+        if self._manager is None:
+            self._manager = self._session.control_plane()
+        return self._manager
+
+    def _require_open(self) -> None:
+        """Refuse a handle whose `open_product` block has ended.
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
@@ -109,12 +129,9 @@ class Product:
                 f"the product at {self.identity.product_uri.to_str()} is closed; "
                 "open it again to build a manager"
             )
-        if self._manager is None:
-            self._manager = self.session.control_plane()
-        return self._manager
 
     def _close(self) -> None:
-        """Close the manager this handle built, if any; refuse a manager after that."""
+        """Close the manager this handle built, if any; refuse the session and manager after that."""
         self._closed = True
         manager, self._manager = self._manager, None
         if manager is not None:
@@ -130,14 +147,13 @@ def open_product(
     product_name: str | None = None,
     require_label: bool = True,
     revisions_reader: RevisionsReader | None = None,
-    product_class: type[Product] = Product,
 ) -> Iterator[Product]:
     """Open the product at `target` and yield its handle for the block.
 
     The store's recorded label is read before the handle exists, so a refusal writes
     nothing. When the block ends, also on an exception, the manager the handle built is
-    closed. No storage setting is resolved from the process environment, and nothing is
-    exported to it. The handle is an instance of `product_class`.
+    closed and the handle refuses its session and manager. No storage setting is resolved
+    from the process environment, and nothing is exported to it.
 
     Args:
         target: The product URI. A string is parsed as a `StorageUri`.
@@ -151,8 +167,6 @@ def open_product(
         revisions_reader: Reads the metadata revision runs for `Product.records`. The
             public `open_product` binds it; `None` leaves
             `list_applied_metadata_revisions` unavailable.
-        product_class: The class of the handle, `Product` or a subclass that keeps its
-            constructor. The public `open_product` passes the subclass with the methods.
 
     Yields:
         The handle of the open product.
@@ -180,7 +194,7 @@ def open_product(
     )
     identity = ProductIdentity.from_uri(uri, format=format, product_name=label)
     session = StorageSession(StorageBinding(identity=identity, driver=driver_config))
-    product = product_class(identity, session, revisions_reader)
+    product = Product(identity, session, revisions_reader)
     try:
         yield product
     finally:

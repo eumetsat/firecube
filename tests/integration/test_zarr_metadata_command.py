@@ -60,6 +60,7 @@ from firecube.core.errors import (
     ProductLabelMissingError,
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
+from firecube.core.product.open import open_product as open_core
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.zarr.guard import metadata_authority
 from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
@@ -1028,8 +1029,8 @@ def test_adopt_of_an_already_product_store_without_a_stamp_records_the_label(tmp
 
 
 def _open(store: Path):
-    """Open the store under the label ``p.zarr``, also when it records none."""
-    return open_product(store.as_uri(), format="zarr", product_name="p.zarr", require_label=False)
+    """Open the core handle under the label ``p.zarr``, also when it records none."""
+    return open_core(store.as_uri(), format="zarr", product_name="p.zarr", require_label=False)
 
 
 def test_adopt_product_library_refuses_another_label_on_an_already_product_store(tmp_path):
@@ -1401,7 +1402,9 @@ def test_upgrade_library_call_on_an_unlabelled_store_raises_and_writes_nothing(t
     store = _v2_matrix(tmp_path, adopt=False)
     before = _tree(store)
     with (
-        _open(store) as product,
+        open_product(
+            store.as_uri(), format="zarr", product_name="p.zarr", require_label=False
+        ) as product,
         pytest.raises(ProductLabelMissingError, match="records no product label"),
     ):
         product.zarr.upgrade()
@@ -1813,7 +1816,7 @@ def test_upgrade_compares_the_configured_endpoint_when_the_ambient_one_holds_an_
                 path_style=True,
             )
         )
-        with open_product(
+        with open_core(
             uri, format="zarr", driver=binding, product_name="p.zarr", require_label=False
         ) as product:
             adopt_module.adopt_product(product)

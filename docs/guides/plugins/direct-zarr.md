@@ -417,7 +417,8 @@ message, and apply the fix.
 | `written only in part` and `offers no conditional write` | The storage driver of the target has no conditional write. | Use `--write-mode direct`. |
 | `written only in part` and `MAX_MERGED_UNIT_BYTES` | The decoded unit is above 1073741824 bytes (1 GiB). | Use `--write-mode direct`. |
 | `written only in part` and `another layout than the workspace array` | The target array differs in dtype, chunks, shards, codecs, chunk key encoding or fill value. | Use `--write-mode direct`. |
-| `staged promotion refused, target untouched` | The target array has grown into a clipped unit after the run started. | Rerun when the writer of the target has finished. |
+| `staged promotion refused, target untouched` and `the target array has grown into it` | The target array grew into a clipped unit after the run started. | Rerun when the writer of the target ends. |
+| `staged promotion refused, target untouched` and `rerun with a fresh workspace` | A workspace object differs from the target, and no write of this run covers it. | Rerun with a fresh workspace. |
 | `holds only part of them` | A staged slot window splits a stored unit. | Plan the windows with `firecube zarr slots`. |
 | `has no source item for slots` | A staged slot window owns the unit, but its source does not fill the unit. | Supply a source item for every slot of the unit, or use `--write-mode direct`. |
 

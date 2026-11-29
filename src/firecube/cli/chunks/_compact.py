@@ -79,22 +79,29 @@ def rebuild_cmd(
         click.echo(f"[dry-run] Would rebuild checkpoint for product '{product_name}'")
         return
 
-    result = product.manager.write_checkpoint(product_name)
+    result = product.chunks.compact.rebuild()
 
     if output_format == "json":
-        click.echo(json.dumps(result, indent=2))
+        payload = {
+            "product": result.product,
+            "checkpoint": result.checkpoint,
+            "head": result.head,
+            "written": result.written,
+            "manifest": result.manifest,
+            "repaired": list(result.repaired),
+        }
+        click.echo(json.dumps(payload, indent=2))
         return
 
-    repaired = result.get("repaired") or []
-    if not result.get("checkpoint"):
+    if not result.checkpoint:
         click.echo(
             f"Rebuilt checkpoint for {product_name}: the ledger holds no entry yet, "
             "so there is no checkpoint to write."
         )
         return
     click.echo(
-        f"Rebuilt checkpoint for {product_name}: checkpoint={result.get('checkpoint')} "
-        f"head={result.get('head')} repaired_blocks={len(repaired)}"
+        f"Rebuilt checkpoint for {product_name}: checkpoint={result.checkpoint} "
+        f"head={result.head} repaired_blocks={len(result.repaired)}"
     )
 
 
@@ -129,22 +136,35 @@ def status_cmd(
     use to decide whether a rebuild is needed"""
     product = target_product(ctx, workspace, target)
     product_name = product.label
-    result = product.manager.compact_status(product_name)
+    status = product.chunks.compact.status()
 
     if output_format == "json":
-        click.echo(json.dumps(result, indent=2))
+        payload: dict[str, object] = {"exists": status.exists}
+        if status.exists:
+            payload |= {
+                "checkpoint": status.checkpoint,
+                "head": status.head,
+                "tail": status.tail,
+                "manifest": status.manifest,
+                "blocks": status.blocks,
+                "active_spans": status.active_spans,
+                "written_at": status.written_at,
+                "age_seconds": status.age_seconds,
+                "age_human": status.age_human,
+            }
+        click.echo(json.dumps(payload, indent=2))
         return
 
-    if not result.get("exists"):
+    if not status.exists:
         click.echo(f"No checkpoint found for {product_name}")
         return
 
     click.echo(f"Product:    {product_name}")
-    click.echo(f"Checkpoint: {result.get('checkpoint')}")
-    click.echo(f"Head:       {result.get('head')}")
-    click.echo(f"Tail:       {result.get('tail')}")
-    click.echo(f"Age:        {result.get('age_human', 'unknown')}")
-    click.echo(f"Manifest:   {result.get('manifest')}")
+    click.echo(f"Checkpoint: {status.checkpoint}")
+    click.echo(f"Head:       {status.head}")
+    click.echo(f"Tail:       {status.tail}")
+    click.echo(f"Age:        {status.age_human if status.age_human is not None else 'unknown'}")
+    click.echo(f"Manifest:   {status.manifest}")
 
 
 snapshots_alias_group.add_command(rebuild_cmd)

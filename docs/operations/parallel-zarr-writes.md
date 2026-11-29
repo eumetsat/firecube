@@ -261,7 +261,12 @@ are disjoint and chunk-aligned.
 | Coverage cannot be read | Fix the storage, authentication, or control-plane problem. Do not use `--no-resume` as a recovery shortcut. |
 | `WriteIntentRangeError` | Fix the plugin's source filtering or index mapping; it emitted a write outside the worker's range. |
 | `the stored chunk shape (...) puts slots [...) in one chunk object` (`shard` for a sharded array) | The worker's range splits a stored chunk or shard. Plan ranges with `firecube zarr slots`. See [Chunk Ownership Refusals](#chunk-ownership-refusals). |
-| `staged promotion replaces whole chunk objects` (`shard` for a sharded array) | The staged run does not write every cell of a unit it would promote. Write every cell of the unit in one run, or use `--write-mode direct`. |
+| `written only in part` (the message starts `staged promotion replaces whole chunk objects`, with `shard` for a sharded array) | A staged run wrote a unit with a strided write, or the target outgrew a clipped unit. The message adds `without an array document` if the target object has no array document. Firecube merges all other partly written units. Write every cell of the unit, or use `--write-mode direct`. |
+| `written only in part` and `offers no conditional write`, `MAX_MERGED_UNIT_BYTES` or `another layout than the workspace array` | Firecube cannot merge the unit. The target driver has no conditional write, the unit exceeds 1 GiB, or the target array has another layout. Use `--write-mode direct`. |
+| `staged promotion refused, target untouched` and `the target array has grown into it` | The target array grew into a clipped unit after the run started. Rerun when the writer of the target ends. |
+| `staged promotion refused, target untouched` and `rerun with a fresh workspace` | A workspace object differs from the target, and no write of this run covers it. Rerun with a fresh workspace. |
+| `holds only part of them` | A staged slot window splits a stored unit. Plan the windows with `firecube zarr slots`. |
+| `has no source item for slots` | A staged slot window owns the unit, but its source does not fill the unit. Supply a source item for every slot, or use `--write-mode direct`. |
 | `engine-owned arrays [...] are not materialized` | Preallocate has not written the per-slot arrays, or stopped before it finished. Run `firecube zarr preallocate` once with `--input-data`. |
 | An overlapping range is active | Wait for the other worker, or abandon it only after confirming that the run is stale. |
 | Preallocation reports a schema mismatch | Use the intended target or align the plugin schema with the existing product. |

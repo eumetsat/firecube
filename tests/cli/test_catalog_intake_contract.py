@@ -23,6 +23,7 @@ from click.testing import CliRunner
 from firecube.cli.main import cli
 from firecube.core.intake import CatalogSourceSpec
 from firecube.core.storage.session import StorageSession
+from firecube.ingestor.registry import loader
 
 
 def _invoke_intake(args: list[str]):
@@ -49,7 +50,7 @@ def test_file_uri_no_storage_flags(tmp_local_zarr: Path) -> None:
 
 
 def test_s3_uri_infers_storage_type(monkeypatch: Any, tmp_path: Path) -> None:
-    from firecube.cli import catalog as catalog_module
+    from firecube._product import catalog as catalog_module
 
     class DummyIngestor:
         pass
@@ -92,7 +93,8 @@ def test_s3_uri_infers_storage_type(monkeypatch: Any, tmp_path: Path) -> None:
         assert storage_config is None
         return [CatalogSourceSpec(name="cli_test_plugin_g1", description="g1", group="g1")]
 
-    monkeypatch.setattr(catalog_module, "discover_ingestors", fake_discover_ingestors)
+    monkeypatch.setattr("firecube.cli.catalog.discover_ingestors", fake_discover_ingestors)
+    monkeypatch.setitem(loader.AVAILABLE_INGESTORS, "cli_test_plugin", DummyIngestor)
     monkeypatch.setattr(catalog_module, "discover_catalog_groups", fake_discover_catalog_groups)
     monkeypatch.setattr(
         catalog_module, "build_catalog_source_specs", fake_build_catalog_source_specs
@@ -125,7 +127,7 @@ def test_passes_typed_storage_session_downstream(
     monkeypatch: Any,
     tmp_local_zarr: Path,
 ) -> None:
-    from firecube.cli import catalog as catalog_module
+    from firecube._product import catalog as catalog_module
 
     class DummyIngestor:
         pass
@@ -163,7 +165,8 @@ def test_passes_typed_storage_session_downstream(
         assert storage_config is None
         return [CatalogSourceSpec(name="cli_test_plugin_g1", description="g1", group="g1")]
 
-    monkeypatch.setattr(catalog_module, "discover_ingestors", fake_discover_ingestors)
+    monkeypatch.setattr("firecube.cli.catalog.discover_ingestors", fake_discover_ingestors)
+    monkeypatch.setitem(loader.AVAILABLE_INGESTORS, "cli_test_plugin", DummyIngestor)
     monkeypatch.setattr(catalog_module, "discover_catalog_groups", fake_discover_catalog_groups)
     monkeypatch.setattr(
         catalog_module, "build_catalog_source_specs", fake_build_catalog_source_specs

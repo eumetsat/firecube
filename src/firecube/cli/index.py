@@ -45,7 +45,7 @@ from firecube.core.time.calendar import is_gregorian_like
 from firecube.ingestor.registry import loader as ingestor_loader
 
 if TYPE_CHECKING:
-    from firecube import IndexVerification
+    from firecube import IndexVerification, Product
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +55,9 @@ def index() -> None:
     """Inspect resolved-index control-plane records."""
 
 
-def _load_record(manager: Any, product_name: str) -> Any | None:
+def _load_record(product: Product) -> Any | None:
     try:
-        return manager.find_index_record(product=product_name)
+        return product.records.find_index_record()
     except ManifestError as exc:
         click.echo(render(exc), err=True)
         raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc
@@ -235,7 +235,7 @@ def show_cmd(target: str, output_format: str, derived: bool) -> None:
 
     uri = parse_and_validate_uri(target, param_hint="--target")
     with open_product(uri, format="zarr") as product:
-        record = _load_record(product.manager, product.label)
+        record = _load_record(product)
     if record is None:
         _exit_no_record()
     if output_format == "json":

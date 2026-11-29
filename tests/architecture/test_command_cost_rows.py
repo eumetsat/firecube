@@ -202,11 +202,11 @@ _DRIVERS = "core/filesystem/"
 
 # One row per caller: "path below src/firecube | enclosing scope | names called there".
 _CALLER_ROWS = """
+    _product/chunks.py | ProductChunks.delete_span_plan | list_spans
+    _product/parquet.py | _list_parquet_files | find
     cli/chunks/_claims.py | list_cmd | held_claims
-    cli/chunks/_delete.py | delete_span_cmd | list_spans
     cli/chunks/_list.py | list_cmd | list_spans
     cli/chunks/_runs.py | list_cmd | list_runs
-    cli/parquet.py | _list_parquet_files | find
     cli/release/_inspect.py | list_cmd | list_releases
     cli/snapshot/_inspect.py | list_cmd | list_snapshots
     core/archive/_common.py | clear_target_through | find
@@ -224,9 +224,11 @@ _CALLER_ROWS = """
     core/controlplane/_projection.py | ManifestProjection.list_chunks | _load_history_records
     core/controlplane/_projection.py | ManifestProjection.list_runs | _list_run_entries
     core/controlplane/_projection.py | ManifestProjection.parse_manifest | list_chunks
+    core/controlplane/_wal_writer.py | ManifestWalWriter._refuse_changed_since | list_chunks | the commit-time ledger head lookup of chunks delete, approved by the maintainer
     core/controlplane/_wal_writer.py | _RemovalPlanner.plan | list_chunks
     core/controlplane/claims.py | FilesystemClaimService.list_stale_claims | list_claims
     core/controlplane/deletion.py | DeletionEngine._find_collateral_spans | list_chunks
+    core/controlplane/deletion.py | DeletionEngine._refuse_stale_plan | list_chunks | the stale-plan ledger head lookup of chunks delete, approved by the maintainer
     core/controlplane/deletion.py | DeletionEngine.create_deletion_plan | list_chunks
     core/controlplane/deletion.py | DeletionEngine.delete_spans | list_chunks
     core/controlplane/inventories.py | build_digest_inventory | find

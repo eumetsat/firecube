@@ -171,7 +171,7 @@ def diff(
         storage_anonymous=storage_anonymous,
         writable=False,
     )
-    result = product.manager.diff_snapshots(product.label, before, after)
+    result = product.snapshot.diff(before, after)
 
     if output_format == "json":
         echo_json(diff_payload(result))

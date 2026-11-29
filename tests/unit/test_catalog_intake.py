@@ -17,12 +17,15 @@ from __future__ import annotations
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 import xarray as xr
 import zarr
 from click.testing import CliRunner
 
+import firecube
+from firecube._product.catalog import NoCatalogableGroupsError
 from firecube.cli.catalog import catalog
 from firecube.core.config import StorageConfig
 from firecube.core.intake import (
@@ -32,6 +35,7 @@ from firecube.core.intake import (
     discover_catalog_groups,
 )
 from firecube.core.storage.uri import StorageUri  # pyright: ignore[reportMissingImports]
+from firecube.ingestor.registry import loader
 
 
 def _write_group(store: Path, group: str, *, var_name: str = "value") -> None:
@@ -107,6 +111,7 @@ def test_catalog_cli_reports_no_catalogable_groups(tmp_path: Path, monkeypatch) 
         pass
 
     monkeypatch.setattr("firecube.cli.catalog.discover_ingestors", lambda: {"dummy": DummyIngestor})
+    monkeypatch.setitem(loader.AVAILABLE_INGESTORS, "dummy", DummyIngestor)
     monkeypatch.setattr(
         "firecube.cli.catalog.get_storage_config",
         lambda ctx, *, overrides=None, cache=False: _local_storage_config(store_root),
@@ -252,21 +257,22 @@ def test_catalog_yaml_failure_fallback_writes_json_not_yml(
 
     monkeypatch.setitem(sys.modules, "yaml", fake_yaml)
     monkeypatch.setattr("firecube.cli.catalog.discover_ingestors", lambda: {"dummy": DummyIngestor})
+    monkeypatch.setitem(loader.AVAILABLE_INGESTORS, "dummy", DummyIngestor)
     monkeypatch.setattr(
         "firecube.cli.catalog.get_storage_config",
         lambda ctx, *, overrides=None, cache=False: _local_storage_config(store_root),
     )
     monkeypatch.setattr("firecube.core.observability.init_observability", lambda *_: None)
     monkeypatch.setattr(
-        "firecube.cli.catalog.discover_catalog_groups",
+        "firecube._product.catalog.discover_catalog_groups",
         lambda *args, **kwargs: ["group_a"],
     )
     monkeypatch.setattr(
-        "firecube.cli.catalog.build_catalog_source_specs",
+        "firecube._product.catalog.build_catalog_source_specs",
         lambda *args, **kwargs: [object()],
     )
     monkeypatch.setattr(
-        "firecube.cli.catalog.build_intake_catalog",
+        "firecube._product.catalog.build_intake_catalog",
         lambda **kwargs: {"sources": {}, "metadata": {}},
     )
 
@@ -290,3 +296,23 @@ def test_catalog_yaml_failure_fallback_writes_json_not_yml(
     assert fallback_output.exists()
     assert fallback_output.suffix == ".json"
     assert "catalog.json" in result.output
+
+
+@pytest.mark.contract
+def test_intake_method_builds_the_catalog_and_refuses_an_empty_store(tmp_path: Path) -> None:
+    Demo: Any = type("Demo", (), {"name": "demo"})
+    _write_group(tmp_path / "full.zarr", "group_a")
+    zarr.open_group(str(tmp_path / "empty.zarr"), mode="w", zarr_format=3)
+    kw: Any = {"format": "zarr", "require_label": False}
+    with firecube.open_product((tmp_path / "full.zarr").as_uri(), **kw) as p:
+        doc = p.catalog.intake(Demo, collection_id="coll", include_storage_options=False)
+    with (
+        firecube.open_product((tmp_path / "empty.zarr").as_uri(), **kw) as p,
+        pytest.raises(NoCatalogableGroupsError, match="No catalogable dataset groups"),
+    ):
+        p.catalog.intake(Demo, collection_id="coll")
+
+    source = doc["sources"]["demo_group_a"]
+    assert (source["driver"], source["args"]["group"]) == ("zarr", "group_a")
+    assert source["metadata"]["collection_id"] == doc["metadata"]["collection_id"] == "coll"
+    assert "storage_options" not in source["args"]

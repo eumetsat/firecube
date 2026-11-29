@@ -33,6 +33,11 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   It refuses a store that records a label other than the one you pass. By
   default, it also refuses a store that records no label. It closes the manager
   it built on exit.
+  - After the block ends, the handle refuses use. Every family, `records`,
+    `ingest` and `adopt` raise one `RuntimeError`.
+  - A family that you took inside the block refuses too, when you use it after
+    the block.
+  - `identity` and `label` stay readable after the block.
 - `Product.records` reads the control-plane records of a product. It writes
   nothing. Each sequence it returns is a tuple, oldest first.
   - Runs: `list_runs`, `read_run`, `unfinished_runs`, `stale_runs`, `has_runs`
@@ -60,8 +65,12 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   `p.zarr.metadata.apply()`.
   - Metadata: `p.zarr.metadata.apply()`, `p.zarr.metadata.set()`,
     `p.zarr.metadata.consolidate()` and `p.adopt()`.
-  - Archive: `p.archive.create()`. `archive restore` needs no open product, so
-    it is the function `firecube.restore_archive(archive, target, ...)`.
+  - Archive: `p.archive.create(archive, ...)`. `archive restore` needs no open
+    product, so it is the function `firecube.restore_archive(archive, target, ...)`.
+    Each takes the archive once, as a `file://` URI. A plain path raises
+    `ValueError`. The suffix names the format: `.zip` is `zip` and `.tgm` is
+    `tensogram`. The keyword `format=` overrides the suffix. `p.archive.create()`
+    takes no exclusive claim.
   - Release: `p.release.create()`, `p.release.verify()`, `p.release.diff()`,
     `p.release.export()` and `p.release.open_store()`.
   - Snapshot: `p.snapshot.take()` and `p.snapshot.restore()`.
@@ -79,6 +88,48 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - `p.zarr.preallocate()` and `p.zarr.slots()` take the plugin as a class or as
     its registered name and build the plugin context themselves. The caller
     needs no deep import.
+- The family `p.chunks` holds the chunk and run maintenance of
+  `firecube chunks`. The maintenance commands of `firecube chunks` call it. The
+  read commands use `p.records`.
+  - `p.chunks.delete_plan()` returns a `ChunkDeletionPlan`. `p.chunks.delete(plan)`
+    deletes exactly the records of that plan and plans nothing again. It takes
+    `manifest_only` and `storage_only`. It has no `dry_run`, because the plan
+    holds the chunk count, the size, the products and the records.
+  - `p.chunks.delete_span_plan()` returns a `SpanDeletionPlan`.
+    `p.chunks.delete_span(plan)` takes `dry_run`, `force`, `time_dim` and
+    `yes_i_really_mean_it`.
+  - `delete` and `delete_span` raise `ConfigurationError` for a plan that
+    another product, or another storage endpoint, made.
+  - `p.chunks.runs.abandon()` and `p.chunks.runs.abandon_stale()` abandon runs.
+  - `p.chunks.claims.clear()` and `p.chunks.claims.clear_stale()` clear claims.
+  - `p.chunks.compact.rebuild()` and `p.chunks.compact.status()` rebuild and
+    read the checkpoint.
+  - Each method returns a frozen result type. `delete_plan` has no
+    `yes_i_really_mean_it`. Pass `include_metadata=True` to include metadata.
+- `firecube.list_products(base, *, driver=None)` lists the product stores under a
+  base URI. It returns one `ProductLocation` for each store, with the label or
+  `None`. `firecube chunks --all-products` calls it.
+- `p.snapshot.diff(before, after)` returns a `SnapshotDiff`. `p.zarr.validate()`
+  returns a `ZarrValidation`.
+- The families `p.advise`, `p.catalog` and `p.parquet` call the code that the
+  commands `firecube advise`, `firecube catalog` and `firecube parquet` ran.
+  - `p.advise.batch_size()` returns a `BatchSizeAdvice`. `p.advise.compliance()`
+    returns a `ComplianceReport`.
+  - `p.catalog.intake()` returns the catalog document as a `dict`.
+  - `p.parquet.validate()` returns a `ParquetValidation`.
+    `p.parquet.consolidate()` returns a `ParquetConsolidation`.
+  - `p.parquet.consolidate()` takes the keyword `report`. It is a callable that
+    receives the progress lines. Its default is `None`.
+  - A method of a family that works on one format refuses a product of another
+    format. It raises `ConfigurationError` that names both formats.
+    `p.advise` and `p.zarr.validate()` need `zarr`. `p.parquet` needs `parquet`.
+    `p.chunks` and `p.catalog` take every format.
+- `firecube` exports 32 more names, 111 in all. They are the seven families
+  `ProductChunks`, `ProductChunkRuns`, `ProductChunkClaims`,
+  `ProductChunkCompact`, `ProductAdvise`, `ProductCatalog` and `ProductParquet`.
+  They are also `list_products`, 20 frozen result types, and four existing
+  types: `IngestResult`, `DiscoveryRequest`, `SourceItem` and
+  `ResolvedIndexRecord`. The page `docs/reference/product.md` lists them.
 - `p.ingest` runs a plugin into the product as one recorded run, from Python.
   It takes the plugin as a class or as its registered name, never as an
   instance. It takes the source URIs, the options, the resume and force
@@ -550,6 +601,42 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ### Changed
 
+- `firecube.Product` is a class of its own. It holds the handle that
+  `firecube.open_product` opens and has no other base class than `object`. The
+  attribute `identity` is read-only. Assigning to it raises `AttributeError`.
+- `p.archive.create()` and `firecube.restore_archive()` take the archive once.
+  Before, they took the reference, the local path and the format as three
+  keywords. Pass the archive as a `file://` URI, as `--archive` takes it. Drop
+  `archive_path=` and `archive_format=`. Pass `format=` to override the suffix.
+- `p.ingest` refuses the key `run_id` in `options`. The engine assigns the run
+  id. Do not pass the key in `options`.
+- The four checks of an ingest input exist once, in `p.ingest`. The order is
+  `dry_run`, the local source, `upload_workers`, then the reserved option keys.
+  The CLI maps each library error to its exit code and message.
+- `firecube chunks delete` and `firecube chunks delete-span` refuse a plan when
+  the store changed since the plan was made. The command exits 1 and prints
+  `The records of ... changed since the plan was made`. Before, the command
+  deleted what it found. Run the command again to make a new plan.
+  - A changed store is a planned record that was rewritten, trimmed or deleted,
+    or the same store reached through another endpoint.
+  - A writer that publishes in the instant after the last check can still cost
+    payload. The deletion can then raise `StalePlanAfterDeletionError`.
+    A deletion with `storage_only=True` skips the record commit and its check.
+  - A successor record with the same write timestamp, status and extent is not
+    detected.
+  - The deletion makes two more ledger head lookups. The cost row
+    `cost_chunks_delete` is 5 traversals, not 3.
+- A `run_id` under `[plugins.<name>]` in the config file is refused. The command
+  exits 2 and prints the reserved-key text. Before, it accepted the key. Take
+  the key out of the config file.
+- `firecube parquet consolidate --codec <unknown>` exits 2 and prints
+  `Unknown Parquet codec ...`. Before, it exited 1 with a DuckDB error. The
+  allowed codecs are `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4`
+  and `lz4_raw`. The command refuses any other codec before any SQL runs.
+- `firecube ingest` with an input that is wrong twice now reports the
+  store fault or the preparation fault first. The second fault is a rule that
+  moved into `p.ingest`. The first fault is a store that fails to open, or a
+  fault of the CLI preparation. A command with one fault behaves as before.
 - Ten maintenance commands now follow one lifecycle. The commands are:
   - `release create`, `snapshot restore` and `adopt`.
   - `zarr metadata set`, `zarr metadata apply` and `zarr metadata consolidate`.
@@ -745,8 +832,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - A tool that compares the attributes of the time array sees the new
     attribute after a failed batch.
 - `ChunkManager` renames its read methods. This affects code that reaches it
-  through `product.manager` or `firecube.core.controlplane`. Read through
-  `product.records` instead.
+  through `firecube.core.controlplane`. Read through `product.records` instead.
   - `list_chunks` is `list_spans`, and `ChunkInfo` is `SpanInfo`. The field
     `slot_ranges` of a `SpanInfo` is half-open. The field `record` keeps the
     inclusive `time_index_ranges`.
@@ -1067,6 +1153,9 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ### Removed
 
+- `firecube.Product` has no `session` and no `manager`. The keyword
+  `product_class` of the core `open_product` is gone. Read the control plane
+  through `p.records`. Change state through the families, such as `p.chunks`.
 - Firecube removes the `--output-format` option of `firecube ingest`. The plugin
   declares its output format. Run `firecube plugins describe <name>` to see it.
 - Firecube removes `--option dry_run=true`. The old option wrote data. Use

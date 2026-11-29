@@ -47,7 +47,8 @@ class ProductRelease:
     """The release commands of one open product.
 
     Reach it as `product.release`; do not construct it yourself. The records of
-    existing releases are read through `product.records`.
+    existing releases are read through `product.records`. After the block of
+    `open_product` ends, every method raises `RuntimeError`.
     """
 
     __slots__ = ("_product",)
@@ -67,8 +68,8 @@ class ProductRelease:
         output: StorageUri | None = None,
         retain_versions: bool = False,
         note: str | None = None,
-        report: Callable[[str], None] = _ignore_line,
-        warn: Callable[[str], None] = _ignore_line,
+        report: Callable[[str], None] | None = None,
+        warn: Callable[[str], None] | None = None,
         dry_run: bool = False,
     ) -> ReleaseCreateResult | ReleasePlan:
         """Create release `version` of the product as one recorded maintenance run.
@@ -81,8 +82,8 @@ class ProductRelease:
             output: The artifact to write, `file://` or `s3://`. A `.zip` artifact is local.
             retain_versions: Pin the version id of every object instead. Experimental.
             note: Free text kept in the record.
-            report: Receives progress lines.
-            warn: Receives each bookkeeping warning line.
+            report: Receives progress lines; `None` discards them.
+            warn: Receives each bookkeeping warning line; `None` discards them.
             dry_run: Make every refusal from reads only and return the plan.
 
         Returns:
@@ -94,14 +95,15 @@ class ProductRelease:
             ReleaseConflictError: A record of `version` exists and the metadata changed since.
             ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run blocks it.
         """
+        self._product._require_open()
         return create_release_for_product(
             self._product,
             version=version,
             output=output,
             retain_versions=retain_versions,
             note=note,
-            report=report,
-            warn=warn,
+            report=report if report is not None else _ignore_line,
+            warn=warn if warn is not None else _ignore_line,
             dry_run=dry_run,
         )
 
@@ -121,6 +123,7 @@ class ProductRelease:
             ReleaseNotFoundError: A named release does not exist.
             ManifestError: A release's snapshot or inventory is missing.
         """
+        self._product._require_open()
         return diff_release_for_product(self._product, before, after)
 
     def export(
@@ -128,8 +131,8 @@ class ProductRelease:
         version: str,
         *,
         output: StorageUri,
-        report: Callable[[str], None] = _ignore_line,
-        warn: Callable[[str], None] = _ignore_line,
+        report: Callable[[str], None] | None = None,
+        warn: Callable[[str], None] | None = None,
     ) -> ReleaseExportResult:
         """Copy the objects of pinned release `version` to a new artifact and check it.
 
@@ -138,8 +141,8 @@ class ProductRelease:
         Args:
             version: The pinned release to export.
             output: The artifact to write, `file://` or `s3://`. A `.zip` artifact is local.
-            report: Receives progress lines.
-            warn: Receives each warning line.
+            report: Receives progress lines; `None` discards them.
+            warn: Receives each warning line; `None` discards them.
 
         Returns:
             The release, the artifact URI, its object count and the bytes copied.
@@ -149,8 +152,13 @@ class ProductRelease:
             ReleaseNotPinnedError: The release is copied, not pinned.
             ReleaseRefusedError: The driver, the output or the bytes read refuse the export.
         """
+        self._product._require_open()
         return export_release_for_product(
-            self._product, version, output=output, report=report, warn=warn
+            self._product,
+            version,
+            output=output,
+            report=report if report is not None else _ignore_line,
+            warn=warn if warn is not None else _ignore_line,
         )
 
     def verify(self, *, version: str | None = None, sample: int | None = None) -> ReleaseCheck:
@@ -172,6 +180,7 @@ class ProductRelease:
             ReleaseNotFoundError: No such release, or no current release.
             ManifestError: The release's inventory is missing.
         """
+        self._product._require_open()
         return verify_release_for_product(self._product, version=version, sample=sample)
 
     def open_store(self, version: str) -> Any:
@@ -190,4 +199,5 @@ class ProductRelease:
             ReleaseNotPinnedError: The release records no object versions.
             ReleaseRefusedError: The storage driver cannot read an object by version.
         """
+        self._product._require_open()
         return open_release_store(self._product, version)

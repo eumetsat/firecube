@@ -14,17 +14,22 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
+import firecube
+from firecube._product.parquet import ParquetFileIssue
 from firecube.cli.main import cli
+from firecube.core.errors import ConfigurationError
 from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
 
@@ -135,3 +140,53 @@ def test_coherence_mismatch_rejected(tmp_path: Path) -> None:
     assert result.exit_code == 2
     assert "incompatible" in result.output
     assert "Traceback" not in result.output
+
+
+@pytest.mark.contract
+def test_validate_method_reports_each_invalid_file(tmp_path: Path) -> None:
+    _write_parquet(tmp_path / "good.parquet")
+    (tmp_path / "bad.parquet").write_bytes(b"not a parquet file")
+    with firecube.open_product(tmp_path.as_uri(), format="parquet", require_label=False) as p:
+        result = p.parquet.validate()
+
+    assert (result.exists, result.files_checked, result.is_valid) == (True, 2, False)
+    assert result.invalid_files == (
+        ParquetFileIssue((tmp_path / "bad.parquet").as_uri(), "Missing PAR1 header"),
+    )
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.exists = False  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.invalid_files[0].reason = ""  # type: ignore[misc]
+
+
+@pytest.mark.contract
+def test_consolidate_method_writes_one_file_and_refuses_before_sql(tmp_path, monkeypatch):
+    src, out = tmp_path / "src", tmp_path / "out.parquet"
+    src.mkdir()
+    _write_parquet(src / "a.parquet")
+    _write_parquet(src / "b.parquet")
+    with firecube.open_product(src.as_uri(), format="parquet", require_label=False) as p:
+        done = p.parquet.consolidate(output=out.as_uri(), codec="ZSTD")
+        monkeypatch.setattr(duckdb, "connect", lambda *a, **k: pytest.fail("SQL was reached"))
+        with pytest.raises(ConfigurationError, match="Unknown Parquet codec 'rar'"):
+            p.parquet.consolidate(output=out.with_name("x.parquet").as_uri(), codec="rar")
+        with pytest.raises(ConfigurationError, match="file:// output"):
+            p.parquet.consolidate(output=f"memory://{tmp_path}/mem.parquet")
+
+    assert (done.source, done.output) == (f"{src.as_uri()}/*.parquet", str(out))
+    assert pq.read_table(out).num_rows == 6
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["out.parquet", "src"]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        done.output = ""  # type: ignore[misc]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("name", "kwargs"), [("validate", {}), ("consolidate", {"output": "file:///x"})]
+)
+def test_parquet_methods_refuse_a_zarr_product(tmp_path: Path, name: str, kwargs: Any) -> None:
+    with (
+        firecube.open_product(tmp_path.as_uri(), format="zarr", require_label=False) as p,
+        pytest.raises(ConfigurationError, match=r"'parquet'.*'zarr'"),
+    ):
+        getattr(p.parquet, name)(**kwargs)

@@ -1,5 +1,40 @@
 # Done
 
+## 2026-11-29 — The public `Product` is a class of its own, and the CLI reaches no manager and no session
+
+**Decision.** The maintainer ruled the plan `2026-11-29-product-surface` on 2026-11-29, with rulings 1 to 24, and ruled four differences of the CLI during the work. This entry says what was built. It states no gate result. The final gates run after this entry, and a later entry records them.
+
+- Shape (rulings 1 to 3): `firecube.Product` is a class by composition. It holds the core handle. The keyword `product_class` of the core `open_product` is gone. `session` and `manager` leave the public class, and `identity` is read-only.
+- Closed handle (ruling 2): after the block, every family, `records`, `ingest` and `adopt` raise one `RuntimeError`. A retained family refuses on use. `identity` and `label` stay readable.
+- CLI boundary (ruling 11): no `cli/` module reaches `manager` or `session`. `tests/architecture/test_cli_boundary.py` has one rule and an empty row table. `BoundProduct` is gone.
+- New methods (rulings 11, 13, 16, 22 and 23): `p.chunks` with `runs`, `claims` and `compact`, `firecube.list_products`, `p.snapshot.diff`, `p.zarr.validate`, `p.advise`, `p.catalog` and `p.parquet`. The CLI commands call them. `delete(plan)` deletes exactly the plan that `delete_plan` returned. A method of a format-specific family refuses a product of another format with `ConfigurationError`.
+- Exports (rulings 6, 12, 14 and 17): 32 new top-level names, 79 to 111. The result types are frozen dataclasses. `CheckpointStatus` sits beside `CheckpointResult`.
+- Archive (rulings 4 and 21): `p.archive.create(archive, ...)` and `firecube.restore_archive(archive, target, ...)` take the archive once, as a `file://` URI. The suffix names the format, and `format=` overrides it. The `p.archive.create` docstring no longer claims an exclusive claim.
+- Ingest (rulings 5, 8 and 19): `p.ingest` refuses `run_id` in `options`. The four rules exist once, in `p.ingest`, in the order `dry_run`, local source, `upload_workers`, reserved keys.
+- Reference page (rulings 7 and 15): no private name renders on `docs/reference/product.md`, and a test of the griffe model checks it. `p.parquet.consolidate` refuses a codec outside `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4` and `lz4_raw`.
+- Added by the work, in the ledger of the plan: `p.parquet.consolidate` takes the keyword `report`, default `None` (ledger, node m3, 2026-11-29).
+- Stale plan (ledger, node m1, 2026-11-29): a deletion plan binds the generation of each planned record, that is its write timestamp, status and extent. A changed record refuses the deletion. The ledger entries of node m1 hold the options that were weighed. The rules are in `plans/DESIGN.md`, "The public `Product` is a class of its own".
+- Ruled differences of the CLI, each against the baseline `c12827b6`:
+    - `chunks delete` and `chunks delete-span` refuse a stale plan (exit 1). The cost row `cost_chunks_delete` went from 3 to 5 traversals (ledger, node m1).
+    - A config-file `[plugins.<name>] run_id` is refused (exit 2). It was accepted (ledger, node c3).
+    - `parquet consolidate --codec <unknown>` exits 2 with `Unknown Parquet codec ...`. It exited 1 with a DuckDB error (ruling 15).
+    - An input wrong twice reports the store fault or the CLI-preparation fault first (rulings 19, and its extension in ledger node c3).
+- Widenings that the maintainer approved on 2026-11-29. Each is a line of the ledger of the plan, named by node:
+    - Node c5: `src/firecube/core/product/records.py`, only to rename the private `_ManagerOwner` to `ManagerOwner`, because `ProductRecords.__init__` rendered it on the reference page. The defaults `_PREALLOCATE_LOG` and `_INDEX_LOG` of `_product/zarr.py` also became `None`, because the same rule covers them.
+    - Node m1: `_event_processor.py`, `deletion.py` and `_wal_writer.py` in `src/firecube/core/controlplane/`, for the generation binding. The two pass-through keywords `generations=None` on `ChunkManager.execute_deletion` and `delete_spans` in `manager.py`, and nothing else there.
+    - Node tm3: the tests `test_advise_compliance_contract.py`, `test_catalog_intake_contract.py` and `test_parquet_cli.py`, for patch-target ports only.
+    - Node tb: `tests/unit/test_chunks_manager_factory.py`, two tests.
+    - Node tc: `tests/unit/test_resume_guard_enforce_op_counts.py`, the row `cost_chunks_delete` only.
+- Node tp was added during the work and was not in the approved plan. It types the test helpers so that whole-project `pyright` is clean. It changes typing only, in three test files.
+- Gate split (ledger, node t0): the core gate in `tests/architecture/test_core_independence.py` covers `firecube._product` only. The rule for `firecube.cli` stays in `tests/architecture/test_cli_boundary.py`, and node tb extended it to resolve relative imports.
+- Deviation (ledger, node r2): the test of the reference page exempts a class that `firecube` re-exports from its canonical-path check. Ruling 9 forbids a new `__module__`. `PluginRef` is not a failing case, because the renderer shows no module path for it.
+- Generation proxy (ledger, node m1): the maintainer accepted the write timestamp plus status and extent, and not the event id of each key. The event id needs a checkpoint format change and a layout bump. Three windows remain open, and `plans/TODO.md` names them. One is a successor that lands after the last check. One is a successor with an equal timestamp, status and extent. One is a `storage_only` deletion, which skips the record commit.
+- Cost row (ledger, node m1): the maintainer approved 3 to 4 traversals, then 5 when the final code showed the commit-time lookup.
+- Test budget: the maintainer raised it from 700 to 850 (ledger, node tc), to 1000 (ledger, node tb) and to 1120 (ledger, node t3). The header of the plan stays at 700. The report of the plan names the final count.
+- Open: `plans/TODO.md`, section "Open after the public Product surface (2026-11-29)".
+
+---
+
 ## 2026-11-28 — A staged run merges the stored cells of the target into a unit it writes only in part
 
 **Decision.** The maintainer decided on 2026-11-28 to merge with a conditional put, and not to improve the refusal message. This entry says what was built. It states no gate result.

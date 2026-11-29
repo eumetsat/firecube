@@ -16,44 +16,17 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import click
 
-from firecube import ProductRecords, StorageDriverConfig, StorageUri, open_product
+from firecube import Product, StorageDriverConfig, StorageUri, list_products, open_product
 from firecube.cli._ctx import get_config, get_storage_config
 from firecube.cli._uri_policy import parse_and_validate_uri
 from firecube.core.config import StorageConfig
-from firecube.core.product.identity import ProductIdentity
 from firecube.core.runtime import identity_from_storage_config
 
 log = logging.getLogger("firecube.cli")
-
-# The path under the base URI that the scanning binding opens; it names no product.
-_SCAN_LABEL = "__firecube_controlplane__"
-
-
-@dataclass(frozen=True, eq=False)
-class BoundProduct:
-    """The control plane of one product store.
-
-    Attributes:
-        manager: The `product.manager` of the open product.
-        label: The product label the store records.
-        uri: The URI of the store.
-        records: The read view of the store's control-plane records.
-    """
-
-    manager: Any
-    label: str
-    uri: StorageUri
-
-    @property
-    def records(self) -> ProductRecords:
-        """The read view over this binding's manager and label."""
-        return ProductRecords(self)
 
 
 def require_one_scope(target: str | None, all_products: bool) -> None:
@@ -69,8 +42,8 @@ def scoped_products(
     all_products: bool,
     *,
     product_filesystem: bool = False,
-) -> list[BoundProduct]:
-    """Bind the product at `target`, or with `all_products` every product under the base URI.
+) -> list[Product]:
+    """Open the product at `target`, or with `all_products` every product under the base URI.
 
     The `workspace` and `product_filesystem` arguments are accepted and ignored: a product's
     control plane has no workspace and always deletes through the product filesystem.
@@ -86,8 +59,8 @@ def scoped_products(
 
 def target_product(
     ctx: click.Context, workspace: Path | None, target: str, *, product_filesystem: bool = False
-) -> BoundProduct:
-    """Bind the control plane of the product at `target`, under the label the store records.
+) -> Product:
+    """Open the product at `target`, under the label the store records.
 
     The [storage] configuration supplies driver settings only, never a base URI. The product
     stays open until the command ends. `workspace` and `product_filesystem` are ignored.
@@ -100,15 +73,15 @@ def target_product(
     driver = StorageDriverConfig.from_storage_config_or_default(_optional_storage_config(ctx))
     product = ctx.with_resource(open_product(uri, format="zarr", driver=driver))
     log.debug("Chunks using product URI target (product_uri=%s)", uri.to_str())
-    return BoundProduct(manager=product.manager, label=product.label, uri=uri)
+    return product
 
 
 def scan_products(
     ctx: click.Context, workspace: Path | None, *, product_filesystem: bool = False
-) -> list[BoundProduct]:
-    """Bind the control plane of each product store under the [storage] base URI.
+) -> list[Product]:
+    """Open each product store under the [storage] base URI, until the command ends.
 
-    Prints the base URI to stderr before any storage call. Binds each store by its own
+    Prints the base URI to stderr before any storage call. Opens each store by its own
     URI and label; skips a store that records no label, with a stderr line.
 
     Raises:
@@ -124,18 +97,25 @@ def scan_products(
     base_uri = _storage_uri_from_base(base.to_str())
     click.echo(f"[chunks] scanning base {base_uri.to_str()}", err=True)
     driver = StorageDriverConfig.from_storage_config_or_default(storage_config)
-    # The scan root names no product, so no label is expected of whatever is stored there.
-    scan_root = ctx.with_resource(
-        open_product(base_uri.join(_SCAN_LABEL), format="zarr", driver=driver, require_label=False)
-    )
-    products: list[BoundProduct] = []
-    for uri, label in scan_root.manager.discover_products():
-        if label is None:
-            click.echo(f"[chunks] skipping {uri.to_str()}: it records no product label", err=True)
+    products: list[Product] = []
+    for location in list_products(base_uri, driver=driver):
+        if location.label is None:
+            click.echo(
+                f"[chunks] skipping {location.uri.to_str()}: it records no product label",
+                err=True,
+            )
             continue
-        store = ProductIdentity.from_uri(uri, format="zarr", product_name=label)
-        manager = _bound_manager(ctx, store, driver)
-        products.append(BoundProduct(manager=manager, label=label, uri=uri))
+        products.append(
+            ctx.with_resource(
+                open_product(
+                    location.uri,
+                    format="zarr",
+                    driver=driver,
+                    product_name=location.label,
+                    require_label=False,
+                )
+            )
+        )
     return products
 
 
@@ -144,26 +124,6 @@ def _optional_storage_config(ctx: click.Context) -> StorageConfig | None:
     if get_config(ctx).get("storage") or os.environ.get("FIRECUBE_STORAGE_TYPE"):
         return get_storage_config(ctx, set_global=False)
     return None
-
-
-def _bound_manager(
-    ctx: click.Context, identity: ProductIdentity, driver: StorageDriverConfig
-) -> Any:
-    """Return the control plane of the product at `identity`, open until the command ends.
-
-    Raises:
-        ProductLabelMismatchError: The store records a label other than `identity`'s.
-    """
-    product = ctx.with_resource(
-        open_product(
-            identity.product_uri,
-            format=identity.format,
-            driver=driver,
-            product_name=identity.product_name,
-            require_label=False,
-        )
-    )
-    return product.manager
 
 
 def _storage_uri_from_base(raw: str) -> StorageUri:

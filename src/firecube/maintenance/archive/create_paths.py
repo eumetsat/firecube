@@ -12,16 +12,59 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Refuse an archive path or a source the way the format's writer refuses it first."""
+"""Admit an archive URI and refuse an archive path or a source as the format's writer does."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+from firecube.core.storage.uri import StorageUri
 from firecube.core.uris import is_remote_target, local_path_from_target
 
 if TYPE_CHECKING:
     from firecube.core.product.open import Product
+
+
+_SUFFIX_FORMATS = ((".zip", "zip"), (".tgm", "tensogram"))
+
+
+def resolve_archive_format(archive: str, format: str | None) -> str:
+    """Return `format`, else the archive format its suffix names.
+
+    Args:
+        archive: The archive URI.
+        format: An explicit format; it overrides the suffix and is not validated here.
+
+    Raises:
+        ValueError: `format` is `None` and the suffix is neither `.zip` nor `.tgm`.
+    """
+    if format is not None:
+        return format
+    name = archive.rstrip("/").lower()
+    for suffix, archive_format in _SUFFIX_FORMATS:
+        if name.endswith(suffix):
+            return archive_format
+    raise ValueError(f"Cannot infer the archive format from {archive!r}. Pass format=.")
+
+
+def local_archive_path(archive: str, *, must_exist: bool = False) -> str:
+    """Return the local path a `file://` archive URI names; the URI is not normalised.
+
+    Args:
+        archive: The archive URI, as `--archive` takes it.
+        must_exist: Refuse a path that is not an existing file.
+
+    Raises:
+        ValueError: `archive` is not a `file://` URI, or it does not parse.
+        FileNotFoundError: `must_exist` is set and no file exists at the path.
+    """
+    if not archive.startswith("file://"):
+        raise ValueError(f"The archive must be a file:// URI, got {archive!r}.")
+    path = StorageUri.parse(archive).path
+    if must_exist and not Path(path).is_file():
+        raise FileNotFoundError(f"Archive not found: {archive}")
+    return path
 
 
 def _refuse_existing_archive(archive_path: str, *, archive_format: str, overwrite: bool) -> None:

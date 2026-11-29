@@ -21,7 +21,7 @@ import json
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Final, cast
 
 from firecube.core.controlplane import types
@@ -78,6 +78,110 @@ _TERMINAL_EVENTS: Final[Mapping[RunState, str]] = {
 }
 
 
+type Generation = tuple[float, str | None, str | None]
+"""A record's write timestamp, its status and its extent: the span payload, or `None`."""
+
+
+class StalePlanError(ManifestError):
+    """A record a deletion plan names was rewritten or removed after the plan was made.
+
+    The deletion stops before it changes the records; make the plan again. A record's
+    generation is its write timestamp, status and extent (`record_generation`), so a write
+    of one key that repeats all three looks alike.
+    """
+
+
+class StalePlanAfterDeletionError(StalePlanError):
+    """A planned record changed after the deletion had begun deleting payload of the plan.
+
+    The records are left as they are, so active records may name deleted payload.
+
+    Attributes:
+        deleted: The keys whose payload the deletion attempted to delete before the refusal;
+            each may already have been deleted.
+    """
+
+    def __init__(self, message: object, *, deleted: Sequence[str]) -> None:
+        super().__init__(message)
+        self.deleted = tuple(deleted)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (_stale_after_deletion, (self.args[0] if self.args else "", self.deleted))
+
+
+def _stale_after_deletion(message: object, deleted: Sequence[str]) -> StalePlanAfterDeletionError:
+    return StalePlanAfterDeletionError(message, deleted=deleted)
+
+
+def stale_after_deletion(
+    product: str, deleted: Sequence[str], cause: StalePlanError
+) -> StalePlanAfterDeletionError:
+    """Return the refusal of a record commit that comes after payload of the plan was deleted."""
+    shown = ", ".join(sorted(deleted)[:10]) + (", ..." if len(deleted) > 10 else "")
+    return StalePlanAfterDeletionError(
+        Message(
+            "{cause} The deletion had already attempted to delete the payload of {count} "
+            "planned key(s) of {product}, which may already have been deleted ({keys}); their "
+            "records were left as they are and may name deleted payload.",
+            cause=str(cause),
+            count=len(deleted),
+            product=product,
+            keys=shown,
+        ),
+        deleted=deleted,
+    )
+
+
+def record_generation(record: Any) -> Generation:
+    """Return the generation of a projected record: write timestamp, status and extent.
+
+    The extent is the record's span payload, which holds the arrays, slot ranges, state array
+    and strategy a deletion acts on; a trim changes it and keeps the timestamp. A record
+    without one, such as a chunk record, is placed by its key alone.
+    """
+    payload = record.record.get("span") if isinstance(record.record, dict) else None
+    extent = None if payload is None else json.dumps(payload, sort_keys=True, default=str)
+    return (float(record.timestamp), record.status, extent)
+
+
+def refuse_changed_records(
+    product: str, generations: Mapping[str, Generation | None], records: Iterable[Any]
+) -> None:
+    """Refuse when a planned key's active record in `records` is not the planned generation.
+
+    `generations` maps each planned key to the generation of its planned active record, or
+    to `None` for a planned record that was not active, whose key may then hold no active
+    record. A planned active key without an active record is changed too.
+
+    Raises:
+        StalePlanError: A planned key's active record differs from its planned generation.
+    """
+    current = {record.key: record_generation(record) for record in records if record.is_active}
+    changed = sorted(key for key, stamp in generations.items() if current.get(key) != stamp)
+    if changed:
+        shown = ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "")
+        raise StalePlanError(
+            Message(
+                "The records of {product} changed since the plan was made: {count} planned "
+                "record(s) were rewritten or removed ({keys}). The deletion stops before it "
+                "changes them; make the plan again.",
+                product=product,
+                count=len(changed),
+                keys=shown,
+            )
+        )
+
+
+def _misses_planned_key(generations: Mapping[str, Generation | None], chunks: list[Any]) -> bool:
+    """Tell whether a planned active key is not among `chunks`.
+
+    `list_chunks` leaves run records out unless asked for them, and a plan may name one, so
+    the caller then reads the run records too.
+    """
+    keys = {chunk.key for chunk in chunks if chunk.is_active}
+    return any(key not in keys for key, planned in generations.items() if planned is not None)
+
+
 class _RemovalPlanner:
     """The plan of one removal run: which active records it replaces or trims, on which view.
 
@@ -96,10 +200,13 @@ class _RemovalPlanner:
         replacement_timestamp: float,
         meta_updates_by_key: Mapping[str, Mapping[str, Any]],
         view: tuple[int, list[Any]] | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> None:
         self._wal = wal
         # A head and the records read at it, for the first plan only.
         self._view = view
+        # The planned generation of each key; a plan on a new view refuses a changed one.
+        self._generations = generations
         self._product = product
         self._removals = dict(removals)
         self._timestamp = replacement_timestamp
@@ -116,7 +223,12 @@ class _RemovalPlanner:
     def plan(self) -> EntryPlan:
         """Decide every key on a new view, read at the head the plan is based on.
 
-        The first plan takes the view the planner was given, when it was given one.
+        The first plan takes the view the planner was given, when it was given one. With
+        planned generations, a plan on a new view refuses a key whose record changed.
+
+        Raises:
+            StalePlanError: A planned key's active record on the new view is not its planned
+                generation.
         """
         repo = self._wal._repo
         ledger = repo._layout(self._product) is LayoutMode.LEDGER
@@ -128,6 +240,10 @@ class _RemovalPlanner:
             with repo.run_entries_cache_scope():
                 base = repo.ledger_view(self._product).head if ledger else 0
                 chunks = repo.list_chunks(product=self._product, include_replaced=False)
+                if self._generations is not None and _misses_planned_key(self._generations, chunks):
+                    chunks += repo.list_chunks(product=self._product, chunk_type="run")
+            if self._generations is not None:
+                refuse_changed_records(self._product, self._generations, chunks)
         active = {chunk.key: chunk for chunk in chunks if chunk.is_active}
         records: list[tuple[str, dict[str, Any]]] = []
         footprint: dict[str, list[list[int]]] = {}
@@ -1080,6 +1196,7 @@ class ManifestWalWriter:
         meta_updates_by_key: Mapping[str, Mapping[str, Any]] | None = None,
         kind: LedgerKind = LedgerKind.REPLACE,
         view: tuple[int, list[Any]] | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> dict[str, Any]:
         """Record the removal of slots from active records, in one maintenance run.
 
@@ -1089,11 +1206,15 @@ class ManifestWalWriter:
         is left. In the ledger layout the run's entry, of `kind`, depends on the records it
         read: it is planned on the head read before them and planned again when a newer
         entry changes one of the spans. `view`, a head and the records read at it, serves the
-        first plan instead of a new read. Returns `marked_count` (replaced) and
-        `trimmed_count`.
+        first plan instead of a new read. With `generations` (see `refuse_changed_records`),
+        a plan on a new view refuses a changed planned key instead of removing its new
+        record, and a supplied view is checked against the store before the run starts,
+        whichever slots changed. Returns `marked_count` (replaced) and `trimmed_count`.
 
         Raises:
             ManifestError: The entry was planned again too often; the run is recorded failed.
+            StalePlanError: With `generations`, a planned key's record changed; a started run
+                is recorded failed.
         """
         # The plan reads the view of the layout the run writes in: upgrade before it.
         self._repo.open_for_writing(product)
@@ -1104,8 +1225,12 @@ class ManifestWalWriter:
             replacement_timestamp=float(replacement_timestamp),
             meta_updates_by_key=meta_updates_by_key or {},
             view=view,
+            generations=generations,
         )
         first = removal.plan()
+        if generations is not None and view is not None:
+            # A supplied view is the plan's own: check the store now, whatever slots changed.
+            self._refuse_changed_since(product, view[0], generations)
         if not removal.writes:
             return {"marked_count": 0, "trimmed_count": 0}
         run_id = f"maintenance-{uuid.uuid4().hex}"
@@ -1127,32 +1252,56 @@ class ManifestWalWriter:
                 replan=lambda: removal.again(run_id),
                 kind=kind,
             )
-        except ReplanLimitError as exc:
+        except (ReplanLimitError, StalePlanError) as exc:
             self.record_run_terminal(**common, status="failed", error=str(exc))
             raise
         return removal.counts()
 
+    def _refuse_changed_since(
+        self, product: str, base: int, generations: Mapping[str, Generation | None]
+    ) -> None:
+        """Refuse when a planned key changed after ledger head `base`; an unchanged head reads no record.
+
+        Raises:
+            StalePlanError: A planned key's active record is not its planned generation.
+        """
+        repo = self._repo
+        ledger = repo._layout(product) is LayoutMode.LEDGER
+        with repo.run_entries_cache_scope():
+            if ledger and repo.ledger_view(product).head == base:
+                return
+            chunks = repo.list_chunks(product=product, include_replaced=False)
+            if _misses_planned_key(generations, chunks):
+                chunks += repo.list_chunks(product=product, chunk_type="run")
+        refuse_changed_records(product, generations, chunks)
+
     def remove_from_manifest(
-        self, chunks_to_remove: list[Any], *, base: int | None = None
+        self,
+        chunks_to_remove: list[Any],
+        *,
+        base: int | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> tuple[int, int]:
         """Record each chunk replaced; with `base`, the chunks are the view read at that head.
 
         A first plan on that view reads no state again; the commit still reads every entry
-        after `base` and plans again when one changes these spans.
+        after `base` and plans again when one changes these spans. With `generations` a plan
+        on a new view refuses a changed planned key (`record_span_removals`).
         """
         if not chunks_to_remove:
             return 0, 0
         product = chunks_to_remove[0].product
         marker_timestamp = time.time()
         chunk_keys = [chunk.key for chunk in chunks_to_remove]
-        if base is None:
+        if base is None and generations is None:
             result = self.mark_chunks_replaced(chunk_keys, product, marker_timestamp)
         else:
             result = self.record_span_removals(
                 product=product,
                 removals=dict.fromkeys(chunk_keys),
                 replacement_timestamp=marker_timestamp,
-                view=(base, list(chunks_to_remove)),
+                view=None if base is None else (base, list(chunks_to_remove)),
+                generations=generations,
             )
         removed_size = sum(int(chunk.size or 0) for chunk in chunks_to_remove)
         return result.get("marked_count", 0), removed_size

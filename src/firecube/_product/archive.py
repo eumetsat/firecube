@@ -30,6 +30,7 @@ from firecube.maintenance.archive import (
     restore_label,
 )
 from firecube.maintenance.archive import restore_archive as _restore_archive
+from firecube.maintenance.archive.create_paths import local_archive_path, resolve_archive_format
 
 if TYPE_CHECKING:
     from firecube.core.product.open import Product
@@ -50,7 +51,8 @@ def _ignore_line(line: str) -> None:
 class ProductArchive:
     """The archive commands of one open product.
 
-    Reach it as `product.archive`; do not construct it yourself.
+    Reach it as `product.archive`; do not construct it yourself. After the block of
+    `open_product` ends, every method raises `RuntimeError`.
     """
 
     __slots__ = ("_product",)
@@ -65,10 +67,9 @@ class ProductArchive:
 
     def create(
         self,
-        *,
         archive: str,
-        archive_path: str,
-        archive_format: str,
+        *,
+        format: str | None = None,
         overwrite: bool = False,
         group: str | None = None,
         variables: list[str] | None = None,
@@ -78,20 +79,19 @@ class ProductArchive:
         allow_nan: bool = True,
         allow_inf: bool = True,
         since: str | None = None,
-        warn: Callable[[str], None] = _ignore_line,
+        warn: Callable[[str], None] | None = None,
         holder_run_id: str | None = None,
         dry_run: bool = False,
     ) -> ArchiveCreateResult | ArchiveCreatePlan:
         """Write the product's store to a local .zip or .tgm archive.
 
-        A product is archived under its exclusive maintenance claim, and the run is
-        recorded after the archive is written. A plain Zarr store is only read.
+        The run takes no exclusive maintenance claim and is recorded after the archive is
+        written. A plain Zarr store is only read.
 
         Args:
-            archive: The archive reference the run records.
-            archive_path: The absolute local path the archive is written to.
-            archive_format: `"zip"` or `"tensogram"`.
-            overwrite: Replace an existing archive at `archive_path`.
+            archive: The `file://` URI of the archive; the run records it as given.
+            format: `"zip"` or `"tensogram"`. `None` follows the suffix, `.zip` or `.tgm`.
+            overwrite: Replace an existing archive at the path `archive` names.
             group: The one product group to archive, tensogram only.
             variables: The variable names to archive, tensogram only.
             start_date: The ISO 8601 start of the time range, tensogram only.
@@ -101,7 +101,7 @@ class ProductArchive:
             allow_inf: Allow Inf values in a tensogram archive.
             since: A release version or snapshot id; its digest inventory is the base
                 of an incremental zip archive. `None` writes a full archive.
-            warn: Receives each bookkeeping warning line.
+            warn: Receives each bookkeeping warning line; `None` discards them.
             holder_run_id: The run that holds the exclusive maintenance claim, to
                 archive under that claim.
             dry_run: Make the refusals from reads only and return the plan.
@@ -110,12 +110,16 @@ class ProductArchive:
             The written archive and its recorded run; with `dry_run`, the plan.
 
         Raises:
-            ValueError: `archive_format` is unknown.
-            ConfigurationError: An option does not fit `archive_format`.
+            ValueError: `archive` is not a `file://` URI, `format` is unknown, or the
+                suffix names no format and `format` is `None`.
+            ConfigurationError: An option does not fit the format.
             ArchiveRefusedError: The archive path, `since` or the store refuses the archive.
             ArchiveClaimError: Another claim, an unfinished run or a damaged run blocks it.
             ArchiveConversionError: The archive cannot be written.
         """
+        self._product._require_open()
+        archive_format = resolve_archive_format(archive, format)
+        archive_path = local_archive_path(archive)
         return create_archive(
             self._product,
             archive=archive,
@@ -130,7 +134,7 @@ class ProductArchive:
             allow_nan=allow_nan,
             allow_inf=allow_inf,
             since=since,
-            warn=warn,
+            warn=warn if warn is not None else _ignore_line,
             holder_run_id=holder_run_id,
             dry_run=dry_run,
         )
@@ -140,13 +144,12 @@ def restore_archive(
     archive: str,
     target: StorageUri | str,
     *,
-    archive_path: str,
-    archive_format: str,
+    format: str | None = None,
     product_name: str | None = None,
     driver: StorageDriverConfig | None = None,
     overwrite: bool = False,
-    report: Callable[[str], None] = _ignore_line,
-    warn: Callable[[str], None] = _ignore_line,
+    report: Callable[[str], None] | None = None,
+    warn: Callable[[str], None] | None = None,
     dry_run: bool = False,
 ) -> ArchiveRestoreResult | ArchiveRestorePlan:
     """Restore a local .zip or .tgm archive into the Zarr product at `target`.
@@ -155,23 +158,24 @@ def restore_archive(
     records. A target that records another label is refused before anything is written.
 
     Args:
-        archive: The archive reference the run records and the errors name.
+        archive: The `file://` URI of the archive; the run records it as given.
         target: The URI of the product to restore into; it may not exist yet.
-        archive_path: The absolute local path of the archive file.
-        archive_format: `"zip"` or `"tensogram"`.
+        format: `"zip"` or `"tensogram"`. `None` follows the suffix, `.zip` or `.tgm`.
         product_name: The label of the restored product when the archive records
             none. It must equal the archive's label when it records one.
         driver: The storage driver settings of the target. `None` uses the defaults.
         overwrite: Replace an existing store at `target`.
-        report: Receives a line after each restored tensogram group.
-        warn: Receives each bookkeeping warning line.
+        report: Receives a line after each restored tensogram group; `None` discards them.
+        warn: Receives each bookkeeping warning line; `None` discards them.
         dry_run: Make the refusals from reads only and return the plan.
 
     Returns:
         The recorded run and the restore's summary; with `dry_run`, the plan.
 
     Raises:
-        ValueError: `archive_format` is unknown, or `target` is not a storage URI.
+        ValueError: `archive` is not a `file://` URI, `format` is unknown, the suffix names
+            no format and `format` is `None`, or `target` is not a storage URI.
+        FileNotFoundError: A zip archive does not exist.
         ConfigurationError: `product_name` is empty, or neither it nor the archive names a label.
         ProductLabelMismatchError: The archive or the target records another label.
         BackupChainError: The backup chain of an incremental archive is broken.
@@ -180,6 +184,10 @@ def restore_archive(
     """
     from firecube._product.product import open_product
 
+    archive_format = resolve_archive_format(archive, format)
+    # Only a zip archive is checked for existence here. For tensogram, label resolution
+    # precedes the preflight existence check, as in the command.
+    archive_path = local_archive_path(archive, must_exist=archive_format == "zip")
     source = read_restore_source(
         archive=archive, archive_path=archive_path, archive_format=archive_format
     )
@@ -188,13 +196,13 @@ def restore_archive(
         target, format="zarr", driver=driver, product_name=label, require_label=False
     ) as product:
         return _restore_archive(
-            product,
+            product._core_handle(),
             archive=archive,
             archive_path=archive_path,
             archive_format=archive_format,
             overwrite=overwrite,
-            report=report,
-            warn=warn,
+            report=report if report is not None else _ignore_line,
+            warn=warn if warn is not None else _ignore_line,
             source=source,
             dry_run=dry_run,
         )

@@ -20,11 +20,19 @@ New decisions are recorded in [DONE.md](DONE.md) with a date.
 - **Prune terminal run directories, checkpoint manifests and block versions in v0.2.0 (accepted, 2026-11-23, read).** Version 0.1.9 prunes nothing. Every 10th ledger entry adds one manifest under `.firecube/checkpoint/`. Each changed block adds one block version. Reads go by key and do not slow down, but the bytes grow without a bound. A pruning job must cover `checkpoint/` and `runs/` together. A pruning job bumps the layout version, so every v0.1.9 writer then refuses the store. Version 0.1.9 records no pruning floor. The open design question is in `plans/IDEAS.md`, section 17.
 - **Read only the tail of a GenericZarr store, and remove released claim records, in v0.2.0 (accepted, 2026-11-23, recorded).** A GenericZarr run reads the whole time coordinate once. The claim records that a run releases stay in `.firecube/claims/` on S3. The commands that list claims read every one of them. Neither item is re-checked in the code for this entry.
 
+### Open after the public Product surface (2026-11-29)
+
+Internal contributor material. The work is in `plans/DONE.md`, 2026-11-29. The label names the evidence. The plan is `2026-11-29-product-surface`.
+
+- **Chunk deletion lets a successor publish after the last check (found, not fixed, read).** The claims `delete_chunks` and `delete_spans` do not exclude writers. A successor can cost payload. The deletion can then raise `StalePlanAfterDeletionError`. A late publication after the last record check, or a `storage_only` deletion, is outside detection. The race predates the plan. A fix changes the concurrency rules of every deleting caller (inferred). Evidence: ledger of the plan, node m1.
+- **A deletion plan binds a write timestamp, not a write identity (found, not fixed, read).** A successor with the same timestamp, status and extent passes the check. The fix stores the writing event id for each key in the checkpoint and the projection, and bumps the layout (inferred). Evidence: `record_generation` in `src/firecube/core/controlplane/_wal_writer.py`.
+
 ### Open after the staged merge (2026-11-28)
 
 Internal contributor material. The work is in `plans/DONE.md`, 2026-11-28.
 
 - **The conditional put of a merged chunk-sized object was not run against a real Ceph store (recorded, not run).** The `s3` test lane runs on moto only. Moto honours `If-Match` and `If-None-Match` on both drivers. No Ceph row exists for the merge. To close this entry, run a staged resume over a partly written chunk on a Ceph store. Run it with the `fsspec` driver and with the `obstore` driver.
+- **The growth diagnostic is shadowed for a clipped unit written only in part (found, not fixed, read).** A staged run that writes a clipped unit only in part gets `written only in part` when the target outgrew the workspace extent. The run never gets `staged promotion refused, target untouched`, which names both extents. `verify_promotion` in `src/firecube/ingestor/runtime/zarr/write_session.py` runs the coverage refusal first. `_promotion_keys` reaches `require_target_within_clipped_units` later. The refusal is effective and the target stays untouched. Only the diagnostic is poorer. The cost to fix is one extra target read before the coverage check (inferred). Probe: workspace shape (3, 4), target shape (4, 4), chunks (4, 4), and only workspace slot 0 written.
 
 ### Open after the Python surface (2026-11-27)
 
@@ -612,11 +620,9 @@ Internal contributor material. These are the gaps the snapshot-leftovers plan (`
 
 Internal contributor material. The plan added a public facade module and `open_product` (`plans/DONE.md`, 2026-11-07). The module is gone, and the maintenance functions are methods of the product (`plans/DONE.md`, 2026-11-27). Each item is recorded, not scheduled. The label names the evidence.
 
-- **Phase B is not scheduled (recorded, read).** The gate in `tests/architecture/test_cli_boundary.py` keeps `UNTIL phase-b` rows for these commands. Each needs a method of the product behind it. The item "`ingest` runs behind an operation" is closed: `ingest` is the product method `p.ingest` (`plans/DONE.md`, 2026-11-27).
-    - `chunks delete` and `chunks list` work on more than one store.
-    - `zarr index show` derives coordinates.
-    - `parquet validate` and `parquet consolidate`.
-    - `advise batch-size` and `advise compliance`.
+- **Phase B is not scheduled (recorded, read).** The gate in `tests/architecture/test_cli_boundary.py` keeps `UNTIL phase-b` rows for these commands. Each needs a method of the product behind it. The item "`ingest` runs behind an operation" is closed: `ingest` is the product method `p.ingest` (`plans/DONE.md`, 2026-11-27). The items "`parquet validate` and `parquet consolidate`" and "`advise batch-size` and `advise compliance`" are closed: the commands call `p.parquet` and `p.advise` (`plans/DONE.md`, 2026-11-29). The methods behind `chunks delete`, `chunks list` and `zarr index show` exist too. The rows named below stay until the CLI imports behind them go.
+    - `chunks delete` and `chunks list` work on more than one store. `p.chunks` and `firecube.list_products` serve them. The rows of `chunks/_manager.py` remain.
+    - `zarr index show` derives coordinates. The rows of `index.py` remain.
     - `archive inspect` dispatch.
 - **49 import rows carry `UNTIL unscheduled` (recorded, read).** The rows are CLI modules that import from outside the allowed list. Grouped by reason:
     - Config (5 rows): `firecube.core.config` and `firecube.core.runtime`, from `_ctx.py`, `_input_filters.py`, `archive/_create.py` and `zarr/_slots.py`.
@@ -628,7 +634,7 @@ Internal contributor material. The plan added a public facade module and `open_p
     - Error classes (3 rows): `firecube.ingestor.errors` and `firecube.ingestor.runtime.preflight`.
     - Runtime-defined errors (3 rows): `IndexRecordError`, `SlotWindowError`, the slot-plan errors and `PLAN_RANGE_CEILING`.
     - Plugin setup helpers (6 rows): `configure_ingestor`, `capture_producer`, `DirectZarrIngestor`, `firecube.core.zarr.layers` and `firecube.core.zarr.validation`.
-- **`--codec` is interpolated into SQL (found, not fixed, read).** The option is in `src/firecube/cli/parquet.py`. Bind the value or check it against a list of codecs.
+- **`--codec` was interpolated into SQL (closed, read, 2026-11-29).** `p.parquet.consolidate` checks the codec against `_PARQUET_CODECS` in `src/firecube/_product/parquet.py` before it opens DuckDB. The CLI refuses an unknown codec with exit 2. The decision is in `plans/DONE.md`, 2026-11-29.
 - **`firecube.core.api` exports the private name `_compute_group_identity_hash` (found, not fixed, read).** Rename it or drop it from the facade.
 - **Two classes are named `SlotWindowError` (found, not fixed, read).** One is in `src/firecube/core/errors.py` and one in `src/firecube/ingestor/runtime/preallocate.py`. The runtime class is not a subclass of the core class.
 - **Plugin suites fail against this branch (found, not fixed, ran).** The suites of `firecube-mtg-fci-l1c` and `firecube-sentinel3-slstr-aod` read or pass `engine_config.write_mode`. Other plugin suites fail through the removed `--output-format` and `write_mode` option. Migrate each plugin to `ctx.execution.write_mode`.
@@ -640,7 +646,7 @@ Internal contributor material. The plan added a public facade module and `open_p
 - **A real archive restore validates the zip metadata, or the tensogram structure, twice (recorded, read).** The preflight and the run each validate.
 - **`zarr slots` resume coverage builds its own manager (found, not fixed, read).** It builds the manager from a storage configuration without the anonymous override.
 - **`zarr index rebuild` reports the label mismatch first (recorded, ran).** The case is an unknown plugin with a different `--product-name`. The error used to name the plugin first.
-- **`zarr index show`, `zarr index verify` and the `--all-products` scan of `chunks` read the label more than once (recorded, read).**
+- **The `--all-products` scan of `chunks` reads the label of each store twice (recorded, read, state after 2026-11-29).** `list_products` reads each store label in `src/firecube/core/controlplane/manager.py`, and `src/firecube/cli/chunks/_manager.py` opens the store, which reads it again. `zarr index show` and `zarr index verify` no longer resolve the label again. They open once and use `p.records.find_index_record` and `p.zarr.index.verify`.
 - **The docs-coverage test checks the prefix of a facade directive, not that the name is in `__all__` (found, not fixed, read).** The facade module that this entry named is gone. The facades are now the top-level `firecube` and `firecube.plugin_sdk`.
 - **Five literal aliases of result records are not exported from the top-level `firecube` (recorded, read).** They are `ReleaseOutcome`, `ArchiveState`, `RecordedState`, `InventoryState` and `CheckedScope`.
 - **Plugin hooks receive the run id `zarr-preallocate`, and the control plane records `preallocate:<hex>` (found, not fixed, read).** Decide which id the hooks get.
