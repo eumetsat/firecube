@@ -27,7 +27,7 @@ import pytest
 from click.testing import CliRunner
 
 import firecube
-from firecube._product.parquet import ParquetFileIssue
+from firecube._api.parquet import ParquetFileIssue
 from firecube.cli.main import cli
 from firecube.core.errors import ConfigurationError
 from firecube.core.storage.session import StorageSession
@@ -178,6 +178,16 @@ def test_consolidate_method_writes_one_file_and_refuses_before_sql(tmp_path, mon
     assert sorted(f.name for f in tmp_path.iterdir()) == ["out.parquet", "src"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         done.output = ""  # type: ignore[misc]
+
+
+@pytest.mark.contract
+def test_consolidate_refuses_a_codec_that_is_not_a_string(tmp_path: Path) -> None:
+    _write_parquet(tmp_path / "a.parquet")
+    with (
+        firecube.open_product(tmp_path.as_uri(), format="parquet", require_label=False) as p,
+        pytest.raises(ConfigurationError, match="codec"),
+    ):
+        p.parquet.consolidate(output=(tmp_path / "o.parquet").as_uri(), codec=1)  # type: ignore[arg-type]
 
 
 @pytest.mark.contract

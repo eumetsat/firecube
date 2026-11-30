@@ -26,8 +26,8 @@ import inspect
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from firecube._product._plugin import build_plugin, resolve_plugin, source_tuple
-from firecube._product.zarr import _require_write_mode
+from firecube._api._plugin import build_plugin, resolve_plugin, source_tuple
+from firecube._api.zarr import _require_write_mode
 from firecube.core.controlplane.product_label import recorded_product_label
 from firecube.core.errors import ConfigurationError, MissingProductNameError
 from firecube.core.filesystem import StorageFilesystemFull
@@ -44,7 +44,7 @@ from firecube.ingestor.types.context import (
 )
 
 if TYPE_CHECKING:
-    from firecube._product.product import Product
+    from firecube._api.product import Product
     from firecube.core.product.open import Product as Handle
     from firecube.ingestor.contracts.interfaces import Ingestor
 
@@ -189,7 +189,7 @@ def _reserved_options() -> dict[str, str | None]:
     command's spelling of the sources and `run_id`, which the engine assigns. The map is built
     on first use, because `Product` imports this module.
     """
-    from firecube._product.product import Product
+    from firecube._api.product import Product
 
     return {
         "run_id": None,

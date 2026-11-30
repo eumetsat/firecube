@@ -136,4 +136,31 @@ def multires(
     except ValueError as exc:
         raise click.ClickException(render(exc)) from exc
 
-    click.echo(json.dumps(result, indent=2))
+    payload: dict[str, object]
+    # Only a MultiresPlan has `plan`; the type is not on the public surface yet.
+    plan = getattr(result, "plan", None)
+    if plan is not None:
+        payload = {
+            "dry_run": True,
+            "product": result.product,
+            "group": result.group,
+            "store_uri": result.store_uri,
+            "layers": list(result.layers),
+            "plan": [
+                {
+                    "layer": entry.layer,
+                    "lat_factor": entry.lat_factor,
+                    "lon_factor": entry.lon_factor,
+                    "replaces_existing": entry.replaces_existing,
+                }
+                for entry in plan
+            ],
+        }
+    else:
+        payload = {
+            "product": result.product,
+            "group": result.group,
+            "store_uri": result.store_uri,
+            "layers": list(result.layers),
+        }
+    click.echo(json.dumps(payload, indent=2))

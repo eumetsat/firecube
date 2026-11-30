@@ -107,8 +107,12 @@ def _require_codec(codec: str) -> str:
     """Return `codec` in the spelling DuckDB takes, or refuse a codec outside `_PARQUET_CODECS`.
 
     Raises:
-        ConfigurationError: `codec` is not a DuckDB Parquet codec.
+        ConfigurationError: `codec` is not a string or not a DuckDB Parquet codec.
     """
+    if not isinstance(codec, str):
+        raise ConfigurationError(
+            f"codec must be a string naming a Parquet codec, not {type(codec).__name__}."
+        )
     spelled = codec.lower()
     if spelled not in _PARQUET_CODECS:
         raise ConfigurationError(
@@ -251,8 +255,8 @@ class ProductParquet:
             The source, the output path and the seconds the write took.
 
         Raises:
-            ConfigurationError: The product was not opened as `parquet`, `codec` is unknown,
-                `output` is remote, or `output` is not a `file://` URI.
+            ConfigurationError: The product was not opened as `parquet`, `codec` is not a string or is
+                unknown, `output` is remote, or `output` is not a `file://` URI.
             ValueError: `output` is not a storage URI.
             StorageError: DuckDB failed to write the file.
         """

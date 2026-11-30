@@ -25,7 +25,7 @@ import zarr
 from click.testing import CliRunner
 
 import firecube
-from firecube._product.catalog import NoCatalogableGroupsError
+from firecube._api.catalog import NoCatalogableGroupsError
 from firecube.cli.catalog import catalog
 from firecube.core.config import StorageConfig
 from firecube.core.intake import (
@@ -264,15 +264,15 @@ def test_catalog_yaml_failure_fallback_writes_json_not_yml(
     )
     monkeypatch.setattr("firecube.core.observability.init_observability", lambda *_: None)
     monkeypatch.setattr(
-        "firecube._product.catalog.discover_catalog_groups",
+        "firecube._api.catalog.discover_catalog_groups",
         lambda *args, **kwargs: ["group_a"],
     )
     monkeypatch.setattr(
-        "firecube._product.catalog.build_catalog_source_specs",
+        "firecube._api.catalog.build_catalog_source_specs",
         lambda *args, **kwargs: [object()],
     )
     monkeypatch.setattr(
-        "firecube._product.catalog.build_intake_catalog",
+        "firecube._api.catalog.build_intake_catalog",
         lambda **kwargs: {"sources": {}, "metadata": {}},
     )
 

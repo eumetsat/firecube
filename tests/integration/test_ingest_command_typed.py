@@ -26,7 +26,7 @@ import pyarrow as pa
 import pytest
 from click.testing import CliRunner
 
-import firecube._product._plugin as plugin_module
+import firecube._api._plugin as plugin_module
 import firecube.plugin_sdk as api
 from firecube.cli._resolve import resolve_product_name
 from firecube.cli.main import cli

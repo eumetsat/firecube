@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import time
@@ -26,7 +27,7 @@ import zarr
 from click.testing import CliRunner
 
 from firecube import open_product
-from firecube._product import chunks as chunks_module
+from firecube._api import chunks as chunks_module
 from firecube.cli.chunks._claims import claims_group
 from firecube.cli.chunks._compact import compact_group
 from firecube.cli.chunks._runs import runs_group
@@ -35,10 +36,11 @@ from firecube.core.controlplane import types as cp
 from firecube.core.controlplane._wal_writer import StalePlanAfterDeletionError, StalePlanError
 from firecube.core.controlplane.deletion import DeletionEngine
 from firecube.core.controlplane.types import ClaimInfo, RunInfo, SpanCoverage, SpanInfo
-from firecube.core.errors import ConfigurationError, ManifestError
+from firecube.core.errors import ConfigurationError, FirecubeError, ManifestError
 from firecube.core.product.open import open_product as open_core_product
 from firecube.core.storage.driver_config import StorageDriverConfig
 from tests.helpers.chunks import bound
+from tests.helpers.runs import damage_run, run_dir_of
 from tests.helpers.storage import make_test_binding
 
 
@@ -499,3 +501,123 @@ def test_compact_status_reports_no_checkpoint_before_a_rebuild(product):
 def test_chunk_result_types_refuse_assignment(cls):
     with pytest.raises(dataclasses.FrozenInstanceError):
         setattr(object.__new__(cls), dataclasses.fields(cls)[0].name, None)
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("method", METHODS)
+def test_opaque_plan_cannot_be_constructed_by_a_caller(product, method):
+    plan = _plan(product, method)
+
+    with pytest.raises(TypeError):
+        type(plan)(**{f.name: getattr(plan, f.name) for f in dataclasses.fields(plan) if f.init})
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize(
+    "forge",
+    [
+        lambda plan: dataclasses.replace(plan, identity=plan.identity),
+        copy.copy,
+        copy.deepcopy,
+        lambda plan: object.__new__(type(plan)),
+    ],
+    ids=["replace", "copy", "deepcopy", "unregistered"],
+)
+def test_opaque_plan_not_returned_by_delete_plan_is_refused_and_changes_nothing(
+    product, tmp_path, method, forge
+):
+    plan = _plan(product, method)
+    before = _state(product, tmp_path / "a")
+    try:
+        forged = forge(plan)
+    except (TypeError, ValueError):
+        return  # the construction itself is refused: the other way to close the door
+    with pytest.raises(ConfigurationError, match="was not made by"):
+        _run(product, method, forged)
+
+    assert _state(product, tmp_path / "a") == before
+
+
+@pytest.mark.contract
+def test_opaque_plan_bases_refuse_item_assignment(product):
+    plan = product.chunks.delete_plan(chunk_type="span")
+
+    with pytest.raises(TypeError):
+        plan.bases[product.label] = 0  # type: ignore[index]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda s: s.record["span"]["time_index_ranges"].append([2, 2]),  # a slot no span covers
+        lambda s: s.meta.update(group="elsewhere"),
+    ],
+    ids=["slot-range", "meta"],
+)
+def test_opaque_plan_display_edit_changes_nothing_that_delete_span_removes(product, tmp_path, edit):
+    chunks = tmp_path / "a/data/value/c"
+    payload = {f.name: f.read_bytes() for f in chunks.iterdir()}
+    product.chunks.delete_span(product.chunks.delete_span_plan())
+    for name in ("0", "1"):  # the planned payload is back, so the retry has work to do
+        (chunks / name).write_bytes(payload[name])
+    # A replaced span is acted on as listed, so its display is what a retry would read.
+    plan = product.chunks.delete_span_plan(include_replaced=True)
+    edit(plan.spans[0])
+
+    product.chunks.delete_span(plan)
+
+    assert [f.name for f in chunks.iterdir()] == ["2"]
+
+
+@pytest.mark.contract
+def test_opaque_plan_display_edit_changes_nothing_that_delete_removes(product):
+    _record(product, "new", 2)
+    plan = product.chunks.delete_plan(chunk_type="span", meta={"run_id": "old"})
+    (shown,) = plan.chunks
+    (other,) = [s for s in product.records.list_spans(chunk_type="span") if s.key != shown.key]
+    shown.key, shown.manifest_path, shown.record = other.key, other.manifest_path, other.record
+
+    product.chunks.delete(plan, manifest_only=True)
+
+    assert {s.meta["run_id"] for s in product.records.list_spans(chunk_type="span")} == {"new"}
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("method", METHODS)
+def test_opaque_plan_survives_its_handle_into_a_second_handle_on_the_store(tmp_path, method):
+    with _store(tmp_path / "a") as origin:
+        plan = _plan(origin, method)
+    uri = (tmp_path / "a").as_uri()
+
+    with open_product(uri, format="zarr", product_name="same", require_label=False) as second:
+        _run(second, method, plan)
+
+        assert not second.records.list_spans(chunk_type="span")
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("call", ["abandon", "abandon_stale"])
+def test_abandon_with_an_empty_reason_is_refused_and_writes_nothing(product, monkeypatch, call):
+    with _manager(product) as m:
+        m.record_run_started(**_run_args(product, "live"))
+        monkeypatch.setattr(time, "time", lambda now=time.time: now() + 10**7)
+        runs = product.chunks.runs
+
+        with pytest.raises(ConfigurationError, match="reason"):
+            runs.abandon("live", reason="") if call == "abandon" else runs.abandon_stale(reason="")
+
+        assert product.records.read_run("live").status == "started"
+
+
+@pytest.mark.contract
+def test_abandon_of_a_damaged_run_with_segments_needs_the_acknowledgement(product, tmp_path):
+    damage_run(run_dir_of(tmp_path / "a", "old"), "run_json_missing_with_segments")
+    before = _state(product, tmp_path / "a")
+    assert before[0]
+
+    with pytest.raises(FirecubeError):
+        product.chunks.runs.abandon("old", reason="r")
+
+    assert _state(product, tmp_path / "a") == before

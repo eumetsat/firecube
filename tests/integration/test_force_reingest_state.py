@@ -232,7 +232,7 @@ def test_force_reingest_with_empty_coverage_refuses_and_keeps_prior_span(
                     force_reingest=True,
                     record_spans=record_spans,
                 )
-            assert "ChunkManager.abandon_run" in str(excinfo.value)
+            assert "p.chunks.runs.abandon" in str(excinfo.value)
             run_hint(render(excinfo.value), "firecube chunks runs abandon", "--dry-run")
 
             current = _current_state(manager, product=product)

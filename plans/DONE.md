@@ -1,36 +1,87 @@
 # Done
 
+## 2026-11-30 — The export set is closed: 109 names, `firecube.errors`, opaque deletion plans
+
+**Decision.** The plan `2026-11-30-export-set-v2` closes the public surface that the tag v0.1.9 freezes. It is the second version of the plan of 2026-11-29, and no node of the first version had started. The base is the guard baseline `403933ba`. The work is on the branch `132-zarr-layout-migration`, in the 23 commits `a066f9e9` to `5dc7f9c0` (calculated, `git log --oneline 403933ba..5dc7f9c0 | wc -l`). This entry says what was built. The bullet "Gates" records the results.
+
+- Export set (measured, `len(__all__)` of each module): `firecube` goes from 111 to 109 names, and `firecube.plugin_sdk` goes from 106 to 108.
+    - Dropped from `firecube`: `ZarrMultiresBuilder`, `MultiresConfig`, `ReleaseVerification`, `PreallocateHost`, `LayoutDifference` and `StoredLayout`.
+    - Added to `firecube`: `ProductIdentity`, `RevisionRun`, `MultiresResult` and `MultiresPlan`.
+    - Added to `firecube.plugin_sdk`: `LayoutDifference` and `StoredLayout`.
+    - The rule: a type that a public signature names directly is exported. A type that is only a field of a result is not exported.
+- Errors: the new public module `firecube.errors` holds 57 names, `FirecubeError` and 56 classes (measured, `len(firecube.errors.__all__)`). The classes are those that the Raises sections of the public surface name. The names load on first access, so `import firecube.errors` loads no maintenance module and no ingestor module.
+- Error bases: `GroupNotFoundError` and `NotAGroupError` now derive from `FirecubeError`. They keep their built-in base, `KeyError` and `ValueError`. One `SlotWindowError` exists, the core class. The preallocation of the ingestor no longer defines its own.
+- Multires: `p.zarr.multires` returns the frozen `MultiresResult` for a build and the frozen `MultiresPlan` for a dry run. The JSON of `zarr multires` is byte-equal to the baseline.
+- Archive: `p.archive.create` and `firecube.restore_archive` share one admission. A `file://` URI that names a host is refused. A `format=` that contradicts a `.zip` or `.tgm` suffix is refused before any write. A Tensogram archive raises a `DeprecationWarning`, and the CLI silences it around its own notice.
+- Deletion plans: `ChunkDeletionPlan` and `SpanDeletionPlan` are opaque. They have no public constructor, and the deletion acts only on what the plan holds privately from the time of planning. `plan.chunks` and `plan.spans` are a display, and an edit to them deletes nothing else. A plan survives its handle. A new handle on the same store accepts a plan that this process returned. A copied, hand-built or `dataclasses.replace` plan is refused.
+- Abandon: `p.chunks.runs.abandon` takes `yes_i_really_mean_it`. A damaged run with event segments needs it. `abandon` and `abandon_stale` refuse a blank reason with `ConfigurationError`.
+- Read-only results: the mappings of `ZarrValidation` and `NodeDiff` refuse item assignment.
+- Argument checks: `p.zarr.validate` refuses an `on_timeout` other than `warn` and `fail`. `p.parquet.consolidate` refuses a `codec` that is not a string. Both raise `ConfigurationError`.
+- Refusal text: the library text of an exclusive-maintenance refusal names `p.chunks.runs.abandon` and the command, and not `ChunkManager`.
+- Package: the private package `src/firecube/_product` is now `src/firecube/_api`. The history of this file keeps the old name.
+- Differences of the CLI, each against the baseline `403933ba`. The plan allowed these four and no other:
+    - D1, `archive create --target <product URI> --archive file:///x.zip --archive-format tensogram`: it exited 0 and wrote a Tensogram archive under a `.zip` name. It now exits 2 before any write.
+    - D2, `chunks delete --all-products` with a later plan that went stale: it exited 1 with no summary. It now prints the summary of the products already deleted, then the same error, and exits 1.
+    - D3, `chunks runs abandon --reason ""`: it exited 0 and abandoned the run. It now exits 2 with `Error: The reason of an abandon must not be empty.` and writes nothing.
+    - D4, `chunks runs abandon --all-stale --reason "" --yes-i-really-mean-it`: it exited 0 and abandoned the runs. It now gives the D3 result.
+- Gates (read, from an untracked record): the commit under test is `5dc7f9c0`. The commit of this entry is the next commit after the gated tip.
+    - Guard compare (`report.json`): 349 cases at the baseline and 349 at the tip. Only D1 to D4 differ, and each equals its entry in `ruled.json`. No unallowed difference and no problem exist. All six store modes are equal between the CLI and `p.ingest`.
+    - `ruff check`, `ruff format --check`, `pyright`, `mkdocs build --strict` and the budget test of `AGENTS.md` each exit 0 (`rcs.log`).
+    - The five lanes each exit 0. The fast lane ran once, with no rerun.
+    - Collected tests (calculated, `pytest --collect-only`, because the logs hold no summary line): fast 7,411, slow 71, `s3` 195, documentation 298, `tests/architecture` 161. The totals are in `lanes.json`, because the collect logs under `final/` keep only their last rows. These counts do not compare with the counts of the XML files in the entry of 2026-11-27.
+    - Skips (read, from the lane logs): the fast lane has 1 skipped row and 1 expected failure. The slow lane has 12 skipped rows. The `s3` lane has 3 skipped rows.
+- Test budget (measured): the budget command of the plan file with `--base 403933ba` reports +676 test lines (`tdd budget <plan file> --base 403933ba`, plan file an untracked record, untracked). The plan froze the budget at 600 lines, and the tool exits 1 against 600. The ceiling was raised to 700 during the run, by the answer to the budget gate. The tool counts a replaced line as added.
+- Cost of `chunks delete-span` (measured): the command makes 145 storage calls on `fsspec` on the seeded cube. A test pins the number. The command stays deferred, because `delete_span_plan` still lists every span. The earlier figure of 132 at `c12827b6` is a reported measurement. No stored receipt exists for it.
+- Open: `plans/TODO.md`, section "Open after the export set (2026-11-30)". It holds these items:
+    - Three entries of `OPERATION_FUNCTIONS` (`clear_claim`, `write_checkpoint` and `delete_span`) still name a `ChunkManager` method.
+    - The docstrings of `OPERATION_FUNCTIONS` and `Operation` promise a dotted path, and the value of `abandon_run` is a sentence.
+    - The library check of a damaged run in `p.chunks.runs.abandon` is broader than the check of the CLI.
+    - The `zarr multires` command branches on `getattr(result, "plan", None)`.
+    - A copy or a pickle of `NodeDiff` or `ZarrValidation` raises `TypeError`.
+    - The guard corpus has no `release diff` case.
+    - `StorageConfig` stays internal, and the page check exempts two methods of `StorageDriverConfig` that name it.
+    - `chunks delete-span` costs more storage calls than at the release baseline, and it stays in `DEFERRED_V020`.
+
+---
+
 ## 2026-11-29 — The public `Product` is a class of its own, and the CLI reaches no manager and no session
 
-**Decision.** The maintainer ruled the plan `2026-11-29-product-surface` on 2026-11-29, with rulings 1 to 24, and ruled four differences of the CLI during the work. This entry says what was built. It states no gate result. The final gates run after this entry, and a later entry records them.
+**Decision.** The plan `2026-11-29-product-surface` was ruled on 2026-11-29, and four differences of the CLI were ruled during the work. This entry says what was built. The bullet "Gates" records the results of the final gates.
 
-- Shape (rulings 1 to 3): `firecube.Product` is a class by composition. It holds the core handle. The keyword `product_class` of the core `open_product` is gone. `session` and `manager` leave the public class, and `identity` is read-only.
-- Closed handle (ruling 2): after the block, every family, `records`, `ingest` and `adopt` raise one `RuntimeError`. A retained family refuses on use. `identity` and `label` stay readable.
-- CLI boundary (ruling 11): no `cli/` module reaches `manager` or `session`. `tests/architecture/test_cli_boundary.py` has one rule and an empty row table. `BoundProduct` is gone.
-- New methods (rulings 11, 13, 16, 22 and 23): `p.chunks` with `runs`, `claims` and `compact`, `firecube.list_products`, `p.snapshot.diff`, `p.zarr.validate`, `p.advise`, `p.catalog` and `p.parquet`. The CLI commands call them. `delete(plan)` deletes exactly the plan that `delete_plan` returned. A method of a format-specific family refuses a product of another format with `ConfigurationError`.
-- Exports (rulings 6, 12, 14 and 17): 32 new top-level names, 79 to 111. The result types are frozen dataclasses. `CheckpointStatus` sits beside `CheckpointResult`.
-- Archive (rulings 4 and 21): `p.archive.create(archive, ...)` and `firecube.restore_archive(archive, target, ...)` take the archive once, as a `file://` URI. The suffix names the format, and `format=` overrides it. The `p.archive.create` docstring no longer claims an exclusive claim.
-- Ingest (rulings 5, 8 and 19): `p.ingest` refuses `run_id` in `options`. The four rules exist once, in `p.ingest`, in the order `dry_run`, local source, `upload_workers`, reserved keys.
-- Reference page (rulings 7 and 15): no private name renders on `docs/reference/product.md`, and a test of the griffe model checks it. `p.parquet.consolidate` refuses a codec outside `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4` and `lz4_raw`.
-- Added by the work, in the ledger of the plan: `p.parquet.consolidate` takes the keyword `report`, default `None` (ledger, node m3, 2026-11-29).
-- Stale plan (ledger, node m1, 2026-11-29): a deletion plan binds the generation of each planned record, that is its write timestamp, status and extent. A changed record refuses the deletion. The ledger entries of node m1 hold the options that were weighed. The rules are in `plans/DESIGN.md`, "The public `Product` is a class of its own".
+- Shape: `firecube.Product` is a class by composition. It holds the core handle. The keyword `product_class` of the core `open_product` is gone. `session` and `manager` leave the public class, and `identity` is read-only.
+- Closed handle: after the block, every family, `records`, `ingest` and `adopt` raise one `RuntimeError`. A retained family refuses on use. `identity` and `label` stay readable.
+- CLI boundary: no `cli/` module reaches `manager` or `session`. `tests/architecture/test_cli_boundary.py` has one rule and an empty row table. `BoundProduct` is gone.
+- New methods: `p.chunks` with `runs`, `claims` and `compact`, `firecube.list_products`, `p.snapshot.diff`, `p.zarr.validate`, `p.advise`, `p.catalog` and `p.parquet`. The CLI commands call them. `delete(plan)` deletes exactly the plan that `delete_plan` returned. A method of a format-specific family refuses a product of another format with `ConfigurationError`.
+- Exports: 32 new top-level names, 79 to 111. The result types are frozen dataclasses. `CheckpointStatus` sits beside `CheckpointResult`.
+- Archive: `p.archive.create(archive, ...)` and `firecube.restore_archive(archive, target, ...)` take the archive once, as a `file://` URI. The suffix names the format, and `format=` overrides it. The `p.archive.create` docstring no longer claims an exclusive claim.
+- Ingest: `p.ingest` refuses `run_id` in `options`. The four rules exist once, in `p.ingest`, in the order `dry_run`, local source, `upload_workers`, reserved keys.
+- Reference page: no private name renders on `docs/reference/product.md`, and a test of the griffe model checks it. `p.parquet.consolidate` refuses a codec outside `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4` and `lz4_raw`.
+- Added during the work: `p.parquet.consolidate` takes the keyword `report`, default `None`.
+- Stale plan: a deletion plan binds the generation of each planned record, that is its write timestamp, status and extent. A changed record refuses the deletion. The rules are in `plans/DESIGN.md`, "The public `Product` is a class of its own".
 - Ruled differences of the CLI, each against the baseline `c12827b6`:
-    - `chunks delete` and `chunks delete-span` refuse a stale plan (exit 1). The cost row `cost_chunks_delete` went from 3 to 5 traversals (ledger, node m1).
-    - A config-file `[plugins.<name>] run_id` is refused (exit 2). It was accepted (ledger, node c3).
-    - `parquet consolidate --codec <unknown>` exits 2 with `Unknown Parquet codec ...`. It exited 1 with a DuckDB error (ruling 15).
-    - An input wrong twice reports the store fault or the CLI-preparation fault first (rulings 19, and its extension in ledger node c3).
-- Widenings that the maintainer approved on 2026-11-29. Each is a line of the ledger of the plan, named by node:
-    - Node c5: `src/firecube/core/product/records.py`, only to rename the private `_ManagerOwner` to `ManagerOwner`, because `ProductRecords.__init__` rendered it on the reference page. The defaults `_PREALLOCATE_LOG` and `_INDEX_LOG` of `_product/zarr.py` also became `None`, because the same rule covers them.
-    - Node m1: `_event_processor.py`, `deletion.py` and `_wal_writer.py` in `src/firecube/core/controlplane/`, for the generation binding. The two pass-through keywords `generations=None` on `ChunkManager.execute_deletion` and `delete_spans` in `manager.py`, and nothing else there.
-    - Node tm3: the tests `test_advise_compliance_contract.py`, `test_catalog_intake_contract.py` and `test_parquet_cli.py`, for patch-target ports only.
-    - Node tb: `tests/unit/test_chunks_manager_factory.py`, two tests.
-    - Node tc: `tests/unit/test_resume_guard_enforce_op_counts.py`, the row `cost_chunks_delete` only.
-- Node tp was added during the work and was not in the approved plan. It types the test helpers so that whole-project `pyright` is clean. It changes typing only, in three test files.
-- Gate split (ledger, node t0): the core gate in `tests/architecture/test_core_independence.py` covers `firecube._product` only. The rule for `firecube.cli` stays in `tests/architecture/test_cli_boundary.py`, and node tb extended it to resolve relative imports.
-- Deviation (ledger, node r2): the test of the reference page exempts a class that `firecube` re-exports from its canonical-path check. Ruling 9 forbids a new `__module__`. `PluginRef` is not a failing case, because the renderer shows no module path for it.
-- Generation proxy (ledger, node m1): the maintainer accepted the write timestamp plus status and extent, and not the event id of each key. The event id needs a checkpoint format change and a layout bump. Three windows remain open, and `plans/TODO.md` names them. One is a successor that lands after the last check. One is a successor with an equal timestamp, status and extent. One is a `storage_only` deletion, which skips the record commit.
-- Cost row (ledger, node m1): the maintainer approved 3 to 4 traversals, then 5 when the final code showed the commit-time lookup.
-- Test budget: the maintainer raised it from 700 to 850 (ledger, node tc), to 1000 (ledger, node tb) and to 1120 (ledger, node t3). The header of the plan stays at 700. The report of the plan names the final count.
+    - `chunks delete` and `chunks delete-span` refuse a stale plan (exit 1). The cost row `cost_chunks_delete` went from 3 to 5 traversals.
+    - A config-file `[plugins.<name>] run_id` is refused (exit 2). It was accepted.
+    - `parquet consolidate --codec <unknown>` exits 2 with `Unknown Parquet codec ...`. It exited 1 with a DuckDB error.
+    - An input wrong twice reports the store fault or the CLI-preparation fault first.
+- Widenings of scope approved on 2026-11-29. Each names the files that it touched:
+    - Reference page: `src/firecube/core/product/records.py`, only to rename the private `_ManagerOwner` to `ManagerOwner`, because `ProductRecords.__init__` rendered it on the reference page. The defaults `_PREALLOCATE_LOG` and `_INDEX_LOG` of `_product/zarr.py` also became `None`, because the same rule covers them.
+    - Generation binding: `_event_processor.py`, `deletion.py` and `_wal_writer.py` in `src/firecube/core/controlplane/`, for the generation binding. The two pass-through keywords `generations=None` on `ChunkManager.execute_deletion` and `delete_spans` in `manager.py`, and nothing else there.
+    - Patch targets: the tests `test_advise_compliance_contract.py`, `test_catalog_intake_contract.py` and `test_parquet_cli.py`, for patch-target ports only.
+    - Manager factory: `tests/unit/test_chunks_manager_factory.py`, two tests.
+    - Cost row: `tests/unit/test_resume_guard_enforce_op_counts.py`, the row `cost_chunks_delete` only.
+- A step that was not in the approved plan was added during the work. It types the test helpers so that whole-project `pyright` is clean. It changes typing only, in three test files.
+- Gate split: the core gate in `tests/architecture/test_core_independence.py` covers `firecube._product` only. The rule for `firecube.cli` stays in `tests/architecture/test_cli_boundary.py`, which now resolves relative imports.
+- Deviation: the test of the reference page exempts a class that `firecube` re-exports from its canonical-path check. The rule is that no export gets a new `__module__`. `PluginRef` is not a failing case, because the renderer shows no module path for it.
+- Generation proxy: the rule accepts the write timestamp plus status and extent, and not the event id of each key. The event id needs a checkpoint format change and a layout bump. Three windows remain open, and `plans/TODO.md` names them. One is a successor that lands after the last check. One is a successor with an equal timestamp, status and extent. One is a `storage_only` deletion, which skips the record commit.
+- Cost row: the approved bound went from 3 to 4 traversals, then to 5 when the final code showed the commit-time lookup.
+- Test budget: the approved budget went from 700 to 850, to 1000 and to 1120 lines. The header of the plan stays at 700. The report of the plan names the final count.
+- Gates (read, from an untracked record): the commit under test is `403933ba`.
+    - The five lanes each exit 0: the fast lane, the slow lane, the `s3` lane, the documentation lane and `tests/architecture`. The fast lane had no rerun. The record is `lanes.json`.
+    - The fast lane reports 1 skipped row and 1 expected failure, the strict `xfail` of the damaged-segment row. The slow lane reports 12 skipped rows. The `s3` lane reports 3 skipped rows. The skips need an external endpoint or a golden capture.
+    - The logs hold no pass count, so this entry states none.
+    - The comparison of the CLI against the baseline `c12827b6` ran 324 cases at the baseline and 331 at the tip. 5 cases differ, and the plan allowed all 5. 7 new cases are ruled. 0 cases differ without a ruling (`report.json`).
+    - The folder holds no log of `ruff check`, `ruff format --check`, `pyright` or the test budget at the tip. The entry states no result for them.
+    - The log of `mkdocs build --strict` and the documentation lane in an untracked record ran before the last commit. The README of that folder names the tree `44d35e41` plus uncommitted work. It is no result for `403933ba`.
 - Open: `plans/TODO.md`, section "Open after the public Product surface (2026-11-29)".
 
 ---
@@ -56,7 +107,7 @@
 
 ## 2026-11-27 — The product is the door: methods on the product, `p.ingest` and the plugin door renamed
 
-**Decision.** The maintainer ruled the design and decisions 1 to 22 on 2026-11-23, and decisions 23 to 30 on 2026-11-27. The work is on the branch `132-zarr-layout-migration`, on top of the closing plan of 2026-11-26. This entry says what was built. It states no gate result and no parity result. The gates and the runs on real stores run after this entry, and a later entry records them.
+**Decision.** The design was ruled on 2026-11-23, and eight more points were ruled on 2026-11-27. The work is on the branch `132-zarr-layout-migration`, on top of the closing plan of 2026-11-26. This entry says what was built. The bullets "Gates", "Runs on real stores" and "Timing" record the results.
 
 - Rename: `firecube.sdk` is now `firecube.plugin_sdk`. It stays the door for plugin authors. The deprecation messages of `firecube.ingestor.api` and `firecube.core.api` point at the new name.
 - Methods: the maintenance functions are methods of the product, grouped as the CLI tree is. Examples are `p.zarr.rechunk()`, `p.zarr.metadata.apply()`, `p.snapshot.take()`, `p.release.create()` and `p.archive.create()`. One exception exists: `archive restore` has no method, because it needs no open product. It is the top-level function `firecube.restore_archive(archive, target, ...)`. `p.zarr.slots()` returns the plan that `zarr slots` prints.
@@ -68,14 +119,24 @@
     - The observability start and the exit codes.
 
   `resolve_product_name` and `resolve_slot_window` live in `src/firecube/cli/_resolve.py`.
-- Removed: the module `firecube.operations`. Its functions became the methods, except the archive restore, which is the top-level function `firecube.restore_archive`. Its result and request types moved to the top-level `firecube`. `create_ingestor` has no public successor (decision 29).
-- DirectZarr resume (decision 27): a run with `resume_existing` skips every slot that an active span of a complete run covers. It writes the other slots. A slot that only a failed or abandoned run touched is not skipped. A run with `force_reingest` replaces the slot and records the replacement. A run with neither option is refused, as before.
-- GenericZarr with no time-indexed data (decisions 20 and 25): the run fails with a `ConfigurationError` in three cases. No data variable carries the time dimension, and a static-only dataset that has the time coordinate is one such case. Or the dataset lacks the time dimension. Or it has the dimension and no time coordinate variable. A `None` dataset and a dimension of length 0 stay quiet. The engine wraps the error. The run raises `PipelineFailedBatchesError`, and its `first_failure` holds the `ConfigurationError`.
-- Legacy join (decision 26): a writer that joins a run that the upgrade carried over is no longer refused. The code read an absent attempt as unequal to the attempt of the upgrade. It now reads an absent attempt as the legacy attempt.
-- Checkpoint span key (decision 23): a checkpoint finds and invalidates an earlier copy of a span key, whoever owns it. A question that the checkpoint answers now equals the answer of a full replay. The key format is unchanged. A checkpoint of summary version 3 is replayed and rebuilt from entry 1 under summary version 4.
-- Failed-run lookup (decision 24): the behaviour and the exception to the flat-cost rule stay as ruled on 2026-11-25. `plans/TODO.md` now records why no exact bounded lookup exists and which decision would allow one.
-- Test row (decision 30): the row `test_abandon_by_id_recovers_a_damaged_run_and_ingest_then_succeeds[segment_garbage_line]` is a strict `xfail`. A DirectZarr resume refuses a store with a damaged complete-run segment, and a test pins the refusal.
+- Removed: the module `firecube.operations`. Its functions became the methods, except the archive restore, which is the top-level function `firecube.restore_archive`. Its result and request types moved to the top-level `firecube`. `create_ingestor` has no public successor.
+- DirectZarr resume: a run with `resume_existing` skips every slot that an active span of a complete run covers. It writes the other slots. A slot that only a failed or abandoned run touched is not skipped. A run with `force_reingest` replaces the slot and records the replacement. A run with neither option is refused, as before.
+- GenericZarr with no time-indexed data: the run fails with a `ConfigurationError` in three cases. No data variable carries the time dimension, and a static-only dataset that has the time coordinate is one such case. Or the dataset lacks the time dimension. Or it has the dimension and no time coordinate variable. A `None` dataset and a dimension of length 0 stay quiet. The engine wraps the error. The run raises `PipelineFailedBatchesError`, and its `first_failure` holds the `ConfigurationError`.
+- Legacy join: a writer that joins a run that the upgrade carried over is no longer refused. The code read an absent attempt as unequal to the attempt of the upgrade. It now reads an absent attempt as the legacy attempt.
+- Checkpoint span key: a checkpoint finds and invalidates an earlier copy of a span key, whoever owns it. A question that the checkpoint answers now equals the answer of a full replay. The key format is unchanged. A checkpoint of summary version 3 is replayed and rebuilt from entry 1 under summary version 4.
+- Failed-run lookup: the behaviour and the exception to the flat-cost rule stay as ruled on 2026-11-25. `plans/TODO.md` now records why no exact bounded lookup exists and which decision would allow one.
+- Test row: the row `test_abandon_by_id_recovers_a_damaged_run_and_ingest_then_succeeds[segment_garbage_line]` is a strict `xfail`. A DirectZarr resume refuses a store with a damaged complete-run segment, and a test pins the refusal.
 - Version: the release files for 0.1.9 are still to be prepared.
+- Gates (read, from an untracked record): the commit under test is `229f64fe`. Every gate exits 0.
+    - `ruff check` reports "All checks passed!", `ruff format --check` reports 1283 files already formatted, and `pyright` reports 0 errors. The strict documentation build exits 0.
+    - The fast lane ran twice, once as it is and once with `-W error::DeprecationWarning`. Each run counts 8,842 tests with 0 failures, 0 errors and 2 skipped. Neither run needed a rerun.
+    - The documentation lane counts 312 tests, the slow lane 71 with 12 skipped, the `s3` lane 204 with 3 skipped and `tests/architecture` 168. Each has 0 failures.
+    - The test budget reports "+1459 lines against budget 3000: within budget".
+    - The four probes of the handoff exit 0 on the new surface.
+- Runs on real stores (read, from the receipts `z2` and `z3` in an untracked record):
+    - A run of 12 pods at `229f64fe` ended with 12 of 12 pods ok and exit 0. Its keys outside `.firecube/` equal those of the run at `211eca35`: 19,824 keys. The run records 0 replans.
+    - Parity against v0.1.8: 19,824 objects, 0 differing, 0 only in one store. The comparison of v0.1.8 against the branch passed at 1 km and 2 km. The four comparisons against the golden store exit 1 on both sides with the same findings, because the golden store differs from v0.1.8 itself.
+- Timing (read, from `perf-ab/results.md`): three runs for each side on a machine whose load changed between runs. The median wall time is 112.45 s for v0.1.8 and 97.09 s at `229f64fe`. The median CPU time is 462.76 s and 484.21 s. The ratio of the medians is 0.863 for wall time and 1.046 for CPU time.
 - Open: `plans/TODO.md`, section "Open after the Python surface (2026-11-27)".
 
 ---

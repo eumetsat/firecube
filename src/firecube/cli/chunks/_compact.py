@@ -72,7 +72,7 @@ def rebuild_cmd(
     it names and rebuilding a damaged or missing one. readers start from the
     checkpoint and read only the entries after it; use after a long tail of
     entries or a damaged checkpoint"""
-    product = target_product(ctx, workspace, target)
+    product = target_product(ctx, target)
     product_name = product.label
 
     if dry_run:
@@ -134,7 +134,7 @@ def status_cmd(
     show the checkpoint the hint names for a product's .firecube/ control plane:
     its ledger number, the ledger head, the entries after it, and its age.
     use to decide whether a rebuild is needed"""
-    product = target_product(ctx, workspace, target)
+    product = target_product(ctx, target)
     product_name = product.label
     status = product.chunks.compact.status()
 

@@ -52,6 +52,7 @@ PUBLIC_MODULES = (
     "firecube.ingestor.extensions",
     "firecube",
     "firecube.plugin_sdk",
+    "firecube.errors",
 )
 
 # Exports deliberately kept out of the public API reference. Each entry needs
@@ -124,6 +125,7 @@ INTENTIONALLY_UNDOCUMENTED: dict[str, dict[str, str]] = {
     },
     "firecube.ingestor.extensions": {},
     "firecube": {},
+    "firecube.errors": {},
     # No sdk reference directive is planned for these names, so no reference page
     # documents them yet. Remove an entry when a directive lands (the check fails
     # on a documented, allowlisted name).

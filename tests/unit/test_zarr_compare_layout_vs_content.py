@@ -25,12 +25,12 @@ from click.testing import CliRunner
 from zarr.codecs import BytesCodec
 
 import firecube.core.zarr.strict_compare as strict_module
-from firecube import StoredLayout
 from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.plugin_sdk import (
     ConfigurationError,
+    StoredLayout,
     StrictDifferenceKind,
     compare_zarr_stores,
     strict_compare_zarr_stores,
@@ -547,8 +547,8 @@ def test_strict_compare_refuses_a_bound_driver_that_contradicts_the_named_one(
 
 @pytest.mark.contract
 @pytest.mark.parametrize("name", ["LayoutDifference", "StoredLayout"])
-def test_sdk_does_not_export_the_layout_types_operations_owns(name: str) -> None:
+def test_sdk_exports_the_layout_types_of_strict_compare(name: str) -> None:
     import firecube.plugin_sdk as sdk
 
-    assert not hasattr(sdk, name)
-    assert name not in getattr(sdk, "__all__", [])
+    assert getattr(sdk, name) is getattr(strict_module, name)
+    assert name in sdk.__all__

@@ -21,6 +21,7 @@ exists before the call.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,12 @@ if TYPE_CHECKING:
         ArchiveRestorePlan,
         ArchiveRestoreResult,
     )
+
+
+_TENSOGRAM_NOTICE = (
+    "--archive-format tensogram is deprecated. v0.2.0 removes creation "
+    "of .tgm archives; restore of existing .tgm files stays. Use zip."
+)
 
 
 def _ignore_line(line: str) -> None:
@@ -85,12 +92,13 @@ class ProductArchive:
     ) -> ArchiveCreateResult | ArchiveCreatePlan:
         """Write the product's store to a local .zip or .tgm archive.
 
-        The run takes no exclusive maintenance claim and is recorded after the archive is
+        A tensogram archive warns with `DeprecationWarning`. The run takes no exclusive maintenance claim and is recorded after the archive is
         written. A plain Zarr store is only read.
 
         Args:
             archive: The `file://` URI of the archive; the run records it as given.
             format: `"zip"` or `"tensogram"`. `None` follows the suffix, `.zip` or `.tgm`.
+                A value overrides only a suffix that names no format.
             overwrite: Replace an existing archive at the path `archive` names.
             group: The one product group to archive, tensogram only.
             variables: The variable names to archive, tensogram only.
@@ -110,8 +118,9 @@ class ProductArchive:
             The written archive and its recorded run; with `dry_run`, the plan.
 
         Raises:
-            ValueError: `archive` is not a `file://` URI, `format` is unknown, or the
-                suffix names no format and `format` is `None`.
+            ValueError: `archive` is not a `file://` URI or names a host, `format` is
+                unknown or contradicts the suffix, or the suffix names no format and
+                `format` is `None`.
             ConfigurationError: An option does not fit the format.
             ArchiveRefusedError: The archive path, `since` or the store refuses the archive.
             ArchiveClaimError: Another claim, an unfinished run or a damaged run blocks it.
@@ -120,6 +129,8 @@ class ProductArchive:
         self._product._require_open()
         archive_format = resolve_archive_format(archive, format)
         archive_path = local_archive_path(archive)
+        if archive_format == "tensogram":
+            warnings.warn(_TENSOGRAM_NOTICE, DeprecationWarning, stacklevel=2)
         return create_archive(
             self._product,
             archive=archive,
@@ -173,8 +184,9 @@ def restore_archive(
         The recorded run and the restore's summary; with `dry_run`, the plan.
 
     Raises:
-        ValueError: `archive` is not a `file://` URI, `format` is unknown, the suffix names
-            no format and `format` is `None`, or `target` is not a storage URI.
+        ValueError: `archive` is not a `file://` URI or names a host, `format` is unknown or
+            contradicts the suffix, the suffix names no format and `format` is `None`, or
+            `target` is not a storage URI.
         FileNotFoundError: A zip archive does not exist.
         ConfigurationError: `product_name` is empty, or neither it nor the archive names a label.
         ProductLabelMismatchError: The archive or the target records another label.
@@ -182,7 +194,7 @@ def restore_archive(
         ArchiveClaimError: Another claim, an unfinished run or a damaged run blocks it.
         ArchiveConversionError: The archive or the target refuses the restore.
     """
-    from firecube._product.product import open_product
+    from firecube._api.product import open_product
 
     archive_format = resolve_archive_format(archive, format)
     # Only a zip archive is checked for existence here. For tensogram, label resolution

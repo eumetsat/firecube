@@ -344,7 +344,7 @@ def test_verify_plugin_click_exception_from_index_spec_is_reraised_unchanged(
         def index_spec(self, ctx: object) -> None:
             raise click.ClickException("plugin says no")
 
-    monkeypatch.setattr("firecube._product.zarr.build_plugin", lambda *a, **k: _RaisingPlugin())
+    monkeypatch.setattr("firecube._api.zarr.build_plugin", lambda *a, **k: _RaisingPlugin())
 
     result = CliRunner().invoke(cli, _verify_args(cube, "--plugin", "index_spec_single"))
 

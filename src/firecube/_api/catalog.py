@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from firecube._product._plugin import build_plugin, resolve_plugin
+from firecube._api._plugin import build_plugin, resolve_plugin
 from firecube.core.errors import ConfigurationError
 from firecube.core.intake import (
     build_catalog_source_specs,

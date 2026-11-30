@@ -884,7 +884,7 @@ COST_ROWS = [
         lambda t, s: SCHEMA_READ + _question(t, s, 2) + 2 * _commit(s),
         True,
         # one question, the commits of the maintenance run and of the delete, and two ledger
-        # head lookups of the stale-plan checks (maintainer-approved, plan product-surface m1)
+        # head lookups of the stale-plan checks
         5,
         id="cost_chunks_delete",
     ),
@@ -1152,3 +1152,10 @@ def test_cost_delete_admits_without_reading_retained_released_claims(
         _DELETE_OP(cube, driver, log)
         calls[retained] = sum(log.values())
     assert calls[20] == calls[10], calls
+
+
+@pytest.mark.unit
+def test_cost_chunks_delete_span_pins_calls(tmp_path: Path, driver_requests: RequestLog) -> None:
+    op = _cli_op("delete-span", "--run-id", "seed-span", "--yes-i-really-mean-it", chunks=True)
+    op(_seed_cube(tmp_path, "fsspec"), "fsspec", driver_requests)
+    assert sum(driver_requests.values()) == 145, dict(driver_requests)  # measured, fsspec

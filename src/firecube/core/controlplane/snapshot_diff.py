@@ -23,6 +23,7 @@ from __future__ import annotations
 import posixpath
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from firecube.core.controlplane.types import BLOB_ALGORITHM, canonical_json_bytes
@@ -80,6 +81,13 @@ class NodeDiff:
     fill_value: tuple[Any, Any] | None
     physical: Mapping[str, tuple[Any, Any]]
     extensions: Mapping[str, tuple[Any, Any]]
+
+    def __post_init__(self) -> None:
+        """Replace each mapping with a read-only view of a copy."""
+        for name in ("attributes_added", "attributes_removed", "attributes_changed"):
+            object.__setattr__(self, name, MappingProxyType(dict(getattr(self, name))))
+        object.__setattr__(self, "physical", MappingProxyType(dict(self.physical)))
+        object.__setattr__(self, "extensions", MappingProxyType(dict(self.extensions)))
 
 
 @dataclass(frozen=True)

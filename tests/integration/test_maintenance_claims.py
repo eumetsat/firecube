@@ -236,7 +236,7 @@ def test_execute_deletion_names_abandon_for_a_recorded_owner(tmp_path: Path) -> 
             manager.execute_deletion(
                 plan, delete_storage=True, delete_manifest=False, dry_run=False
             )
-        assert "ChunkManager.abandon_run" in str(excinfo.value)
+        assert "p.chunks.runs.abandon" in str(excinfo.value)
         _assert_owner_abandon_hint_runs(render(excinfo.value), manager.get_product_root(product))
     finally:
         claim.release()
@@ -1318,6 +1318,20 @@ def test_admission_marker_beside_a_complete_run_still_refuses(pair, tmp_path):
 
     with pytest.raises(ExclusiveMaintenanceRefusedError, match="done-run"):
         _admit(operator)
+
+
+def test_errors_library_text_names_the_python_abandon_and_the_cli_command(pair):
+    """The library door shows the public call and the CLI command, never an internal class."""
+    attempt, operator = pair
+    _start(attempt, "stuck")
+
+    with pytest.raises(ExclusiveMaintenanceRefusedError) as refused:
+        _admit(operator)
+
+    text = str(refused.value)
+    assert "p.chunks.runs.abandon" in text, text
+    assert "firecube chunks runs abandon" in text, text
+    assert "ChunkManager" not in text, text
 
 
 @pytest.mark.parametrize(

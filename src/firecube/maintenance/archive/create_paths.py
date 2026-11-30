@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 from firecube.core.storage.uri import StorageUri
 from firecube.core.uris import is_remote_target, local_path_from_target
+from firecube.maintenance.archive.errors import _ARCHIVE_FORMATS
 
 if TYPE_CHECKING:
     from firecube.core.product.open import Product
@@ -32,20 +33,31 @@ _SUFFIX_FORMATS = ((".zip", "zip"), (".tgm", "tensogram"))
 def resolve_archive_format(archive: str, format: str | None) -> str:
     """Return `format`, else the archive format its suffix names.
 
+    A `format` overrides only a suffix that names no format.
+
     Args:
         archive: The archive URI.
-        format: An explicit format; it overrides the suffix and is not validated here.
+        format: An explicit format, `"zip"` or `"tensogram"`.
 
     Raises:
-        ValueError: `format` is `None` and the suffix is neither `.zip` nor `.tgm`.
+        ValueError: `format` is unknown or contradicts a `.zip` or `.tgm` suffix, or it is
+            `None` and the suffix is neither.
     """
-    if format is not None:
-        return format
+    if format is not None and format not in _ARCHIVE_FORMATS:
+        raise ValueError(f"format must be 'zip' or 'tensogram', not {format!r}")
     name = archive.rstrip("/").lower()
-    for suffix, archive_format in _SUFFIX_FORMATS:
-        if name.endswith(suffix):
-            return archive_format
-    raise ValueError(f"Cannot infer the archive format from {archive!r}. Pass format=.")
+    named = next((fmt for suffix, fmt in _SUFFIX_FORMATS if name.endswith(suffix)), None)
+    if format is None:
+        if named is None:
+            raise ValueError(f"Cannot infer the archive format from {archive!r}. Pass format=.")
+        return named
+    if named is not None and named != format:
+        suffix = next(s for s, fmt in _SUFFIX_FORMATS if fmt == named)
+        raise ValueError(
+            f"{archive!r} names a {suffix} file, but format is {format!r}. "
+            f"Name a file that matches format, or use format={named!r}."
+        )
+    return format
 
 
 def local_archive_path(archive: str, *, must_exist: bool = False) -> str:
@@ -56,11 +68,17 @@ def local_archive_path(archive: str, *, must_exist: bool = False) -> str:
         must_exist: Refuse a path that is not an existing file.
 
     Raises:
-        ValueError: `archive` is not a `file://` URI, or it does not parse.
+        ValueError: `archive` is not a `file://` URI, it names a host, or it does not parse.
         FileNotFoundError: `must_exist` is set and no file exists at the path.
     """
     if not archive.startswith("file://"):
         raise ValueError(f"The archive must be a file:// URI, got {archive!r}.")
+    # The sentence of the CLI's `--archive` admission (cli/_uri_policy.py).
+    authority = archive[len("file://") :].split("/", 1)[0]
+    if authority:
+        raise ValueError(
+            f"file:// URI must not name a host (got '{authority}'). Use file:///abs/path."
+        )
     path = StorageUri.parse(archive).path
     if must_exist and not Path(path).is_file():
         raise FileNotFoundError(f"Archive not found: {archive}")

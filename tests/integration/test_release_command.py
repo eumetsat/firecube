@@ -161,6 +161,38 @@ def test_product_snapshot_diff_returns_a_frozen_diff_naming_the_hand_edited_attr
         diff.nodes[0].path = "x"  # pyright: ignore[reportAttributeAccessIssue]
 
 
+@pytest.mark.parametrize(
+    "field",
+    ["attributes_added", "attributes_removed", "attributes_changed", "physical", "extensions"],
+)
+def test_product_snapshot_diff_node_mappings_refuse_item_assignment(tmp_path, field):
+    store = _store(tmp_path, 3)
+    first = _json(store, "snapshot", "take")["snapshot_id"]
+    _hand_edit(store, ARRAY_DOC[3])
+    doc = json.loads((store / ARRAY_DOC[3]).read_text())
+    doc |= {"shape": [9], "ext": {"must_understand": False}}
+    (store / ARRAY_DOC[3]).write_text(json.dumps(doc))
+    second = _json(store, "snapshot", "take")["snapshot_id"]
+    doc = json.loads((store / ARRAY_DOC[3]).read_text())
+    doc["attributes"]["units"] = "C"
+    (store / ARRAY_DOC[3]).write_text(json.dumps(doc))
+    third = _json(store, "snapshot", "take")["snapshot_id"]
+    pairs = {
+        "attributes_added": (first, second),
+        "physical": (first, second),
+        "extensions": (first, second),
+        "attributes_removed": (second, first),
+        "attributes_changed": (second, third),
+    }
+    with open_product(store.as_uri(), format="zarr") as product:
+        (node,) = product.snapshot.diff(*pairs[field]).nodes
+
+    mapping = getattr(node, field)
+    assert mapping, "the fixture edit must give this mapping content"
+    with pytest.raises(TypeError):
+        mapping["added"] = 1
+
+
 def test_snapshot_take_dry_run_plan_carries_the_label_and_writes_no_snapshot(tmp_path):
     store = _store(tmp_path, 3)
     known = _json(store, "snapshot", "list")

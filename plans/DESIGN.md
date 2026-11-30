@@ -128,7 +128,7 @@ The `.firecube/` directory is the product-local control-plane root. Inside Firec
 - `src/firecube/core/zarr/metadata_documents.py` parses JSON itself and never imports `zarr.core`. Only `_zarr_compat.py` may.
 - `ObjectVersions.head_version` sends `VersionId`. It never opens the object through s3fs `open(version_id=)`, which sets `IfMatch`. A key comes from the `Key` field, never from a name with a `?versionId=` suffix.
 - `StorageSession.delete` is recursive. To delete the one object at a URI, call `StorageSession.delete_literal`, which expands no glob character. Chunk-record deletion deletes the literal object too (`_literal_delete`). `delete_spans` still reaches `fs.rm` (`plans/TODO.md`).
-- The library operations behind `zarr preallocate`, `zarr slots`, `zarr index`, `archive`, `zarr consolidate-time-coord`, `adopt`, `zarr metadata`, `release` and `snapshot` import no Click, and the Click commands are thin callers. The commands call them as methods of the `Product` that `firecube.open_product` yields. The families are `p.archive`, `p.release`, `p.snapshot`, `p.zarr` (with `p.zarr.metadata` and `p.zarr.index`), `p.chunks` (with `runs`, `claims` and `compact`), `p.advise`, `p.catalog`, `p.parquet`, `p.adopt()` and `p.ingest()`. `firecube.restore_archive` restores an archive and opens its own target. `firecube.list_products` lists the stores under a base URI. The public method classes live in the private package `src/firecube/_product/`. A read command opens a `Product` and reads through `p.records`. `snapshot diff` calls `p.snapshot.diff`. The CLI resolves flag, config file and environment in `src/firecube/cli/_resolve.py` (`resolve_product_name`, `resolve_slot_window`, `resolve_storage_config`). Methods do not resolve flag, config-file or environment precedence. A library caller of `p.ingest` has three bounds. The run start must happen on the main thread. The workspace directories stay unless the caller sets `cleanup_workspace`. The resume cache is process-wide. `IngestResult.run_id` names the run. A command handles options and binding, makes one call and renders the result. Progress goes through the `report` and `warn` callables, never straight to stdout or stderr. Slot intervals are half-open `[start, end)`, and `SpanInfo.slot_ranges` reports them so. The stored `time_index_ranges` of a span record and `firecube.core.controlplane.ranges` are inclusive. A command discovers its source items at most once.
+- The library operations behind `zarr preallocate`, `zarr slots`, `zarr index`, `archive`, `zarr consolidate-time-coord`, `adopt`, `zarr metadata`, `release` and `snapshot` import no Click, and the Click commands are thin callers. The commands call them as methods of the `Product` that `firecube.open_product` yields. The families are `p.archive`, `p.release`, `p.snapshot`, `p.zarr` (with `p.zarr.metadata` and `p.zarr.index`), `p.chunks` (with `runs`, `claims` and `compact`), `p.advise`, `p.catalog`, `p.parquet`, `p.adopt()` and `p.ingest()`. `firecube.restore_archive` restores an archive and opens its own target. `firecube.list_products` lists the stores under a base URI. The public method classes live in the private package `src/firecube/_api/`. A read command opens a `Product` and reads through `p.records`. `snapshot diff` calls `p.snapshot.diff`. The CLI resolves flag, config file and environment in `src/firecube/cli/_resolve.py` (`resolve_product_name`, `resolve_slot_window`, `resolve_storage_config`). Methods do not resolve flag, config-file or environment precedence. A library caller of `p.ingest` has three bounds. The run start must happen on the main thread. The workspace directories stay unless the caller sets `cleanup_workspace`. The resume cache is process-wide. `IngestResult.run_id` names the run. A command handles options and binding, makes one call and renders the result. Progress goes through the `report` and `warn` callables, never straight to stdout or stderr. Slot intervals are half-open `[start, end)`, and `SpanInfo.slot_ranges` reports them so. The stored `time_index_ranges` of a span record and `firecube.core.controlplane.ranges` are inclusive. A command discovers its source items at most once.
 - `consolidate_time_coords` (`src/firecube/core/zarr/coord_consolidation.py`) writes outside `guarded_write` and `MetadataAuthority` and takes no claim (`plans/TODO.md`). Do not copy that pattern.
 - Run records of `ingest` and `zarr preallocate` carry `meta.producer`: the plugin distribution, the source identity, the Firecube version and a digest of the run configuration. A span record never carries it, because the replacement query compares span metadata.
 - Current records are **run/span** oriented (not per `/c/...` chunk entries).
@@ -272,11 +272,11 @@ These entries record audit findings that were reviewed and accepted rather than 
 
 ### The public `Product` is a class of its own (2026-11-29)
 
-Decision of the plan `2026-11-29-product-surface`, rulings 1 to 3, 11 to 13 and 22. The maintainer ruled the shape on 2026-11-29.
+Decision of the plan `2026-11-29-product-surface`, ruled on 2026-11-29.
 
 **The shape.**
 
-- `firecube.Product` in `src/firecube/_product/product.py` is a class by composition. It holds the core handle of `firecube.open_product` in a private slot. Its only base is `object`.
+- `firecube.Product` in `src/firecube/_api/product.py` is a class by composition. It holds the core handle of `firecube.open_product` in a private slot. Its only base is `object`.
 - The public class has no `session` and no `manager`. `identity` and `label` are read-only properties. Every family reaches the handle privately.
 - After the block of `firecube.open_product` ends, every family, `records`, `ingest` and `adopt` raise one `RuntimeError`. A family that the caller kept refuses on use. `identity` and `label` stay readable.
 - The core handle makes `session` a property that raises the error of `manager` after close. This covers the paths that read the session and bypass the manager.
@@ -296,6 +296,39 @@ Decision of the plan `2026-11-29-product-surface`, rulings 1 to 3, 11 to 13 and 
 - The refusal does not cover a successor record with the same write timestamp, status and extent. The timestamp is a proxy for a write identity.
 - The check costs two more ledger head lookups. The cost row `cost_chunks_delete` pins 5 traversals.
 - A rejected alternative stores the writing event id of each key in the checkpoint and the projection. It needs a checkpoint format change and a layout bump. `plans/TODO.md` holds it.
+
+### The export set and `firecube.errors` (2026-11-30)
+
+Decision of the plan `2026-11-30-export-set-v2`, dated 2026-11-30. This section extends "The public `Product` is a class of its own".
+
+**The export rule.** A type that a public signature names directly is exported. A type that is only a field of a result is not exported. A user reaches the second kind through the result, and no signature asks the user to write its name.
+
+- `firecube.__all__` has 109 names. `RevisionRun` and `ProductIdentity` are exported because a signature names them. `MultiresResult` and `MultiresPlan` are exported because `p.zarr.multires` returns them. `MultiresPlanEntry` is a field type of `MultiresPlan` and stays unexported.
+- A signature that names a literal alias writes the literal out. The two `ProductRecords` signatures that take `Order` write `Literal["oldest_first", "listing"]`, as `ComplianceFinding.severity` does.
+- `StorageConfig` stays internal. `StorageDriverConfig.from_storage_config` and `StorageDriverConfig.from_storage_config_or_default` name it for boundary code only. The page check `tests/sdk/test_reference_pages_stay_generated.py` carries one exemption row for the two methods.
+- The two layout types `StoredLayout` and `LayoutDifference` moved to `firecube.plugin_sdk`, which has 108 names. They belong to `strict_compare_zarr_stores`, which `firecube.plugin_sdk` already exports.
+- A constructor of a family or of `ProductRecords` is not public. The reference page hides each `__init__` with the filter `!^_`.
+
+**`firecube.errors`.** The module `src/firecube/errors.py` is the one place from which a caller imports the Firecube-specific errors of the public surface. It holds `FirecubeError` and the 56 Firecube classes that the `Raises` sections name: 57 names. A public call also raises documented built-ins, such as `TypeError`, `ValueError`, `FileNotFoundError` and `RuntimeError`. The module does not hold them.
+
+- Each name is the class that its defining module defines. `firecube.errors` defines no class, so an `except` clause matches across modules.
+- Every class derives from `FirecubeError`. `GroupNotFoundError` also derives from `KeyError`, and `NotAGroupError` also derives from `ValueError`, so a caller that caught the built-in class still catches them.
+- The names load on first access, as in `firecube.plugin_sdk`. Importing `firecube.errors` does not import `firecube.maintenance` or `firecube.ingestor`. `tests/sdk/test_facade_exports.py` pins this.
+- A test walks the `Raises` sections of the public surface. A name that the walk finds and `firecube.errors` lacks fails the test.
+- One `SlotWindowError` exists. The ingestor imports the class of the core.
+
+**Opaque plans.** `ChunkDeletionPlan` and `SpanDeletionPlan` have no public constructor and compare by identity.
+
+- At planning time a plan takes a private snapshot of what the deletion acts on. The snapshot holds five items.
+    - The planned keys, with the generation of each record.
+    - For a `ChunkDeletionPlan` only, the ledger head of each product.
+    - The storage endpoint and the identity.
+    - A deep copy of each planned record.
+- `delete` and `delete_span` read only that snapshot. `plan.chunks` and `plan.spans` are a listing for the reader. Editing them changes nothing that the deletion removes.
+- A plan that `delete_plan` or `delete_span_plan` made in this process is accepted on any handle of the same store. A handle on another store refuses it.
+- A plan has no public constructor. Building a plan, or calling `dataclasses.replace` on one, raises `TypeError`.
+- The module keeps a weak set of the plans that the two methods returned. A plan that reaches `delete` or `delete_span` and is not in the set is refused with `ConfigurationError`. A copy is one example. The store stays unchanged.
+- A plan does not survive another process or pickling. Make the plan again in the process that deletes.
 
 ## Time-coordinate arrays: single-writer invariant
 

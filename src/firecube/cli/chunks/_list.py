@@ -116,7 +116,7 @@ def list_cmd(
     time_range_dt = parse_time_range(time_range)
     meta = parse_meta_filters(meta_filters) if meta_filters else None
 
-    products = scoped_products(ctx, workspace, target, all_products)
+    products = scoped_products(ctx, target, all_products)
     rows: list[tuple[Product, SpanInfo]] = []
     # Two patterns can match one key. A key is unique within its store only.
     seen: set[tuple[Product, str]] = set()

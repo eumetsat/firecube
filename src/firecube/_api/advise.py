@@ -27,7 +27,7 @@ import zarr
 
 from firecube.core.cf import CFReport, CFSeverity
 from firecube.core.cf.validator import validate_cf18
-from firecube.core.errors import ConfigurationError
+from firecube.core.errors import ConfigurationError, FirecubeError
 
 if TYPE_CHECKING:
     from firecube.core.product.open import Product
@@ -42,13 +42,13 @@ _PROFILE_VALIDATORS: dict[str, Callable[..., CFReport]] = {"cf-18": validate_cf1
 _BATCH_SIZE_FOR_UNIT_CHUNK = 10
 
 
-class GroupNotFoundError(KeyError):
+class GroupNotFoundError(FirecubeError, KeyError):
     """The group path names nothing in the store. `str` gives the key as the store reports it."""
 
     group_path_refusal = True
 
 
-class NotAGroupError(ValueError):
+class NotAGroupError(FirecubeError, ValueError):
     """The path names a Zarr array, not a group."""
 
     group_path_refusal = True

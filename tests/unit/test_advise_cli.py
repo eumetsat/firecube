@@ -25,7 +25,7 @@ import zarr
 from click.testing import CliRunner, Result
 
 import firecube
-from firecube._product.advise import BatchSizeAdvice, GroupNotFoundError, NotAGroupError
+from firecube._api.advise import BatchSizeAdvice, GroupNotFoundError, NotAGroupError
 from firecube.cli.main import cli
 from firecube.core.errors import ConfigurationError
 from tests.helpers.rows import table_row

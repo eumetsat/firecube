@@ -85,7 +85,7 @@ def read_restore_source(
             that name several labels.
     """
     if archive_format not in _ARCHIVE_FORMATS:
-        raise ValueError(f"archive_format must be 'zip' or 'tensogram', not {archive_format!r}")
+        raise ValueError(f"format must be 'zip' or 'tensogram', not {archive_format!r}")
     # Call-time imports: callers and tests replace these functions on their modules.
     from firecube.core.archive.tensogram.restore import tgm_product_label
     from firecube.core.archive.zip.archive import zip_label_stamp, zip_product_label

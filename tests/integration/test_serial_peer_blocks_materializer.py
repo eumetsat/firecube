@@ -158,7 +158,7 @@ def test_serial_ingest_first_blocks_windowed_materializer(tmp_path) -> None:
         assert "conflicting serial ingest run" in message, message
         assert _SERIAL_RUN_ID in message, message
         assert "holds full extent" in message, message
-        assert "ChunkManager.abandon_run" in message and "--run-id" not in message
+        assert "p.chunks.runs.abandon" in message and "--run-id" not in message
         printed = render(exc_info.value)
         assert f"--run-id {_SERIAL_RUN_ID} " in printed
         run_hint(printed, "firecube chunks runs abandon", "--dry-run")

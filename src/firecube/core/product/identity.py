@@ -23,6 +23,15 @@ VALID_FORMATS = frozenset({"zarr", "parquet", "tensogram"})
 
 @dataclass(frozen=True, slots=True)
 class ProductIdentity:
+    """The label, location and format of one product.
+
+    Attributes:
+        product_name: The product label.
+        product_uri: The URI of the product store.
+        control_root_uri: The URI of the `.firecube` control plane inside the store.
+        format: The product format: `zarr`, `parquet` or `tensogram`.
+    """
+
     product_name: str
     product_uri: StorageUri
     control_root_uri: StorageUri

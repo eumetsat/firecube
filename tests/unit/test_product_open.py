@@ -464,15 +464,15 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "IndexVerification",
         "InstalledZarrMetadataRevision",
         "KeyEncoding",
-        "LayoutDifference",
         "LayoutProfile",
         "LayoutRule",
         "MetadataConsolidationResult",
-        "MultiresConfig",
+        "MultiresPlan",
+        "MultiresResult",
         "ObjectDiff",
         "ObjectVerification",
         "PreallocateDryRunGroup",
-        "PreallocateHost",
+        "ProductIdentity",
         "ProductLocation",
         "ProductRecords",
         "RechunkPlan",
@@ -483,7 +483,7 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "ReleaseExportResult",
         "ReleasePlan",
         "ReleaseRecord",
-        "ReleaseVerification",
+        "RevisionRun",
         "RunInfo",
         "RunProducer",
         "Snapshot",
@@ -495,12 +495,10 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "SpanInfo",
         "StorageDriverConfig",
         "StorageUri",
-        "StoredLayout",
         "UnfinishedRuns",
         "UpgradeResult",
         "ZarrMetadataRevisionResult",
         "ZarrMetadataRevisionRun",
-        "ZarrMultiresBuilder",
         "ChunkDeletionPlan",
         "ChunkDeletionResult",
         "SpanDeletionPlan",
@@ -886,7 +884,7 @@ def test_product_zarr_index_verify_and_a_consolidation_dry_run_answer_with_typed
     assert _tree(store) == before
 
 
-# The closed handle (ruling 2) and the one door of the ingest rules (rulings 5, 8).
+# A closed handle refuses every operation, ingest and adopt included, and leaves the store unchanged.
 
 
 @pytest.mark.contract
@@ -944,10 +942,14 @@ def test_closed_product_refuses_retained_family(sandbox: Path, family: str, use:
     with firecube.open_product(uri, format="zarr") as product:
         retained = getattr(product, family)
     before = _tree(sandbox)
-    with pytest.raises(RuntimeError, match="closed"):
+    with pytest.raises(RuntimeError, match="closed") as refused:
         use(retained)
     with pytest.raises(RuntimeError, match="closed"):
         getattr(product, family)
+    with pytest.raises(RuntimeError, match="closed") as reference:
+        _ = product.records
+    assert "manager" not in str(refused.value)
+    assert str(refused.value) == str(reference.value)
     assert _tree(sandbox) == before
 
 
@@ -1017,7 +1019,7 @@ _ROWS = [
 def test_cli_prints_the_baseline_text_for_the_error_product_ingest_raised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, row: tuple[Any, ...]
 ) -> None:
-    from firecube._product import product as product_module
+    from firecube._api import product as product_module
     from firecube.cli.main import cli
 
     argv, config, code, stderr, rule = row
@@ -1087,7 +1089,7 @@ def archivable(tmp_path: Path) -> Iterator[Any]:
 @pytest.mark.parametrize(
     ("name", "fmt", "expected"),
     [("a.zip", None, "zip"), ("a.tgm", None, "tensogram"), ("a.dat", "zip", "zip"),
-     ("b.zip", "tensogram", "tensogram"), ("b.tgm", "zip", "zip")],
+     ("b", "zip", "zip"), ("c", "tensogram", "tensogram")],
 )  # fmt: skip
 def test_archive_format_follows_the_suffix_unless_format_overrides_it(
     tmp_path: Path, archivable: Any, name: str, fmt: str | None, expected: str
@@ -1129,3 +1131,58 @@ def test_archive_uri_is_recorded_as_given_in_events_journal_and_predecessor(
         (full, None),
         (inc, full),
     }
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("door", ["create", "restore"])
+def test_archive_refuses_a_host_in_the_file_uri_as_the_cli_does(
+    tmp_path: Path, archivable: Any, door: str
+) -> None:
+    hosted = f"file://localhost{tmp_path}/a.zip"
+    if door == "restore":
+        archivable.archive.create((tmp_path / "a.zip").as_uri())
+    before = _tree(tmp_path)
+    with pytest.raises(ValueError, match="must not name a host"):
+        if door == "create":
+            archivable.archive.create(hosted)
+        else:
+            firecube.restore_archive(hosted, (tmp_path / "r").as_uri())
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(("name", "fmt"), [("b.tgm", "zip"), ("b.zip", "tensogram")])
+def test_archive_create_refuses_a_format_that_contradicts_the_suffix_and_writes_nothing(
+    tmp_path: Path, archivable: Any, name: str, fmt: str
+) -> None:
+    before = _tree(tmp_path)
+    with pytest.raises(ValueError, match="format"):
+        archivable.archive.create((tmp_path / name).as_uri(), format=fmt)
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.contract
+def test_archive_create_by_tgm_suffix_warns_with_the_notice_the_cli_prints(
+    tmp_path: Path, archivable: Any
+) -> None:
+    notice = (
+        "--archive-format tensogram is deprecated. v0.2.0 removes creation "
+        "of .tgm archives; restore of existing .tgm files stays. Use zip."
+    )
+    with pytest.warns(DeprecationWarning) as seen:
+        archivable.archive.create((tmp_path / "a.tgm").as_uri())
+    assert [str(w.message) for w in seen if w.category is DeprecationWarning] == [notice]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("door", ["create", "restore"])
+def test_archive_unknown_format_error_names_format_not_archive_format(
+    tmp_path: Path, archivable: Any, door: str
+) -> None:
+    uri = (tmp_path / "a.dat").as_uri()
+    with pytest.raises(ValueError, match="format") as raised:
+        if door == "create":
+            archivable.archive.create(uri, format="rar")
+        else:
+            firecube.restore_archive(uri, (tmp_path / "r").as_uri(), format="rar")
+    assert "archive_format" not in str(raised.value)

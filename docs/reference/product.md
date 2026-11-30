@@ -4,7 +4,7 @@ The top-level module `firecube` is the Python door to a product for its whole li
 
 Open a product with `firecube.open_product`, used as a context manager. It yields a `firecube.Product`. Act through the methods of that object. The method families mirror the `firecube` command tree.
 
-Exceptions are not re-exported from `firecube`. Most are in `firecube.core.errors`. See [Exceptions](exceptions.md).
+The module `firecube` does not re-export exceptions. Import the Firecube-specific errors that a call raises from `firecube.errors`. A call also raises the built-in exceptions that its documentation names, for example `ValueError`. Those stay the built-ins, and `firecube.errors` does not export them. See [Exceptions](exceptions.md).
 
 ## Opening a Product
 
@@ -45,11 +45,17 @@ The function `firecube.list_products` and its result type `ProductLocation` foll
         - ingest
         - adopt
 
+The property `Product.identity` returns a `ProductIdentity`.
+
+::: firecube.ProductIdentity
+
 ## Archive
 
 `Product.archive` holds the commands that write an archive. Restore is the top-level function `firecube.restore_archive`.
 
 ::: firecube.ProductArchive
+    options:
+      filters: ["!^_"]
 
 ::: firecube.restore_archive
 
@@ -70,14 +76,14 @@ The function `firecube.list_products` and its result type `ProductLocation` foll
 The family `Product.release` holds the release commands.
 
 ::: firecube.ProductRelease
+    options:
+      filters: ["!^_"]
 
 ::: firecube.ReleasePlan
 
 ::: firecube.ReleaseCreateResult
 
 ::: firecube.ReleaseCheck
-
-::: firecube.ReleaseVerification
 
 ::: firecube.ObjectVerification
 
@@ -96,6 +102,8 @@ The record of one release, `ReleaseRecord`, is on the [Zarr Metadata Revision](z
 The family `Product.snapshot` holds the metadata snapshot commands.
 
 ::: firecube.ProductSnapshot
+    options:
+      filters: ["!^_"]
 
 ::: firecube.Snapshot
 
@@ -118,6 +126,8 @@ The family `Product.snapshot` holds the metadata snapshot commands.
 `Product.zarr` holds the Zarr maintenance commands. Its properties `metadata` and `index` return the two sub-families that follow.
 
 ::: firecube.ProductZarr
+    options:
+      filters: ["!^_"]
 
 ::: firecube.UpgradeResult
 
@@ -141,13 +151,9 @@ The family `Product.snapshot` holds the metadata snapshot commands.
 
 ::: firecube.Hours
 
-::: firecube.LayoutDifference
-
-::: firecube.StoredLayout
+The types `LayoutDifference` and `StoredLayout` are on the [Core Utilities](core-utilities.md#firecube.plugin_sdk.LayoutDifference) page.
 
 ### Preallocate and Slots
-
-::: firecube.PreallocateHost
 
 ::: firecube.PreallocateDryRunGroup
 
@@ -155,9 +161,11 @@ The family `Product.snapshot` holds the metadata snapshot commands.
 
 ### Multires and Time Coordinates
 
-::: firecube.ZarrMultiresBuilder
+The method `Product.zarr.multires` returns a `MultiresResult` for a build and a `MultiresPlan` for a dry run.
 
-::: firecube.MultiresConfig
+::: firecube.MultiresResult
+
+::: firecube.MultiresPlan
 
 ::: firecube.ConsolidationSummary
 
@@ -166,6 +174,8 @@ The family `Product.snapshot` holds the metadata snapshot commands.
 The family `Product.zarr.metadata` works on the metadata documents of the store.
 
 ::: firecube.ProductZarrMetadata
+    options:
+      filters: ["!^_"]
 
 ::: firecube.load_zarr_metadata_revisions
 
@@ -184,6 +194,8 @@ The family `Product.zarr.metadata` works on the metadata documents of the store.
 The family `Product.zarr.index` works on the resolved-index record. Its record type, `ResolvedIndexRecord`, is on the [Parallelism](parallelism.md#firecube.plugin_sdk.ResolvedIndexRecord) page.
 
 ::: firecube.ProductZarrIndex
+    options:
+      filters: ["!^_"]
 
 ::: firecube.IndexRebuildResult
 
@@ -194,6 +206,8 @@ The family `Product.zarr.index` works on the resolved-index record. Its record t
 The family `Product.chunks` holds the chunk record commands. Its properties `runs`, `claims` and `compact` return the sub-families that follow.
 
 ::: firecube.ProductChunks
+    options:
+      filters: ["!^_"]
 
 ::: firecube.ChunkDeletionPlan
 
@@ -208,6 +222,8 @@ The family `Product.chunks` holds the chunk record commands. Its properties `run
 The family `Product.chunks.runs` holds the run record commands.
 
 ::: firecube.ProductChunkRuns
+    options:
+      filters: ["!^_"]
 
 ::: firecube.RunAbandonResult
 
@@ -218,6 +234,8 @@ The family `Product.chunks.runs` holds the run record commands.
 The family `Product.chunks.claims` holds the write claim commands.
 
 ::: firecube.ProductChunkClaims
+    options:
+      filters: ["!^_"]
 
 ::: firecube.ClaimClearResult
 
@@ -228,6 +246,8 @@ The family `Product.chunks.claims` holds the write claim commands.
 The family `Product.chunks.compact` holds the checkpoint commands.
 
 ::: firecube.ProductChunkCompact
+    options:
+      filters: ["!^_"]
 
 ::: firecube.CheckpointResult
 
@@ -238,6 +258,8 @@ The family `Product.chunks.compact` holds the checkpoint commands.
 The family `Product.advise` holds the advice commands.
 
 ::: firecube.ProductAdvise
+    options:
+      filters: ["!^_"]
 
 ::: firecube.BatchSizeAdvice
 
@@ -250,12 +272,16 @@ The family `Product.advise` holds the advice commands.
 The family `Product.catalog` holds the catalog commands.
 
 ::: firecube.ProductCatalog
+    options:
+      filters: ["!^_"]
 
 ## Parquet
 
 The family `Product.parquet` holds the Parquet commands.
 
 ::: firecube.ProductParquet
+    options:
+      filters: ["!^_"]
 
 ::: firecube.ParquetValidation
 
@@ -286,6 +312,8 @@ Each definition type and the function `discover` has one entry, on the page that
 `Product.records` returns the read view of the control-plane records of a product.
 
 ::: firecube.ProductRecords
+    options:
+      filters: ["!^_"]
 
 ::: firecube.RunInfo
 
@@ -296,6 +324,8 @@ Each definition type and the function `discover` has one entry, on the page that
 ::: firecube.RunProducer
 
 ::: firecube.UnfinishedRuns
+
+::: firecube.RevisionRun
 
 ## Constants
 

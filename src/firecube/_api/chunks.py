@@ -14,17 +14,22 @@
 
 """The chunk record commands of an open product: deletion, runs, claims and the checkpoint.
 
-`ProductChunks` plans a deletion and executes exactly that plan. A plan names the product
-that made it, and another product refuses it. The confirmation stays with the caller.
+`ProductChunks` plans a deletion and executes exactly that plan. A plan is opaque: only
+the planning methods make one, and the deletion acts on the copy the plan took. A plan names
+the product that made it, and another product refuses it. The confirmation stays with the caller.
 """
 
 from __future__ import annotations
 
+import copy
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
+from firecube.core.controlplane._run_state import _DAMAGE_TEXT
 from firecube.core.controlplane._wal_writer import record_generation
 from firecube.core.controlplane.deletion import RECORD_ONLY_TYPES
 from firecube.core.controlplane.types import DeletionPlan
@@ -39,19 +44,24 @@ if TYPE_CHECKING:
     from firecube.core.product.open import Product
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False, init=False)
 class ChunkDeletionPlan:
     """The chunk records one deletion removes, as `ProductChunks.delete_plan` found them.
 
     Attributes:
         identity: The identity of the product that made the plan.
         chunks: The matched records, each key once, in the order the patterns found them.
+            A display: editing a record changes nothing that is deleted.
         total_size: The recorded size of the matched records, in bytes.
         products_affected: The label of the product, or no label when nothing matched.
         records_without_storage: The matched span, run and schema records; storage holds no
             object of theirs.
-        bases: Per product label, the ledger head the records were read at. The deletion
-            checks every later entry.
+        bases: Per product label, the ledger head the records were read at, read-only. The
+            deletion checks every later entry.
+
+    The plan is opaque, and it has no public constructor. `ProductChunks.delete` accepts only
+    a plan that `delete_plan` returned in this process, and refuses a copy of one. The
+    deletion acts on a private copy of the records, taken when the plan was made.
 
     The plan binds each record's generation: its write timestamp, its status and the extent it
     covers. A deletion refuses a plan whose records changed, under its claim, again before
@@ -66,10 +76,56 @@ class ChunkDeletionPlan:
     products_affected: frozenset[str]
     records_without_storage: int
     bases: Mapping[str, int]
+    # What the deletion reads, taken at planning time; never an init parameter.
+    _identity: ProductIdentity = field(init=False, repr=False)
     # The storage endpoint the product was read through; see `_store_endpoint`.
-    _endpoint: str | None = field(default=None, repr=False)
+    _endpoint: str | None = field(init=False, repr=False)
+    # Deep copies of the planned records; the deletion hands these to the manager.
+    _records: tuple[SpanInfo, ...] = field(init=False, repr=False)
     # Each planned key and its record's generation: write timestamp, status and extent.
-    _generations: tuple[tuple[str, Generation | None], ...] = field(default=(), repr=False)
+    _generations: tuple[tuple[str, Generation | None], ...] = field(init=False, repr=False)
+    # Per product label, the ledger head the records were read at.
+    _bases: tuple[tuple[str, int], ...] = field(init=False, repr=False)
+
+    # No docstring, so the reference renders no constructor: `delete_plan` makes every plan.
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        raise TypeError(
+            "ChunkDeletionPlan has no public constructor; make the plan with delete_plan."
+        )
+
+    @classmethod
+    def _taken(
+        cls,
+        *,
+        identity: ProductIdentity,
+        endpoint: str | None,
+        chunks: Sequence[SpanInfo],
+        bases: Mapping[str, int],
+    ) -> ChunkDeletionPlan:
+        """Return a plan of `chunks` that holds private copies of what the deletion reads.
+
+        The caller registers the plan; an unregistered plan is refused by the deletion.
+        """
+        records = tuple(copy.deepcopy(chunk) for chunk in chunks)
+        held = tuple(bases.items())
+        plan = object.__new__(cls)
+        _set_fields(
+            plan,
+            identity=identity,
+            chunks=tuple(chunks),
+            total_size=sum(record.size for record in records),
+            products_affected=frozenset({identity.product_name}) if records else frozenset(),
+            records_without_storage=sum(
+                1 for record in records if record.chunk_type in RECORD_ONLY_TYPES
+            ),
+            bases=MappingProxyType(dict(held)),
+            _identity=identity,
+            _endpoint=endpoint,
+            _records=records,
+            _generations=tuple((record.key, record_generation(record)) for record in records),
+            _bases=held,
+        )
+        return plan
 
     @property
     def count(self) -> int:
@@ -97,13 +153,18 @@ class ChunkDeletionResult:
     manifest_errors: tuple[str, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False, init=False)
 class SpanDeletionPlan:
     """The span records one span deletion acts on, as `ProductChunks.delete_span_plan` found them.
 
     Attributes:
         identity: The identity of the product that made the plan.
-        spans: The matched span records, newest first.
+        spans: The matched span records, newest first. A display: editing a record, its
+            metadata or its slot ranges changes nothing that is deleted.
+
+    The plan is opaque, and it has no public constructor. `ProductChunks.delete_span` accepts
+    only a plan that `delete_span_plan` returned in this process, and refuses a copy of one.
+    The deletion acts on a private copy of the spans, taken when the plan was made.
 
     The plan binds each record's generation: its write timestamp, its status and the extent it
     covers. A deletion refuses a plan whose records changed, under its claim, again before
@@ -114,11 +175,45 @@ class SpanDeletionPlan:
 
     identity: ProductIdentity
     spans: tuple[SpanInfo, ...]
+    # What the deletion reads, taken at planning time; never an init parameter.
+    _identity: ProductIdentity = field(init=False, repr=False)
     # The storage endpoint the product was read through; see `_store_endpoint`.
-    _endpoint: str | None = field(default=None, repr=False)
+    _endpoint: str | None = field(init=False, repr=False)
+    # Deep copies of the planned spans; the deletion hands these to the manager.
+    _records: tuple[SpanInfo, ...] = field(init=False, repr=False)
     # Each planned key and its active record's generation (write timestamp, status and
     # extent), or None for a span that was not active.
-    _generations: tuple[tuple[str, Generation | None], ...] = field(default=(), repr=False)
+    _generations: tuple[tuple[str, Generation | None], ...] = field(init=False, repr=False)
+
+    # No docstring, so the reference renders no constructor: `delete_span_plan` makes every plan.
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        raise TypeError(
+            "SpanDeletionPlan has no public constructor; make the plan with delete_span_plan."
+        )
+
+    @classmethod
+    def _taken(
+        cls, *, identity: ProductIdentity, endpoint: str | None, spans: Sequence[SpanInfo]
+    ) -> SpanDeletionPlan:
+        """Return a plan of `spans` that holds private copies of what the deletion reads.
+
+        The caller registers the plan; an unregistered plan is refused by the deletion.
+        """
+        records = tuple(copy.deepcopy(span) for span in spans)
+        plan = object.__new__(cls)
+        _set_fields(
+            plan,
+            identity=identity,
+            spans=tuple(spans),
+            _identity=identity,
+            _endpoint=endpoint,
+            _records=records,
+            _generations=tuple(
+                (record.key, record_generation(record) if record.is_active else None)
+                for record in records
+            ),
+        )
+        return plan
 
     @property
     def count(self) -> int:
@@ -273,6 +368,39 @@ class CheckpointStatus:
     age_human: str | None = None
 
 
+# Every plan that `delete_plan` or `delete_span_plan` returned and that is still alive. A
+# deletion refuses any other plan. The references are weak, so the set keeps no plan alive.
+_ISSUED_PLANS: weakref.WeakSet[ChunkDeletionPlan | SpanDeletionPlan] = weakref.WeakSet()
+
+
+def _set_fields(plan: ChunkDeletionPlan | SpanDeletionPlan, **values: object) -> None:
+    """Fill the fields of a plan that `object.__new__` made; the plan is frozen."""
+    for name, value in values.items():
+        object.__setattr__(plan, name, value)
+
+
+def _refuse_unissued_plan(plan: object, kind: type, method: str) -> None:
+    """Refuse a plan that `method` did not return in this process, before reading any field.
+
+    A plan of the other kind is refused too: both kinds hold planned records.
+
+    Raises:
+        ConfigurationError: `plan` is not a `kind` that the planning method returned.
+    """
+    if not isinstance(plan, kind) or plan not in _ISSUED_PLANS:
+        raise ConfigurationError(f"The plan was not made by {method}; make the plan again.")
+
+
+def _require_reason(reason: str) -> None:
+    """Refuse an empty or blank abandon reason.
+
+    Raises:
+        ConfigurationError: `reason` holds no character but whitespace.
+    """
+    if not reason.strip():
+        raise ConfigurationError("The reason of an abandon must not be empty.")
+
+
 def _store_endpoint(product: Product) -> str | None:
     """Return the endpoint URL a remote product is read through, without user info.
 
@@ -375,7 +503,7 @@ class ProductChunks:
             include_metadata: Plan metadata records such as `zarr.json` too.
 
         Returns:
-            The plan; its `count` is 0 when nothing matches.
+            The opaque plan; its `count` is 0 when nothing matches.
 
         Raises:
             TypeError: `pattern` is a single string, not a sequence of patterns.
@@ -409,18 +537,14 @@ class ProductChunks:
                 if chunk.key not in seen:
                     seen.add(chunk.key)
                     chunks.append(chunk)
-        return ChunkDeletionPlan(
+        plan = ChunkDeletionPlan._taken(
             identity=product.identity,
-            chunks=tuple(chunks),
-            total_size=sum(chunk.size for chunk in chunks),
-            products_affected=frozenset({product.label}) if chunks else frozenset(),
-            records_without_storage=sum(
-                1 for chunk in chunks if chunk.chunk_type in RECORD_ONLY_TYPES
-            ),
+            endpoint=_store_endpoint(product),
+            chunks=chunks,
             bases=bases,
-            _endpoint=_store_endpoint(product),
-            _generations=tuple((chunk.key, record_generation(chunk)) for chunk in chunks),
         )
+        _ISSUED_PLANS.add(plan)
+        return plan
 
     def delete(
         self,
@@ -431,7 +555,8 @@ class ProductChunks:
     ) -> ChunkDeletionResult:
         """Delete exactly the records of `plan` and their storage objects, under a maintenance claim.
 
-        The call plans nothing again. It checks the planned records under its claim, again
+        The call plans nothing again. It acts on the copy of the records the plan took, never
+        on `plan.chunks`. It checks the planned records under its claim, again
         before storage objects are deleted, and at the record commit. A record changed before
         storage deletion refuses the call and keeps the planned storage objects and records.
         The bookkeeping of the run can still change: a record found changed by the second check
@@ -441,7 +566,7 @@ class ProductChunks:
         `storage_only`, the record commit and its check are skipped, so no such error is raised.
 
         Args:
-            plan: The plan `delete_plan` of this product returned.
+            plan: A plan that `delete_plan` returned in this process, on any handle of this store.
             manifest_only: Remove the records only; keep the storage objects.
             storage_only: Delete the storage objects only; keep the records.
 
@@ -449,8 +574,8 @@ class ProductChunks:
             The removed records and the errors met.
 
         Raises:
-            ConfigurationError: Another product or storage endpoint made `plan`, or both
-                `manifest_only` and `storage_only` are set.
+            ConfigurationError: `delete_plan` did not return `plan`, another product or storage
+                endpoint made it, or both `manifest_only` and `storage_only` are set.
             StalePlanError: A planned record changed before storage deletion; the planned
                 storage objects and records stay. Make the plan again.
             StalePlanAfterDeletionError: The record commit found a planned record changed after
@@ -460,16 +585,19 @@ class ProductChunks:
         """
         self._product._require_open()
         product = self._product
-        _refuse_foreign_plan(product, plan.identity, plan._endpoint, "delete_plan")
+        _refuse_unissued_plan(plan, ChunkDeletionPlan, "delete_plan")
+        _refuse_foreign_plan(product, plan._identity, plan._endpoint, "delete_plan")
         if manifest_only and storage_only:
             raise ConfigurationError("Set at most one of manifest_only and storage_only.")
+        # Only the private copies taken at planning time; the plan's display is never read.
+        records = plan._records
         outcome = product.manager.execute_deletion(
             DeletionPlan(
-                chunks=list(plan.chunks),
-                total_size=plan.total_size,
-                products_affected=set(plan.products_affected),
-                manifest_files={chunk.manifest_path for chunk in plan.chunks},
-                bases=dict(plan.bases),
+                chunks=list(records),
+                total_size=sum(record.size for record in records),
+                products_affected={plan._identity.product_name} if records else set(),
+                manifest_files={record.manifest_path for record in records},
+                bases=dict(plan._bases),
             ),
             delete_storage=not manifest_only,
             delete_manifest=not storage_only,
@@ -506,7 +634,7 @@ class ProductChunks:
             include_replaced: Keep spans already marked replaced too, to retry a partial deletion.
 
         Returns:
-            The plan; its `count` is 0 when nothing matches.
+            The opaque plan; its `count` is 0 when nothing matches.
         """
         self._product._require_open()
         product = self._product
@@ -518,14 +646,11 @@ class ProductChunks:
             meta=wanted or None,
             include_replaced=include_replaced,
         )
-        return SpanDeletionPlan(
-            identity=product.identity,
-            spans=tuple(spans),
-            _endpoint=_store_endpoint(product),
-            _generations=tuple(
-                (span.key, record_generation(span) if span.is_active else None) for span in spans
-            ),
+        plan = SpanDeletionPlan._taken(
+            identity=product.identity, endpoint=_store_endpoint(product), spans=spans
         )
+        _ISSUED_PLANS.add(plan)
+        return plan
 
     def delete_span(
         self,
@@ -538,7 +663,8 @@ class ProductChunks:
     ) -> SpanDeletionResult:
         """Delete the stored chunks of exactly the spans of `plan`, under a maintenance claim.
 
-        The call plans nothing again. It checks the planned spans under its claim, again on
+        The call plans nothing again. It acts on the copy of the spans the plan took, never on
+        `plan.spans`. It checks the planned spans under its claim, again on
         the view it acts on just before payload is deleted, and at the record commit. A span
         changed before payload is deleted refuses the call and keeps the planned payload and
         span records. The bookkeeping of the run can still change: a span found changed by the
@@ -548,7 +674,8 @@ class ProductChunks:
         still takes the maintenance claim, and changes no record, chunk or state array.
 
         Args:
-            plan: The plan `delete_span_plan` of this product returned.
+            plan: A plan that `delete_span_plan` returned in this process, on any handle of
+                this store.
             time_dim: The time dimension name, for spans that record none in a cube
                 without a timestamp-state array.
             force: Delete spans that are not chunk-aligned too.
@@ -560,7 +687,8 @@ class ProductChunks:
             What was deleted, or would be in a dry run, with the errors and warnings met.
 
         Raises:
-            ConfigurationError: Another product or storage endpoint made `plan`.
+            ConfigurationError: `delete_span_plan` did not return `plan`, or another product
+                or storage endpoint made it.
             StalePlanError: A planned span changed before payload is deleted; the planned
                 payload and span records stay. Make the plan again.
             StalePlanAfterDeletionError: The record commit found a planned span changed after
@@ -572,9 +700,11 @@ class ProductChunks:
         """
         self._product._require_open()
         product = self._product
-        _refuse_foreign_plan(product, plan.identity, plan._endpoint, "delete_span_plan")
+        _refuse_unissued_plan(plan, SpanDeletionPlan, "delete_span_plan")
+        _refuse_foreign_plan(product, plan._identity, plan._endpoint, "delete_span_plan")
         outcome = product.manager.delete_spans(
-            list(plan.spans),
+            # Only the private copies taken at planning time; the plan's display is never read.
+            list(plan._records),
             dry_run=dry_run,
             force=force,
             yes_i_really_mean_it=yes_i_really_mean_it,
@@ -613,25 +743,41 @@ class ProductChunkRuns:
         """
         self._product = product
 
-    def abandon(self, run_id: str, *, reason: str) -> RunAbandonResult:
+    def abandon(
+        self, run_id: str, *, reason: str, yes_i_really_mean_it: bool = False
+    ) -> RunAbandonResult:
         """Record a run abandoned and release the write claims it alone owns; data stays.
 
-        A terminal run keeps its status and still has its claims released.
+        A terminal run keeps its status and still has its claims released. The run's spans
+        leave the records.
 
         Args:
             run_id: The run to abandon.
-            reason: Why the run is abandoned; recorded with the abandon.
+            reason: Why the run is abandoned; recorded with the abandon. It must not be blank.
+            yes_i_really_mean_it: Allow the abandon of a damaged run that has event segments.
 
         Returns:
             The run's status and the claims released and left.
 
         Raises:
+            ConfigurationError: `reason` is empty or blank, or the run is damaged, has event
+                segments and `yes_i_really_mean_it` is not set; nothing is written.
             ManifestError: The run is not recorded, or the claims cannot be listed after
                 the abandon is recorded; abandon it again to release them.
             RunAlreadyTerminalError: The run's attempt completed before the abandon.
         """
         self._product._require_open()
         product = self._product
+        _require_reason(reason)
+        if not yes_i_really_mean_it:
+            run = product.manager.read_run(product=product.label, run_id=run_id)
+            # A ledger store reads a run with a damaged run.json as terminal, and keeps the reason.
+            if (run.is_damaged or run.error in _DAMAGE_TEXT) and run.parts:
+                raise ConfigurationError(
+                    f"Run '{run_id}' is damaged ({run.error}). It has {run.parts} event "
+                    "segment(s). Abandoning it makes its spans leave the records. "
+                    "Set yes_i_really_mean_it to abandon it."
+                )
         outcome = product.manager.abandon_run(product=product.label, run_id=run_id, reason=reason)
         return RunAbandonResult(
             run_id=run_id,
@@ -648,18 +794,20 @@ class ProductChunkRuns:
         whose owner is one terminal run alone is released.
 
         Args:
-            reason: Why the runs are abandoned; recorded with each abandon.
+            reason: Why the runs are abandoned; recorded with each abandon. It must not be blank.
             dry_run: Report what the sweep would abandon and release, and write nothing.
 
         Returns:
             The runs abandoned and skipped, and the claims released and left.
 
         Raises:
+            ConfigurationError: `reason` is empty or blank; nothing is written.
             ControlPlaneCorruptionError: Storage cannot read a run.
             ManifestError: The claims cannot be listed; nothing is abandoned.
         """
         self._product._require_open()
         product = self._product
+        _require_reason(reason)
         found = product.manager.abandon_stale_runs(
             product=product.label, reason=reason, dry_run=dry_run
         )

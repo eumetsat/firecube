@@ -59,7 +59,8 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
     ```
 
 4. If the store already holds a run, choose what the next call does. A call that
-    would write time steps of a finished run raises `ResumeConflictError`. Add one of
+    would write time steps of a finished run raises `ResumeConflictError`. Import it
+    with `from firecube.errors import ResumeConflictError`. Add one of
     two keywords to the call:
 
     - `resume_existing=True` skips the time steps that the store holds. The record of
@@ -99,7 +100,8 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
     ```
 
 6. To archive the product, pass the archive once, as a `file://` URI. The suffix
-    `.zip` or `.tgm` selects the format. A plain path raises `ValueError`.
+    `.zip` or `.tgm` selects the format. A plain path raises `ValueError`. A host in the
+    URI, as in `file://host/archive.zip`, also raises `ValueError`.
 
     ```python
     p.archive.create("file:///data/archives/MY_PRODUCT.zip")
@@ -114,7 +116,11 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
     )
     ```
 
-    Pass `format="zip"` or `format="tensogram"` to override the suffix.
+    Pass `format="zip"` or `format="tensogram"` when the suffix names no format. If the
+    suffix is `.zip` or `.tgm`, a `format` that contradicts it raises `ValueError`. The
+    function `firecube.restore_archive` applies the same rules.
+
+    Creating a Tensogram archive emits a `DeprecationWarning`. Create zip archives.
 
     `p.archive.create` discards its warning lines unless you pass `warn=`. It has no
     `report=` keyword. `firecube.restore_archive` discards its progress lines and its
@@ -142,7 +148,7 @@ with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr
 | `ResumeConflictError` | The call would write time steps that a finished run wrote. | Add `resume_existing=True` or `force_reingest=True`. |
 | `RuntimeError` on `p.ingest`, `p.records` or a family | The `with` block of `open_product` ended. | Open the product again, and call inside the block. |
 | `ValueError` that names `run_id` | `options` holds `run_id`. | Remove `run_id` from `options`. |
-| `ValueError` on an archive | The archive is a plain path, or the suffix names no format. | Pass a `file://` URI that ends in `.zip` or `.tgm`, or pass `format=`. |
+| `ValueError` on an archive | The archive is a plain path, names a host, or has a suffix that names no format. Or `format=` contradicts the suffix. | Pass a `file://` URI without a host. End it in `.zip` or `.tgm`, or pass `format=` for another suffix. |
 
 ## Next Steps
 

@@ -821,7 +821,8 @@ def test_claim_conflict_names_owner_run_and_clear_command(temp_workspace):
         assert message.startswith(f"Write-domain claim conflict for {domain}")
         assert "run-r" in message and "started" in message
         assert "which releases the claims it alone owns" in message
-        assert "ChunkManager.clear_claim" in message and "firecube chunks" not in message
+        assert "ChunkManager.clear_claim" in message and "firecube chunks claims" not in message
+        assert "p.chunks.runs.abandon" in message and "--target" not in message
         run_hint(printed, "firecube chunks claims clear", "--yes-i-really-mean-it")
         assert manager.held_claims(product=product) == ()
 

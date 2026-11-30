@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import functools
+import warnings
 
 import click
 
@@ -164,18 +165,34 @@ def create(
     --group and --variables, and only tensogram applies --compression. tensogram
     creation is deprecated: v0.2.0 removes it, and restore of existing .tgm files stays.
     """
-    if archive_format == "tensogram":
+
+    def echo_deprecation_notice() -> None:
         click.echo(
             "Warning: --archive-format tensogram is deprecated. v0.2.0 removes creation "
             "of .tgm archives; restore of existing .tgm files stays. Use zip.",
             err=True,
         )
-    target_uri = parse_and_validate_uri(target, param_hint="--target")
-    storage_type = apply_smart_default(target_uri, storage_type)
-    archive_uri = parse_and_validate_uri(archive, param_hint="--archive")
-    if archive_uri.is_remote():
-        raise click.ClickException("Remote artifacts not yet supported")
+
+    try:
+        target_uri = parse_and_validate_uri(target, param_hint="--target")
+        storage_type = apply_smart_default(target_uri, storage_type)
+        archive_uri = parse_and_validate_uri(archive, param_hint="--archive")
+        if archive_uri.is_remote():
+            raise click.ClickException("Remote artifacts not yet supported")
+    except click.ClickException:
+        # A refused URI keeps the notice the command always printed first.
+        if archive_format == "tensogram":
+            echo_deprecation_notice()
+        raise
     archive_abs = archive_uri.path
+    if archive_format == "tensogram" and archive_abs.lower().endswith(".zip"):
+        # Restore picks the reader by suffix, so a tensogram archive at a .zip path never restores.
+        raise click.UsageError(
+            "--archive names a .zip file, but the archive format is tensogram. "
+            "Name a .tgm file, or use --archive-format zip."
+        )
+    if archive_format == "tensogram":
+        echo_deprecation_notice()
     if archive_format == "zip" and archive_abs.lower().endswith(".tgm"):
         # Restore picks the reader by suffix, so a zip written to a .tgm path never restores.
         raise click.UsageError(
@@ -224,21 +241,24 @@ def create(
         )
     )
 
-    created = product.archive.create(
-        archive,
-        format=archive_format,
-        overwrite=overwrite,
-        group=group,
-        variables=variable_list,
-        start_date=start_date,
-        end_date=end_date,
-        compression=compression,
-        allow_nan=allow_nan,
-        allow_inf=allow_inf,
-        since=since,
-        warn=functools.partial(echo_rendered, err=True),
-        dry_run=dry_run,
-    )
+    with warnings.catch_warnings():
+        # The notice above is the command's own; the method's DeprecationWarning would repeat it.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        created = product.archive.create(
+            archive,
+            format=archive_format,
+            overwrite=overwrite,
+            group=group,
+            variables=variable_list,
+            start_date=start_date,
+            end_date=end_date,
+            compression=compression,
+            allow_nan=allow_nan,
+            allow_inf=allow_inf,
+            since=since,
+            warn=functools.partial(echo_rendered, err=True),
+            dry_run=dry_run,
+        )
     if isinstance(created, ArchiveCreatePlan):
         click.echo(f"[dry-run] Would archive: {target} -> {created.archive_path}")
         if created.since is not None:

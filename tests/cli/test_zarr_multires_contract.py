@@ -287,3 +287,87 @@ def test_library_multires_checks_written_store_when_name_differs(
         )
         builder.build(MultiresConfig(product=claimed, group="", resolutions=[2.0]))
     assert not (store / "multires").exists()
+
+
+@pytest.fixture
+def labelled_store(tmp_path: Path) -> Path:
+    """A one-group store labelled `precip_daily` on a 1-degree grid, as the guard baseline ran."""
+    store = tmp_path / "mr.zarr"
+    ds = xr.Dataset(
+        {"precipitation": (["timestamp", "lat", "lon"], np.ones((3, 4, 4), dtype="f4"))},
+        coords={
+            "timestamp": np.arange(3),
+            "lat": [0.0, 1.0, 2.0, 3.0],
+            "lon": [0.0, 1.0, 2.0, 3.0],
+        },
+    )
+    ds.to_zarr(store, group="default", zarr_format=3, consolidated=False)
+    stamp_label(store, "precip_daily")
+    return store
+
+
+def _multires_stdout(store: Path, *extra: str) -> str:
+    result = _invoke_multires(["-t", store.as_uri(), "-g", "default", *extra])
+    assert result.exit_code == 0, result.output
+    return result.stdout.replace(str(store.parent), "<WORK>")
+
+
+@pytest.mark.contract
+def test_multires_build_stdout_is_byte_stable(labelled_store: Path) -> None:
+    assert _multires_stdout(labelled_store) == (
+        '{\n  "product": "precip_daily",\n  "group": "default",\n'
+        '  "store_uri": "file://<WORK>/mr.zarr",\n  "layers": [\n'
+        '    "default/multires/1.0deg",\n    "default/multires/0.5deg"\n  ]\n}\n'
+    )
+
+
+@pytest.mark.contract
+def test_multires_dry_run_stdout_is_byte_stable(labelled_store: Path) -> None:
+    entry = '    {\n      "layer": "default/multires/%s",\n      "lat_factor": 1,\n      "lon_factor": 1,\n      "replaces_existing": false\n    }'  # fmt: skip
+    assert _multires_stdout(labelled_store, "--dry-run") == (
+        '{\n  "dry_run": true,\n  "product": "precip_daily",\n  "group": "default",\n'
+        '  "store_uri": "file://<WORK>/mr.zarr",\n  "layers": [\n'
+        '    "default/multires/1.0deg",\n    "default/multires/0.5deg"\n  ],\n  "plan": [\n'
+        f"{entry % '1.0deg'},\n{entry % '0.5deg'}\n  ]\n}}\n"
+    )
+
+
+@pytest.mark.contract
+def test_library_multires_build_returns_frozen_result(labelled_store: Path) -> None:
+    import dataclasses
+
+    import firecube
+
+    result_type = getattr(firecube, "MultiresResult", None)
+    with firecube.open_product(labelled_store.as_uri(), format="zarr") as p:
+        result = p.zarr.multires(group="default")
+
+    assert result_type is not None and isinstance(result, result_type)
+    assert (result.product, result.group) == ("precip_daily", "default")
+    assert result.store_uri.endswith("/mr.zarr")
+    assert result.layers == ("default/multires/1.0deg", "default/multires/0.5deg")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.group = "x"  # type: ignore[misc]
+
+
+@pytest.mark.contract
+def test_library_multires_dry_run_returns_frozen_plan(labelled_store: Path) -> None:
+    import dataclasses
+
+    import firecube
+    from firecube._api.zarr import MultiresPlan
+
+    plan_type = getattr(firecube, "MultiresPlan", None)
+    with firecube.open_product(labelled_store.as_uri(), format="zarr") as p:
+        plan = p.zarr.multires(group="default", dry_run=True)
+
+    assert plan_type is not None and isinstance(plan, plan_type)
+    assert isinstance(plan, MultiresPlan)
+    assert plan.layers == ("default/multires/1.0deg", "default/multires/0.5deg")
+    assert [(e.layer, e.lat_factor, e.lon_factor, e.replaces_existing) for e in plan.plan] == [
+        ("default/multires/1.0deg", 1, 1, False),
+        ("default/multires/0.5deg", 1, 1, False),
+    ]
+    assert isinstance(plan.plan, tuple)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        plan.group = "x"  # type: ignore[misc]

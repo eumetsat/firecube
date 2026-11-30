@@ -22,15 +22,15 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from firecube._product.advise import ProductAdvise
-from firecube._product.archive import ProductArchive
-from firecube._product.catalog import ProductCatalog
-from firecube._product.chunks import ProductChunks
-from firecube._product.ingest import run_ingest
-from firecube._product.parquet import ProductParquet
-from firecube._product.release import ProductRelease
-from firecube._product.snapshot import ProductSnapshot
-from firecube._product.zarr import ProductZarr
+from firecube._api.advise import ProductAdvise
+from firecube._api.archive import ProductArchive
+from firecube._api.catalog import ProductCatalog
+from firecube._api.chunks import ProductChunks
+from firecube._api.ingest import run_ingest
+from firecube._api.parquet import ProductParquet
+from firecube._api.release import ProductRelease
+from firecube._api.snapshot import ProductSnapshot
+from firecube._api.zarr import ProductZarr
 from firecube.core.product import open as _core_open
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding

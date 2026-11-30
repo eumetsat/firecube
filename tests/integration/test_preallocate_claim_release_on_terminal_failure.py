@@ -395,8 +395,8 @@ def test_preallocate_failure_logs_runnable_recovery_commands(
 
     logs = {r.getMessage().split(" ")[2]: r.msg for r in log_records}  # the logged `Message`
     assert "ChunkManager.clear_claim" in logs["release"]
-    assert "ChunkManager.abandon_run" in logs["record"]
-    assert "firecube chunks" not in logs["release"] + logs["record"]
+    assert "p.chunks.runs.abandon" in logs["record"]
+    assert "firecube chunks" not in logs["release"]
     run_id = logs["record"].split("preallocate run ")[1].split(": ")[0]
 
     def run_statuses() -> list[str]:

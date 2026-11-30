@@ -50,7 +50,7 @@ def test_file_uri_no_storage_flags(tmp_local_zarr: Path) -> None:
 
 
 def test_s3_uri_infers_storage_type(monkeypatch: Any, tmp_path: Path) -> None:
-    from firecube._product import catalog as catalog_module
+    from firecube._api import catalog as catalog_module
 
     class DummyIngestor:
         pass
@@ -127,7 +127,7 @@ def test_passes_typed_storage_session_downstream(
     monkeypatch: Any,
     tmp_local_zarr: Path,
 ) -> None:
-    from firecube._product import catalog as catalog_module
+    from firecube._api import catalog as catalog_module
 
     class DummyIngestor:
         pass

@@ -21,7 +21,7 @@ import zarr
 from click.testing import CliRunner
 
 import firecube
-from firecube._product.advise import GroupNotFoundError, NotAGroupError
+from firecube._api.advise import GroupNotFoundError, NotAGroupError
 from firecube.cli.main import cli
 from firecube.core.errors import ConfigurationError
 

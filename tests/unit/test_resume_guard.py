@@ -177,7 +177,7 @@ def test_non_terminal_run_blocks_and_names_abandon_command(tmp_path: Path) -> No
     message = str(excinfo.value)
     assert "run-alive" in message
     assert "Abandoning the run also releases the write claims it alone owns." in message
-    assert "ChunkManager.abandon_run" in message and "firecube chunks" not in message
+    assert "p.chunks.runs.abandon" in message and "--run-id" not in message
     root = manager.get_product_root(_PRODUCT)
     printed = render(excinfo.value)
     assert (

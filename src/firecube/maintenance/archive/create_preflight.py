@@ -118,7 +118,7 @@ def _preflight_create(
         ArchiveRefusedError: `since` names no base of a product with a recorded archive.
     """
     if archive_format not in _ARCHIVE_FORMATS:
-        raise ValueError(f"archive_format must be 'zip' or 'tensogram', not {archive_format!r}")
+        raise ValueError(f"format must be 'zip' or 'tensogram', not {archive_format!r}")
     if since is not None and archive_format == "tensogram":
         raise ConfigurationError(
             Message(

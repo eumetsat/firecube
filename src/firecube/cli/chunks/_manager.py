@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import os
-from pathlib import Path
 
 import click
 
@@ -35,35 +34,23 @@ def require_one_scope(target: str | None, all_products: bool) -> None:
         raise click.UsageError("Provide exactly one of --target or --all-products.")
 
 
-def scoped_products(
-    ctx: click.Context,
-    workspace: Path | None,
-    target: str | None,
-    all_products: bool,
-    *,
-    product_filesystem: bool = False,
-) -> list[Product]:
+def scoped_products(ctx: click.Context, target: str | None, all_products: bool) -> list[Product]:
     """Open the product at `target`, or with `all_products` every product under the base URI.
-
-    The `workspace` and `product_filesystem` arguments are accepted and ignored: a product's
-    control plane has no workspace and always deletes through the product filesystem.
 
     Raises:
         click.UsageError: Both or neither of `--target` and `--all-products` are given.
     """
     require_one_scope(target, all_products)
     if target:
-        return [target_product(ctx, workspace, target, product_filesystem=product_filesystem)]
-    return scan_products(ctx, workspace, product_filesystem=product_filesystem)
+        return [target_product(ctx, target)]
+    return scan_products(ctx)
 
 
-def target_product(
-    ctx: click.Context, workspace: Path | None, target: str, *, product_filesystem: bool = False
-) -> Product:
+def target_product(ctx: click.Context, target: str) -> Product:
     """Open the product at `target`, under the label the store records.
 
     The [storage] configuration supplies driver settings only, never a base URI. The product
-    stays open until the command ends. `workspace` and `product_filesystem` are ignored.
+    stays open until the command ends.
 
     Raises:
         click.BadParameter: `target` is not an admitted product URI.
@@ -76,9 +63,7 @@ def target_product(
     return product
 
 
-def scan_products(
-    ctx: click.Context, workspace: Path | None, *, product_filesystem: bool = False
-) -> list[Product]:
+def scan_products(ctx: click.Context) -> list[Product]:
     """Open each product store under the [storage] base URI, until the command ends.
 
     Prints the base URI to stderr before any storage call. Opens each store by its own

@@ -161,7 +161,7 @@ def list_cmd(
     plane. shows run status (started, complete, failed, abandoned, damaged),
     timestamps, and span counts. a damaged run shows why its record is unreadable.
     use to identify stuck or failed runs before abandoning"""
-    product = target_product(ctx, workspace, target)
+    product = target_product(ctx, target)
     product_name = product.label
     runs = product.records.list_runs(status=status, order="listing")
 
@@ -295,7 +295,7 @@ def abandon_cmd(
         raise click.UsageError("Provide exactly one of --run-id or --all-stale.")
 
     if all_stale:
-        product = target_product(ctx, workspace, target)
+        product = target_product(ctx, target)
         product_name = product.label
         effective_dry_run = dry_run or not yes_i_really_mean_it
         sweep = product.chunks.runs.abandon_stale(reason=reason, dry_run=effective_dry_run)
@@ -320,7 +320,7 @@ def abandon_cmd(
         # asks first, and the abandon then fails on the label. Any other error from opening
         # the store or reading the run propagates, so no prompt precedes a failed read.
         try:
-            product = target_product(ctx, workspace, target)
+            product = target_product(ctx, target)
         except ProductLabelMissingError:
             product = None
         else:
@@ -332,7 +332,7 @@ def abandon_cmd(
         click.confirm(f"Abandon run '{run_id}'?", abort=True)
 
     if product is None:
-        product = target_product(ctx, workspace, target)
+        product = target_product(ctx, target)
     product_name = product.label
     if dry_run:
         # The dry run reads the run as the abandon would, and writes nothing.
@@ -346,7 +346,8 @@ def abandon_cmd(
             click.echo(f"[dry-run] {leave} The abandon needs --yes-i-really-mean-it.")
         return
 
-    result = product.chunks.runs.abandon(run_id, reason=reason)
+    # The flag, or the confirmation above, has acknowledged the abandon by now.
+    result = product.chunks.runs.abandon(run_id, reason=reason, yes_i_really_mean_it=True)
     if not result.abandoned:
         click.echo(f"Run {run_id} already terminal with status={result.status}")
     else:

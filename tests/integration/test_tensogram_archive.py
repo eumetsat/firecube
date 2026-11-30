@@ -605,7 +605,7 @@ def test_tensogram_order_restore_folds_the_history_as_the_source_did(
 
     run("zarr", "preallocate", plugin, *target, *store)
     ids = iter(["zz-first", "mm-second", "aa-third"])
-    monkeypatch.setattr("firecube._product.ingest.ensure_run_id", lambda **_: next(ids))
+    monkeypatch.setattr("firecube._api.ingest.ensure_run_id", lambda **_: next(ids))
     ingest = ["ingest", plugin, "--input-data", "file:///tmp", "--option", "no_progress=true"]
     for first, last, options in ((0, 100, []), (100, 200, []), (100, 200, ["force_reingest=true"])):
         flags = [a for option in options for a in ("--option", option)]

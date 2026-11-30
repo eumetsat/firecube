@@ -92,7 +92,7 @@ def _preflight_restore(
             archive, or the target holds a store and `overwrite` is not set.
     """
     if archive_format not in _ARCHIVE_FORMATS:
-        raise ValueError(f"archive_format must be 'zip' or 'tensogram', not {archive_format!r}")
+        raise ValueError(f"format must be 'zip' or 'tensogram', not {archive_format!r}")
     if source is not None and (source.archive_path, source.archive_format) != (
         archive_path,
         archive_format,

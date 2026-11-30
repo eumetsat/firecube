@@ -31,6 +31,8 @@ list starts empty and every addition is a conscious exception.
 
 from __future__ import annotations
 
+import dataclasses
+import importlib.util
 import re
 import textwrap
 from collections.abc import Iterator
@@ -106,6 +108,17 @@ def _shown(expr: Any, mode: str) -> Iterator[str]:
             yield from _shown(element, mode)
 
 
+def _names(expr: Any) -> Iterator[griffe.ExprName]:
+    """Yield every referenced symbol of an expression; a dotted reference is its last name."""
+    if isinstance(expr, griffe.ExprAttribute):
+        yield from _names(expr.last)
+    elif isinstance(expr, griffe.ExprName):
+        yield expr
+    elif isinstance(expr, griffe.Expr):
+        for element in expr:
+            yield from _names(element)
+
+
 def test_product_page_renders_no_private_names() -> None:
     """The product page must not show a private name in a base, signature or default.
 
@@ -124,18 +137,73 @@ def test_product_page_renders_no_private_names() -> None:
     offenders: list[str] = []
     visited = 0
 
+    # A firecube type is public when it is in one of the three export lists. Objects are
+    # compared by identity, so a re-export under another module path still counts.
+    # firecube.errors does not exist yet: absent means empty.
+    lists = ("firecube", "firecube.plugin_sdk", "firecube.errors")
+    modules = [importlib.import_module(n) for n in lists if importlib.util.find_spec(n)]
+    exported = [getattr(m, n) for m in modules for n in getattr(m, "__all__", ())]
+
+    def is_exported(path: str) -> bool:
+        parts = path.split(".")
+        for cut in range(len(parts), 0, -1):
+            try:
+                target: Any = importlib.import_module(".".join(parts[:cut]))
+            except ImportError:
+                continue
+            for attr in parts[cut:]:
+                target = getattr(target, attr, None)
+            return any(target is item for item in exported)
+        return False
+
+    # A family is firecube.Product or a Product* class in firecube.__all__, ProductRecords
+    # included. A Product* dataclass (ProductLocation) is a result record, not a family.
+    families = {
+        f"firecube.{name}"
+        for name in importlib.import_module("firecube").__all__
+        if name.startswith("Product")
+        and not dataclasses.is_dataclass(getattr(importlib.import_module("firecube"), name))
+    }
+
+    # The one exemption: the two StorageDriverConfig constructors take a StorageConfig.
+    exempt = (
+        "StorageDriverConfig.from_storage_config",
+        "StorageDriverConfig.from_storage_config_or_default",
+    )
+
     # Any: the library types its options object as a bare PydanticDataclass without the fields.
     def visit(obj: Any, opts: Any, where: str, root: bool) -> None:
         nonlocal visited
         visited += 1
 
+        # The fields of a result record render without their field-only types being exported.
+        field = obj.is_attribute and obj.parent.is_class and where.rsplit(".", 1)[0] not in families
+
         def check(expr: Any, label: str) -> None:
             names = _shown(expr, opts.annotations_path)
             offenders.extend(f"{where}{label}: {n}" for n in names if _private_segment(n))
+            for expr_name in () if field else _names(expr):
+                path = expr_name.canonical_path
+                # griffe resolves a bare `datetime` in SpanInfo to its own property of that name.
+                path = "datetime.datetime" if path.endswith(".SpanInfo.datetime") else path
+                if (
+                    path.startswith("firecube.")
+                    and not is_exported(path)
+                    and not (
+                        path == "firecube.core.config.StorageConfig" and where.endswith(exempt)
+                    )
+                ):
+                    offenders.append(f"{where}{label}: {path} is in no export list")
 
         if obj.is_class and opts.show_bases:
             for base in obj.bases:
                 check(base, " base")
+        if obj.is_class and where in families:
+            # A rendered family or ProductRecords __init__ is itself an offender; a result lists fields.
+            inits = {k: v for k, v in obj.all_members.items() if k == "__init__"}
+            members = opts.members if root else None
+            if do_filter_objects(inits, filters=opts.filters, members_list=members):
+                offenders.append(f"{where}.__init__ is rendered")
         if obj.is_function:
             shown = list(obj.overloads or []) if opts.show_overloads else []
             if not (shown and opts.overloads_only):

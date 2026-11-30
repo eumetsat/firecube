@@ -76,7 +76,7 @@ def test_target_product_uses_default_driver_when_storage_config_missing(
     monkeypatch.setattr(manager_module, "get_storage_config", lambda *args, **kwargs: None)
 
     ctx = _make_ctx(temp_workspace)  # the context closes the product when it is collected
-    product = manager_module.target_product(ctx, temp_workspace, "file:///tmp/TEST_PRODUCT.zarr")
+    product = manager_module.target_product(ctx, "file:///tmp/TEST_PRODUCT.zarr")
 
     assert calls == [None]
     assert _manager_drivers_after(monkeypatch, product) == [
@@ -117,7 +117,7 @@ def test_target_product_uses_storage_config_driver_when_present(
     )
 
     ctx = _make_ctx(temp_workspace)  # the context closes the product when it is collected
-    product = manager_module.target_product(ctx, temp_workspace, "s3://bucket/TEST_PRODUCT.zarr")
+    product = manager_module.target_product(ctx, "s3://bucket/TEST_PRODUCT.zarr")
 
     assert calls == [storage_config]
     assert _manager_drivers_after(monkeypatch, product) == [

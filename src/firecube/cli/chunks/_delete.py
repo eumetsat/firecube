@@ -15,11 +15,12 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import click
 
-from firecube import Product
+from firecube import ChunkDeletionResult, Product
 from firecube.cli._errors import render
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._shared_options import all_products_flag, target_uri_option
@@ -204,7 +205,7 @@ def delete_cmd(
         after_dt = parse_datetime(start_str.strip())
         before_dt = parse_datetime(end_str.strip())
 
-    products = scoped_products(ctx, workspace, target, all_products, product_filesystem=True)
+    products = scoped_products(ctx, target, all_products)
     plans = [
         (
             product,
@@ -269,29 +270,34 @@ def delete_cmd(
             )
         return
 
-    deleted_chunks = deleted_size = records_without_storage = 0
-    storage_errors: list[str] = []
-    manifest_errors: list[str] = []
-    for product, plan in planned:
-        deleted = product.chunks.delete(
-            plan, manifest_only=manifest_only, storage_only=storage_only
-        )
-        deleted_chunks += deleted.deleted_chunks
-        deleted_size += deleted.deleted_size_bytes
-        records_without_storage += deleted.records_without_storage
-        storage_errors.extend(deleted.storage_errors)
-        manifest_errors.extend(deleted.manifest_errors)
+    results: list[ChunkDeletionResult] = []
+    try:
+        for product, plan in planned:
+            results.append(
+                product.chunks.delete(plan, manifest_only=manifest_only, storage_only=storage_only)
+            )
+    except Exception:
+        # A refusal at a later product leaves the earlier ones deleted: say what they lost.
+        if results:
+            _echo_deletion_summary(results, manifest_only=manifest_only)
+        raise
+    _echo_deletion_summary(results, manifest_only=manifest_only)
 
-    click.echo(f"\nDeleted {deleted_chunks:,} chunks")
-    _echo_size("Size: ", deleted_size)
+
+def _echo_deletion_summary(results: Sequence[ChunkDeletionResult], *, manifest_only: bool) -> None:
+    """Print what the finished deletions removed, and the errors they met."""
+    click.echo(f"\nDeleted {sum(r.deleted_chunks for r in results):,} chunks")
+    _echo_size("Size: ", sum(r.deleted_size_bytes for r in results))
     if not manifest_only:
-        _echo_records_without_storage(records_without_storage)
+        _echo_records_without_storage(sum(r.records_without_storage for r in results))
 
+    storage_errors = [error for r in results for error in r.storage_errors]
     if storage_errors:
         click.echo(f"\nStorage errors: {len(storage_errors)}")
         for error in storage_errors[:5]:
             click.echo(f"  - {error}")
 
+    manifest_errors = [error for r in results for error in r.manifest_errors]
     if manifest_errors:
         click.echo(f"\nManifest errors: {len(manifest_errors)}")
         for error in manifest_errors:
@@ -365,7 +371,7 @@ def delete_span_cmd(
     removes data written as part of a particular ingestion span or run.
     CAUTION: data removed from storage cannot be recovered -- use --dry-run
     first"""
-    product = target_product(ctx, workspace, target)
+    product = target_product(ctx, target)
     # An empty --run-id, --batch-id or --group filters nothing.
     plan = product.chunks.delete_span_plan(
         run_id=run_id or None,

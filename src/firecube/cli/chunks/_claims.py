@@ -76,7 +76,7 @@ def list_cmd(
     claims clear to release them"""
     rows: list[tuple[Product, ClaimInfo]] = [
         (product, claim)
-        for product in scoped_products(ctx, workspace, target, all_products)
+        for product in scoped_products(ctx, target, all_products)
         for claim in product.records.held_claims(order="listing")
     ]
     claims = [claim for _product, claim in rows]
@@ -195,7 +195,7 @@ def clear_cmd(
     if dry_run and not all_stale:
         raise click.UsageError("--dry-run is only supported with --all-stale.")
 
-    product = target_product(ctx, workspace, target)
+    product = target_product(ctx, target)
     product_name = product.label
 
     if all_stale:

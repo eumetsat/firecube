@@ -581,7 +581,7 @@ def test_another_writers_question_reports_a_resume_that_continues_a_failed_run(
 
         monkeypatch.setattr(FsspecFilesystem, name, ask_after_first_publication)
     # A retried pod reuses its run id; the CLI offers no flag for it, so the id is fixed here.
-    monkeypatch.setattr("firecube._product.ingest.ensure_run_id", lambda **_: "redo")
+    monkeypatch.setattr("firecube._api.ingest.ensure_run_id", lambda **_: "redo")
     args = _ingest_args(store)[:-4]  # without the slot range, so the run id stays as fixed
     result = CliRunner().invoke(cli, [*args, "--option", "resume_existing=true"])
 

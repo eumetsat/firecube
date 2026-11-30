@@ -32,7 +32,7 @@ from typing import Any, Literal
 OPERATION_FUNCTIONS: Mapping[str, str] = MappingProxyType(
     {
         "adopt_product": "firecube.maintenance.zarr.metadata.adopt_product",
-        "abandon_run": "firecube.core.controlplane.manager.ChunkManager.abandon_run",
+        "abandon_run": "p.chunks.runs.abandon, or the command `firecube chunks runs abandon`",
         "clear_claim": "firecube.core.controlplane.manager.ChunkManager.clear_claim",
         "write_checkpoint": "firecube.core.controlplane.manager.ChunkManager.write_checkpoint",
         "delete_span": "firecube.core.controlplane.manager.ChunkManager.delete_spans",

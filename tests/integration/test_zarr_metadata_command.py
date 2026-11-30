@@ -40,7 +40,7 @@ import zarr
 from click.testing import CliRunner
 from numcodecs import Blosc, Zstd
 
-import firecube._product.zarr as product_zarr
+import firecube._api.zarr as product_zarr
 import firecube.maintenance.zarr.metadata.adopt as adopt_module
 import firecube.maintenance.zarr.metadata.run as run_module
 from firecube import open_product

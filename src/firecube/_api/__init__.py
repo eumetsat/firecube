@@ -24,20 +24,20 @@ import this package.
 
 from __future__ import annotations
 
-from firecube._product.advise import ProductAdvise
-from firecube._product.archive import ProductArchive, restore_archive
-from firecube._product.catalog import ProductCatalog
-from firecube._product.chunks import (
+from firecube._api.advise import ProductAdvise
+from firecube._api.archive import ProductArchive, restore_archive
+from firecube._api.catalog import ProductCatalog
+from firecube._api.chunks import (
     ProductChunkClaims,
     ProductChunkCompact,
     ProductChunkRuns,
     ProductChunks,
 )
-from firecube._product.parquet import ProductParquet
-from firecube._product.product import Product, ProductLocation, list_products, open_product
-from firecube._product.release import ProductRelease
-from firecube._product.snapshot import ProductSnapshot
-from firecube._product.zarr import ProductZarr, ProductZarrIndex, ProductZarrMetadata
+from firecube._api.parquet import ProductParquet
+from firecube._api.product import Product, ProductLocation, list_products, open_product
+from firecube._api.release import ProductRelease
+from firecube._api.snapshot import ProductSnapshot
+from firecube._api.zarr import ProductZarr, ProductZarrIndex, ProductZarrMetadata
 
 __all__ = [
     "Product",

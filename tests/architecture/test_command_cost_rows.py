@@ -24,7 +24,7 @@ New file because no architecture test enumerates the CLI commands against cost t
    a row with no command, fail. The tree is read from the registered ``.commands`` of each
    group, so a command that a plugin adds under ``firecube.plugin_cli`` is never walked and the
    result does not depend on what is installed. Two more classes follow, both added to the
-   plan by the maintainer's decision: ``NO_HISTORY_READ`` (proved, item 3) and
+   plan to record how a command is shown flat: ``NO_HISTORY_READ`` (proved, item 3) and
    ``NO_HISTORY_OBSERVED`` (observed, item 4).
 2. The collection methods and the full-scan primitives that read the whole history are called
    only from the rows of ``_CALLERS``, found by AST over ``src/firecube``. A new caller fails;
@@ -158,7 +158,7 @@ DEFERRED_V020 = frozenset(
     {
         # Each reads the whole run history through a collection method or a full scan:
         "adopt",  # _scan_runs
-        "chunks delete-span",  # list_spans
+        "chunks delete-span",  # delete_span_plan lists every span (list_spans); no bounded query yet
         "snapshot take",  # list_snapshots
         "release diff",  # _list_run_journals, through the applied metadata revisions
         "zarr metadata list",  # _scan_runs and _list_run_journals: one read per prior run
@@ -202,8 +202,8 @@ _DRIVERS = "core/filesystem/"
 
 # One row per caller: "path below src/firecube | enclosing scope | names called there".
 _CALLER_ROWS = """
-    _product/chunks.py | ProductChunks.delete_span_plan | list_spans
-    _product/parquet.py | _list_parquet_files | find
+    _api/chunks.py | ProductChunks.delete_span_plan | list_spans
+    _api/parquet.py | _list_parquet_files | find
     cli/chunks/_claims.py | list_cmd | held_claims
     cli/chunks/_list.py | list_cmd | list_spans
     cli/chunks/_runs.py | list_cmd | list_runs
@@ -224,11 +224,11 @@ _CALLER_ROWS = """
     core/controlplane/_projection.py | ManifestProjection.list_chunks | _load_history_records
     core/controlplane/_projection.py | ManifestProjection.list_runs | _list_run_entries
     core/controlplane/_projection.py | ManifestProjection.parse_manifest | list_chunks
-    core/controlplane/_wal_writer.py | ManifestWalWriter._refuse_changed_since | list_chunks | the commit-time ledger head lookup of chunks delete, approved by the maintainer
+    core/controlplane/_wal_writer.py | ManifestWalWriter._refuse_changed_since | list_chunks | the commit-time ledger head lookup of chunks delete, a bounded lookup that the delete cost row allows
     core/controlplane/_wal_writer.py | _RemovalPlanner.plan | list_chunks
     core/controlplane/claims.py | FilesystemClaimService.list_stale_claims | list_claims
     core/controlplane/deletion.py | DeletionEngine._find_collateral_spans | list_chunks
-    core/controlplane/deletion.py | DeletionEngine._refuse_stale_plan | list_chunks | the stale-plan ledger head lookup of chunks delete, approved by the maintainer
+    core/controlplane/deletion.py | DeletionEngine._refuse_stale_plan | list_chunks | the stale-plan ledger head lookup of chunks delete, a bounded lookup that the delete cost row allows
     core/controlplane/deletion.py | DeletionEngine.create_deletion_plan | list_chunks
     core/controlplane/deletion.py | DeletionEngine.delete_spans | list_chunks
     core/controlplane/inventories.py | build_digest_inventory | find
@@ -267,7 +267,7 @@ _CALLER_ROWS = """
     ingestor/runtime/resume_guard.py | ResumeGuard._active_failed_run_spans | list_spans
     ingestor/runtime/resume_guard.py | ResumeGuard._check_completed_spans_for_slot_overlap | list_spans
     ingestor/runtime/resume_guard.py | ResumeGuard._enforce | list_spans
-    ingestor/runtime/resume_guard.py | ResumeGuard._failed_run_ids | list_runs | NAMED EXCEPTION: the refused plain rerun is flat in prior runs except while a failed run still holds listed spans; it then reads the whole history (maintainer's decision, documented)
+    ingestor/runtime/resume_guard.py | ResumeGuard._failed_run_ids | list_runs | NAMED EXCEPTION: the refused plain rerun is flat in prior runs except while a failed run still holds listed spans; it then reads the whole history
     maintenance/archive/incremental.py | _journaled_archives | _list_run_journals, _scan_runs
     maintenance/archive/incremental.py | _recorded_archive | list_releases
     maintenance/release/create.py | _resume_state | list_releases

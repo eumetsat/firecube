@@ -24,9 +24,10 @@ import functools
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
-from firecube._product._plugin import (
+from firecube._api._plugin import (
     build_plugin,
     configure_plugin,
     require_direct_zarr,
@@ -79,6 +80,9 @@ _PREALLOCATE_LOG = logging.getLogger("firecube.ingestor.runtime.preallocate")
 _INDEX_LOG = logging.getLogger("firecube.ingestor.runtime.index_record")
 
 _WRITE_MODES = ("staged", "direct")
+
+#: The `on_timeout` values the CLI `zarr validate` takes.
+_ON_TIMEOUT = ("warn", "fail")
 
 
 def _ignore_line(line: str) -> None:
@@ -177,6 +181,59 @@ class ZarrValidation:
         }
 
 
+@dataclass(frozen=True)
+class MultiresResult:
+    """The layers one multires build wrote.
+
+    Attributes:
+        product: The product label.
+        group: The group that holds the dataset; empty for the root.
+        store_uri: The URI of the store the layers went to.
+        layers: The path of each layer the build wrote.
+    """
+
+    product: str
+    group: str
+    store_uri: str
+    layers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MultiresPlanEntry:
+    """One layer a multires dry run would write.
+
+    Attributes:
+        layer: The path of the layer.
+        lat_factor: The coarsening factor along latitude.
+        lon_factor: The coarsening factor along longitude.
+        replaces_existing: Whether a layer at that path exists and the build would replace it.
+    """
+
+    layer: str
+    lat_factor: int
+    lon_factor: int
+    replaces_existing: bool
+
+
+@dataclass(frozen=True)
+class MultiresPlan:
+    """The layers a multires dry run would write; the dry run wrote nothing.
+
+    Attributes:
+        product: The product label.
+        group: The group that holds the dataset; empty for the root.
+        store_uri: The URI of the store the layers would go to.
+        layers: The path of each planned layer.
+        plan: One entry per planned layer.
+    """
+
+    product: str
+    group: str
+    store_uri: str
+    layers: tuple[str, ...]
+    plan: tuple[MultiresPlanEntry, ...]
+
+
 def _validation_from_report(report: ZarrValidationReport) -> ZarrValidation:
     """Return the frozen public copy of an engine validation report."""
     return ZarrValidation(
@@ -184,16 +241,20 @@ def _validation_from_report(report: ZarrValidationReport) -> ZarrValidation:
         group=report.group,
         shape=tuple(report.shape),
         chunk_shape=tuple(report.chunk_shape),
-        expected_chunks=dict(report.expected_chunks),
-        max_indices=dict(report.max_indices),
+        expected_chunks=MappingProxyType(dict(report.expected_chunks)),
+        max_indices=MappingProxyType(dict(report.max_indices)),
         extra_chunks=tuple(report.extra_chunks),
         budget_exceeded=report.budget_exceeded,
         chunks_processed=report.chunks_processed,
         arrays_checked=tuple(report.arrays_checked),
-        absent_chunk_indices={k: tuple(v) for k, v in report.absent_chunk_indices.items()},
+        absent_chunk_indices=MappingProxyType(
+            {k: tuple(v) for k, v in report.absent_chunk_indices.items()}
+        ),
         info_notes=tuple(report.info_notes),
         validity_issues=tuple(report.validity_issues),
-        static_marker_failures=tuple(dict(item) for item in report.static_marker_failures),
+        static_marker_failures=tuple(
+            MappingProxyType(dict(item)) for item in report.static_marker_failures
+        ),
         is_valid=report.is_valid,
     )
 
@@ -514,7 +575,7 @@ class ProductZarr:
         lat_name: str = "lat",
         lon_name: str = "lon",
         dry_run: bool = False,
-    ) -> dict[str, Any]:
+    ) -> MultiresResult | MultiresPlan:
         """Build multi-resolution layers of one dataset of the product, in place.
 
         Args:
@@ -523,10 +584,10 @@ class ProductZarr:
             time_dim_name: The time dimension of the dataset.
             lat_name: The 1-D latitude coordinate to coarsen.
             lon_name: The 1-D longitude coordinate to coarsen.
-            dry_run: Make the same checks from reads only and return the plan under `"plan"`.
+            dry_run: Make the same checks from reads only, write nothing and return a plan.
 
         Returns:
-            What the build wrote, or the plan of a dry run.
+            A `MultiresResult` for a build, or a `MultiresPlan` for a dry run.
 
         Raises:
             ValueError: The dataset cannot be opened.
@@ -544,7 +605,29 @@ class ProductZarr:
             lon_name=lon_name,
         )
         builder = ZarrMultiresBuilder(product, storage_config=_storage_config(product))
-        return builder.build(config, dry_run=dry_run)
+        built = builder.build(config, dry_run=dry_run)
+        if dry_run:
+            return MultiresPlan(
+                product=built["product"],
+                group=built["group"],
+                store_uri=built["store_uri"],
+                layers=tuple(built["layers"]),
+                plan=tuple(
+                    MultiresPlanEntry(
+                        layer=entry["layer"],
+                        lat_factor=entry["lat_factor"],
+                        lon_factor=entry["lon_factor"],
+                        replaces_existing=entry["replaces_existing"],
+                    )
+                    for entry in built["plan"]
+                ),
+            )
+        return MultiresResult(
+            product=built["product"],
+            group=built["group"],
+            store_uri=built["store_uri"],
+            layers=tuple(built["layers"]),
+        )
 
     def consolidate_time_coord(
         self,
@@ -614,7 +697,8 @@ class ProductZarr:
             The report, with the findings that make it invalid.
 
         Raises:
-            ConfigurationError: The product was not opened as `zarr`.
+            ConfigurationError: The product was not opened as `zarr`, or `on_timeout` is not
+                `"warn"` or `"fail"`.
             FileNotFoundError: The group does not exist in the product.
             ValueError: The group cannot be validated.
             TimeoutError: `on_timeout` is `"fail"` and a budget ran out.
@@ -626,6 +710,8 @@ class ProductZarr:
                 "zarr.validate needs a product opened with format 'zarr'; "
                 f"this product was opened with format {product.identity.format!r}."
             )
+        if on_timeout not in _ON_TIMEOUT:
+            raise ConfigurationError(f"on_timeout must be 'warn' or 'fail', not {on_timeout!r}.")
         report = validate_group_with_fs(
             product.session.fs(),
             product.identity.product_uri,

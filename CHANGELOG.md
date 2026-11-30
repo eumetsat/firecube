@@ -13,19 +13,22 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 - The module `firecube.plugin_sdk` holds every Firecube name a plugin imports:
   templates, hooks, context and result types, array specs, errors, and the
-  storage and time helpers. It carries 106 names. 102 come from the two modules
-  `firecube.ingestor.api` and `firecube.core.api`. 4 are the strict-compare
-  names. It loads no Click and no CLI module. Import the Firecube
+  storage and time helpers. It carries 108 names. 102 come from the two modules
+  `firecube.ingestor.api` and `firecube.core.api`. 6 are the strict-compare
+  names. They are the function `strict_compare_zarr_stores`, the three types
+  `StrictCompareReport`, `StrictDifference` and `StrictDifferenceKind`, and the
+  two layout types `StoredLayout` and `LayoutDifference`. It loads no Click and
+  no CLI module. Import the Firecube
   names that your plugin uses from `firecube.plugin_sdk`. The page
   `docs/reference/plugin-sdk.md` lists them.
 - The top-level module `firecube` is the Python door for code that works on a
   product. It exports `open_product`, `Product`, `restore_archive` and
   `discover`. It also exports the result and request types and the definition
   types, such as `ZarrArraySpec`, `ZarrGroupSpec` and `IndexSpec`. It exports
-  the marker constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED`. It exports
-  the layout types `StoredLayout` and `LayoutDifference` of a strict comparison.
-  `firecube.plugin_sdk` does not export the marker constants and the layout
-  types. A name loads on its first access, so `import firecube` imports no
+  the marker constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED`. It does not
+  export the layout types `StoredLayout` and `LayoutDifference` of a strict
+  comparison. `firecube.plugin_sdk` exports them. `firecube.plugin_sdk` does not
+  export the marker constants. A name loads on its first access, so `import firecube` imports no
   maintenance or ingestor module. The page `docs/reference/product.md` lists
   the names.
 - `firecube.open_product` opens a product store. Use it as a
@@ -69,8 +72,9 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     product, so it is the function `firecube.restore_archive(archive, target, ...)`.
     Each takes the archive once, as a `file://` URI. A plain path raises
     `ValueError`. The suffix names the format: `.zip` is `zip` and `.tgm` is
-    `tensogram`. The keyword `format=` overrides the suffix. `p.archive.create()`
-    takes no exclusive claim.
+    `tensogram`. The keyword `format=` decides a name that has no such suffix.
+    A `format=` that contradicts the suffix raises `ValueError`.
+    `p.archive.create()` takes no exclusive claim.
   - Release: `p.release.create()`, `p.release.verify()`, `p.release.diff()`,
     `p.release.export()` and `p.release.open_store()`.
   - Snapshot: `p.snapshot.take()` and `p.snapshot.restore()`.
@@ -99,7 +103,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     `p.chunks.delete_span(plan)` takes `dry_run`, `force`, `time_dim` and
     `yes_i_really_mean_it`.
   - `delete` and `delete_span` raise `ConfigurationError` for a plan that
-    another product, or another storage endpoint, made.
+    another product, or another storage endpoint, made. They also raise it for
+    a plan that their planning method did not make.
   - `p.chunks.runs.abandon()` and `p.chunks.runs.abandon_stale()` abandon runs.
   - `p.chunks.claims.clear()` and `p.chunks.claims.clear_stale()` clear claims.
   - `p.chunks.compact.rebuild()` and `p.chunks.compact.status()` rebuild and
@@ -124,12 +129,31 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     format. It raises `ConfigurationError` that names both formats.
     `p.advise` and `p.zarr.validate()` need `zarr`. `p.parquet` needs `parquet`.
     `p.chunks` and `p.catalog` take every format.
-- `firecube` exports 32 more names, 111 in all. They are the seven families
-  `ProductChunks`, `ProductChunkRuns`, `ProductChunkClaims`,
+- `firecube` exports 109 names in all. The methods of the product add 32 of
+  them. They are the seven families `ProductChunks`, `ProductChunkRuns`, `ProductChunkClaims`,
   `ProductChunkCompact`, `ProductAdvise`, `ProductCatalog` and `ProductParquet`.
   They are also `list_products`, 20 frozen result types, and four existing
   types: `IngestResult`, `DiscoveryRequest`, `SourceItem` and
   `ResolvedIndexRecord`. The page `docs/reference/product.md` lists them.
+  - The four names `ProductIdentity`, `RevisionRun`, `MultiresResult` and
+    `MultiresPlan` are exported too. A public signature names each of them.
+  - A type that is only a field of a result is not exported. An example is the
+    entry type of `MultiresPlan`.
+- The module `firecube.errors` holds the Firecube-specific errors of the
+  public surface. Import them from it. The page `docs/reference/exceptions.md`
+  lists them.
+  - It has 57 names: `FirecubeError` and the 56 Firecube classes that the
+    `Raises` sections name.
+  - A public call also raises documented built-ins, such as `TypeError`,
+    `ValueError`, `FileNotFoundError` and `RuntimeError`. The module does not
+    hold them.
+  - Each name is the class that its defining module defines. An `except` clause
+    that names the old module keeps matching.
+  - Every class derives from `FirecubeError`, so `except FirecubeError` catches
+    each of them. Before, `GroupNotFoundError` was only a `KeyError` and
+    `NotAGroupError` was only a `ValueError`. They keep these bases.
+  - `import firecube.errors` imports no maintenance or ingestor module. A name
+    loads on its first access.
 - `p.ingest` runs a plugin into the product as one recorded run, from Python.
   It takes the plugin as a class or as its registered name, never as an
   instance. It takes the source URIs, the options, the resume and force
@@ -607,7 +631,33 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `p.archive.create()` and `firecube.restore_archive()` take the archive once.
   Before, they took the reference, the local path and the format as three
   keywords. Pass the archive as a `file://` URI, as `--archive` takes it. Drop
-  `archive_path=` and `archive_format=`. Pass `format=` to override the suffix.
+  `archive_path=` and `archive_format=`. Pass `format=` only for a name that has
+  no `.zip` or `.tgm` suffix.
+- `p.archive.create()` and `firecube.restore_archive()` admit an archive as the
+  CLI does. One admission serves both calls.
+  - A `file://` URI that names a host, such as `file://localhost/x.zip`, raises
+    `ValueError`. The text is the text of `--archive`.
+  - A `format=` that contradicts the suffix raises `ValueError` before any
+    write. `format="zip"` on a `.tgm` name and `format="tensogram"` on a `.zip`
+    name are examples.
+  - An unknown `format=` raises a `ValueError` that names `format`, not
+    `archive_format`.
+  - A call that creates a Tensogram archive raises `DeprecationWarning`. The text
+    is the text of the CLI notice.
+  - `firecube archive create --archive file:///x.zip --archive-format
+    tensogram`: before, it exited 0 and wrote a Tensogram archive under a `.zip`
+    name that `archive restore` cannot read. Now it exits 2 before any write.
+    It prints this on stderr, with a blank line before the last line:
+
+    ```text
+    Usage: firecube archive create [OPTIONS]
+    Try 'firecube archive create --help' for help.
+
+    Error: --archive names a .zip file, but the archive format is tensogram. Name a .tgm file, or use --archive-format zip.
+    ```
+- The `RuntimeError` of a closed handle ends with `open it again to use it`.
+  Before, it said `open it again to build a manager`. The public class has no
+  manager.
 - `p.ingest` refuses the key `run_id` in `options`. The engine assigns the run
   id. Do not pass the key in `options`.
 - The four checks of an ingest input exist once, in `p.ingest`. The order is
@@ -615,8 +665,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   The CLI maps each library error to its exit code and message.
 - `firecube chunks delete` and `firecube chunks delete-span` refuse a plan when
   the store changed since the plan was made. The command exits 1 and prints
-  `The records of ... changed since the plan was made`. Before, the command
-  deleted what it found. Run the command again to make a new plan.
+  `The records of ... changed since the plan was made`. Before, the common
+  race was a reingest during the confirmation prompt. The command then kept
+  the data and exited 0 with a warning. Run the command again to make a new
+  plan.
   - A changed store is a planned record that was rewritten, trimmed or deleted,
     or the same store reached through another endpoint.
   - A writer that publishes in the instant after the last check can still cost
@@ -626,6 +678,80 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     detected.
   - The deletion makes two more ledger head lookups. The cost row
     `cost_chunks_delete` is 5 traversals, not 3.
+  - `firecube chunks delete-span` also makes more storage calls. The seeded cube
+    of its cost test costs 145 storage calls on `fsspec` (measured). The same
+    test counted 132 before the work of the public `Product` surface
+    (measured).
+  - A test pins the number 145. The command stays among the commands that read
+    the whole history of runs until v0.2.0, because `delete_span_plan` lists
+    every span.
+- `firecube chunks delete --all-products` prints the summary of the products that
+  it already deleted when a later product refuses a stale plan. The command then
+  prints the same `Error:` line and exits 1. Before, it printed the `Error:` line
+  and no summary, so the output did not show which products it had deleted.
+- A deletion plan is opaque. `ChunkDeletionPlan` and `SpanDeletionPlan` have no
+  public constructor and compare by identity.
+  - A plan holds a private snapshot that it took when `delete_plan` or
+    `delete_span_plan` made it. `delete` and `delete_span` act on that snapshot
+    only.
+  - `plan.chunks` and `plan.spans` are a listing for the reader. If you edit
+    them, the deletion does not change. `plan.bases` is read-only.
+  - A plan that `delete_plan` or `delete_span_plan` made in this process works
+    on every handle of the same store, a handle that you opened later included.
+    A handle of another store refuses it.
+  - A plan has no public constructor. Building a plan, or calling
+    `dataclasses.replace` on one, raises `TypeError`.
+  - A plan that reaches `delete` or `delete_span` and was not returned by the
+    planning call is refused with `ConfigurationError`. A copy is one example.
+    The store stays unchanged. The message names `delete_plan`, or
+    `delete_span_plan` for `delete_span`, and tells you to make the plan again.
+  - A plan does not survive another process or pickling. Make the plan again in
+    the process that deletes.
+- `p.chunks.runs.abandon(run_id, *, reason, yes_i_really_mean_it=False)` takes the
+  acknowledgement that `firecube chunks runs abandon` asks for.
+  - A damaged run that has event segments raises `ConfigurationError` without
+    `yes_i_really_mean_it=True`. The abandon makes the spans of the run leave
+    the records. Before, the method abandoned it with no acknowledgement.
+  - `abandon` and `abandon_stale` raise `ConfigurationError` for an empty or
+    blank `reason`. The text is `The reason of an abandon must not be empty.`
+    The call writes nothing.
+  - `firecube chunks runs abandon --run-id X --reason ""` on a stale run: before,
+    it exited 0 and abandoned the run. Now it exits 2, prints
+    `Error: The reason of an abandon must not be empty.` and writes nothing.
+  - `firecube chunks runs abandon --all-stale --reason "" --yes-i-really-mean-it`
+    with one stale run: before, it exited 0 and abandoned the run. Now it exits 2,
+    prints the same `Error:` line and writes nothing.
+  - Pass a reason that holds a character other than whitespace.
+- `p.zarr.multires()` returns a frozen `MultiresResult`, or a frozen
+  `MultiresPlan` with `dry_run=True`. Before, it returned a `dict`.
+  - Both have the attributes `product`, `group`, `store_uri` and `layers`. The
+    attribute `layers` is a tuple.
+  - A `MultiresPlan` also has `plan`. It is a tuple of entries with the
+    attributes `layer`, `lat_factor`, `lon_factor` and `replaces_existing`.
+  - `firecube zarr multires` prints the same JSON as before, with and without
+    `--dry-run`.
+- The mappings of `ZarrValidation` and `NodeDiff` are read-only. Assigning to an
+  item raises `TypeError`. `ZarrValidation` has the mappings `expected_chunks`,
+  `max_indices` and `absent_chunk_indices`, and the items of
+  `static_marker_failures`. `p.snapshot.diff()` returns the `NodeDiff` objects
+  inside a `SnapshotDiff`. `copy.deepcopy` and `pickle` of these two types raise
+  `TypeError`.
+- Two methods refuse a bad argument, as the CLI does. Each raises
+  `ConfigurationError` before it does any work.
+  - `p.zarr.validate()` accepts `on_timeout="warn"` and `on_timeout="fail"`
+    only. Before, it accepted any string.
+  - `p.parquet.consolidate()` accepts a string for `codec`. Before, a `codec`
+    that is not a string raised `AttributeError`. The message for a valid or an
+    unknown codec string is unchanged.
+- The library text of `ExclusiveMaintenanceRefusedError` names
+  `p.chunks.runs.abandon` and the command `firecube chunks runs abandon`. Before,
+  it named the internal method `ChunkManager.abandon_run`. The CLI text does not
+  change.
+- `p.zarr.preallocate()` raises `firecube.errors.SlotWindowError` for a window
+  that does not fit the index. Before, it raised a class of the same name that
+  the ingestor defined. That class was no subclass of the core class, so an
+  `except` clause for the core class missed it. One class of that name exists
+  now. The exit code and the message of the CLI do not change.
 - A `run_id` under `[plugins.<name>]` in the config file is refused. The command
   exits 2 and prints the reserved-key text. Before, it accepted the key. Take
   the key out of the config file.
@@ -1156,6 +1282,17 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `firecube.Product` has no `session` and no `manager`. The keyword
   `product_class` of the core `open_product` is gone. Read the control plane
   through `p.records`. Change state through the families, such as `p.chunks`.
+- The top-level `firecube` no longer exports six names. A build of the
+  development branch exported 111 names, and `firecube` now exports 109.
+  Only code built from that branch is affected.
+  - `ZarrMultiresBuilder` and `MultiresConfig`: call `p.zarr.multires()`. It
+    takes the settings as keywords.
+  - `ReleaseVerification`: no public call returns it, so it has no successor.
+    `p.release.verify()` returns a `ReleaseCheck`.
+  - `PreallocateHost`: no public call takes or returns it, so it has no
+    successor.
+  - `StoredLayout` and `LayoutDifference`: import them from
+    `firecube.plugin_sdk`.
 - Firecube removes the `--output-format` option of `firecube ingest`. The plugin
   declares its output format. Run `firecube plugins describe <name>` to see it.
 - Firecube removes `--option dry_run=true`. The old option wrote data. Use

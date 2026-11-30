@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from firecube._version import VERSION
 
 if TYPE_CHECKING:
-    from firecube._product import (
+    from firecube._api import (
         Product,
         ProductAdvise,
         ProductArchive,
@@ -47,8 +47,8 @@ if TYPE_CHECKING:
         open_product,
         restore_archive,
     )
-    from firecube._product.advise import BatchSizeAdvice, ComplianceFinding, ComplianceReport
-    from firecube._product.chunks import (
+    from firecube._api.advise import BatchSizeAdvice, ComplianceFinding, ComplianceReport
+    from firecube._api.chunks import (
         CheckpointResult,
         CheckpointStatus,
         ChunkDeletionPlan,
@@ -60,8 +60,8 @@ if TYPE_CHECKING:
         StaleClaimSweep,
         StaleRunSweep,
     )
-    from firecube._product.parquet import ParquetConsolidation, ParquetFileIssue, ParquetValidation
-    from firecube._product.zarr import ZarrValidation
+    from firecube._api.parquet import ParquetConsolidation, ParquetFileIssue, ParquetValidation
+    from firecube._api.zarr import MultiresPlan, MultiresResult, ZarrValidation
     from firecube.core.archive.zip.backup_chain import ChainBackup
     from firecube.core.controlplane.metadata_snapshots import (
         Snapshot,
@@ -70,7 +70,6 @@ if TYPE_CHECKING:
         SnapshotPreview,
         SnapshotRecord,
     )
-    from firecube.core.controlplane.releases import ReleaseVerification
     from firecube.core.controlplane.snapshot_diff import NodeDiff, SnapshotDiff
     from firecube.core.controlplane.types import (
         ClaimInfo,
@@ -89,7 +88,8 @@ if TYPE_CHECKING:
         RegularTimeAxis,
         TimeAxis,
     )
-    from firecube.core.product.records import ProductRecords
+    from firecube.core.product.identity import ProductIdentity
+    from firecube.core.product.records import ProductRecords, RevisionRun
     from firecube.core.storage.driver_config import StorageDriverConfig
     from firecube.core.storage.uri import StorageUri
     from firecube.core.zarr._sealing_markers import ATTR_COORD_MANAGED, ATTR_PREALLOCATED
@@ -106,9 +106,6 @@ if TYPE_CHECKING:
         RechunkPlan,
     )
     from firecube.core.zarr.migration import ReleaseRecord
-    from firecube.core.zarr.multires import MultiresConfig, ZarrMultiresBuilder
-    from firecube.core.zarr.strict_compare import LayoutDifference, StoredLayout
-    from firecube.ingestor.contracts.interfaces import PreallocateHost
     from firecube.ingestor.registry.loader import load_zarr_metadata_revisions
     from firecube.ingestor.runtime.index_record import IndexRebuildResult, IndexVerification
     from firecube.ingestor.runtime.preallocate import PreallocateDryRunGroup
@@ -185,11 +182,11 @@ __all__ = [
     "IntegerAxis",
     "IrregularTimeAxis",
     "KeyEncoding",
-    "LayoutDifference",
     "LayoutProfile",
     "LayoutRule",
     "MetadataConsolidationResult",
-    "MultiresConfig",
+    "MultiresPlan",
+    "MultiresResult",
     "NodeDiff",
     "ObjectDiff",
     "ObjectVerification",
@@ -197,7 +194,6 @@ __all__ = [
     "ParquetFileIssue",
     "ParquetValidation",
     "PreallocateDryRunGroup",
-    "PreallocateHost",
     "Product",
     "ProductAdvise",
     "ProductArchive",
@@ -206,6 +202,7 @@ __all__ = [
     "ProductChunkCompact",
     "ProductChunkRuns",
     "ProductChunks",
+    "ProductIdentity",
     "ProductLocation",
     "ProductParquet",
     "ProductRecords",
@@ -223,8 +220,8 @@ __all__ = [
     "ReleaseExportResult",
     "ReleasePlan",
     "ReleaseRecord",
-    "ReleaseVerification",
     "ResolvedIndexRecord",
+    "RevisionRun",
     "RunAbandonResult",
     "RunInfo",
     "RunProducer",
@@ -243,7 +240,6 @@ __all__ = [
     "StaleRunSweep",
     "StorageDriverConfig",
     "StorageUri",
-    "StoredLayout",
     "TimeAxis",
     "UnfinishedRuns",
     "UpgradeResult",
@@ -251,7 +247,6 @@ __all__ = [
     "ZarrGroupSpec",
     "ZarrMetadataRevisionResult",
     "ZarrMetadataRevisionRun",
-    "ZarrMultiresBuilder",
     "ZarrValidation",
     "__version__",
     "discover",
@@ -276,16 +271,16 @@ _LAZY_TARGETS: dict[str, str] = {
     "ArrayLayout": "firecube.core.zarr.layout",
     "AttributeVerdict": "firecube.maintenance.zarr.metadata",
     "AxisSpec": "firecube.core.index_spec",
-    "BatchSizeAdvice": "firecube._product.advise",
+    "BatchSizeAdvice": "firecube._api.advise",
     "ChainBackup": "firecube.core.archive.zip.backup_chain",
-    "CheckpointResult": "firecube._product.chunks",
-    "CheckpointStatus": "firecube._product.chunks",
-    "ChunkDeletionPlan": "firecube._product.chunks",
-    "ChunkDeletionResult": "firecube._product.chunks",
-    "ClaimClearResult": "firecube._product.chunks",
+    "CheckpointResult": "firecube._api.chunks",
+    "CheckpointStatus": "firecube._api.chunks",
+    "ChunkDeletionPlan": "firecube._api.chunks",
+    "ChunkDeletionResult": "firecube._api.chunks",
+    "ClaimClearResult": "firecube._api.chunks",
     "ClaimInfo": "firecube.core.controlplane.types",
-    "ComplianceFinding": "firecube._product.advise",
-    "ComplianceReport": "firecube._product.advise",
+    "ComplianceFinding": "firecube._api.advise",
+    "ComplianceReport": "firecube._api.advise",
     "ConsolidationSummary": "firecube.core.zarr.coord_consolidation",
     "DiscoveryRequest": "firecube.core.discovery",
     "DtypeCodecs": "firecube.core.zarr.layout",
@@ -300,35 +295,35 @@ _LAZY_TARGETS: dict[str, str] = {
     "IntegerAxis": "firecube.core.index_spec",
     "IrregularTimeAxis": "firecube.core.index_spec",
     "KeyEncoding": "firecube.core.zarr.layout",
-    "LayoutDifference": "firecube.core.zarr.strict_compare",
     "LayoutProfile": "firecube.core.zarr.layout",
     "LayoutRule": "firecube.core.zarr.layout",
     "MetadataConsolidationResult": "firecube.maintenance.zarr.metadata",
-    "MultiresConfig": "firecube.core.zarr.multires",
+    "MultiresPlan": "firecube._api.zarr",
+    "MultiresResult": "firecube._api.zarr",
     "NodeDiff": "firecube.core.controlplane.snapshot_diff",
     "ObjectDiff": "firecube.maintenance.release",
     "ObjectVerification": "firecube.maintenance.release",
-    "ParquetConsolidation": "firecube._product.parquet",
-    "ParquetFileIssue": "firecube._product.parquet",
-    "ParquetValidation": "firecube._product.parquet",
+    "ParquetConsolidation": "firecube._api.parquet",
+    "ParquetFileIssue": "firecube._api.parquet",
+    "ParquetValidation": "firecube._api.parquet",
     "PreallocateDryRunGroup": "firecube.ingestor.runtime.preallocate",
-    "PreallocateHost": "firecube.ingestor.contracts.interfaces",
-    "Product": "firecube._product",
-    "ProductAdvise": "firecube._product",
-    "ProductArchive": "firecube._product",
-    "ProductCatalog": "firecube._product",
-    "ProductChunkClaims": "firecube._product",
-    "ProductChunkCompact": "firecube._product",
-    "ProductChunkRuns": "firecube._product",
-    "ProductChunks": "firecube._product",
-    "ProductLocation": "firecube._product",
-    "ProductParquet": "firecube._product",
+    "Product": "firecube._api",
+    "ProductAdvise": "firecube._api",
+    "ProductArchive": "firecube._api",
+    "ProductCatalog": "firecube._api",
+    "ProductChunkClaims": "firecube._api",
+    "ProductChunkCompact": "firecube._api",
+    "ProductChunkRuns": "firecube._api",
+    "ProductChunks": "firecube._api",
+    "ProductIdentity": "firecube.core.product.identity",
+    "ProductLocation": "firecube._api",
+    "ProductParquet": "firecube._api",
     "ProductRecords": "firecube.core.product.records",
-    "ProductRelease": "firecube._product",
-    "ProductSnapshot": "firecube._product",
-    "ProductZarr": "firecube._product",
-    "ProductZarrIndex": "firecube._product",
-    "ProductZarrMetadata": "firecube._product",
+    "ProductRelease": "firecube._api",
+    "ProductSnapshot": "firecube._api",
+    "ProductZarr": "firecube._api",
+    "ProductZarrIndex": "firecube._api",
+    "ProductZarrMetadata": "firecube._api",
     "RechunkPlan": "firecube.core.zarr.layout",
     "RechunkResult": "firecube.maintenance.zarr.rechunk",
     "RegularTimeAxis": "firecube.core.index_spec",
@@ -338,9 +333,9 @@ _LAZY_TARGETS: dict[str, str] = {
     "ReleaseExportResult": "firecube.maintenance.release",
     "ReleasePlan": "firecube.maintenance.release",
     "ReleaseRecord": "firecube.core.zarr.migration",
-    "ReleaseVerification": "firecube.core.controlplane.releases",
     "ResolvedIndexRecord": "firecube.core.controlplane.types",
-    "RunAbandonResult": "firecube._product.chunks",
+    "RevisionRun": "firecube.core.product.records",
+    "RunAbandonResult": "firecube._api.chunks",
     "RunInfo": "firecube.core.controlplane.types",
     "RunProducer": "firecube.core.controlplane.types",
     "Snapshot": "firecube.core.controlplane.metadata_snapshots",
@@ -351,14 +346,13 @@ _LAZY_TARGETS: dict[str, str] = {
     "SnapshotRecord": "firecube.core.controlplane.metadata_snapshots",
     "SnapshotRestoreResult": "firecube.maintenance.zarr.metadata",
     "SourceItem": "firecube.core.discovery",
-    "SpanDeletionPlan": "firecube._product.chunks",
-    "SpanDeletionResult": "firecube._product.chunks",
+    "SpanDeletionPlan": "firecube._api.chunks",
+    "SpanDeletionResult": "firecube._api.chunks",
     "SpanInfo": "firecube.core.controlplane.types",
-    "StaleClaimSweep": "firecube._product.chunks",
-    "StaleRunSweep": "firecube._product.chunks",
+    "StaleClaimSweep": "firecube._api.chunks",
+    "StaleRunSweep": "firecube._api.chunks",
     "StorageDriverConfig": "firecube.core.storage.driver_config",
     "StorageUri": "firecube.core.storage.uri",
-    "StoredLayout": "firecube.core.zarr.strict_compare",
     "TimeAxis": "firecube.core.index_spec",
     "UnfinishedRuns": "firecube.core.controlplane.types",
     "UpgradeResult": "firecube.maintenance.zarr.upgrade",
@@ -366,13 +360,12 @@ _LAZY_TARGETS: dict[str, str] = {
     "ZarrGroupSpec": "firecube.ingestor.templates.direct_zarr",
     "ZarrMetadataRevisionResult": "firecube.maintenance.zarr.metadata",
     "ZarrMetadataRevisionRun": "firecube.maintenance.zarr.metadata",
-    "ZarrMultiresBuilder": "firecube.core.zarr.multires",
-    "ZarrValidation": "firecube._product.zarr",
+    "ZarrValidation": "firecube._api.zarr",
     "discover": "firecube.core.discovery",
-    "list_products": "firecube._product",
+    "list_products": "firecube._api",
     "load_zarr_metadata_revisions": "firecube.ingestor.registry.loader",
-    "open_product": "firecube._product",
-    "restore_archive": "firecube._product",
+    "open_product": "firecube._api",
+    "restore_archive": "firecube._api",
 }
 
 

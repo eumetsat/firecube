@@ -311,8 +311,12 @@ def test_operation_renders_command_that_parses_against_the_real_cli(name: str) -
     path = " ".join(OPERATIONS[name])
     assert (str(message), render(message)) == (F[name], f"firecube {path} {tail}")
     assert parse_hint(render(message), "firecube") == path
-    assert set(SAMPLES) == set(OPERATIONS) == set(F) and __import__("pydoc").locate(F[name])
-    assert name not in ("abandon_run", "clear_claim") or F[name].endswith("." + name)
+    assert set(SAMPLES) == set(OPERATIONS) == set(F)
+    assert name == "abandon_run" or __import__("pydoc").locate(F[name])
+    assert name != "abandon_run" or (
+        "p.chunks.runs.abandon" in F[name] and F[name].endswith("`firecube chunks runs abandon`")
+    )
+    assert name != "clear_claim" or F[name].endswith("." + name)
 
 
 def _operation_call_sites() -> list[Any]:

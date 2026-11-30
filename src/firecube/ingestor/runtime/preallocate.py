@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from firecube.core import observability
 from firecube.core.controlplane import ChunkManager, WriteDomain
-from firecube.core.errors import Message, Operation, Param, Placeholder
+from firecube.core.errors import Message, Operation, Param, Placeholder, SlotWindowError
 from firecube.core.index_resolve import (
     ExtentUnknownError,
     resolve_index_spec,
@@ -91,10 +91,6 @@ _log = logging.getLogger(__name__)
 _SLOT_START = Param("slot_start")
 _SLOT_END = Param("slot_end")
 _SLOT_GROUP = Param("slot_group")
-
-
-class SlotWindowError(ConfigurationError):
-    """The requested slot window or slot group does not fit the plugin's resolved index."""
 
 
 @dataclass(frozen=True)

@@ -85,9 +85,7 @@ def test_s3_uri_infers_storage_type(monkeypatch: Any) -> None:
         )
 
     monkeypatch.setattr(StorageSession, "fs", fake_fs)
-    monkeypatch.setattr(
-        "firecube._product.zarr.validate_group_with_fs", fake_validate_group_with_fs
-    )
+    monkeypatch.setattr("firecube._api.zarr.validate_group_with_fs", fake_validate_group_with_fs)
     monkeypatch.setattr("firecube.core.product.open._recorded_label", lambda *a, **k: None)
 
     result = _invoke_validate(["-t", "s3://bucket/x.zarr", "-g", "g1"])
@@ -147,6 +145,48 @@ def test_validate_method_reports_valid_and_invalid_groups(tmp_local_zarr: Path) 
     assert valid.is_valid is True
     assert invalid.is_valid is False
     assert invalid.validity_issues == ("time coordinate bad/time: missing",)
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("group", "pick"),
+    [
+        ("G", lambda r: r.expected_chunks),
+        ("G", lambda r: r.max_indices),
+        ("G", lambda r: r.absent_chunk_indices),
+        ("G/lat", lambda r: r.static_marker_failures[0]),
+    ],
+    ids=["expected_chunks", "max_indices", "absent_chunk_indices", "static_marker_failure"],
+)
+def test_zarr_validation_mappings_refuse_item_assignment(
+    tmp_path: Path, group: str, pick: Any
+) -> None:
+    root = zarr.open_group(str(tmp_path / "s.zarr"), mode="w")
+    g = root.create_group("G")
+    for name in ("timestamp", "firecube_timestamp_state"):
+        g.create_array(name, shape=(4,), dtype="i8", chunks=(2,), dimension_names=["timestamp"])
+    timestamp = g["timestamp"]
+    assert isinstance(timestamp, zarr.Array)
+    timestamp[:] = [0, 1, 2, 3]
+    g.create_array("data", shape=(4,), dtype="f4", chunks=(2,), dimension_names=["timestamp"])
+    g.create_array("lat", shape=(4,), dtype="f4", chunks=(4,), dimension_names=["lat"])
+    uri = (tmp_path / "s.zarr").as_uri()
+    with firecube.open_product(uri, format="zarr", require_label=False) as p:
+        report = p.zarr.validate(group=group, time_dim="timestamp")
+
+    mapping = pick(report)
+    assert mapping, "the fixture store must give this mapping content"
+    with pytest.raises(TypeError):
+        mapping["added"] = 1
+
+
+@pytest.mark.contract
+def test_validate_refuses_an_on_timeout_outside_warn_and_fail(tmp_local_zarr: Path) -> None:
+    with (
+        firecube.open_product(tmp_local_zarr.as_uri(), format="zarr", require_label=False) as p,
+        pytest.raises(ConfigurationError, match="on_timeout"),
+    ):
+        p.zarr.validate(group="g1", on_timeout="FAIL")  # type: ignore[arg-type]
 
 
 @pytest.mark.contract

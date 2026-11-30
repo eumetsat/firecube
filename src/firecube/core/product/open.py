@@ -127,7 +127,7 @@ class Product:
         if self._closed:
             raise RuntimeError(
                 f"the product at {self.identity.product_uri.to_str()} is closed; "
-                "open it again to build a manager"
+                "open it again to use it"
             )
 
     def _close(self) -> None:

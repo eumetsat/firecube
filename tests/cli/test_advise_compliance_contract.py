@@ -22,7 +22,7 @@ import xarray as xr
 import zarr
 from click.testing import CliRunner
 
-import firecube._product.advise as advise_module
+import firecube._api.advise as advise_module
 from firecube.cli.main import cli
 from firecube.core.cf import CFFinding, CFReport, CFSeverity
 from firecube.core.zarr.io import ZarrIO

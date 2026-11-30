@@ -25,8 +25,6 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from firecube.core.errors import ConfigurationError
 
-type Order = Literal["oldest_first", "listing"]
-
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -151,7 +149,10 @@ class ProductRecords:
         self._revisions_reader = revisions_reader
 
     def list_runs(
-        self, *, status: str | None = None, order: Order = "oldest_first"
+        self,
+        *,
+        status: str | None = None,
+        order: Literal["oldest_first", "listing"] = "oldest_first",
     ) -> tuple[RunInfo, ...]:
         """Return the runs of the product, of one `status` when it is given.
 
@@ -250,7 +251,9 @@ class ProductRecords:
         """Return, per group, the merged half-open slot ranges that active spans store."""
         return self._product.manager.slot_coverage(product=self._product.label, group=group)
 
-    def held_claims(self, *, order: Order = "oldest_first") -> tuple[ClaimInfo, ...]:
+    def held_claims(
+        self, *, order: Literal["oldest_first", "listing"] = "oldest_first"
+    ) -> tuple[ClaimInfo, ...]:
         """Return every held write claim, stale ones included.
 
         `order="listing"` keeps the store's own enumeration; the default sorts by acquisition time.
