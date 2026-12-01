@@ -24,13 +24,31 @@ adoption writes.
   `zarr metadata set`, `zarr metadata apply`, `zarr metadata consolidate`,
   `snapshot restore` or `release create`.
 
-`adopt`, `zarr metadata set`, `zarr metadata apply` and `release create` take the
-exclusive maintenance claim of the product. So do `snapshot restore`,
-`zarr metadata consolidate`, `zarr upgrade` and `zarr rechunk`. The claim refuses a Firecube writer that checks it and starts afterwards.
-`firecube zarr multires` and `firecube zarr consolidate-time-coord` check it
-once, when they start. See
-[Scheduling And Write Safety](../../concepts/orchestration/write-safety.md#exclusive-maintenance)
-for the other writers that check it.
+## Exclusive Maintenance Claim
+
+A maintenance run takes the exclusive maintenance claim of the product. The claim keeps other Firecube writers away from the product. While another owner holds the claim, the writers below refuse to start. A stale claim also blocks them.
+
+These commands take the claim: `adopt`, `zarr metadata set`, `zarr metadata apply`, `zarr metadata consolidate`, `snapshot restore`, `release create`, `zarr upgrade` and `zarr rechunk`. `archive create` and chunk deletion take their own maintenance claim.
+
+These writers refuse while another owner holds the claim:
+
+- ingest of every kind
+- preallocate, with or without coordinate arrays
+- archive restore
+- index rebuild
+- archive create and chunk deletion
+
+The check runs at three points:
+
+1. The check runs when a run starts.
+2. It runs when archive create or chunk deletion takes its own maintenance claim.
+3. It runs when a writer ensures the resolved index.
+
+A writer that loses the race for the resolved-index claim checks the exclusive claim first. It reads and writes nothing before that check.
+
+Firecube tries to record a refused ingest or preallocate as a failed run. If it cannot write that record, it logs the error and the run stays started. Maintenance admission records no run. A refused archive restore, archive create, chunk deletion or index rebuild therefore leaves no run. Ingest, preallocate and index rebuild raise `ProductUnderMaintenanceError`. Archive create and archive restore raise `ArchiveClaimError`. Chunk deletion raises `ManifestError`.
+
+`firecube zarr multires` and `firecube zarr consolidate-time-coord` check the claim once, when they start. Neither command takes a claim. `zarr consolidate-time-coord` records its run when it records a seal. `zarr multires` records no run. `zarr consolidate-time-coord --dry-run` skips the check.
 
 The claim does not stop these writers:
 
@@ -38,7 +56,7 @@ The claim does not stop these writers:
 - a command that a plugin adds under `firecube plugins`
 - any process outside Firecube
 
-If a crash leaves the claim in place, follow
+If you mark a run abandoned while its process still writes, the claim does not exclude that run. If a crash leaves the claim in place, follow
 [Recover Runs And Claims](../chunk-manager/recover.md).
 
 ## Command Groups

@@ -24,7 +24,7 @@ from __future__ import annotations
 import copy
 import weakref
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
@@ -132,6 +132,23 @@ class ChunkDeletionPlan:
         """The number of matched records."""
         return len(self.chunks)
 
+    def to_dict(self) -> dict[str, Any]:
+        """Return the plan's public fields as a JSON-ready dict.
+
+        Returns:
+            A dict with the keys of the attributes. The identity is a dict of its fields,
+            each record a dict of its fields, `products_affected` a sorted list, and `bases`
+            a dict with string keys.
+        """
+        return {
+            "identity": _identity_dict(self.identity),
+            "chunks": [_record_dict(chunk) for chunk in self.chunks],
+            "total_size": self.total_size,
+            "products_affected": sorted(self.products_affected),
+            "records_without_storage": self.records_without_storage,
+            "bases": {str(label): head for label, head in self.bases.items()},
+        }
+
 
 @dataclass(frozen=True)
 class ChunkDeletionResult:
@@ -219,6 +236,18 @@ class SpanDeletionPlan:
     def count(self) -> int:
         """The number of matched span records."""
         return len(self.spans)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the plan's public fields as a JSON-ready dict.
+
+        Returns:
+            A dict with the keys `identity` and `spans`. The identity is a dict of its
+            fields and each span a dict of its fields.
+        """
+        return {
+            "identity": _identity_dict(self.identity),
+            "spans": [_record_dict(span) for span in self.spans],
+        }
 
 
 @dataclass(frozen=True)
@@ -371,6 +400,21 @@ class CheckpointStatus:
 # Every plan that `delete_plan` or `delete_span_plan` returned and that is still alive. A
 # deletion refuses any other plan. The references are weak, so the set keeps no plan alive.
 _ISSUED_PLANS: weakref.WeakSet[ChunkDeletionPlan | SpanDeletionPlan] = weakref.WeakSet()
+
+
+def _identity_dict(identity: ProductIdentity) -> dict[str, Any]:
+    """Return the public fields of an identity, with its URIs as strings."""
+    return {
+        "product_name": identity.product_name,
+        "product_uri": identity.product_uri.to_str(),
+        "control_root_uri": identity.control_root_uri.to_str(),
+        "format": identity.format,
+    }
+
+
+def _record_dict(record: SpanInfo) -> dict[str, Any]:
+    """Return the public fields of a record, copied so the dict shares nothing with it."""
+    return {f.name: copy.deepcopy(getattr(record, f.name)) for f in fields(record)}
 
 
 def _set_fields(plan: ChunkDeletionPlan | SpanDeletionPlan, **values: object) -> None:

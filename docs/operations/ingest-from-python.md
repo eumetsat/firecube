@@ -126,6 +126,31 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
     `report=` keyword. `firecube.restore_archive` discards its progress lines and its
     warning lines unless you pass `report=` or `warn=`.
 
+7. To use a product on S3, build the storage settings with
+    [`StorageDriverConfig.from_options`](../reference/python-api.md#firecube.StorageDriverConfig.from_options).
+    Pass the result as `driver=` to `open_product`. Give the endpoint, the keys and the
+    region of the store.
+
+    ```python
+    from firecube import StorageDriverConfig
+
+    driver = StorageDriverConfig.from_options(
+        endpoint_url="https://s3.example.com",
+        access_key="MY_ACCESS_KEY",
+        secret_key="MY_SECRET_KEY",
+        region="eu-west-1",
+    )
+    with firecube.open_product("s3://my-bucket/MY_PRODUCT.zarr", format="zarr", driver=driver) as p:
+        ...
+    ```
+
+    The function `from_options` selects the `fsspec` driver by default. Pass
+    `driver="obstore"` to it to select the other driver.
+
+    A setting that you give in `driver=` is never overridden by the environment. With the
+    `fsspec` driver, a setting that you leave out can still come from the `AWS_*`
+    environment variables. Give every setting in `driver=`.
+
 ## Verify
 
 List the runs of the product. The run of your call has the status `complete`.
@@ -152,9 +177,9 @@ with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr
 
 ## Next Steps
 
-- **[`Product.ingest`](../reference/product.md#firecube.Product.ingest)**: every
+- **[`Product.ingest`](../reference/python-api.md#firecube.Product.ingest)**: every
   keyword, every exception and the bounds that apply to a library caller
-- **[`ProductRecords`](../reference/product.md#firecube.ProductRecords)**: the other
+- **[`ProductRecords`](../reference/python-api.md#firecube.ProductRecords)**: the other
   records you can read
 - **[Run Parallel Zarr Writes](parallel-zarr-writes.md)**: run the slot windows of a plan
   on several workers

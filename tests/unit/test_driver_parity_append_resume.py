@@ -257,7 +257,6 @@ def test_ensure_timestamp_state_no_bypass(tmp_path: Path) -> None:
 
     svc = AppendResumeService(
         read_source_uri=store,
-        read_storage_options=None,
         resume_existing=False,
         append_dim="timestamp",
         chunk_shape=None,

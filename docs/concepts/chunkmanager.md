@@ -45,5 +45,5 @@ is a physical array shard inside a Zarr store.
 
 - **[Product Storage](storage.md)** — choose local/S3 storage, driver, and write mode
 - **[ChunkManager Records](chunk-management.md)** — understand runs, spans, claims, and the checkpoint
-- **[ChunkManager Operations](../operations/chunk-manager/index.md)** — inspect, recover, delete, rebuild the checkpoint, or migrate a product
+- **[ChunkManager Operations](../operations/chunk-manager/index.md)** — inspect, recover, delete, or rebuild the checkpoint
 - **[Storage Drivers](../reference/storage-drivers.md)** — inspect driver values and capabilities

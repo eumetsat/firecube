@@ -48,9 +48,9 @@ contention without improving throughput. If memory grows too much, reduce
 
 ## If Zarr Writes Are Slow
 
-For `GenericZarrIngestor`, source preparation can run in parallel but appends to
-one Zarr group are serialized. More `pipeline_workers` will not make one append
-writer concurrent.
+For `GenericZarrIngestor`, more `pipeline_workers` will not make one append
+writer concurrent. [Parallelism](parallelism.md) explains which write domains
+run concurrently.
 
 Start with these checks:
 
@@ -63,11 +63,9 @@ Start with these checks:
 - prefer `dask_scheduler=synchronous` when pipeline workers are already active,
   so dask does not add another competing thread pool;
 - set `zarr_unit_write_buffer=true` when a sharded layout on S3 rewrites a whole
-  shard for every piece written into it. It applies to `DirectZarrIngestor`
-  region writes of rank 3 or more with [the supported
-  codecs](output-formats/zarr/unit-write-buffer.md#limits). It needs
-  `zarr_region_write_concurrency` at 1 (the default) and uses more memory per
-  process.
+  shard for every piece written into it. The option uses more memory per
+  process. Its [limits](output-formats/zarr/unit-write-buffer.md#limits) name the
+  writes and codecs that it supports.
 
 For the Zarr product model, see [Zarr](output-formats/zarr/index.md). For
 the same-group concurrency model, see

@@ -97,12 +97,9 @@ metadata snapshots and the release records come back with the data.
 
 ## Restore An Incremental Backup Chain
 
-A full zip archive, or a release copied to a zip file, starts a chain. Each
-`archive create --since` writes an incremental backup on top of it. The full
-backup and the incremental backups above it form a backup chain. See
-[Create An Incremental Archive](create.md#create-an-incremental-archive). To
-restore the newest state, restore the newest backup. Name the newest incremental
-backup, not the full backup:
+To restore the newest state, name the newest incremental backup. Do not name
+the full backup. Firecube follows the markers of the backups down to the full
+backup and checks the whole chain before it writes anything:
 
 ```bash
 firecube archive restore \
@@ -110,50 +107,9 @@ firecube archive restore \
   --target "file:///data/restored/MY_PRODUCT.zarr"
 ```
 
-Expected output resembles:
-
-```text
-Zarr restored: /data/restored/MY_PRODUCT.zarr
-  Variables: pressure, temperature
-  Coordinates:
-  Control-plane: restored
-```
-
-The command reads the backup chain from the markers of the backups. The marker
-of an incremental backup names the previous backup by absolute path and by
-digest. The command follows the markers down to a full backup. It restores the
-full backup first, then each incremental backup in order. An incremental backup
-puts its objects and deletes the keys that its marker lists as `deleted_keys`.
-The command deletes exactly the listed keys and expands no wildcard.
-
-Firecube checks the whole backup chain before it writes anything. If a previous
-backup is missing, has another digest, or cannot be read, the command exits 1. It
-leaves the target unchanged and writes no run record:
-
-```text
-Error: Cannot restore the backup chain of /data/archives/MY_PRODUCT-1.2.0.zip: it breaks at /data/archives/MY_PRODUCT-1.1.0.zip: the archive file does not exist
-```
-
-Keep every backup of a chain at the path that the marker names. A moved backup
-breaks the chain. To inspect a marker, run
-`firecube archive info --archive "<uri>"`.
-
-The restored product equals the state of the inventory that the newest backup
-records. It does not equal the live product at the end of the archive. The
-records of the control plane that the chain holds come back with the data. They
-are the snapshots, the inventories, the runs and the release record of a release
-copy.
-
-The restore uses the target rules of a zip restore. A target that exists is
-refused without `--overwrite`. Firecube refuses a local target that holds a
-symlink on the path of a key that the chain puts or deletes. The symlink can
-point inside or outside the product. The refusal comes before the command writes
-anything. A symlink on a path that the chain does not touch is not refused. If
-the restore fails after it starts to write, the target stays partly restored and
-Firecube does not roll it back. Delete the target and run the command again.
-
-Each incremental backup applies its deletions before its objects. A Zarr array
-that changed its rank between two releases therefore restores.
+The target rules of a zip restore apply. The chain, its output, the refusals of a
+broken chain and the rules for a target are in
+[Back Up A Product With Incremental Backups](incremental-backups.md#restore-from-the-newest-backup).
 
 ## Verify The Restored Product
 
@@ -178,6 +134,54 @@ Inspect restored ChunkManager records:
 firecube chunks list --target "$RESTORED_URI"
 ```
 
+## Compare A Store With Its Restored Archive
+
+Use `firecube zarr compare` to check that a restore returned the source store.
+A zip archive restores the store file for file. Compare the source with the
+restored store:
+
+```bash
+firecube zarr compare \
+   file:///data/products/MY_PRODUCT.zarr \
+   file:///data/restored/MY_PRODUCT.zarr
+```
+
+If the consolidated metadata of the source is valid, the command prints nothing
+for a zip archive and exits 0. A source with stale consolidated metadata fails
+the `--strict` comparison with a `consolidated_image` difference. The exit codes
+and the other differences are in [Compare Zarr Stores](../zarr-compare.md).
+
+A Tensogram archive stores the arrays in its own encoding. A restore decodes
+them into a Zarr store that is not identical to the source. The command exits 1
+and lists the differences. The restored store differs in these ways:
+
+- The names of the coordinate arrays and the dimension names.
+- The dtype of the time coordinate.
+- The attributes of an array. The restore nests the user attributes inside one
+  attribute named `attrs`. The restored array gains the keys `name`,
+  `zarr_chunks`, `zarr_compressor` and `zarr_fill_value`.
+- The attributes of the time coordinate. The restored coordinate does not keep
+  its own attributes, for example `axis` and `standard_name`.
+
+A source array with `units='K'` and `long_name='test data'` gives these lines:
+
+```text
+array temp: attrs[attrs] <missing> != {'units': 'K', 'long_name': 'test data'}
+array temp: attrs[long_name] 'test data' != <missing>
+array temp: attrs[units] 'K' != <missing>
+```
+
+A time coordinate also changes its dtype. The first dtype depends on how the
+source encodes time. This line comes from a source that stores native
+`datetime64[ns]` values:
+
+```text
+array data/timestamp: dtype datetime64[ns] != float64
+```
+
+Do not use `zarr compare` to gate a Tensogram restore. To check the archive
+itself, run `firecube archive validate --archive "$ARCHIVE_URI"`.
+
 ## Overwrite An Existing Restore Target
 
 `--overwrite` replaces the whole target. Data and run history written to the
@@ -193,13 +197,14 @@ was absent. The run has the status `failed`.
 On a local target, the overwrite keeps these paths under `.firecube/`:
 
 - `claims/`, which holds the claim of the restore
-- `schema.json`
+- `schema.json` and `product.json`
 - `runs/<run-id>/`, which holds the records of the restore itself
+- The attempt markers of that run in `attempts/`
 
 Firecube deletes the rest of the old control plane and all old data. The
 restore releases its claim when it ends. If the target or a kept path is a
-symlink, Firecube refuses the overwrite and deletes nothing. Firecube treats a
-remote `.tgm` target as before.
+symlink, Firecube refuses the overwrite and deletes nothing. A remote `.tgm`
+target keeps the same paths.
 
 Preview:
 
@@ -234,29 +239,18 @@ with exit 130. After an interrupted restore, read the status of the run with
 `chunks runs list` and the claims with `chunks claims list`. If the run is
 `failed`, run the restore again.
 
-If the process dies without a chance to record, a kill with SIGKILL for example,
-the run stays `started` and its claim stays. If Firecube cannot record a failure,
-the restore prints `Warning: the failure of run <run-id> is not recorded` and
-the run can stay `started`. A remote `.tgm` root restore replaces the whole store
-as before, so it need not leave a run to find. In each case, take these steps:
+A kill, with SIGKILL for example, leaves a `started` run `archive-restore-…`, its
+claim and its attempt marker. A kill after the completion record leaves a
+`complete` run and its claim. If Firecube cannot record a failure, the restore
+prints `Warning: the failure of run <run-id> is not recorded`. The run then stays
+`started` as after a kill.
 
-1. List the runs and read the status of the restore run:
-
-   ```bash
-   firecube chunks runs list --target "$RESTORED_URI"
-   ```
-
-2. If the restore run is still `started`, abandon it. Its ID starts with
-   `archive-restore-`. Do not abandon a run in another status.
-
-   ```bash
-   firecube chunks runs abandon \
-     --target "$RESTORED_URI" \
-     --run-id "<run-id>" \
-     --reason "interrupted restore" \
-     --yes-i-really-mean-it
-   ```
-
+1. Follow the row for `archive restore` in
+   [Recover After A Killed Maintenance Run](../chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+2. If the run is readable, do not abandon it with `--run-id` first. The abandon
+   leaves the attempt marker. The restore refuses until the sweep deletes the
+   marker. The sweep skips a damaged run. Abandon a damaged run with `--run-id`,
+   and then run the sweep.
 3. Run the restore again:
 
    ```bash
@@ -288,9 +282,7 @@ The target can hold a partial restore until step 3 ends.
 | `requires the tensogram extras` | Archive support is not installed. | Install `firecube[tensogram]` in the active environment. |
 | `Restoring a .zip archive to a remote target is not yet supported` | Zip restores write locally only. | Restore to a local target, then copy it to S3. |
 | `Unsafe entry '<name>' in archive <path>` | The zip holds an entry that leaves the target. Firecube refused it before it restored any entry. | Do not restore this archive. Create a new archive from the source product. |
-| `Cannot restore the backup chain of …: it breaks at …: the archive file does not exist` | A previous backup is not at the path that the marker names. | Put the backup back at that path. If no copy exists, restore an older backup of the chain. |
-| `Cannot restore the backup chain of …: … the file has digest …, not the … its incremental backup records` | A previous backup changed after Firecube wrote it. | Replace it with the good copy. The error names the file and both digests. |
-| `Cannot restore the backup chain of …: it breaks at …: the target holds a symlink at …` | A local target has a symlink on the path of a key that the chain puts or deletes. | Delete the symlink or restore to another target. |
+| `Cannot restore the backup chain of …` | A previous backup is missing or changed, or the target holds a symlink on the path of a key of the chain. | See [Failure Recovery](incremental-backups.md#failure-recovery). |
 | Restore of an incremental backup stops with an error after it started | The target is partly restored. | Delete the target. Run the command again. |
 | Restored product has no expected variables | The archive is missing expected content. | Run `archive info` and `archive list`. |
 

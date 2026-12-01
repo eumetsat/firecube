@@ -32,7 +32,7 @@ list starts empty and every addition is a conscious exception.
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
+import importlib
 import re
 import textwrap
 from collections.abc import Iterator
@@ -119,8 +119,8 @@ def _names(expr: Any) -> Iterator[griffe.ExprName]:
             yield from _names(element)
 
 
-def test_product_page_renders_no_private_names() -> None:
-    """The product page must not show a private name in a base, signature or default.
+def test_python_api_page_renders_no_private_names() -> None:
+    """The Python API page must not show a private name in a base, signature or default.
 
     The check reads the griffe model offline and selects members, overloads and
     bases the way the installed mkdocstrings-python handler does: handler
@@ -133,15 +133,14 @@ def test_product_page_renders_no_private_names() -> None:
     from mkdocstrings_handlers.python._internal.rendering import do_filter_objects
 
     model = griffe.load("firecube", search_paths=[str(_REPO_ROOT / "src")], submodules=True)
-    page = (REFERENCE_DIR / "product.md").read_text(encoding="utf-8")
+    page = (REFERENCE_DIR / "python-api.md").read_text(encoding="utf-8")
     offenders: list[str] = []
     visited = 0
 
     # A firecube type is public when it is in one of the three export lists. Objects are
     # compared by identity, so a re-export under another module path still counts.
-    # firecube.errors does not exist yet: absent means empty.
     lists = ("firecube", "firecube.plugin_sdk", "firecube.errors")
-    modules = [importlib.import_module(n) for n in lists if importlib.util.find_spec(n)]
+    modules = [importlib.import_module(n) for n in lists]
     exported = [getattr(m, n) for m in modules for n in getattr(m, "__all__", ())]
 
     def is_exported(path: str) -> bool:
@@ -242,6 +241,6 @@ def test_product_page_renders_no_private_names() -> None:
 
     assert targets and visited, "the check inspected nothing"
     assert not offenders, (
-        f"docs/reference/product.md renders private names ({len(targets)} ::: targets, "
+        f"docs/reference/python-api.md renders private names ({len(targets)} ::: targets, "
         f"{visited} objects inspected): {sorted(set(offenders))}"
     )

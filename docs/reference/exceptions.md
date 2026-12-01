@@ -152,6 +152,8 @@ These are the Firecube-specific errors that the module `firecube.errors` exports
 
 ::: firecube.errors.ReleaseRefusedError
 
+::: firecube.errors.RemovedConfigKeyError
+
 ::: firecube.errors.ResolvedIndexAttrsConflictError
 
 ::: firecube.errors.ResolvedIndexConflictError

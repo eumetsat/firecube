@@ -43,66 +43,31 @@ extracted, detections found, scenes parsed, or domain-specific quality counters.
 
 ## Metric Kinds
 
-Use `counter` for values that increase during a run, such as files parsed or
-records extracted. Prometheus names get `_total` when needed.
-
-Use `gauge` for current values, sizes, durations, latest measurements, or values
-that can go up and down.
-
-Use explicit units in metric names, for example `_seconds`, `_bytes`, or
-`_rows`.
+A counter holds a value that increases during a run, such as files parsed. A
+gauge holds a current value, such as a size or a duration. Put the unit in the
+metric name, for example `_seconds`, `_bytes` or `_rows`. The
+[Observability Reference](../../reference/observability.md#metric-kinds) lists
+the kinds and the name rules.
 
 ## Plugin Metrics
 
-Plugin metrics are emitted through the injected `ctx.telemetry` object:
-
-```python
-if ctx.telemetry is not None:
-    ctx.telemetry.emit(
-        "weather_csv_files",
-        len(items),
-        kind="counter",
-        meta={"group": group, "status": "success"},
-    )
-```
-
-See [Plugin Observability](../../guides/plugins/observability.md) for the full plugin
-contract, including `ctx.telemetry.emit(...)`, span usage, and what plugins must
-not import.
+A plugin emits its own metrics through `ctx.telemetry`. See
+[Plugin Observability](../../guides/plugins/observability.md) for the plugin
+rules and an example.
 
 ## Labels
 
-Metric metadata becomes Prometheus labels only when the key is allowlisted.
-Good labels are bounded and low-cardinality:
-
-```python
-meta = {"group": "default", "status": "success"}
-```
-
-Avoid labels with unbounded values:
-
-- `run_id`
-- `batch_id`
-- timestamps
-- file paths or URIs
-- exception messages
-- stack traces
-
-If operators need additional bounded labels, extend the allowlist in config or
-environment. See [Observability Reference](../../reference/observability.md#labels).
+A metadata key becomes a Prometheus label only when the key is in the label
+allowlist. Operators can extend the allowlist in the config file or the
+environment. See the [Observability Reference](../../reference/observability.md#labels)
+for the labels and the allowlist. See
+[Plugin Observability](../../guides/plugins/observability.md) for the
+cardinality rule.
 
 ## Standard Run Metrics
 
-The complete standard metric table is generated from the canonical Firecube
-metric schema. The same table is also available in the
-[Observability Reference](../../reference/observability.md#standard-run-metrics).
-
-<details markdown="1">
-<summary>Standard run metrics</summary>
-
-{{ render_metrics_table() }}
-
-</details>
+The [Observability Reference](../../reference/observability.md#standard-run-metrics)
+lists every standard run metric with its kind.
 
 ## Next Steps
 

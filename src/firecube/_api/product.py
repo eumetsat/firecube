@@ -241,6 +241,7 @@ class Product:
                 `options` holds a key that a parameter sets, or the slot window is
                 invalid.
             FileNotFoundError: A local source does not exist.
+            RemovedConfigKeyError: `options` holds a removed key.
             ConfigurationError: `dry_run` is set and the plugin overrides `run`, or the
                 options or the plugin's declarations are unusable.
             MissingProductNameError: The store records no label, the handle has no name
@@ -319,15 +320,16 @@ def open_product(
 
     The store's recorded label is read before the handle exists, so a refusal writes
     nothing. When the block ends, also on an exception, the manager the handle built is
-    closed and the handle refuses further use. No storage setting is resolved from the
-    process environment, and nothing is exported to it. The handle's `records` can list
-    the applied metadata revisions.
+    closed and the handle refuses further use. A setting given in `driver` is never
+    overridden by the environment, and `open_product` exports nothing to it. With the
+    `fsspec` driver, a setting left out of `driver` can come from the `AWS_*` environment.
+    The handle's `records` can list the applied metadata revisions.
 
     Args:
         target: The product URI. A string is parsed as a `StorageUri`.
         format: The product format, one of `zarr`, `parquet` or `tensogram`.
-        driver: The storage driver settings. `None` uses the defaults: `fsspec`, no
-            endpoint, no credentials.
+        driver: The storage driver settings, built with `StorageDriverConfig.from_options`.
+            `None` uses the defaults: `fsspec`, no endpoint, no credentials.
         product_name: The label the caller expects. A store that records another
             label is refused. A store that records none opens under this label.
         require_label: Refuse a store that records no label. When `False`, such a

@@ -119,9 +119,26 @@ Zarr restored: /data/restored/MY_PRODUCT.zarr
   Control-plane: restored
 ```
 
-Firecube follows the markers down to the full backup and tests every link before it writes. If a link is missing or changed, the command exits 1 and leaves the target unchanged. It then restores the full backup and each incremental backup in order.
+The marker of an incremental backup names the previous backup by absolute path and by digest. Firecube follows the markers down to the full backup and tests every link before it writes.
 
-The restored product holds the state of the inventory that the newest backup records.
+If a link is missing, has another digest or cannot be read, the command exits 1. It leaves the target unchanged and writes no run record:
+
+```text
+Error: Cannot restore the backup chain of /data/archives/MY_PRODUCT-3.zip: it breaks at /data/archives/MY_PRODUCT-full.zip: the archive file does not exist
+```
+
+Firecube then works out the final state of the chain. It deletes the keys that the markers list as `deleted_keys`. It deletes exactly those keys and expands no wildcard. It then writes each object from the newest backup that holds it. A Zarr array that changed its rank between two backups therefore restores.
+
+The restored product holds the state of the inventory that the newest backup records. It does not equal the live product at the end of the archive. The records of the control plane that the chain holds come back with the data. They are the snapshots, the inventories, the runs and the release record of a release copy.
+
+### Target Rules
+
+The restore uses the target rules of a zip restore:
+
+- Firecube refuses a target that exists, unless you pass `--overwrite`.
+- Firecube refuses a local target that holds a symlink on the path of a key that the chain puts or deletes. The symlink can point inside or outside the product. The refusal comes before the command writes anything.
+- Firecube does not refuse a symlink on a path that the chain does not touch.
+- If the restore fails after it starts to write, the target stays partly restored. Firecube does not roll it back. Delete the target and run the command again.
 
 ## Start A New Chain
 
@@ -142,19 +159,23 @@ The marker of the new archive shows `Mode: full`. A restore of this backup needs
 
 Do not move an archive. Each marker names the previous archive by its absolute path.
 
+Do not overwrite an archive that a later archive names as its predecessor. A restore of that chain then refuses the changed file.
+
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | `Something exists at …, the path given as --archive` | A file exists at the archive path. An incremental backup never overwrites a file. | Pick another path, or delete the old file. Run the command again. |
-| `Cannot restore the backup chain of …: it breaks at …: the archive file does not exist` | A previous archive is not at the path that the marker names. | Put the archive back at that path. The target stays unchanged. |
-| `Cannot restore the backup chain of …: it breaks at …: the file has digest …` | A previous archive changed after Firecube wrote it. | Put back the good copy. The target stays unchanged. |
+| `Cannot restore the backup chain of …: it breaks at …: the archive file does not exist` | A previous archive is not at the path that the marker names. | Put the archive back at that path. If no copy exists, restore an older backup of the chain. The target stays unchanged. |
+| `Cannot restore the backup chain of …: it breaks at …: the file has digest …` | A previous archive changed after Firecube wrote it. | Put back the good copy. The error names the file and both digests. The target stays unchanged. |
+| `Cannot restore the backup chain of …: it breaks at …: the target holds a symlink at …` | A local target has a symlink on the path of a key that the chain puts or deletes. | Delete the symlink, or restore to another target. The target stays unchanged. |
+| A restore of the chain stops with an error after it started to write | The target is partly restored. Firecube does not roll it back. | Delete the target. Run the command again. |
 | `No archive records the inventory … of …` | The `--since` value has no zip archive of this product. | Write a full backup without `--since`. |
 | `Target Zarr already exists` | The restore target exists. | Restore to a new path, or see [Overwrite An Existing Restore Target](restore.md#overwrite-an-existing-restore-target). |
 
 ## Next Steps
 
 - **[Create Archives](create.md#create-an-incremental-archive)** — the rules and refusals of `--since`
-- **[Restore Archives](restore.md#restore-an-incremental-backup-chain)** — details of a chain restore
+- **[Restore Archives](restore.md)** — the options of `archive restore` and the restore of one archive
 - **[Inspect And Validate Archives](inspect.md)** — the other archive commands
 - **[Create A Release](../maintenance/create-a-release.md)** — copy a release to a full zip backup

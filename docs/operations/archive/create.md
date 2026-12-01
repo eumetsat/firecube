@@ -62,15 +62,12 @@ Archive created: /data/archives/MY_PRODUCT-since-1.0.0.zip
   archive of the product must have recorded that inventory. That zip archive is
   the predecessor.
 
-Firecube tries the release versions first, then the snapshot ids. To write the
-first archive of a chain, use a release with `release create --output`. See
-[Create A Release](../maintenance/create-a-release.md). Or write a full archive
-as above. Its snapshot id is the value for the next `--since`.
+Firecube tries the release versions first, then the snapshot ids.
 
 The new archive holds the objects that are new or changed since the base. It also
 holds every Zarr metadata document. The marker lists the objects that the product
-lost since the base. To restore a chain, see
-[Restore An Incremental Backup Chain](restore.md#restore-an-incremental-backup-chain).
+lost since the base. The whole chain, from the first backup to the restore, is in
+[Back Up A Product With Incremental Backups](incremental-backups.md).
 
 Add `--dry-run` to preview the archive. The preview writes nothing. It makes the
 refusals in the table below, except the refusal for a deleted key. It also
@@ -111,9 +108,6 @@ product. To recover, write a full archive without `--since`.
 
 An incremental archive always needs a new path. A full archive keeps its
 `--overwrite` rules. See [Overwrite An Existing Archive](#overwrite-an-existing-archive).
-
-Do not overwrite an archive that a later archive names as its predecessor. A
-restore of that chain then refuses the changed file.
 
 ## What The Archive Records
 
@@ -260,8 +254,8 @@ firecube chunks runs list --target "$TARGET"
 ```
 
 The command records the run after it writes the archive. If a kill ends the
-command, no run exists. If Firecube cannot write the record, the run can stay
-`started`. See [Access And Claims](#access-and-claims).
+command before the record, no run exists. If Firecube cannot write the record,
+the run can stay `started`. See [Access And Claims](#access-and-claims).
 
 Products without a `.firecube/schema.json` file are archived without a record
 and are not modified.
@@ -290,28 +284,14 @@ source.
   plane of <product> failed` and names the record error. The run of the failed
   create can stay `started`. Recover with these steps:
   1. Fix the cause of the record error.
-  2. List the runs that have the status `started` and the runs that have the
-     status `damaged`. The filter `--status started` does not list a damaged
-     run:
-
-     ```bash
-     firecube chunks runs list --target "$TARGET" --status started
-     firecube chunks runs list --target "$TARGET" --status damaged
-     ```
-
-  3. Abandon the earlier `archive-create-…` run. The flag
-     `--yes-i-really-mean-it` is required off a terminal, and for a damaged run
-     that has event segments:
-
-     ```bash
-     firecube chunks runs abandon \
-       --target "$TARGET" \
-       --run-id <run-id> \
-       --reason "archive create record failed" \
-       --yes-i-really-mean-it
-     ```
-
-  4. Run the create again with `--overwrite --yes-i-really-mean-it`. For an
+  2. Follow the sweep in
+     [Recover After A Killed Maintenance Run](../chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+     If the run is readable, do not abandon it with `--run-id`. The abandon leaves
+      the attempt marker of the run. The next create refuses until the sweep deletes
+      the marker. The sweep skips a damaged run. Abandon a damaged run with
+      `--run-id`, as in [Post-Crash Recovery](../chunk-manager/post-crash-recovery.md),
+      and then run the sweep.
+  3. Run the create again with `--overwrite --yes-i-really-mean-it`. For an
      incremental archive, give a new `--archive` path instead. An incremental
      create refuses an existing path.
 
@@ -319,66 +299,29 @@ A source without a `.firecube/schema.json` file gets no claim and no record.
 
 ### Recover From A Kill
 
-The command records its run after it writes the archive, not before. The archive
-holds a copy of the control plane of the product. A run recorded before the work
-would be in that copy as an unfinished run. A restore brings back the runs that
-the archive holds, so that run would block the restored product. The archive
-therefore never depends on a record of its own create.
+A kill is a SIGKILL or a pod eviction. It leaves the claim
+`<product>:maintenance:archive_create` in place. The next create and its dry run
+refuse and name the claim. The command records its run after it writes the
+archive, so a kill during the work leaves no run. A kill after the completion
+record leaves a `complete` run, its journal and the claim.
 
-A kill, such as SIGKILL or a pod eviction, ends the command in one of three
-phases. Each phase leaves the claim `<product>:maintenance:archive_create` in
-place. The next create and its dry run refuse and name the claim. Find the phase
-before you act:
+1. Follow the row for `archive create` in
+   [Recover After A Killed Maintenance Run](../chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+   A clear of the claim alone is enough when the kill left no run.
+2. Read the status of the runs with `chunks runs list`.
+3. If a `complete` `archive-create` run exists, keep the archive. Clear the claim
+   and stop. Do not create the archive again. An overwrite replaces bytes that the
+   journal of the run identifies by digest. It can invalidate a chain that is
+   based on that archive.
+4. If no such run exists, delete the file `<archive>.<id>.partial` at the archive
+   path, if one exists.
+5. If the kill left a whole archive, run `firecube archive validate --archive "$ARCHIVE_URI"`.
+   Delete an archive that is not valid.
+6. Run the create again. A full create over an existing archive needs `--overwrite`.
+   An incremental create needs a new `--archive` path.
 
-1. Make sure that no process of the create still runs.
-2. Look for a file at the archive path.
-3. List the runs that have the status `started`:
-
-   ```bash
-   firecube chunks runs list --target "$TARGET" --status started
-   ```
-
-| Phase of the kill | Archive path | Run record |
-|---|---|---|
-| Before the archive is published | No file. A file `<archive>.<id>.partial` can exist. | None. |
-| After the archive is published, before the run is recorded | The whole archive | None. |
-| While the run is recorded | The whole archive | An `archive-create-…` run with the status `started`. |
-
-A kill before the publication leaves a snapshot, a digest inventory and no run.
-Recover with these steps:
-
-1. Clear the claim:
-
-   ```bash
-   firecube chunks claims clear \
-     --target "$TARGET" \
-     --domain "<product>:maintenance:archive_create" \
-     --force \
-     --yes-i-really-mean-it
-   ```
-
-2. Delete the `.partial` file, if one exists.
-3. Run the same create again. The new run takes a new snapshot and a new
-   inventory. The snapshot of the killed create stays unused.
-
-A kill after the publication leaves a whole archive that no run records. Do not
-run the same create again over it. A full create without `--overwrite` exits 1
-with `Target file already exists`. An incremental create always refuses an
-existing path, and `--overwrite` does not change this. Recover with these steps:
-
-1. Verify the archive:
-
-   ```bash
-   firecube archive validate --archive "$ARCHIVE_URI"
-   ```
-
-2. If the archive is valid, keep it as a plain copy. No run holds its journal,
-   so a later `--since` cannot use it as a predecessor.
-3. If a run with the status `started` exists, abandon it with
-   `chunks runs abandon`, as in [Access And Claims](#access-and-claims). The
-   abandon releases the claim. If no run exists, clear the claim as above.
-4. To write a chain archive, run the create again with a new `--archive` path.
-5. If the archive is not valid, delete it. Then run the create again.
+If no run records it, a valid archive that the kill left is a plain copy. A later
+`--since` cannot use it as a predecessor.
 
 ## Next Steps
 

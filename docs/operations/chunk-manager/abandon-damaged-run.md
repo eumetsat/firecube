@@ -67,41 +67,10 @@ Without `--yes-i-really-mean-it`, the sweep is a dry run and prints `Would skip 
 ## Abandon The Run
 
 1. Check that no process still writes for the run. The record cannot tell you the age of the run.
+2. Preview, run and check the abandon with the steps of [Abandon A Stuck Run](recover.md#abandon-a-stuck-run). Pass the id of the damaged run to `--run-id`.
+3. If the `Parts` column of the run shows 0, you can omit `--yes-i-really-mean-it` in a terminal. The command then asks for confirmation. Without a terminal, pass `--yes-i-really-mean-it`.
 
-2. Preview the abandon:
-
-   ```bash
-   firecube chunks runs abandon \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --run-id run-20260710-abc123 \
-     --reason "damaged record" \
-     --dry-run
-   ```
-
-3. Abandon the run. If the `Parts` column of the run shows 0, you can omit `--yes-i-really-mean-it` in a terminal. The command then asks for confirmation. Without a terminal, the flag is required.
-
-   ```bash
-   firecube chunks runs abandon \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --run-id run-20260710-abc123 \
-     --reason "damaged record" \
-     --yes-i-really-mean-it
-   ```
-
-   Expected output:
-
-   ```text
-   Abandoned run run-20260710-abc123 for MY_PRODUCT
-   ```
-
-4. Check the run:
-
-   ```bash
-   firecube chunks runs list \
-     --target "file:///data/products/MY_PRODUCT.zarr"
-   ```
-
-   The run now has the status `abandoned`. The abandon also releases the write claims that only this run owns.
+The run then has the status `abandoned`. The abandon also releases the write claims that only this run owns.
 
 ## When The Run Has Event Segments
 
@@ -140,6 +109,6 @@ This version has no command that repairs such a run. Do not expect the printed a
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | The abandon exits 2 and names `--yes-i-really-mean-it`. | The command got no confirmation. A message about event segments shows that the run has them. | Run the abandon again with the flag. |
-| The abandon exits 1 and says that the claims could not be listed. | Firecube recorded the abandon but did not release the claims. | Run the abandon again. |
+| The abandon exits 1 and says that the claims could not be listed. | Firecube recorded the abandon but did not release the claims. | See [If The Claims Cannot Be Listed](recover.md#if-the-claims-cannot-be-listed). |
 | `chunks list` or `chunks compact rebuild` exits 1 and names a run that is complete. | The run has an event segment that does not parse. The abandon changes nothing for it. | See [A Completed Run With An Unreadable Segment](#a-completed-run-with-an-unreadable-segment). |
 | Many runs are stuck after a crash. | A cluster failure left stale runs and claims. | See [Post-Crash Recovery](post-crash-recovery.md). |

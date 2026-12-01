@@ -583,10 +583,7 @@ the history after step 5 refuses the event version `v3` of the fence run.
 The first write after the upgrade costs at most 5R + 512 requests. R is the
 number of runs of the old layout. The bound counts one scan, one directory
 listing, the segment reads and one ledger entry create for each ended run. It
-also counts up to 256 checkpoint bucket writes and a constant overhead. A moto
-measurement at 1,000 old runs gave 5,430 requests on fsspec and 5,401 on
-obstore. The store held 100 real ingests and 900 copies of the newest run
-record. The second write cost 131 requests on fsspec and 113 on obstore.
+also counts up to 256 checkpoint bucket writes and a constant overhead.
 
 A dry run and a read-only command do not upgrade the store. A maintenance run
 upgrades the store only when it is no dry run.
@@ -874,11 +871,7 @@ cost of a question about the spans of one run grows with the tail.
 
 The request count of a question depends on the number of stored slots. A
 question reads one checkpoint block for each 256 stored slots. It does not
-depend on the number of runs. A measurement on moto held the stored slots at
-1,000 and grew the prior runs from 20 to 2,010. `chunks list` stayed flat at 19
-requests on both drivers. On obstore, a slot range and a refused rerun stayed
-flat at 125 and 42 requests. On fsspec, after the listing change, they stayed flat
-at 152 and 44 requests.
+depend on the number of runs.
 
 The cost rows of the test suite count driver calls on local disk. A listing
 never pages there. A cost that appears only on S3, where a listing pages above

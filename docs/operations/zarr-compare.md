@@ -201,53 +201,11 @@ target chunk reached a peak of 1,027,268 KiB resident memory.
 
 ## Compare A Store With Its Restored Archive
 
-A ZIP archive restores the store file for file. Compare the source with the
-restored store:
-
-```bash
-firecube zarr compare \
-   file:///data/products/MY_PRODUCT.zarr \
-   file:///data/restored/MY_PRODUCT.zarr
-```
-
-If the consolidated metadata of the source is valid, the command prints nothing
-for a ZIP archive and exits 0. A source with stale consolidated metadata fails
-the `--strict` comparison with a `consolidated_image` difference.
-
-A Tensogram archive stores the arrays in its own encoding. A restore decodes
-them back into a Zarr store, but the store is not identical to the source. The
-command exits 1 and lists the differences. The restored store differs in
-these ways:
-
-- The names of the coordinate arrays and the dimension names.
-- The dtype of the time coordinate.
-- The attributes of an array. The restore nests the user attributes inside one
-  attribute named `attrs`. The restored array gains the keys `name`,
-  `zarr_chunks`, `zarr_compressor` and `zarr_fill_value`.
-- The attributes of the time coordinate. The restored coordinate does not keep
-  its own attributes, for example `axis` and `standard_name`.
-
-A source array with `units='K'` and `long_name='test data'` gives these lines:
-
-```text
-array temp: attrs[attrs] <missing> != {'units': 'K', 'long_name': 'test data'}
-array temp: attrs[long_name] 'test data' != <missing>
-array temp: attrs[units] 'K' != <missing>
-```
-
-A time coordinate also changes its dtype. The first dtype depends on how the
-source encodes time. This line comes from a source that stores native
-`datetime64[ns]` values:
-
-```text
-array data/timestamp: dtype datetime64[ns] != float64
-```
-
-A Tensogram archive that records no product label needs `--product-name <label>`
-on `archive restore`.
-
-Do not use `zarr compare` to gate a Tensogram restore. To check the archive
-itself, run `firecube archive validate`.
+Compare a source store with the store that `firecube archive restore` wrote
+from its archive. A zip archive restores the store file for file. A Tensogram
+archive does not restore the identical store, and the comparison exits 1. The
+command, the differences and the advice on a Tensogram restore are in
+[Compare A Store With Its Restored Archive](archive/restore.md#compare-a-store-with-its-restored-archive).
 
 ## Failure Recovery
 

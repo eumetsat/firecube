@@ -144,11 +144,24 @@ uv run --group docs mkdocs build --strict
 uv run pytest --strict-deps -q --tb=short
 ```
 
-For CLI changes, run the CLI help and docs completeness checks:
+For CLI changes, run the help-text and epilog-example checks:
 
 ```bash
 uv run pytest tests/cli/test_help_conformance.py
-uv run pytest tests/unit/test_docs_completeness.py -q
+```
+
+If a change adds or renames a public symbol, run the two tests that guard the API reference:
+
+```bash
+uv run pytest tests/sdk/test_api_docs_coverage.py tests/sdk/test_reference_pages_stay_generated.py -q
+```
+
+`tests/sdk/test_api_docs_coverage.py` requires that the API reference renders every export of a public facade, or that an allowlist entry gives a reason for the gap. `tests/sdk/test_reference_pages_stay_generated.py` rejects Python code fences on the pages under `docs/reference/`.
+
+The two tests carry the marker `docs_static`. To run every documentation check, run the lane for `docs_static` and `snapshot`:
+
+```bash
+uv run pytest --strict-deps -m "docs_static or snapshot" -q --tb=short
 ```
 
 For documentation-only changes, the docs build is the primary check:

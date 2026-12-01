@@ -155,7 +155,7 @@ copy.
    ```
 
 The restore rules for a backup chain, a target and a broken backup are in
-[Restore An Incremental Backup Chain](restore.md#restore-an-incremental-backup-chain).
+[Restore From The Newest Backup](incremental-backups.md#restore-from-the-newest-backup).
 
 ## 4. Compare The Result
 
@@ -225,7 +225,7 @@ full archive of a root-group product, so this page uses it.
 | `RuntimeWarning: Failed to open Zarr store with consolidated metadata` | The call has no `consolidated=` argument, and the archive holds no consolidated metadata. xarray tried the consolidated read first. | Pass `consolidated=False`. |
 | `ZarrUserWarning: Object at … is not recognized as a component of a Zarr hierarchy` | The ZIP archive holds `.firecube` and `firecube-archive.json`. A restored product holds `.firecube`. | Ignore the warning, or add the `warnings.filterwarnings` line. |
 | `Error: Target Zarr already exists` | The restore target exists. | Choose a new target, or follow the overwrite rules in [Restore Archives](restore.md#overwrite-an-existing-restore-target). |
-| `Cannot restore the backup chain of …` | An earlier backup of the chain is missing or changed. | See the recovery rows in [Restore Archives](restore.md#failure-recovery). |
+| `Cannot restore the backup chain of …` | An earlier backup of the chain is missing or changed. | See the recovery rows in [Back Up A Product With Incremental Backups](incremental-backups.md#failure-recovery). |
 
 ## Limits
 

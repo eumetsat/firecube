@@ -2659,7 +2659,7 @@ class ChunkManager:
         Only constructs the store: nothing is read or created here. A missing
         root group is created later, under the mirror's metadata authority.
         """
-        from zarr.storage import FsspecStore, LocalStore
+        from zarr.storage import LocalStore
 
         from firecube.core.filesystem.store_factory import create_zarr_store
         from firecube.core.uris import is_remote_target, local_path_from_target
@@ -2672,15 +2672,7 @@ class ChunkManager:
                     "storage_config is required to open the remote zarr root for attr mirroring"
                 )
             handle = create_zarr_store(uri=product_root, storage_config=storage_config, mode="a")
-            kwargs = handle.zarr_kwargs()
-            store = kwargs["store"]
-            if isinstance(store, str):
-                # The fsspec driver hands back a URL plus options; the metadata
-                # authority needs the configured Store object itself.
-                return FsspecStore.from_url(
-                    store, storage_options=kwargs.get("storage_options"), read_only=False
-                )
-            return store
+            return handle.store
         return LocalStore(str(local_path_from_target(product_root)))
 
     @contextlib.contextmanager

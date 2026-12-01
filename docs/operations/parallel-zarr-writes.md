@@ -253,22 +253,24 @@ For a blocked plan, see [Recover A Blocked Plan](#recover-a-blocked-plan).
 ## Recover A Blocked Plan
 
 Firecube refuses to emit or execute ranges when it cannot prove that the writes
-are disjoint and chunk-aligned.
+are disjoint and chunk-aligned. A staged run also refuses a stored unit that it
+wrote only in part and cannot merge. Find the message in the table, then apply
+its action.
 
 | Failure | Action |
 |---|---|
 | The plan reports blocked ranges | Inspect the run that recorded the coverage. Delete a span only after confirming that no worker is active. |
 | Coverage cannot be read | Fix the storage, authentication, or control-plane problem. Do not use `--no-resume` as a recovery shortcut. |
 | `WriteIntentRangeError` | Fix the plugin's source filtering or index mapping; it emitted a write outside the worker's range. |
-| `the stored chunk shape (...) puts slots [...) in one chunk object` (`shard` for a sharded array) | The worker's range splits a stored chunk or shard. Plan ranges with `firecube zarr slots`. See [Chunk Ownership Refusals](#chunk-ownership-refusals). |
+| `slot range [...) misaligned` | The range is not aligned with the plugin's effective declared chunk or shard layout. The message names an aligned range. Plan ranges with `firecube zarr slots`. See [Chunk Ownership Refusals](#chunk-ownership-refusals). |
+| `puts slots [...) in one chunk object` and `holds only part of them` (`shard` for a sharded array) | The slot window of a run in either write mode splits a stored unit. Plan the windows with `firecube zarr slots`. |
 | `written only in part` (the message starts `staged promotion replaces whole chunk objects`, with `shard` for a sharded array) | A staged run wrote a unit with a strided write, or the target outgrew a clipped unit. The message adds `without an array document` if the target object has no array document. Firecube merges all other partly written units. Write every cell of the unit, or use `--write-mode direct`. |
-| `written only in part` and `offers no conditional write`, `MAX_MERGED_UNIT_BYTES` or `another layout than the workspace array` | Firecube cannot merge the unit. The target driver has no conditional write, the unit exceeds 1 GiB, or the target array has another layout. Use `--write-mode direct`. |
+| `written only in part` and `offers no conditional write`, `MAX_MERGED_UNIT_BYTES` or `another layout than the workspace array` | Firecube cannot merge the unit. The target driver has no conditional write, the decoded unit exceeds 1 GiB, or the target array has another layout. Another layout means another dtype, chunks, shards, codecs, chunk key encoding or fill value. Use `--write-mode direct`. |
 | `staged promotion refused, target untouched` and `the target array has grown into it` | The target array grew into a clipped unit after the run started. Rerun when the writer of the target ends. |
 | `staged promotion refused, target untouched` and `rerun with a fresh workspace` | A workspace object differs from the target, and no write of this run covers it. Rerun with a fresh workspace. |
-| `holds only part of them` | A staged slot window splits a stored unit. Plan the windows with `firecube zarr slots`. |
-| `has no source item for slots` | A staged slot window owns the unit, but its source does not fill the unit. Supply a source item for every slot, or use `--write-mode direct`. |
+| `has no source item for slots` | A staged slot window owns the unit, but its source does not fill the unit. Supply a source item for every slot of the unit, or use `--write-mode direct`. |
 | `engine-owned arrays [...] are not materialized` | Preallocate has not written the per-slot arrays, or stopped before it finished. Run `firecube zarr preallocate` once with `--input-data`. |
-| An overlapping range is active | Wait for the other worker, or abandon it only after confirming that the run is stale. |
+| An overlapping range is active | Wait for the other worker. If its process no longer runs, abandon its run with `firecube chunks runs abandon --target <product-uri> --run-id <id> --reason <text>`. Do not abandon a run while its process still runs. |
 | Preallocation reports a schema mismatch | Use the intended target or align the plugin schema with the existing product. |
 
 Use [ChunkManager Operations](chunk-manager/index.md) for run, claim, and span

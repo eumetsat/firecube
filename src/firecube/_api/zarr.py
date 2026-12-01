@@ -429,6 +429,7 @@ class ProductZarr:
             TypeError: `plugin` is an instance, not a class or a name.
             ValueError: `plugin` names no registered plugin, `write_mode` is unknown, or
                 an option key belongs to no configuration tier.
+            RemovedConfigKeyError: `options` holds a removed key.
             ConfigurationError: The plugin does not write Zarr in parallel, or its
                 index, schema or configuration is unusable.
             SlotWindowError: The slot window or slot group does not fit the resolved index.

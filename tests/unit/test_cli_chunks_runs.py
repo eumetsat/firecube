@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import pytest
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
@@ -127,3 +128,67 @@ def test_abandon_with_yes_invokes_manager(monkeypatch):
     assert r.exit_code == 0, r.output
     assert len(manager.abandoned) == 1
     assert manager.abandoned[0][1] == "run-xyz"
+
+
+@pytest.mark.contract
+def test_abandon_blank_reason_is_refused_in_a_dry_run(monkeypatch):
+    manager = _FakeRunsManager()
+    monkeypatch.setattr(
+        "firecube.cli.chunks._runs.target_product",
+        lambda *args, **kwargs: bound(manager),
+    )
+
+    r = CliRunner().invoke(
+        cli,
+        [
+            "chunks",
+            "runs",
+            "abandon",
+            "--target",
+            "file:///tmp/wk/TEST_PRODUCT.zarr",
+            "--run-id",
+            "run-xyz",
+            "--reason",
+            " ",
+            "--dry-run",
+        ],
+    )
+
+    assert r.exit_code == 2, r.output
+    assert "The reason of an abandon must not be empty." in r.output
+    assert manager.abandoned == []
+
+
+@pytest.mark.contract
+def test_abandon_blank_reason_is_refused_before_the_confirmation_prompt(monkeypatch):
+    from types import SimpleNamespace
+
+    manager = _FakeRunsManager()
+    monkeypatch.setattr(
+        "firecube.cli.chunks._runs.target_product",
+        lambda *args, **kwargs: bound(manager),
+    )
+    monkeypatch.setattr(
+        "firecube.cli.chunks._runs.sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True))
+    )
+
+    r = CliRunner().invoke(
+        cli,
+        [
+            "chunks",
+            "runs",
+            "abandon",
+            "--target",
+            "file:///tmp/wk/TEST_PRODUCT.zarr",
+            "--run-id",
+            "run-xyz",
+            "--reason",
+            " ",
+        ],
+        input="y\n",
+    )
+
+    assert r.exit_code == 2, r.output
+    assert "Abandon run" not in r.output
+    assert "The reason of an abandon must not be empty." in r.output
+    assert manager.abandoned == []

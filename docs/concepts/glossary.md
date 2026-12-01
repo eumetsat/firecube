@@ -6,7 +6,7 @@ page.
 ## Terms
 
 **Plugin** — Product-specific code that reads source items and shapes output
-data. See [Plugins](plugins/index.md).
+data. See [Plugins](../guides/plugins/index.md).
 
 **Run** — One `firecube ingest ...` execution against one product target.
 
@@ -26,7 +26,7 @@ write claims, and cleanup state so products can be inspected, resumed,
 recovered, and cleaned up. `ChunkManager` is the internal class behind the
 `firecube chunks` commands. Read the records from code through `product.records`
 of a `firecube.Product`, which `firecube.open_product` yields. See
-[Records](../reference/product.md#firecube.ProductRecords).
+[Records](../reference/python-api.md#firecube.ProductRecords).
 
 **ChunkManager record** — A logical Firecube record about run, span, or claim
 state. It is not a physical Zarr array chunk.

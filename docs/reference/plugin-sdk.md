@@ -37,4 +37,4 @@ Earlier plugins import from `firecube.ingestor.api` and `firecube.core.api`. Bot
 
 - [Configuration](config.md): the config dataclasses of a plugin.
 - [Core Utilities](core-utilities.md): the URI, filesystem, discovery and time helpers in `firecube.plugin_sdk`.
-- [Product](product.md): to run the same operations as the CLI from Python code, for example to archive or release a product.
+- [Python API](python-api.md): to run the same operations as the CLI from Python code, for example to archive or release a product.

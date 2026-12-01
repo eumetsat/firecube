@@ -25,8 +25,10 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class StorageDriverConfig:
-    """Credentials are immutable and set once at the run boundary via `from_storage_config()`.
-    No mid-run credential rotation is supported.
+    """Storage driver settings, immutable once built.
+
+    Build one with `from_options()` for `open_product(driver=...)`. The command line builds
+    one with `from_storage_config()`. No mid-run credential rotation is supported.
 
     Attributes:
         anonymous: Explicit anonymous S3 access. When True and storage type is
@@ -41,7 +43,6 @@ class StorageDriverConfig:
     anonymous: bool = False
 
     def __post_init__(self) -> None:
-        _check_factory_origin()
         self.validate()
 
     def validate(self) -> None:
@@ -58,6 +59,59 @@ class StorageDriverConfig:
             raise ValueError(
                 "credentials.access_key and credentials.secret_key must be provided together"
             )
+
+    @classmethod
+    def from_options(
+        cls,
+        *,
+        driver: Literal["fsspec", "obstore"] = "fsspec",
+        endpoint_url: str | None = None,
+        access_key: str | None = None,
+        secret_key: str | None = None,
+        region: str | None = None,
+        path_style: bool = True,
+        anonymous: bool = False,
+    ) -> StorageDriverConfig:
+        """Build driver settings from plain values for `open_product(driver=...)`.
+
+        Args:
+            driver: The storage driver, `fsspec` or `obstore`.
+            endpoint_url: The S3 endpoint, a URL with a scheme.
+            access_key: The access key. Give it together with `secret_key`.
+            secret_key: The secret key. Give it together with `access_key`.
+            region: The S3 region.
+            path_style: Use path-style addressing.
+            anonymous: Disable request signing. Never inferred from missing keys.
+
+        Returns:
+            The validated driver settings.
+
+        Raises:
+            ValueError: The driver is unknown, the endpoint is not a URL, or only one
+                of `access_key` and `secret_key` is given.
+
+        Examples:
+            ```python
+            driver = StorageDriverConfig.from_options(
+                endpoint_url="https://s3.example.com",
+                access_key="AKIA...",
+                secret_key="...",
+            )
+            with open_product("s3://bucket/cube", format="zarr", driver=driver) as product:
+                ...
+            ```
+        """
+        creds = None
+        if access_key is not None or secret_key is not None:
+            creds = Credentials(access_key=access_key, secret_key=secret_key)
+        return cls(
+            driver=driver,
+            endpoint_url=endpoint_url,
+            credentials=creds,
+            region=region,
+            path_style=path_style,
+            anonymous=anonymous,
+        )
 
     @classmethod
     def from_storage_config(cls, sc: StorageConfig) -> StorageDriverConfig:
@@ -89,44 +143,3 @@ class StorageDriverConfig:
         if config is None:
             return cls(driver="fsspec")
         return cls.from_storage_config(config)
-
-
-def _check_factory_origin() -> None:
-    """Boundary enforcement: construction must go through approved factories."""
-    import inspect
-    import os
-
-    frame = inspect.currentframe()
-    if frame is None:
-        return
-
-    caller = frame.f_back
-    while caller is not None:
-        caller_qualname = caller.f_code.co_qualname
-        caller_file = caller.f_globals.get("__file__", "")
-
-        if caller_qualname in {
-            "_check_factory_origin",
-            "StorageDriverConfig.__post_init__",
-            "StorageDriverConfig.__init__",
-            "__create_fn__.<locals>.__init__",
-        }:
-            caller = caller.f_back
-            continue
-
-        test_override = os.environ.get("_TEST_LOCKDOWN_AS_SRC")
-        if not test_override and ("test" in caller_file.lower() or "/tests/" in caller_file):
-            return
-
-        approved = {
-            "StorageDriverConfig.from_storage_config",
-            "StorageDriverConfig.from_storage_config_or_default",
-        }
-        if caller_qualname in approved:
-            return
-
-        raise RuntimeError(
-            "StorageDriverConfig must be constructed via from_storage_config() or "
-            "from_storage_config_or_default(). Direct construction is not permitted. "
-            f"Caller: {caller_qualname!r} in {caller_file!r}"
-        )

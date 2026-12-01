@@ -244,10 +244,16 @@ def _read_existing_group_meta_from_source(
     handle: ZarrStoreHandle | None,
     source_uri: str | None,
     primary_array_path: str,
-    read_options: dict[str, Any] | None,
     storage_config: Any | None,
     sharded: bool,
 ) -> tuple[bool, list[str] | None, list[int] | None, list[int] | None, list[int] | None]:
+    """Read the existing group through *handle*, or through a handle built from *storage_config*.
+
+    Without either, only a local *source_uri* is read.
+
+    Raises:
+        TypeError: *source_uri* is remote and neither *handle* nor *storage_config* is given.
+    """
     if handle is None and source_uri is not None and storage_config is not None:
         from firecube.core.filesystem.store_factory import create_zarr_store
 
@@ -257,18 +263,21 @@ def _read_existing_group_meta_from_source(
     if source_uri is None:
         return False, None, None, None, None
 
+    from firecube.core.uris import is_remote_target
     from firecube.core.zarr.validation import read_chunk_grid, read_chunk_grid_with_shards
 
-    extra_kwargs: dict[str, Any] = (
-        {"storage_options": read_options} if read_options is not None else {}
-    )
+    if is_remote_target(source_uri):
+        raise TypeError(
+            f"reading the existing group at {source_uri} needs a store handle or a storage "
+            "configuration; a remote store is never opened without its settings"
+        )
     try:
         if sharded:
             dim_names, shape, chunks, inner = read_chunk_grid_with_shards(
-                source_uri, primary_array_path, **extra_kwargs
+                source_uri, primary_array_path
             )
             return True, dim_names, shape, chunks, inner
-        dim_names, shape, chunks = read_chunk_grid(source_uri, primary_array_path, **extra_kwargs)
+        dim_names, shape, chunks = read_chunk_grid(source_uri, primary_array_path)
         return True, dim_names, shape, chunks, None
     except (FileNotFoundError, KeyError):
         return False, None, None, None, None
@@ -854,9 +863,6 @@ def append_time_groups(
     if store_uri is None and session is not None:
         store_uri = session.product.product_uri.to_str()
 
-    storage_options = zarr_store.storage_options if zarr_store is not None else None
-    if not storage_options:
-        storage_options = None
     if chunk_shape is not None and not isinstance(chunk_shape, Mapping):
         chunk_shape = None
     if shard_shape is not None and not isinstance(shard_shape, Mapping):
@@ -866,10 +872,8 @@ def append_time_groups(
 
     if resume_zarr_store is not None:
         read_source_uri = _store_uri_from_handle(resume_zarr_store) or store_uri
-        read_storage_options = resume_zarr_store.storage_options
     else:
         read_source_uri = store_uri
-        read_storage_options = storage_options
 
     if session is not None:
         from firecube.core.storage.session import storage_config_from_binding
@@ -882,7 +886,6 @@ def append_time_groups(
     order = order if order is not None else AppendOrder()
     resume_svc = AppendResumeService(
         read_source_uri=read_source_uri,
-        read_storage_options=read_storage_options,
         resume_existing=resume_existing,
         append_dim=append_dim,
         chunk_shape=chunk_shape,

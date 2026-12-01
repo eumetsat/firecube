@@ -91,7 +91,6 @@ class TestAppendServicesCustomDim:
     def test_resume_service_uses_constructor_time_dim(self, monkeypatch):
         svc = AppendResumeService(
             read_source_uri="source.zarr",
-            read_storage_options=None,
             resume_existing=False,
             append_dim="timestamp",
             chunk_shape=None,

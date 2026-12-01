@@ -27,7 +27,7 @@ pytestmark = pytest.mark.unit
 
 
 def _executor(logger: logging.Logger | None = None) -> AppendWriteExecutor:
-    handle = ZarrStoreHandle(store="dummy", storage_options=None, target_uri="dummy")
+    handle = ZarrStoreHandle(store="dummy", target_uri="dummy")
     return AppendWriteExecutor(
         zarr_store=handle,
         chunk_shape={"timestamp": 10},

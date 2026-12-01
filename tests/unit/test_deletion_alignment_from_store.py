@@ -102,7 +102,6 @@ def _svc(
 ) -> AppendResumeService:
     return AppendResumeService(
         read_source_uri=store_uri,
-        read_storage_options=None,
         resume_existing=resume_existing,
         append_dim="timestamp",
         chunk_shape=chunk_shape,

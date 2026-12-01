@@ -137,7 +137,6 @@ def multires(
         raise click.ClickException(render(exc)) from exc
 
     payload: dict[str, object]
-    # Only a MultiresPlan has `plan`; the type is not on the public surface yet.
     plan = getattr(result, "plan", None)
     if plan is not None:
         payload = {

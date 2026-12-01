@@ -16,8 +16,9 @@ Each batch writes an independent Parquet file, so workers do not share one
 mutable output file.
 
 `GenericZarrIngestor` can use pipeline workers for source preparation. Appends
-to one Zarr group are serialized. Separate jobs can run safely only when they
-target disjoint products or disjoint Zarr groups.
+to one Zarr group are serialized. Run concurrent jobs only against separate
+products. Firecube refuses a second run of the same product while an earlier
+run has not ended, whatever group the second run targets.
 
 `DirectZarrIngestor` declares Zarr arrays and emits explicit writes to them.
 Slot workers can write the same Zarr group only when the plugin opts in and each
@@ -54,8 +55,9 @@ pipeline, 1 (the default) runs batches sequentially.
 **Parquet file parallelism** uses pipeline workers to write independent files.
 This is the simplest parallel write model.
 
-**Append-Zarr group fan-out** runs separate jobs for separate Zarr groups or
-separate products. Do not run two append writers against the same group.
+**Append-Zarr fan-out** runs separate jobs for separate products. Do not start
+a second `GenericZarrIngestor` run of a product while an earlier run of it is
+active, even for another group.
 
 **Direct-Zarr slot parallelism** runs multiple `firecube ingest` processes
 against one Zarr group. This is only for `DirectZarrIngestor` plugins with
@@ -78,6 +80,10 @@ depends on output format:
 - `GenericZarrIngestor`: one append writer per Zarr group.
 - `DirectZarrIngestor` slots: one writer per disjoint, chunk-aligned range.
 - Tensogram packaging: one writer per `.tgm` output.
+
+The write domain is not the rule that admits a run. Run admission works per
+product. Only a slot-range run of `DirectZarrIngestor` can start beside another
+active run of the same product, and only on a disjoint range or another group.
 
 For append-Zarr products, splitting source files by date is not enough if both
 jobs append to the same Zarr group. The group metadata is still shared.

@@ -71,15 +71,7 @@ def _bound_handle(documents: Mapping[str, bytes], zarr_format: int, store: Any, 
 
 def _zarr_store(session: StorageSession, uri: StorageUri, *, mode: str) -> Any:
     """Open the Zarr store at *uri* through the session's driver."""
-    from zarr.storage import FsspecStore
-
-    handle = session.zarr.create_store(uri, mode=mode)
-    store = handle.store
-    if isinstance(store, str):
-        store = FsspecStore.from_url(
-            store, storage_options=handle.storage_options, read_only=mode == "r"
-        )
-    return store
+    return session.zarr.create_store(uri, mode=mode).store
 
 
 def _keeps_nan_bits(data: np.ndarray[Any, Any], fill: Any) -> bool:

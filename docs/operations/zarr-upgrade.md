@@ -34,7 +34,7 @@ The command runs these steps, in this order:
 5. It compares the v2 view of the store with the v3 view. The comparison is
    bit for bit and reads the chunk values through both views.
 6. It deletes every v2 document. The root documents go last.
-7. It takes a second snapshot and records the run as complete.
+7. It records the run as complete. It takes no second snapshot.
 
 The v3 documents use the v2 chunk key encoding. No chunk is moved. If the
 comparison finds a difference, the command deletes the v3 documents it wrote.
@@ -134,10 +134,10 @@ array has 4 chunks and a consolidated `.zmetadata`.
    In a terminal, the command asks for confirmation. Off a terminal, the command
    exits 2 until you add `--yes-i-really-mean-it`.
 
-   Example output. The run id and the snapshot identifiers vary:
+   Example output. The run id and the snapshot identifier vary:
 
    ```text
-   before snapshot c29cd5e8dc9d6866dd0671378e46e7e63e034661b9e9cebfd654b9ca360e034b
+   before snapshot bc592d5f538ed026ec12afcf030f447f411fd4722439bb93692281c945dff7b9
    write temperature/zarr.json
    write zarr.json
    delete temperature/.zattrs
@@ -148,8 +148,7 @@ array has 4 chunks and a consolidated `.zmetadata`.
    wrote 2 of 2 v3 documents
    verified: the v2 and v3 views are equal on 1 arrays
    deleted 5 of 5 v2 documents
-   after snapshot 0f1a644f6397993569d7fc32dd226029cdb12faea230601eceb4b7dd04384b31
-   upgraded product MY_PRODUCT to Zarr v3 in run upgrade-27c220c5-bfff-499b-bdf8-aeb10fbcdc29
+   upgraded product MY_PRODUCT to Zarr v3 in run upgrade-ce949d23-cc2a-4a21-829f-bb7c617c4778
    ```
 
 4. Check the result. List the documents of the store. Only `zarr.json`
@@ -164,22 +163,29 @@ array has 4 chunks and a consolidated `.zmetadata`.
    MY_PRODUCT.zarr/temperature/1.1
    ```
 
-   The root `zarr.json` now holds the consolidated image. The run keeps two
-   snapshots, `upgrade-before` and `upgrade-after`. See
-   [Snapshot Metadata](maintenance/snapshot.md).
+   The root `zarr.json` now holds the consolidated image. The run keeps one
+   snapshot, `upgrade-before`, which it takes before the first write. See
+   [Snapshot Metadata](maintenance/snapshot.md). To see what changed, take a
+   snapshot of the result and compare the two.
 
-   1. List the snapshots to get their identifiers:
+   1. Take the snapshot of the upgraded store:
+
+      ```bash
+      firecube snapshot take --target "file:///data/products/MY_PRODUCT.zarr"
+      ```
+
+   2. List the snapshots to get their identifiers:
 
       ```bash
       firecube snapshot list --target "file:///data/products/MY_PRODUCT.zarr"
       ```
 
       ```text
-      719ac67a990ac2c3aacb79d740e0c2c4dc7f062acad16e4f9f6df435675ba2c2  2026-11-09T00:06:26+00:00  coherent  upgrade-before  run=upgrade-23d9a285-f845-42e6-b8b7-46b6b25bab6f
-      0d4c3a0d1591ce4fe5eb7d5acbf0bcfd40aad8e761515282db528cd4818707e7  2026-11-09T00:06:26+00:00  coherent  upgrade-after  run=upgrade-23d9a285-f845-42e6-b8b7-46b6b25bab6f
+      bc592d5f538ed026ec12afcf030f447f411fd4722439bb93692281c945dff7b9  2026-12-01T01:09:23+00:00  coherent  upgrade-before  run=upgrade-ce949d23-cc2a-4a21-829f-bb7c617c4778
+      42ab1a031e542418260a5659b24779eef5f3119575372c129eddda00925398e4  2026-12-01T01:09:29+00:00  observation  cli  run=-
       ```
 
-   2. Compare the two snapshots. Put the `upgrade-before` identifier first:
+   3. Compare the two snapshots. Put the `upgrade-before` identifier first:
 
       ```bash
       firecube snapshot diff <id-before> <id-after> \
@@ -187,6 +193,8 @@ array has 4 chunks and a consolidated `.zmetadata`.
       ```
 
       ```text
+      Before:  bc592d5f538ed026ec12afcf030f447f411fd4722439bb93692281c945dff7b9
+      After:   42ab1a031e542418260a5659b24779eef5f3119575372c129eddda00925398e4
       + temperature/zarr.json
       + zarr.json
       - .zattrs
@@ -220,28 +228,17 @@ the old shape. Run `firecube zarr metadata consolidate` after the ingest. See
 
 ## Options
 
-The options are exactly those of `firecube zarr upgrade --help`.
-
-| Option | Meaning |
-|---|---|
-| `-t, --target TEXT` | The product URI. Required. |
-| `--storage-type [local\|s3]` | The storage class. Firecube infers it from the URI scheme when you omit it. |
-| `--storage-anonymous` | Use anonymous access for a public S3 bucket. |
-| `--storage-driver [fsspec\|obstore]` | The storage backend driver. |
-| `-f, --format [table\|json]` | The output format. The default is `table`. |
-| `--dry-run` | Show what would happen and change nothing. |
-| `--yes-i-really-mean-it` | Skip the confirmation prompt. Required off a terminal. |
-
-The command takes no `--write-mode`.
+[`firecube zarr upgrade`](../reference/cli.md#firecube-zarr-upgrade) lists every
+option with its default. The command requires `--target`. It takes no
+`--write-mode`.
 
 With `--format json`, the command prints one JSON object on stdout and sends
 the progress lines to stderr. The object has the keys `outcome`, `run_id`,
-`resumed_from`, `before_snapshot`, `after_snapshot`, `created` and `deleted`.
+`resumed_from`, `before_snapshot`, `created` and `deleted`.
 `outcome` is `upgraded`, `already-v3` or `dry-run`. Example for the store above:
 
 ```json
 {
-  "after_snapshot": "74bc9033fa3a4fc73b475311d183ba8eefc9f415f59de990dd9b3532a4a640f0",
   "before_snapshot": "bfbc040469063d9f97bf76117015647feea75f5b2394aa37af389db48d10c32d",
   "created": [
     "temperature/zarr.json",
@@ -265,42 +262,25 @@ the progress lines to stderr. The object has the keys `outcome`, `run_id`,
 If the command stops before it finishes, run the same command again. The
 journal of the first run holds the plan. The rerun writes the v3 documents that
 are missing and deletes the v2 documents that remain. It does not plan again.
+If the run stopped before it wrote its journal, the rerun plans the upgrade
+again.
 
 While the run is unfinished, the store can hold both formats. This is the only
 state in which a store holds both. Every data writer refuses such a store.
 Do not start a writer outside Firecube until the rerun completes.
 
-A crash can leave the exclusive maintenance claim in place. Handle the claim by
-the status of the run:
+A kill leaves the exclusive maintenance claim and a `started` run. Follow the
+row of `zarr upgrade` in
+[Recover After A Killed Maintenance Run](chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+Then run the same command again.
 
-1. List the runs of the store:
+After a clear of the claim, the `started` run resumes under its own run id.
+After a sweep, a new run carries on the plan of the abandoned run. This
+happens only if the abandoned run left planned v3 documents. The new run
+records the abandoned run in `resumed_from`. Otherwise the new run plans
+afresh.
 
-   ```bash
-   firecube chunks runs list --target "file:///data/products/MY_PRODUCT.zarr"
-   ```
-
-2. If the run is `started`, make sure that no process of the run still runs.
-   Clear the claim as in
-   [Recover From An Interrupted Run](maintenance/zarr-metadata.md#recover-from-an-interrupted-run).
-   Do not abandon the run. Then rerun the upgrade.
-
-3. If the run is `failed`, release its claims with `chunks runs abandon`. The
-   command releases the claims and leaves the status `failed`:
-
-   ```bash
-   firecube chunks runs abandon \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --run-id <run-id> \
-     --reason "upgrade failed" \
-     --yes-i-really-mean-it
-   ```
-
-   A new upgrade run then carries on the plan of the failed run. The new run
-   records the failed run in `resumed_from`.
-
-An abandoned upgrade run is not resumed. If the abandoned run left v3 documents
-beside the v2 documents, the store holds both formats. The command then refuses
-the store. See [Failure Recovery](#failure-recovery).
+A new run carries on the plan of a `failed` run in the same way.
 
 If you edit a v3 document of an unfinished run by hand, the rerun refuses. It
 names the documents whose bytes match neither the planned state before the run

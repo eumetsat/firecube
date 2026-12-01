@@ -73,7 +73,7 @@ scheduler.
 
 - The global indexed extent and schema must remain fixed for the parallel run.
 - Every worker must use the same coordinate-to-index mapping.
-- A worker range must cover whole stored units. A unit is a chunk, or a shard when the array is sharded. Firecube refuses a range that splits a unit of an array that the workers write. To plan the ranges, see [Run Parallel Zarr Writes](../../../operations/parallel-zarr-writes.md).
+- A worker range must cover whole stored units. Firecube refuses a range that splits a unit of an array that the workers write. [Chunk Ownership](chunk-ownership.md) explains why. [Run Parallel Zarr Writes](../../../operations/parallel-zarr-writes.md) plans the ranges.
 - Workers may write the same group only through their assigned ranges.
 - Schema changes during the parallel run are not supported.
 

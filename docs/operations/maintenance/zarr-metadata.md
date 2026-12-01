@@ -329,7 +329,8 @@ Error: Run zarr-metadata-revision-22053b35-2795-446f-98c4-4bbe292a4049 of step m
 ```
 
 The command exits 1. Run the metadata revision with the options of the stopped
-run, or abandon that run. See
+run, or give up that run. After a kill, give it up with the sweep. An abandon by
+`--run-id` leaves the attempt marker, and Firecube refuses the next run. See
 [Recover From An Interrupted Run](#recover-from-an-interrupted-run).
 
 A run from an earlier Firecube release records no options digest. It matches
@@ -416,10 +417,10 @@ metadata revision. Take it with `snapshot take` while the metadata revision is
 in effect. The command `zarr metadata apply` ignores the attribute
 `firecube_last_modifier` of the root group when it compares the documents.
 
-If a killed restore leaves an unfinished run, a rerun of `snapshot restore` refuses.
-The message names the unfinished restore run and `chunks runs abandon`. Abandon
-the run as in [Give Up An Interrupted Run](#give-up-an-interrupted-run). Then
-run `snapshot restore` again.
+If a kill stops a restore, a rerun of `snapshot restore` refuses. Follow the row
+of `snapshot restore` in the table of
+[Recover After A Killed Maintenance Run](../chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+Then run `snapshot restore` again.
 
 A restore that rewrites only some keys of the metadata revision also marks it
 undone. The list names only the keys that the restore rewrote. An ad-hoc
@@ -429,69 +430,19 @@ only `zarr metadata list` and `zarr metadata apply`.
 ## Recover From An Interrupted Run
 
 A hard kill can leave the exclusive claim and an unfinished run in place.
+[Recover After A Killed Maintenance Run](../chunk-manager/recover.md#recover-after-a-killed-maintenance-run)
+owns the recovery. Follow the row of `zarr metadata apply` or `zarr metadata set`
+in its table.
 
 If you press Ctrl-C, the command exits 130. Firecube records the run as failed
 and releases the claim. Run the command again. A rerun of `zarr metadata apply`
 carries on from the journal of the failed run, under a new run id. A new call of
-`zarr metadata set` is a new run. Neither needs an abandon.
+`zarr metadata set` is a new run.
 
-A run of `zarr metadata set` has a generated id, so a second call never
-resumes it. If a hard kill stopped a `set` run, go to
-[Give Up An Interrupted Run](#give-up-an-interrupted-run). The steps below
-resume a run of `zarr metadata apply` that a hard kill stopped.
-
-1. Make sure that no process of the run is still running.
-2. List the claim and the run:
-
-   ```bash
-   firecube chunks claims list --target "file:///data/products/MY_PRODUCT.zarr"
-   firecube chunks runs list --target "file:///data/products/MY_PRODUCT.zarr" --status started
-   ```
-
-3. Clear the claim of the stopped run. Do not abandon the run. A claim
-   that is not marked stale needs `--force`:
-
-   ```bash
-   firecube chunks claims clear \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --domain MY_PRODUCT:maintenance:exclusive \
-     --force --yes-i-really-mean-it
-   ```
-
-4. Run the same `zarr metadata apply` command again, with
-   `--yes-i-really-mean-it` off a
-   terminal. The rerun resumes the journal of
-   the interrupted run under the same run id and applies the journaled bytes.
-   Example for a run that stopped after the first of two document writes:
-
-   ```text
-   resuming the plan of run zarr-metadata-revision-f0e1587e-…
-   wrote 1 of 2 planned documents
-   step my-plugin:0.1.0->0.2.0 executed in run zarr-metadata-revision-f0e1587e-…
-   ```
-
-Firecube never clears a claim on its own.
-
-### Give Up An Interrupted Run
-
-Abandon the run only if you do not want its journal applied. An abandoned run
-is excluded from resumption. The next run plans afresh from the
-current state of the documents. It uses a new run id and takes a new before
-snapshot. It does not apply the bytes of the abandoned run.
-
-```bash
-firecube chunks runs abandon \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --run-id <run-id> \
-  --reason "metadata revision process killed" \
-  --yes-i-really-mean-it
-```
-
-This command also releases the claim that the run owns. After it, run the
-same command again. For `zarr metadata set`, this is the only way to continue.
-If the interrupted run already wrote a document, the new run can report
-`outcome: adopted`. The record of the old run stays with the status
-`abandoned`.
+A run of `zarr metadata set` has a generated id, so no call resumes it. A rerun
+of `zarr metadata apply` that resumes a journal prints the line
+`resuming the plan of run <run id>`. After `chunks runs abandon --run-id`,
+Firecube refuses the rerun until the sweep removes the attempt marker.
 
 ## Know What An Ingest Does To Changed Attributes
 
@@ -500,19 +451,27 @@ changed. An ingest does not compare the declared value with the metadata
 revision. The schema rules of the write path still apply, and the paths differ.
 
 - With DirectZarr, an ingest without a slot range and `firecube zarr
-  preallocate` write the declared group attributes of the plugin over the
-  stored ones. They leave a changed array attribute as it is.
+  preallocate` write the declared group attributes of the plugin into the
+  stored ones. A declared key replaces the stored value. A stored key that the
+  plugin does not declare stays. Both leave a changed array attribute as it is.
 - With DirectZarr, an ingest with `--slot-start` and `--slot-end` on an
-  existing cube keeps the stored group attributes. It refuses a declared array
-  attribute that differs from the stored one. The error reads `Schema drift for
-  group_path='data/data' field="attrs['long_name']": existing='patched'
-  spec='test data'`.
+  existing cube keeps the stored group attributes if every declared array
+  exists and matches. It refuses a declared array attribute that differs from
+  the stored one. If the ingest creates a missing array, setup also writes the
+  declared group attributes. A declared key replaces the stored value. A stored
+  key that the plugin does not declare stays.
 - With GenericZarr, an append keeps the stored group attributes and logs the
   warning `Group attributes differ from stored; keeping first-write values`. An
   append adds no new key of the plugin to the stored attributes.
 - With GenericZarr, a first write to an existing root group keeps the keys of
   the plugin and the stored keys. If both hold a key, the value of the plugin
   wins. A stored key that the plugin does not set stays.
+
+The refusal of the slot-window ingest has this text:
+
+```text
+Error: Schema drift for group_path='data/data' field="attrs['long_name']": existing='patched' spec='test data'. Use the same attrs when declaring the schema.
+```
 
 A value that you set with `zarr metadata set` is therefore lost in two cases.
 A first write of a GenericZarr plugin to an existing root group replaces it with
@@ -535,7 +494,7 @@ kind.
 | `changes attributes it may not change: … (physical)` | The metadata revision touches a physical attribute. | Remove the attribute from the metadata revision. No flag overrides this. |
 | `the store has no node at '…'` | `--node` names a node that does not exist. | Read the paths in `snapshot show latest`. |
 | `no installed Zarr metadata revision has the id '…'` | No installed package provides that metadata revision. | Run `firecube zarr metadata revisions`. Install the plugin that provides it. |
-| `stopped part way with other step options` (exit 1) | A run stopped part way, and you gave other options. | Run the metadata revision with the options of the stopped run. Or abandon that run. |
+| `stopped part way with other step options` (exit 1) | A run stopped part way, and you gave other options. | Run the metadata revision with the options of the stopped run. Or give up that run. After a kill, use the sweep of [Recover From An Interrupted Run](#recover-from-an-interrupted-run). |
 | `ran as … in run …, and the installed step is …` | The id already ran at another version. | Do not run it again. Ask the plugin author for a metadata revision with a new id. |
 | `hold bytes that are neither the planned before nor after state` | A later writer changed the documents of an earlier run. | Restore the documents, or stop the writer that changed them. |
 | `holds its own consolidated metadata` | A sub-group has a consolidated image. | Remove that image. Keep the root image only. |

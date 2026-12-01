@@ -9,16 +9,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
+import warnings
 import zipfile
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import boto3
 import numpy as np
 import pyarrow as pa
 import pytest
+import s3fs
+import xarray as xr
 import zarr
 from click.testing import CliRunner
 
@@ -32,10 +37,12 @@ from firecube.core.product.records import RevisionReaderNotBoundError
 from firecube.core.storage.uri import StorageUri
 from firecube.core.uris import local_path_from_target
 from firecube.core.zarr.migration import ReleaseRecord
+from firecube.core.zarr.region_writer import RegionZarrWriter, open_root_read_only
 from firecube.ingestor.registry import loader
 from firecube.ingestor.runtime.zarr.resume_cache import clear_resume_cache
 from firecube.plugin_sdk import ConfigurationError, GenericParquetIngestor
 from tests.helpers.storage import stamp_test_label
+from tests.unit._helpers.counting_fs import CountingMotoServer
 from tests.unit.test_chunk_manager import (  # noqa: F401
     HISTORY_PRODUCT,
     question_history,
@@ -1095,7 +1102,14 @@ def test_archive_format_follows_the_suffix_unless_format_overrides_it(
     tmp_path: Path, archivable: Any, name: str, fmt: str | None, expected: str
 ) -> None:
     uri = (tmp_path / name).as_uri()
-    assert archivable.archive.create(uri, format=fmt).archive_format == expected
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        if expected == "tensogram":
+            with pytest.warns(DeprecationWarning, match="tensogram is deprecated"):
+                created = archivable.archive.create(uri, format=fmt)
+        else:
+            created = archivable.archive.create(uri, format=fmt)
+    assert created.archive_format == expected
     firecube.restore_archive(uri, (tmp_path / "r").as_uri(), format=fmt)
     assert np.asarray(zarr.open_group(str(tmp_path / "r"), mode="r")["t"][:]).sum() == 12  # pyright: ignore[reportArgumentType]
 
@@ -1186,3 +1200,142 @@ def test_archive_unknown_format_error_names_format_not_archive_format(
         else:
             firecube.restore_archive(uri, (tmp_path / "r").as_uri(), format="rar")
     assert "archive_format" not in str(raised.value)
+
+
+# S3 settings only in `driver=`. Moto servers of one process share bucket state: read each log.
+_AWS_ENV = (
+    *("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"),
+    *("AWS_ENDPOINT_URL", "AWS_S3_ADDRESSING_STYLE"),
+)
+
+
+def _s3_client(server: CountingMotoServer) -> Any:
+    return boto3.client(
+        "s3",
+        endpoint_url=server.endpoint,
+        aws_access_key_id="testing",
+        aws_secret_access_key="testing",
+        region_name="us-east-1",
+    )
+
+
+@pytest.fixture
+def s3_servers() -> Iterator[Callable[[], tuple[CountingMotoServer, str]]]:
+    """Start a moto server with one bucket and an empty request log, for each call."""
+    with ExitStack() as stack:
+
+        def start() -> tuple[CountingMotoServer, str]:
+            server = stack.enter_context(CountingMotoServer())
+            bucket = f"b{uuid.uuid4().hex[:12]}"
+            _s3_client(server).create_bucket(Bucket=bucket)
+            server.clear()
+            return server, bucket
+
+        yield start
+
+
+def _ambient_aws(monkeypatch: pytest.MonkeyPatch, endpoint: str | None = None) -> None:
+    """No AWS_* variable and no cached s3fs client; with ``endpoint``, keys and that endpoint."""
+    for name in _AWS_ENV:
+        monkeypatch.delenv(name, raising=False)
+    if endpoint is not None:
+        monkeypatch.setenv("AWS_ENDPOINT_URL", endpoint)
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    s3fs.S3FileSystem.clear_instance_cache()
+
+
+def _s3_door_call(op: str, server: CountingMotoServer, bucket: str) -> None:
+    """Run ``preallocate`` or a direct ``ingest`` of the fixture plugin on a fresh S3 product."""
+    clear_resume_cache()
+    with firecube.open_product(
+        f"s3://{bucket}/p.zarr",
+        format="zarr",
+        driver=server.binding(bucket, "p.zarr").driver,
+        require_label=False,
+        product_name=_DIRECT_PRODUCT,
+    ) as product:
+        if op == "preallocate":
+            product.zarr.preallocate(_DIRECT_PLUGIN, write_mode="direct")
+        else:
+            product.ingest(_DIRECT_PLUGIN, sources=(), write_mode="direct", options=_NO_PROGRESS)
+
+
+@pytest.mark.s3
+@pytest.mark.parametrize("op", ["preallocate", "ingest"])
+@pytest.mark.parametrize("ambient", ["no_aws_variable", "endpoint_names_another_server"])
+def test_driver_settings_alone_send_the_array_writes_to_the_product_server(
+    s3_servers: Callable[[], tuple[CountingMotoServer, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    op: str,
+    ambient: str,
+) -> None:
+    server, bucket = s3_servers()
+    other, _ = s3_servers()
+    _ambient_aws(
+        monkeypatch, other.endpoint if ambient == "endpoint_names_another_server" else None
+    )
+    _s3_door_call(op, server, bucket)
+    assert other.requests == []
+    assert server.count("data/data/", "PutObject") > 0
+
+
+@pytest.mark.s3
+def test_driver_settings_of_a_second_product_never_reach_the_first_product_server(
+    s3_servers: Callable[[], tuple[CountingMotoServer, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (a, bucket_a), (b, bucket_b) = s3_servers(), s3_servers()
+    _ambient_aws(monkeypatch, a.endpoint)
+    _s3_door_call("ingest", a, bucket_a)
+    requests_of_a = list(a.requests)
+    _s3_door_call("ingest", b, bucket_b)
+    assert a.requests == requests_of_a
+    assert b.count("data/data/", "PutObject") > 0
+
+
+@pytest.mark.s3
+@pytest.mark.parametrize("read", ["multires_dry_run", "advise_compliance"])
+def test_driver_settings_obstore_allow_http_endpoint_reads_a_dataset_without_a_panic(
+    s3_servers: Callable[[], tuple[CountingMotoServer, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    read: str,
+) -> None:
+    server, bucket = s3_servers()
+    _ambient_aws(monkeypatch)
+    local = tmp_path / "p.zarr"
+    xr.Dataset(
+        {"FWI": (["lat", "lon"], np.ones((2, 2), dtype="f4"))},
+        coords={"lat": [0.0, 1.0], "lon": [0.0, 1.0]},
+    ).to_zarr(local, zarr_format=3, consolidated=False)
+    stamp_test_label(local, "p")
+    for path in (p for p in local.rglob("*") if p.is_file()):
+        key = f"p.zarr/{path.relative_to(local).as_posix()}"
+        _s3_client(server).put_object(Bucket=bucket, Key=key, Body=path.read_bytes())
+    driver = server.binding(bucket, "p.zarr", driver="obstore").driver
+    with firecube.open_product(f"s3://{bucket}/p.zarr", format="zarr", driver=driver) as product:
+        if read == "multires_dry_run":
+            product.zarr.multires(dry_run=True)
+        else:
+            product.advise.compliance(profile="cf-18", group="/")
+    assert server.count(r"zarr\.json$", "GetObject") > 0
+
+
+@pytest.mark.s3
+@pytest.mark.parametrize("opener", ["writer_given_a_string_store", "root_read_without_a_store"])
+def test_driver_settings_refuse_a_remote_string_store_and_send_no_request(
+    s3_servers: Callable[[], tuple[CountingMotoServer, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    opener: str,
+) -> None:
+    server, bucket = s3_servers()
+    other, _ = s3_servers()
+    _ambient_aws(monkeypatch, other.endpoint)
+    uri = f"s3://{bucket}/p.zarr"
+    with pytest.raises(TypeError):
+        if opener == "writer_given_a_string_store":
+            RegionZarrWriter(uri, store=uri).describe_array("g", "a")
+        else:
+            open_root_read_only(uri)
+    assert (server.requests, other.requests) == ([], [])

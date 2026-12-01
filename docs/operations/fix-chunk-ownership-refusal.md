@@ -188,4 +188,5 @@ The plan skips the ranges that completed.
 
 - **[Chunk Ownership](../concepts/output-formats/zarr/chunk-ownership.md)** - understand why Firecube refuses these ranges
 - **[Run Parallel Zarr Writes](parallel-zarr-writes.md)** - run workers against your own product
+- **[Recover A Blocked Plan](parallel-zarr-writes.md#recover-a-blocked-plan)** - find another refusal message and its action
 - **[Chunking](../guides/plugins/configure-zarr-chunking.md)** - choose a chunk layout for your plugin

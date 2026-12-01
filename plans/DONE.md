@@ -1,5 +1,23 @@
 # Done
 
+## 2026-11-30 — Pre-release fixes: one Zarr store factory, no exported `AWS_*` variables, `StorageDriverConfig.from_options`
+
+**Decision.** The findings of 2026-11-30 set the scope, before the tag v0.1.9. The maintainer ruled on each S3 finding on the same day. The work is on the branch `132-zarr-layout-migration`, in the commits of the branch since the base of the work. This entry says what was built. The bullet "Gates" records the results.
+
+- S3 settings: the findings of 2026-11-30 set the basis. One Zarr store factory, `create_zarr_store`, returns a configured store on every branch. The five hand-written wraps and the string branches of `region_writer.py` are deleted. The test suite runs with a dead ambient `AWS_ENDPOINT_URL`, `http://127.0.0.1:9`. A test that needs the default endpoint clears it with the fixture `uses_default_aws_endpoint`. If `FIRECUBE_OBJSTORE_URL` is set, the opt-in tests of an external endpoint keep the live endpoint. The CLI no longer exports `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL` and `AWS_S3_ADDRESSING_STYLE`. The eleven `FIRECUBE_*` variables stay. `StorageDriverConfig.from_options` is the public way to build `driver=`, and it takes no session token. The `obstore` panic on an `http://` endpoint is fixed. `plans/TODO.md`, section "Open after the S3 settings (2026-11-30)", records the missing session token and the open limits.
+- Final sweep: the sweep left 26 documentation contradictions open, with a proposed disposition for each (17 fix, 4 accept, 5 defer). The maintainer decides them. They are in `plans/TODO.md`, section "Open after the documentation review (2026-11-30)", and in the follow-up record.
+- Gates (read, from the receipt of the final gate): the final gate ran on the committed tip. The history was then reworded so that each subject is under 72 characters. The trees are identical, so each result holds. The first gate attempt failed `ruff format` and `pyright` on two test and documentation hunks. They were fixed and the gate ran again.
+    - Guard compare of the CLI: exit 0. One case of 350 differs, the blank-reason case of `chunks runs abandon --dry-run`. It equals its ruling.
+    - `ruff check` and `ruff format --check`: exit 0.
+    - `pyright`: exit 0.
+    - `mkdocs build --strict`: exit 0.
+    - Fast lane, `-m "not slow and not s3 and not docs_static and not snapshot and not race"`: exit 0. The fast lane ran with `-n 6`, with the same selection and markers. Documentation lane, `docs_static or snapshot`: exit 0.
+    - Full run with `-W error::DeprecationWarning`, `-n 6`: exit 0. It has no failure. Its skips need the opt-in external endpoint or the golden recapture.
+    - No lane ran twice at the final tip.
+- Test budget (measured): the budget command counted 593 added test lines against the budget of 550, and it exits 1. The count is gross, and the tool counts a replaced line as added. The maintainer accepted the overage on 2026-12-01.
+
+---
+
 ## 2026-11-30 — The export set is closed: 109 names, `firecube.errors`, opaque deletion plans
 
 **Decision.** The plan `2026-11-30-export-set-v2` closes the public surface that the tag v0.1.9 freezes. It is the second version of the plan of 2026-11-29, and no node of the first version had started. The base is the guard baseline `403933ba`. The work is on the branch `132-zarr-layout-migration`, in the 23 commits `a066f9e9` to `5dc7f9c0` (calculated, `git log --oneline 403933ba..5dc7f9c0 | wc -l`). This entry says what was built. The bullet "Gates" records the results.
@@ -55,7 +73,7 @@
 - Exports: 32 new top-level names, 79 to 111. The result types are frozen dataclasses. `CheckpointStatus` sits beside `CheckpointResult`.
 - Archive: `p.archive.create(archive, ...)` and `firecube.restore_archive(archive, target, ...)` take the archive once, as a `file://` URI. The suffix names the format, and `format=` overrides it. The `p.archive.create` docstring no longer claims an exclusive claim.
 - Ingest: `p.ingest` refuses `run_id` in `options`. The four rules exist once, in `p.ingest`, in the order `dry_run`, local source, `upload_workers`, reserved keys.
-- Reference page: no private name renders on `docs/reference/product.md`, and a test of the griffe model checks it. `p.parquet.consolidate` refuses a codec outside `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4` and `lz4_raw`.
+- Reference page: no private name renders on `docs/reference/python-api.md`, and a test of the griffe model checks it. `p.parquet.consolidate` refuses a codec outside `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4` and `lz4_raw`.
 - Added during the work: `p.parquet.consolidate` takes the keyword `report`, default `None`.
 - Stale plan: a deletion plan binds the generation of each planned record, that is its write timestamp, status and extent. A changed record refuses the deletion. The rules are in `plans/DESIGN.md`, "The public `Product` is a class of its own".
 - Ruled differences of the CLI, each against the baseline `c12827b6`:

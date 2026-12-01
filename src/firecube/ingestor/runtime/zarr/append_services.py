@@ -302,7 +302,6 @@ class AppendResumeService:
         self,
         *,
         read_source_uri: str | None,
-        read_storage_options: dict[str, Any] | None,
         resume_existing: bool,
         append_dim: str,
         chunk_shape: dict[str, int] | None,
@@ -320,7 +319,6 @@ class AppendResumeService:
         self._coordinates = coordinates
         self._read_source_uri = read_source_uri
         self._write_target_uri: str | None = None
-        self._read_storage_options = read_storage_options
         self._read_zarr_store = read_zarr_store
         self._resume_existing = resume_existing
         self._append_dim = time_dim_name or append_dim
@@ -526,7 +524,6 @@ class AppendResumeService:
                 handle=self._read_zarr_store,
                 source_uri=self._read_source_uri,
                 primary_array_path=primary_array_path,
-                read_options=self._read_storage_options,
                 storage_config=storage_config,
                 sharded=is_sharded,
             )

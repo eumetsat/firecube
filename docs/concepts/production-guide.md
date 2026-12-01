@@ -62,19 +62,8 @@ See [Storage & ChunkManager](chunkmanager.md) for the mental model and
 ## Upgrade An Old Cube Before Many Pods Start
 
 The first writer of this version upgrades a cube of Firecube 0.1.8, once. The
-upgrade scans the run history and numbers every run that ended. The first write
-after the upgrade pays for that scan.
-
-A measurement on a store of 1,000 old runs on moto counted HTTP requests. The
-first write after the upgrade cost 5,430 requests on `fsspec` and 5,401 on
-`obstore`. The second write cost 131 and 113 requests. The first write costs
-about five requests for each old run, once. Firecube holds it to 5R + 512
-requests, where R is the number of old runs.
-
-A smaller test at 100 old runs counted driver calls, not HTTP requests. It
-measured 1,368 on `fsspec` and 1,408 on `obstore`. The two units differ, so do
-not compare the two measurements. Every writer that starts before the upgrade
-ends pays the cost.
+first write after the upgrade pays for a scan of the run history. Every writer
+that starts before the upgrade ends pays that cost.
 
 Run one ingest or `firecube chunks compact rebuild` on one pod before many pods
 start. Then the pods do not all pay the upgrade:
@@ -83,8 +72,9 @@ start. Then the pods do not all pay the upgrade:
 firecube chunks compact rebuild --target s3://bucket/products/MY_PRODUCT.zarr
 ```
 
-Stop every older writer of the cube first. See
-[Upgrade A Store Of The Old Layout](../operations/chunk-manager/compact.md#upgrade-a-store-of-the-old-layout).
+Stop every older writer of the cube first. The page
+[Checkpoint](../operations/chunk-manager/compact.md) gives the request cost of the
+upgrade and the writers that an upgraded store refuses.
 
 ## Make Retries Explicit
 
@@ -102,41 +92,28 @@ firecube ingest <plugin> \
   --option resume_existing=true
 ```
 
-On retry, Firecube checks ChunkManager before writing. If an active run or
-conflicting span exists, Firecube blocks the command instead of guessing. Use
+On retry, Firecube checks ChunkManager before writing. If a check blocks the
+command, Firecube does not guess. [DirectZarrIngestor (Region)](output-formats/zarr/direct-region.md)
+explains what `resume_existing` and `force_reingest` keep and replace. Use
 [Operations](../operations/index.md) to inspect the product, abandon a stuck
 run, recover stale claims, or clean up records.
 
 ## Pass Secrets Through The Environment
 
 Do not put object-storage credentials in commands. Export them in the runtime
-environment or inject them through the external job system, then keep the
-Firecube command explicit:
-
-```bash
-export FIRECUBE_ENDPOINT_URL="https://your-s3-endpoint.example.com"
-export FIRECUBE_REGION="<region>"
-export FIRECUBE_ACCESS_KEY="<access-key>"
-export FIRECUBE_SECRET_KEY="<secret-key>"
-```
+environment or inject them through the external job system. The page
+[Configure S3 Access](../operations/s3-access.md) lists the variables and the
+precedence of the settings.
 
 The production command should change target URI and credentials, not plugin
 code.
 
 ## Choose Parallelism From The Output Format
 
-Parallelism is safe when every worker owns a distinct write domain:
-
-- `GenericParquetIngestor` can use pipeline workers because batches write
-  independent files.
-- `GenericZarrIngestor` can use pipeline workers for preparation, but appends
-  to one Zarr group are serialized.
-- `DirectZarrIngestor` can use slot workers for one Zarr group only when the
-  plugin supports deterministic, chunk-aligned slot ranges.
-- staged uploads use `upload_workers` after the pipeline has completed.
-
-Use [Parallelism](parallelism.md) before raising worker counts or starting
-multiple jobs against one product.
+Parallelism is safe when every worker owns a distinct write domain. The page
+[Parallelism](parallelism.md) lists the safe write domain of each plugin class.
+Read it before you raise worker counts or start multiple jobs against one
+product.
 
 ## Control Workspace Cleanup
 

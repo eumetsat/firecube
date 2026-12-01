@@ -54,7 +54,16 @@ def pytest_configure(config):
     This ensures CI catches missing optional dependencies at collection time
     rather than producing silent skips. Local dev without --strict-deps
     preserves existing behavior (tests will ERROR at runtime if imports fail).
+
+    It also gives every run a dead ambient ``AWS_ENDPOINT_URL``.
     """
+    # A client that ignores the product's own storage settings must fail here, not
+    # find a server through the ambient endpoint. Port 9 (discard) refuses connections.
+    # A test that needs the default endpoint requests ``uses_default_aws_endpoint``.
+    # With ``FIRECUBE_OBJSTORE_URL`` set the operator opted in to an external endpoint,
+    # and the ambient ``AWS_ENDPOINT_URL`` is that live endpoint, so it is left untouched.
+    if not os.environ.get("FIRECUBE_OBJSTORE_URL"):
+        os.environ["AWS_ENDPOINT_URL"] = "http://127.0.0.1:9"
     if not config.getoption("--strict-deps", default=False):
         return
     required = {
@@ -148,7 +157,7 @@ def reset_temp_globals():
     """Reset tempfile.tempdir, TMPDIR, and AWS/FIRECUBE env vars after each test.
 
     Prevents pollution from tests that modify global temp settings or that
-    invoke the CLI (which exports AWS_* env vars via export_env_from_config).
+    invoke the CLI (which exports AWS_* env vars via export_storage_config_to_env).
     """
     original_tempdir = tempfile.tempdir
     original_env_tmpdir = os.environ.get("TMPDIR")
@@ -174,6 +183,12 @@ def reset_temp_globals():
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
+
+
+@pytest.fixture
+def uses_default_aws_endpoint(monkeypatch):
+    """Clear the suite's dead ``AWS_ENDPOINT_URL`` for a test whose client needs the default endpoint."""
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
 
 
 from firecube.core.controlplane import ChunkManager  # noqa: E402

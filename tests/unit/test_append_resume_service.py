@@ -72,7 +72,6 @@ def _write_initial_store(store_path, group, n_timestamps, nlat=2, nlon=3):
 def _svc(store_uri=None, resume_existing=False, chunk_shape=None, shard_shape=None):
     return AppendResumeService(
         read_source_uri=store_uri,
-        read_storage_options=None,
         resume_existing=resume_existing,
         append_dim="timestamp",
         chunk_shape=chunk_shape,

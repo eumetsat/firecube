@@ -14,30 +14,16 @@ environment variable, in `config.toml`, or in a plugin default.
 | Input | Use it for |
 |---|---|
 | CLI flags | Run identity and storage choices for one command, such as `--target`, `--product-name`, `--storage-type`, `--storage-driver`, and `--write-mode`. |
-| Environment variables | S3 credentials, endpoint, region, and deployment-specific storage defaults. |
+| Environment variables | CLI storage settings that change by deployment, such as S3 credentials, endpoint, and region. |
 | `config.toml` | Reusable settings you want to keep between runs, such as storage defaults, metrics settings, and plugin defaults. |
 | `--option key=value` | Engine, output-format, or plugin options for one run. |
 | Plugin defaults | Product defaults declared by the installed plugin. |
 
 ## Precedence
 
-Storage settings loaded through the storage configuration use this precedence:
+The CLI resolves a storage setting from the first source that sets it. The order runs from the CLI flag, to the environment variable, to `config.toml`, to the built-in default. A flag is the most specific input. A default is the least specific.
 
-1. CLI overrides
-2. Environment variables
-3. `config.toml`
-4. Built-in defaults
-
-A store records its product label once, in `.firecube/product.json`. The first write command that creates the store resolves the label in this order:
-
-1. `--product-name`
-2. `default_product_name` in the plugin configuration
-3. the plugin's `PRODUCT_NAME`
-4. fail if no product name is available
-
-Every later command that needs the label reads it back from `product.json`. Firecube never infers the label from the URI path. If the resolved name differs from the recorded label, the command refuses it. In that case, pass `--product-name` with the recorded label. If the store has no label, a command that needs the label exits with code 2 and names `firecube adopt`. Pure storage readers, such as `zarr validate`, `parquet validate`, `catalog intake`, `advise` and `archive create`, do not need the label. A first write records it.
-
-`firecube adopt` and `firecube zarr index rebuild` require `--product-name`. `firecube archive restore` needs it only when the archive records no label.
+A store records its product label once, in `.firecube/product.json`. The first write command that creates the store resolves the label. Every later command reads the label back from the store. The [Configuration Reference](../reference/config.md#precedence) holds the storage precedence, the storage variables and the label rules.
 
 ## Runtime Flags Stay Explicit
 
@@ -48,27 +34,28 @@ The documentation examples keep each ingest decision visible by passing:
 - `--storage-driver`
 - `--write-mode`
 
-Use `--target` for the product location. Every command that takes one product URI uses `--target` or `-t`. `firecube zarr compare` takes two stores as positional arguments. Use `--product-name` only to record the label of a new store. Passing the storage type and driver explicitly keeps the
-selected backend unambiguous. The plugin class owns the output format, so no flag selects it.
+Passing the storage type and driver explicitly keeps the selected backend
+unambiguous. The plugin class owns the output format, so no flag selects it.
+The [Configuration Reference](../reference/config.md#target-and-label) names the
+flag that sets the product location and the flag that records the label.
 
 For runnable examples, see [Run Ingestion](../quickstart/ingestion.md). For the
 complete command surface, see the [CLI Reference](../reference/cli.md).
 
 ## Environment Variables
 
-Use environment variables for S3 credentials and connection settings:
+Use environment variables for values that change by shell, container, or
+deployment. The CLI reads the `FIRECUBE_*` variables. `firecube.open_product`
+does not. The CLI variables override `config.toml`, but explicit CLI overrides
+still win.
 
-```bash
-export FIRECUBE_ENDPOINT_URL="https://your-s3-endpoint.example.com"
-export FIRECUBE_REGION="your-region"
-export FIRECUBE_ACCESS_KEY="your-access-key"
-export FIRECUBE_SECRET_KEY="your-secret-key"
-export FIRECUBE_STORAGE_DRIVER="fsspec"
-```
+The Python door reads no `FIRECUBE_*` variable and no `config.toml`. With the
+`fsspec` driver, the dependency can still take a setting that you leave out of
+`driver=` from the `AWS_*` environment. Give every setting in `driver=`.
 
-Environment variables are a good fit for values that should change by shell,
-container, or deployment. They override `config.toml`, but explicit CLI
-overrides still win.
+The [Configuration Reference](../reference/config.md#storage-environment-variables)
+lists the variables. [Configure S3 Access](../operations/s3-access.md) shows how
+to set the S3 credentials.
 
 ## Config File
 
@@ -89,9 +76,6 @@ Use `config.toml` for settings you want to keep between runs:
 ```toml
 [storage]
 endpoint_url = "https://your-s3-endpoint.example.com"
-region = "your-region"
-access_key = "your-access-key"
-secret_key = "your-secret-key"
 driver = "fsspec"
 
 [metrics]
@@ -103,7 +87,7 @@ pipeline_batch_size = 40
 custom_option = "value"
 ```
 
-If you store credentials in this file, keep it private.
+To keep S3 credentials in this file, see [Configure S3 Access](../operations/s3-access.md).
 
 `[plugins.<name>]` applies only when that plugin is installed in the same Python
 environment where the Firecube CLI runs. Use `firecube plugins describe` to
@@ -147,7 +131,7 @@ firecube plugins explain <plugin_name>.engine.pipeline_workers
 | Missing required flag | The target or write mode was omitted, or no product name fallback exists. | Add `--target` and `--write-mode`. Add `--product-name` when the plugin has no `PRODUCT_NAME` and the store has no label yet. |
 | Storage mismatch error | The target URI and `--storage-type` do not agree. | Use `file://` with `--storage-type local` or `s3://` with `--storage-type s3`. |
 | Plugin defaults do not apply | The `[plugins.<name>]` section name does not match the installed plugin. | Run `firecube plugins describe <plugin_name>` and use that plugin name in `config.toml`. |
-| S3 credentials are ignored | The variables or config keys are not visible to the process running Firecube, or a CLI override is winning. | Print the environment in the same shell before running Firecube and check for explicit CLI overrides. |
+| S3 credentials are ignored | The CLI does not see the variables or config keys, or a CLI override wins. The Python door `firecube.open_product` reads no `FIRECUBE_*` variable and no `config.toml`. The `fsspec` driver can take a setting left out of `driver=` from the `AWS_*` environment. | Export the `FIRECUBE_*` variables in the shell that runs Firecube. Look for explicit CLI overrides. In Python, give every setting in `driver=`. |
 
 ## Next Steps
 

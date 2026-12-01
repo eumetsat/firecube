@@ -13,12 +13,12 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 - The module `firecube.plugin_sdk` holds every Firecube name a plugin imports:
   templates, hooks, context and result types, array specs, errors, and the
-  storage and time helpers. It carries 108 names. 102 come from the two modules
-  `firecube.ingestor.api` and `firecube.core.api`. 6 are the strict-compare
-  names. They are the function `strict_compare_zarr_stores`, the three types
-  `StrictCompareReport`, `StrictDifference` and `StrictDifferenceKind`, and the
-  two layout types `StoredLayout` and `LayoutDifference`. It loads no Click and
-  no CLI module. Import the Firecube
+  storage and time helpers. It holds the names that a plugin needs from the two
+  modules `firecube.ingestor.api` and `firecube.core.api`. It also holds the
+  strict-compare names. They are the function `strict_compare_zarr_stores`, the
+  three types `StrictCompareReport`, `StrictDifference` and
+  `StrictDifferenceKind`, and the two layout types `StoredLayout` and
+  `LayoutDifference`. It loads no Click and no CLI module. Import the Firecube
   names that your plugin uses from `firecube.plugin_sdk`. The page
   `docs/reference/plugin-sdk.md` lists them.
 - The top-level module `firecube` is the Python door for code that works on a
@@ -29,7 +29,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   export the layout types `StoredLayout` and `LayoutDifference` of a strict
   comparison. `firecube.plugin_sdk` exports them. `firecube.plugin_sdk` does not
   export the marker constants. A name loads on its first access, so `import firecube` imports no
-  maintenance or ingestor module. The page `docs/reference/product.md` lists
+  maintenance or ingestor module. The page `docs/reference/python-api.md` lists
   the names.
 - `firecube.open_product` opens a product store. Use it as a
   context manager. It yields a `firecube.Product` and reads the recorded label.
@@ -129,12 +129,12 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     format. It raises `ConfigurationError` that names both formats.
     `p.advise` and `p.zarr.validate()` need `zarr`. `p.parquet` needs `parquet`.
     `p.chunks` and `p.catalog` take every format.
-- `firecube` exports 109 names in all. The methods of the product add 32 of
-  them. They are the seven families `ProductChunks`, `ProductChunkRuns`, `ProductChunkClaims`,
+- `firecube` exports the names that the methods of the product need. They are
+  the seven families `ProductChunks`, `ProductChunkRuns`, `ProductChunkClaims`,
   `ProductChunkCompact`, `ProductAdvise`, `ProductCatalog` and `ProductParquet`.
-  They are also `list_products`, 20 frozen result types, and four existing
+  They are also `list_products`, the frozen result types, and four existing
   types: `IngestResult`, `DiscoveryRequest`, `SourceItem` and
-  `ResolvedIndexRecord`. The page `docs/reference/product.md` lists them.
+  `ResolvedIndexRecord`. The page `docs/reference/python-api.md` lists them.
   - The four names `ProductIdentity`, `RevisionRun`, `MultiresResult` and
     `MultiresPlan` are exported too. A public signature names each of them.
   - A type that is only a field of a result is not exported. An example is the
@@ -142,8 +142,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - The module `firecube.errors` holds the Firecube-specific errors of the
   public surface. Import them from it. The page `docs/reference/exceptions.md`
   lists them.
-  - It has 57 names: `FirecubeError` and the 56 Firecube classes that the
-    `Raises` sections name.
+  - It has `FirecubeError` and the Firecube classes that the `Raises` sections
+    name. One of them is `RemovedConfigKeyError`. `p.ingest` and
+    `p.zarr.preallocate()` raise it when `options` holds the key `output_name`,
+    which Firecube no longer accepts. Import it from `firecube.errors`.
   - A public call also raises documented built-ins, such as `TypeError`,
     `ValueError`, `FileNotFoundError` and `RuntimeError`. The module does not
     hold them.
@@ -420,8 +422,9 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - A ZIP archive stores its entries uncompressed, because chunks are already
     compressed. `--compression` applies to a Tensogram archive only.
 - The template option `zarr_unit_write_buffer` (off by default) makes a
-  `DirectZarrIngestor` run write each complete stored unit once, instead of once
-  per region piece. It needs `zarr_region_write_concurrency` at 1, the default.
+  `DirectZarrIngestor` run join the region pieces of a stored unit and write the
+  complete unit together. If a unit is not supplied completely, the run writes it
+  piece by piece. It needs `zarr_region_write_concurrency` at 1, the default.
 - A run that loses a write claim to another writer now stops and records
   `failed` with `ClaimLostError`. The `run_failed` record names the claim in
   `meta.lost_claim`. Inspect the group before you recover.
@@ -622,6 +625,15 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - The abandon deletes no payload from the store.
   - The page "Abandon A Damaged Run" in the operator documentation describes
     the recovery.
+- `StorageDriverConfig.from_options()` builds the `driver=` argument of
+  `firecube.open_product` from plain values. Use it to open an S3 product from
+  Python.
+  - The keywords are `driver`, `endpoint_url`, `access_key`, `secret_key`,
+    `region`, `path_style` and `anonymous`.
+  - It raises `ValueError` for an unknown driver, an endpoint that is not a URL,
+    or only one of `access_key` and `secret_key`.
+  - It takes no session token.
+  - A setting that you give in `driver=` is never overridden by the environment.
 
 ### Changed
 
@@ -642,6 +654,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     name are examples.
   - An unknown `format=` raises a `ValueError` that names `format`, not
     `archive_format`.
+  - The case of `format=` does not matter, as the case of `--archive-format` does
+    not. `format="ZIP"` works and means `zip`.
   - A call that creates a Tensogram archive raises `DeprecationWarning`. The text
     is the text of the CLI notice.
   - `firecube archive create --archive file:///x.zip --archive-format
@@ -676,15 +690,11 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     A deletion with `storage_only=True` skips the record commit and its check.
   - A successor record with the same write timestamp, status and extent is not
     detected.
-  - The deletion makes two more ledger head lookups. The cost row
-    `cost_chunks_delete` is 5 traversals, not 3.
-  - `firecube chunks delete-span` also makes more storage calls. The seeded cube
-    of its cost test costs 145 storage calls on `fsspec` (measured). The same
-    test counted 132 before the work of the public `Product` surface
-    (measured).
-  - A test pins the number 145. The command stays among the commands that read
-    the whole history of runs until v0.2.0, because `delete_span_plan` lists
-    every span.
+  - The deletion also reads the ledger head of each planned product, to find a
+    changed store.
+  - `firecube chunks delete-span` also reads more of the store than before.
+    The command stays among the commands that read the whole history of runs
+    until v0.2.0, because `delete_span_plan` lists every span.
 - `firecube chunks delete --all-products` prints the summary of the products that
   it already deleted when a later product refuses a stale plan. The command then
   prints the same `Error:` line and exits 1. Before, it printed the `Error:` line
@@ -718,6 +728,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - `firecube chunks runs abandon --run-id X --reason ""` on a stale run: before,
     it exited 0 and abandoned the run. Now it exits 2, prints
     `Error: The reason of an abandon must not be empty.` and writes nothing.
+  - `firecube chunks runs abandon --run-id X --reason ""` refuses the blank reason
+    first. It does so before the confirmation prompt and with `--dry-run`. It
+    exits 2 and prints the same `Error:` line. Before, the prompt came first,
+    and `--dry-run` printed `Would abandon` for the blank reason.
   - `firecube chunks runs abandon --all-stale --reason "" --yes-i-really-mean-it`
     with one stale run: before, it exited 0 and abandoned the run. Now it exits 2,
     prints the same `Error:` line and writes nothing.
@@ -734,8 +748,20 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   item raises `TypeError`. `ZarrValidation` has the mappings `expected_chunks`,
   `max_indices` and `absent_chunk_indices`, and the items of
   `static_marker_failures`. `p.snapshot.diff()` returns the `NodeDiff` objects
-  inside a `SnapshotDiff`. `copy.deepcopy` and `pickle` of these two types raise
-  `TypeError`.
+  inside a `SnapshotDiff`.
+  - `dataclasses.asdict`, `copy.deepcopy` and `pickle` of a `ZarrValidation` or a
+    `NodeDiff` raise `TypeError`. The same holds for a `SnapshotDiff` that
+    contains a `NodeDiff`. A `SnapshotDiff` of two identical snapshots has no
+    `NodeDiff`, and the three calls succeed on it.
+  - Call `to_dict()` to get a JSON-ready `dict` from these types. `NodeDiff` and
+    `SnapshotDiff` have a `to_dict()` method, as `ZarrValidation` does.
+    The JSON output of `firecube snapshot diff` is the result of
+    `SnapshotDiff.to_dict()`.
+  - `dataclasses.asdict` of a `ChunkDeletionPlan` raises `TypeError`, because
+    `bases` is read-only. `dataclasses.asdict` of a `SpanDeletionPlan` also
+    returns the private fields of the plan.
+  - `ChunkDeletionPlan` and `SpanDeletionPlan` have a `to_dict()` method. It
+    returns the public fields only. Serialise a plan with `to_dict()`.
 - Two methods refuse a bad argument, as the CLI does. Each raises
   `ConfigurationError` before it does any work.
   - `p.zarr.validate()` accepts `on_timeout="warn"` and `on_timeout="fail"`
@@ -839,7 +865,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - The first writer that meets a store of an earlier layout upgrades it. The
   store is a v0.1.8 store, or a store with no `schema.json` that holds a run.
   There is no migration command. A dry run does not upgrade the store.
-  - The upgrade reads each run of the store once. It numbers each run that
+  - The upgrade reads the whole history of runs of the store. It numbers each run that
     ended, in the order of `completed_at` and then run id. It writes an attempt
     marker for each run that has not ended. It writes a checkpoint. It deletes
     `.firecube/active/` and `.firecube/compact/`. Last, it replaces
@@ -850,10 +876,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - A kill during the upgrade leaves a store that the next writer upgrades
     again. Every step is safe to repeat. Two writers can upgrade at once and
     reach the same result.
-  - The first write after the upgrade scans the run history once. For each run
+  - The first write after the upgrade scans the whole run history. For each run
     that ended, it also lists the run directory, reads the event segments of a
-    complete run and writes one ledger entry. The checkpoint adds writes of its
-    blocks and buckets. Some calls do not depend on the number of runs.
+    complete run and writes its ledger entry. The write of the checkpoint adds
+    to this work.
   - The cost of this first write grows with the number of old runs. The
     second write costs far less.
   - Every writer that starts before the swap of `schema.json` pays this cost.
@@ -894,7 +920,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     admission checks.
   - A Tensogram archive records the ledger number of each run. The restore
     replays the runs in that order.
-- A maintenance command now checks the product with one listing of
+- A maintenance command now checks the product by a listing of
   `.firecube/attempts/`.
   - Every marker refuses the command, except the marker of its own run. This
     holds for a marker that an abandon marked, and for a stale marker.
@@ -944,8 +970,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - With the number of stored slots constant, the request count of a path stays
     flat as prior runs grow. A store with more stored slots reads more
     checkpoint blocks.
-- A GenericZarr run now reads the time coordinate once, and not once for each
-  batch. It reads the state chunks that a batch overlaps, and no others. A staged
+- A GenericZarr run now reuses its copy of the time coordinate across
+  batches and does not read it again for each batch. It reads the state chunks that a batch overlaps, and no others. A staged
   run lists no payload-discovery key under `.firecube/` when it finds the Zarr
   groups of a target.
   - GenericZarr writes the attribute `firecube_tail_generation` on the time
@@ -1002,7 +1028,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `firecube zarr index rebuild` records the canonical target URI in its run
   record. It recorded the URI as the user typed it.
 - `firecube zarr multires` and `firecube zarr consolidate-time-coord` leave one
-  temporary `firecube_chunks_*` directory fewer.
+  fewer temporary `firecube_chunks_*` directories.
 - Releasing a claim now raises `ClaimReleaseError` when its heartbeat write is
   still in flight after `stale_threshold_s`. The claim goes stale. Clear it
   with `firecube chunks claims clear` after its process has stopped.
@@ -1247,6 +1273,10 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   `firecube.core.runtime` and `firecube.core.product.identity`. The library takes
   the values as arguments: `product_name` and `driver` of `firecube.open_product`,
   and `slot_window` of `p.ingest`. Pass them there instead of calling the helpers.
+- `StorageDriverConfig` can be constructed directly. Before, a construction from
+  code outside the tests raised `RuntimeError`, and only the two factories of
+  the CLI boundary could build one. `from_options()` is the documented way to
+  build one for `driver=`. The validation of the fields stays.
 
 ### Deprecated
 
@@ -1282,9 +1312,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `firecube.Product` has no `session` and no `manager`. The keyword
   `product_class` of the core `open_product` is gone. Read the control plane
   through `p.records`. Change state through the families, such as `p.chunks`.
-- The top-level `firecube` no longer exports six names. A build of the
-  development branch exported 111 names, and `firecube` now exports 109.
-  Only code built from that branch is affected.
+- The top-level `firecube` no longer exports six names that a build of the
+  development branch exported. This changes only code built from that branch.
   - `ZarrMultiresBuilder` and `MultiresConfig`: call `p.zarr.multires()`. It
     takes the settings as keywords.
   - `ReleaseVerification`: no public call returns it, so it has no successor.
@@ -1334,6 +1363,11 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
     is `p.zarr.multires()`.
   - `create_ingestor` has no public successor. The methods build the plugin
     instance themselves.
+- The CLI no longer exports `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL` and `AWS_S3_ADDRESSING_STYLE` from the
+  storage settings of a command. In a plugin, read the corresponding `FIRECUBE_*`
+  variables or `ctx.storage.output.driver` instead. A variable
+  that you set yourself in the environment stays.
 
 ### Fixed
 
@@ -1475,20 +1509,21 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - The run summary field `storage_client_errors` and the metric
   `firecube_storage_client_errors_total` no longer count a storage call that
   answers not found. Before, each such answer counted as an error.
-- On the `obstore` driver, a probe for a directory now sends one delimiter
-  listing. Before, it listed every key below the directory. This affects
+- On the `obstore` driver, a probe for a directory now asks for the immediate
+  children only. Before, it listed every key below the directory. This affects
   `isdir` and so `exists` of a directory on a remote store.
   - A staged ingest on S3 now lists a fixed set of names under `.firecube/`,
     whatever the number of claim records. Before, the listing grew with the
     number of claim records.
-  - A directory with more than 1,000 immediate children now costs one request
-    for each 1,000 children. Before, the probe cost one request.
+  - The probe still pages through a directory with more than 1,000 immediate
+    children. It reads no key below them.
 - On the `fsspec` driver with S3, `ls` of a directory that does not exist no
   longer lists the parent directory. Before, s3fs fell back to the parent.
-  - A resume or a plain rerun on a product with more than 1,000 runs cost one
-    more request for each 1,000 runs. Now an `ls` of a missing directory costs
-    a fixed number of requests, whatever the number of sibling names.
-  - An ingest with a slot range sends one more HEAD request than before.
+  - A resume or a plain rerun on a product with many runs listed the parent
+    directory page by page. Now an `ls` of a missing directory does not depend on
+    the number of sibling names.
+  - An ingest with a slot range now looks up `product.json` directly. Before, a
+    cached listing answered the lookup.
 - A conditional write that Ceph answers with HTTP 409 now counts as a refused
   write, as HTTP 412 does. This holds for `fsspec` and `obstore`. Before, a claim
   takeover that lost a race raised an I/O error. It now raises
@@ -1576,6 +1611,16 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   - On a local target, the conditional write leaves `.firecube-claims.lock` in
     the directory of each merged unit. The inventory, snapshot, release and
     archive commands skip the file.
+- `p.zarr.preallocate()` and a direct `p.ingest` on S3 write the arrays to the
+  endpoint of `driver=`, with the keys of `driver=`. Before, a store that these
+  calls opened for the array writes did not carry the settings of the product.
+  The `fsspec` driver then took the endpoint of the environment or of a cached
+  client. The calls now write to no other endpoint.
+- On the `obstore` driver, an S3 endpoint with the scheme `http` no longer
+  panics with `Expected config prefix to start with aws_`. Before, a read of a
+  dataset, or the pickle of a store, raised it.
+  `list_products` still finds nothing on S3 with `obstore`. So
+  `firecube chunks --all-products` finds no product there.
 
 ## [0.1.8] - 2026-11-02
 
@@ -2858,8 +2903,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   the spec.
 - `docstring_style` pinned to `google` in `mkdocs.yml`; numpy-style docstrings
   converted to match.
-- CI test lanes follow `plans/TESTING_STANDARDS.md`: the `test` job excludes
-  `docs_static` and `snapshot`; the `docs` job runs them.
+- CI test lanes: the `test` job excludes `docs_static` and `snapshot`. The
+  `docs` job runs them.
 - `iso_to_epoch_s` now rejects naive ISO 8601 strings and accepts only UTC-
   explicit inputs (`Z`, `+00:00`, or `-00:00`). Consumer action: callers
   passing naive timestamps must append `Z` (or `+00:00`).

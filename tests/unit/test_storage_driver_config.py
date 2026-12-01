@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 from dataclasses import FrozenInstanceError, fields
 
 import pytest
@@ -116,6 +117,53 @@ def test_from_storage_config_uses_credentials_boundary() -> None:
     assert "bucket" not in field_names
     assert "target_path" not in field_names
     assert "output_base_uri" not in field_names
+
+
+@pytest.mark.contract
+def test_from_options_equals_from_storage_config_of_the_same_values() -> None:
+    from_options = StorageDriverConfig.from_options(
+        driver="obstore",
+        endpoint_url="https://x",
+        access_key="ak",
+        secret_key="sk",
+        region="r",
+        path_style=False,
+        anonymous=False,
+    )
+    from_config = StorageDriverConfig.from_storage_config(
+        StorageConfig(
+            storage_type="s3",
+            endpoint_url="https://x",
+            access_key="ak",
+            secret_key="sk",
+            region="r",
+            path_style=False,
+            storage_driver="obstore",
+        )
+    )
+
+    assert from_options == from_config
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"endpoint_url": "not-a-url"},
+        {"access_key": "ak"},
+        {"secret_key": "sk"},
+        {"driver": "obstoore"},
+    ],
+    ids=["endpoint-without-scheme", "key-without-secret", "secret-without-key", "unknown-driver"],
+)
+def test_from_options_refuses_what_validate_refuses(options: dict[str, str]) -> None:
+    with pytest.raises(ValueError):
+        StorageDriverConfig.from_options(**options)
+
+
+@pytest.mark.contract
+def test_from_options_has_no_session_token_parameter() -> None:
+    assert "session_token" not in inspect.signature(StorageDriverConfig.from_options).parameters
 
 
 def test_frozen_immutable() -> None:

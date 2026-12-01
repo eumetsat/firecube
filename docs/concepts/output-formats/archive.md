@@ -4,6 +4,9 @@ Firecube uses [Tensogram](https://github.com/ecmwf/tensogram) to represent Zarr
 data as a single `.tgm` file. The file is useful when a chunked Zarr product
 needs to be transferred, downloaded, or kept in archival storage.
 
+!!! warning "Tensogram creation is deprecated"
+    `--archive-format tensogram` is deprecated. Version v0.2.0 removes the creation of `.tgm` archives. The restore of an existing `.tgm` archive stays. The default archive format is zip. See [Archive Operations](../../operations/archive/index.md).
+
 Zarr remains the normal cube layout for ingestion and analysis. The `.tgm` file
 is the package Firecube creates from an existing Zarr product.
 

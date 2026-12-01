@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Every error a public call of Firecube raises, importable from one module.
+"""The errors that the public methods of Firecube document, importable from one module.
 
 Each name is the class its defining module defines, so `except` clauses match across modules.
 All of them derive from `FirecubeError`. The classes load on first access.
@@ -84,6 +84,7 @@ if TYPE_CHECKING:
         ZarrFormatRefusedError,
     )
     from firecube.ingestor.errors import (
+        RemovedConfigKeyError,
         ResumeConflictError,
     )
     from firecube.ingestor.runtime.index_record import (
@@ -161,6 +162,7 @@ __all__ = [
     "ReleaseNotPinnedError",
     "ReleaseNotReadyError",
     "ReleaseRefusedError",
+    "RemovedConfigKeyError",
     "ResolvedIndexAttrsConflictError",
     "ResolvedIndexConflictError",
     "ResumeConflictError",
@@ -221,6 +223,7 @@ _LAZY_TARGETS: dict[str, str] = {
     "ReleaseNotPinnedError": "firecube.maintenance.release.errors",
     "ReleaseNotReadyError": "firecube.maintenance.release.errors",
     "ReleaseRefusedError": "firecube.maintenance.release.errors",
+    "RemovedConfigKeyError": "firecube.ingestor.errors",
     "ResolvedIndexAttrsConflictError": "firecube.core.errors",
     "ResolvedIndexConflictError": "firecube.core.errors",
     "ResumeConflictError": "firecube.ingestor.errors",

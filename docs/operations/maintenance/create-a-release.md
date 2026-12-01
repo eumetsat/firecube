@@ -281,10 +281,9 @@ Error: The lifecycle of the bucket of s3://my-bucket/products/MY_PRODUCT.zarr ca
 The release records the versioning state of the bucket and its lifecycle
 configuration. Keep versioning enabled for as long as you rely on the release.
 Do not add a rule that expires noncurrent versions of the product. Such a rule
-destroys the bytes that the release pins. `release verify` reports the versioning
-as `changed` when it differs from the record. It reports the lifecycle as
-`changed` only when it cannot read the lifecycle, or when a rule now expires
-noncurrent versions of the product.
+destroys the bytes that the release pins. `release verify` reports a change of
+the versioning or of the lifecycle. See
+[A Pinned Release](verify-a-release.md#a-pinned-release).
 
 The lifecycle test looks at the expiry of noncurrent versions only. It does not
 detect a rule that moves versions to an archive storage class such as `GLACIER`.
@@ -337,46 +336,21 @@ command again to finish the release.
 
 ### Recover A Killed Run
 
-If you press Ctrl-C while the command works, it exits 130. Firecube records the
-run as `failed` and releases the claim. An interrupt during the final release
-can leave the run `complete` with exit 130. Read the status of the run with
-`chunks runs list` and the claims with `chunks claims list`. If the run is
-`failed`, run the command again. The rerun needs no abandon.
+A kill leaves the claim of the run, a run with the status `started` and its
+attempt marker. To clear them, follow the row of `release create` in
+[Recover After A Killed Maintenance Run](../chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+Do not abandon the run with `--run-id` first. The next `release create` is then
+refused until the sweep removes the attempt marker.
 
-A process that is killed outright leaves the claim in place. The run recorded
-itself as started before its first write, so `chunks runs abandon` releases the
-claim. The next `release create` is refused and names the run:
+If you press Ctrl-C while the command works, it exits 130 and records the run as
+`failed`. Run the command again. See the row `Aborted!` of
+[Failure Recovery](#failure-recovery).
 
-```text
-Error: Cannot run release_create for product MY_PRODUCT: active write claim(s) exist: MY_PRODUCT:maintenance:exclusive (owner=release-…); non-terminal or unreadable run(s) exist: release-… (status=started).
-If no process of release-… is running, clear the claim MY_PRODUCT:maintenance:exclusive:
-  firecube chunks claims clear --target file:///data/products/MY_PRODUCT.zarr --domain MY_PRODUCT:maintenance:exclusive --force
-or abandon run release-… (status: started), which releases the claims it alone owns:
-  firecube chunks runs abandon --target file:///data/products/MY_PRODUCT.zarr --run-id release-… --reason "<reason>"
-```
+### Inspect The Release After A Kill
 
-To recover:
+After the sweep, inspect the release before you run the command again.
 
-1. Make sure that no process of the run still runs.
-2. List the runs. The killed run has the status `started`. A run with the status
-   `damaged` is a different case. The filter `--status started` does not list it.
-   See [Abandon A Damaged Run](../chunk-manager/abandon-damaged-run.md).
-
-   ```bash
-   firecube chunks runs list --target "file:///data/products/MY_PRODUCT.zarr"
-   ```
-
-3. Abandon the run:
-
-   ```bash
-   firecube chunks runs abandon \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --run-id release-… \
-     --reason "killed" \
-     --yes-i-really-mean-it
-   ```
-
-4. Find out whether the killed version has a release record:
+1. Find out whether the killed version has a release record:
 
    ```bash
    firecube release show 1.0 \
@@ -385,20 +359,20 @@ To recover:
 
    The command exits 0 and prints the record, or it exits 1 with
    `product … has no release '1.0'`. `release list` shows the same fact.
-5. If the version has no record, remove the partial artifact. Read the key
-   `artifact` in the file `.firecube/runs/<run id>/events-00000.jsonl` of the
-   product. Remove what exists at that path. For a zip artifact, look for the
-   files `<zip path>.*.release-partial` and the directories
+2. If the version has no record, remove the partial artifact. Read the key
+   `artifact` in the first `events-` file of the directory
+   `.firecube/runs/<run id>/` of the product. Remove what exists at that path. For a zip artifact, look for
+   the files `<zip path>.*.release-partial` and the directories
    `<zip path>.*.export-partial` beside it. Before you remove any of them, verify
    that no process writes to that destination now. For example, no `release create`
    and no `release export` to that output path runs. The pattern names a
    destination, not the killed run. A live writer loses its staging entry and
    fails. Then run `release create` again with the same `--output` or with a new
    one.
-6. If the version has a record, keep the artifact. Do not remove it. Run
+3. If the version has a record, keep the artifact. Do not remove it. Run
    `release create` again with the `--output` that the record names in `Artifact:`.
    The command resumes and makes the release current. A new `--output` is refused.
-7. Run `release verify`. The command reports `intact`.
+4. Run `release verify`. The command reports `intact`.
 
 A kill before the current pointer is published leaves a record and a complete
 artifact. `release list` then shows the release without the `*` mark. After the
@@ -423,39 +397,17 @@ Error: Target file already exists: /data/releases/MY_PRODUCT-2.0.0.zip
 ```
 
 A kill in the short window between the claim and the record of the start leaves a
-claim that no run record names. `chunks runs abandon` cannot release it, and it
-exits 1 with `Run '…' not found`. The next `release create` refuses with the line
-`Cannot run release_create for product MY_PRODUCT: active write claim(s) exist.`
-The refusal prints only the command that clears the claim, and no abandon
-command. Add `--yes-i-really-mean-it` to that command when you run it
-off a terminal:
+claim that no run record names. The sweep clears this claim. The command
+`chunks runs abandon --run-id` cannot, and it exits 1 with `Run '…' not found`.
 
-```bash
-firecube chunks claims clear \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --domain MY_PRODUCT:maintenance:exclusive \
-  --force \
-  --yes-i-really-mean-it
-```
+If another process abandons the run while `release create` still works, the
+command exits 1. The message starts with
+`Run release-… of MY_PRODUCT was abandoned by another process`. If the work of
+the command failed, its own exit code stands. The command then warns
+`Warning: the failure of run release-… is not recorded`.
 
-The sweep `chunks runs abandon --all-stale` skips a release run while the claim of
-that run is fresh. A fresh claim has a recent heartbeat. The process of the run
-may still be alive, or it may have died moments ago.
-`chunks runs list` can still mark that run `stale`. To abandon it, wait until the
-claim is stale. Or verify that the process is gone, and name the run with
-`--run-id`.
-
-If another process abandons a run while `release create` still works, the command
-exits 1 and prints this message:
-
-```text
-Error: Run release-… of MY_PRODUCT was abandoned by another process, so this process records no outcome for it.
-```
-
-If the work of the command failed, its own exit code stands. The command then
-warns `release run … failure not recorded`.
-
-See [Recover Runs And Claims](../chunk-manager/recover.md).
+For every other case of a killed run, see
+[Recover Runs And Claims](../chunk-manager/recover.md).
 
 ## List And Show Releases
 
@@ -486,56 +438,16 @@ release does not exist.
 ## Verify A Release
 
 `release verify` verifies the artifact or the version pins of a release against its
-inventory. It never reads the live cube. A change of the live metadata or of a
-live chunk does not change the result.
+inventory. It never reads the live cube. It takes no claim and writes nothing.
 
 ```bash
 firecube release verify 2.0.0 \
   --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
-Without a version, the command verifies the current release. The command takes no
-claim and writes nothing. It exits 0 when the release holds. It exits 1 when the
-artifact is missing or differs, a pinned version is lost, a bucket setting
-changed, or the release does not exist.
-
-For a zip artifact, the output resembles:
-
-```text
-Release 2.0.0: intact
-archive: present
-checked: 52 objects
-```
-
-The `archive:` line is `present`, `missing` or `changed`. For a Zarr store
-artifact, the line `artifact: intact` or `artifact: changed` replaces it. Below
-the line, the command lists each key as `changed`, `lost` or `added`. A foreign
-object in a store artifact appears as `added`.
-
-For a pinned release, the output resembles:
-
-```text
-Release 3.0.0: intact
-versioning: unchanged
-lifecycle: unchanged
-inventory: intact
-checked: all
-```
-
-The `versioning:` line compares the versioning state of the bucket. The
-`lifecycle:` line is `changed` only when the lifecycle cannot be read or a rule
-now expires noncurrent versions of the product. The line `inventory: lost
-N` lists the pinned versions that are gone or no longer objects. To test a random
-subset of the versions, add `--sample N`. The option applies to a pinned release
-only.
-
-With `-f json`, the keys are `version`, `holds` and `objects`. The `objects`
-object always holds `kind` and `holds`. The other keys appear when the
-verification reports them: `archive`, `versioning`, `lifecycle`, `inventory`,
-`lost`, `checked`, `checked_count`, `lost_keys`, `changed_keys` and `added_keys`.
-The value of `kind` is `zip`, `store` or `s3-versions`.
-
-For more cases, see [Verify A Release](verify-a-release.md).
+The command exits 0 when the release holds and 1 when it does not. For the
+output lines, the JSON keys, the exit codes and the recovery of each failure, see
+[Verify A Release](verify-a-release.md).
 
 ## Compare Releases
 
@@ -680,7 +592,7 @@ To read a copied release, open its artifact. See
 | `… current objects of … have no usable version id` | Objects were written before versioning. | Copy each object over itself. Run the command again. |
 | `Release '…' is copied` (from `release export`) | The release has no pins. | Use its artifact. |
 | `… is gone, so the object it pins is lost` | A pinned version no longer exists. | Restore the version, or use another release. |
-| `release verify` exits 1 | The artifact or the pins differ from the inventory. | Read the listed keys. Restore the artifact from a copy. |
+| `release verify` exits 1 | The artifact or the pins differ from the inventory. | See the failure table of [Verify A Release](verify-a-release.md#failure-recovery). |
 | A storage error, such as a full disk or a read-only store (exit 4) | The storage failed a read or a write. The command records a started run as `failed`. | Fix the storage. Run the command again. |
 | `Aborted!` (exit 130) | You pressed Ctrl-C. During the work, the command records the run as `failed` and releases the claim. An interrupt during the final release can leave the run `complete`. | Read the status with `chunks runs list` and the claims with `chunks claims list`. If the run is `failed`, run the command again. See [Recover A Killed Run](#recover-a-killed-run). |
 
@@ -697,9 +609,9 @@ file system, keep the record name within the name limit of the file system minus
 - A process that is killed while it writes a zip artifact can leave the staging
   file `<zip path>.*.release-partial`. A killed `release export` to a zip file can
   also leave the staging directory `<zip path>.*.export-partial`. Firecube does not
-  remove either one. Before you remove them by hand, verify that no process
-  writes to that destination now. The pattern names a destination, not the killed
-  run. A failed store artifact on local storage can leave empty directories.
+  remove either one. See
+  [Inspect The Release After A Kill](#inspect-the-release-after-a-kill). A failed
+  store artifact on local storage can leave empty directories.
 - Do not run two exports to one store destination at the same time. They can
   remove keys of each other.
 - A dry run of a new release hashes no object. It does not prove that the

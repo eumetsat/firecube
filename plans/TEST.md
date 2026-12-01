@@ -26,6 +26,7 @@ Each mechanism has a specific purpose. Use the right one, and always supply a re
 - **Platform-specific**: test only runs on Linux, macOS, or Windows.
 - **Hardware-specific**: requires GPU, specific CPU features, or a particular filesystem.
 - **External service unavailable**: live S3 or network endpoint not reachable in the current environment.
+- **Operator opt-in to an external endpoint**: when `FIRECUBE_OBJSTORE_URL` is set, the operator has chosen that endpoint. `tests/conftest.py` leaves `AWS_ENDPOINT_URL` untouched, and `test_suite_runs_with_a_dead_ambient_aws_endpoint` skips with that reason. This is the only skip of this kind.
 
 **Missing optional Python packages is NOT a legitimate skip reason.** Install them via `uv sync --extra test` and run with `--strict-deps` in CI. A silent skip on a missing dep is a hidden regression.
 
@@ -42,14 +43,17 @@ them; when a command changes here, change those copies and
 | Lane | Command | Collected |
 |---|---|---|
 | Fast behavior (primary gate; CI `test` job adds `-n auto` and coverage) | `uv run pytest --strict-deps -m "not slow and not s3 and not docs_static and not snapshot and not race" -q --tb=short` | 3634 |
-| Docs/static drift (CI `docs` job first runs `uv run mkdocs build --strict --site-dir /tmp/firecube-mkdocs-check`) | `uv run pytest --strict-deps -m "docs_static or snapshot" -q --tb=short` | 38 |
+| Docs/static drift (CI `docs` job first runs `uv run mkdocs build --strict --site-dir /tmp/firecube-mkdocs-check`) | `uv run pytest --strict-deps -m "docs_static or snapshot" -q --tb=short` | varies |
 | Extended storage (S3) | `uv run pytest --strict-deps -m "s3 and not race" -q --tb=short` | 37 |
 | Slow | `uv run pytest --strict-deps -m "slow and not race" -q --tb=short` | 3 |
 | Full run before merge or release | `uv run pytest --strict-deps -q --tb=short -W error::DeprecationWarning` | 3711 |
 | Race (red by design, explicit only) | `uv run pytest -m race` | 30 |
 
 Counts are `--collect-only` totals at the time of writing and move with the
-suite; the commands do not.
+suite; the commands do not. The docs/static lane shows no count, because that
+count goes stale as the documentation tests change.
+
+`tests/conftest.py` sets `AWS_ENDPOINT_URL` to the unreachable local address `http://127.0.0.1:9` for every run. A client that ignores the settings of a product then fails instead of finding a server. A test that needs the default endpoint requests the fixture `uses_default_aws_endpoint`. If `FIRECUBE_OBJSTORE_URL` is set, `tests/conftest.py` leaves `AWS_ENDPOINT_URL` untouched (see the skip reasons above).
 
 The `--strict-deps` flag (registered in `tests/conftest.py`) causes pytest collection to **FAIL** with `pytest.UsageError` if a required test-extra package is missing. This catches dependency drift at collection time instead of producing silent skips. This is the canonical list; it mirrors the guard in `tests/conftest.py`: `trollsift`, `tensogram`, `obstore`, `moto`, `healpix-geo`, `griffe` (installed by the `griffelib` package) and `pystac-client`, plus `moto.server` (the `moto[server]` extra, which provides `ThreadedMotoServer`).
 

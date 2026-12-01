@@ -34,19 +34,6 @@ firecube zarr index show \
 The command reads the product label from the store. If the store records no
 label, the command exits 2 and names `firecube adopt`.
 
-**Required flags:**
-
-| Flag | Description |
-|---|---|
-| `-t/--target` | Product Zarr URI (`file://` or `s3://`). |
-
-**Optional flags:**
-
-| Flag | Description |
-|---|---|
-| `-f/--format` | `table` (default) prints the human-readable summary. `json` prints the raw record. |
-| `--derived` | For `regular_time` groups, compute and print the derived coordinate values (timestamps) from the stored epoch, cadence, and size. Emits a note to stderr for `irregular_time` and `integer` groups. Does not write any files. |
-
 Add `--derived` to see the full list of timestamps for a `RegularTimeAxis` group:
 
 ```bash
@@ -54,6 +41,13 @@ firecube zarr index show \
   --target file:///data/products/my_product.zarr \
   --derived
 ```
+
+The command computes the timestamps from the stored epoch, cadence and size. It
+writes no file. For an `integer` group, or an `irregular_time` group with a
+Gregorian calendar, the command prints a note to stderr instead.
+
+[`firecube zarr index show`](../reference/cli.md#firecube-zarr-index-show) lists
+every option.
 
 **Exit codes:**
 
@@ -65,8 +59,8 @@ firecube zarr index show \
 
 ### `firecube zarr index verify`
 
-Check that the current resolved-index record can be read and is not a legacy
-format that requires migration.
+Verify that the resolved-index record can be read, is not a legacy format, and
+matches the root attributes of the product.
 
 ```bash
 firecube zarr index verify \
@@ -75,7 +69,8 @@ firecube zarr index verify \
 
 Pass `--plugin` to name the plugin that owns the product. The command uses the
 plugin name to check for legacy slot-index records that predate the current
-`IndexSpec` format.
+`IndexSpec` format. It also compares the hash that the plugin declares with the
+record. A difference is index drift, and the command exits 1.
 
 ```bash
 firecube zarr index verify \
@@ -108,34 +103,27 @@ Expected output resembles:
 VERIFIED resolved index 7998667a5eba8d09
 ```
 
-**Required flags:**
-
-| Flag | Description |
-|---|---|
-| `-t/--target` | Product Zarr URI (`file://` or `s3://`). |
-
-**Optional flags:**
-
-| Flag | Description |
-|---|---|
-| `--plugin` | Plugin name for legacy-record detection. |
-| `--option KEY=VALUE` | Plugin option. Repeat the flag for each option. Requires `--plugin`. |
+[`firecube zarr index verify`](../reference/cli.md#firecube-zarr-index-verify)
+lists every option. `--option` needs `--plugin`.
 
 **Exit codes:**
 
 | Code | Meaning |
 |---|---|
 | `0` | Record verified. |
-| `1` | No index record found, the record is a legacy format or cannot be read, or the plugin cannot resolve its spec. |
+| `1` | No record, an unreadable or legacy record, drift from the root attributes or the plugin, or a plugin that cannot resolve its spec. |
 | `2` | The command received `--option` without `--plugin`, or the store records no product label. |
 
 ### `firecube zarr index rebuild`
 
 Rebuild the resolved-index record from a plugin's `index_spec()` declaration.
-Use this command when the record is missing, corrupted, or was written by an
-older Firecube version that used a different format. If the root attrs of the
-product still hold the resolved-index hash, the command refuses. See
-[Recover From Attrs Drift](#recover-from-attrs-drift).
+Use this command when the record is missing, or when the product holds only a
+legacy slot-index record. If the root attrs of the product still hold the
+resolved-index hash, the command refuses. See
+[Recover From Attrs Drift](#recover-from-attrs-drift). If the record file
+exists and is not valid JSON, the command refuses and exits 1. Restore the file
+from a backup. Without a backup, see
+[Recover A Corrupted Record Without A Backup](#recover-a-corrupted-record-without-a-backup).
 
 ```bash
 firecube zarr index rebuild \
@@ -176,27 +164,17 @@ output resembles:
 Dry run: would keep the index record, which matches (identity_hash=81b87699c4d6c5e1) and record one rebuild run; nothing is written
 ```
 
-**Required flags:**
-
-| Flag | Description |
-|---|---|
-| `-t/--target` | Product Zarr URI (`file://` or `s3://`). |
-| `--plugin` | Plugin name used to resolve the index spec. |
-| `--product-name` | Logical product name. The store refuses a name that differs from its recorded label. |
-
-**Optional flags:**
-
-| Flag | Description |
-|---|---|
-| `--option KEY=VALUE` | Plugin option. Repeat the flag for each option. |
-| `--dry-run` | Report what the command would do and write nothing. |
+The command requires `--target`, `--plugin` and `--product-name`. The store
+refuses a `--product-name` that differs from its recorded label.
+[`firecube zarr index rebuild`](../reference/cli.md#firecube-zarr-index-rebuild)
+lists every option.
 
 **Exit codes:**
 
 | Code | Meaning |
 |---|---|
 | `0` | Record rebuilt or unchanged. |
-| `1` | Plugin failed to resolve the spec, or the existing record conflicts. |
+| `1` | The plugin failed to resolve the spec, the existing record conflicts, or the record file is not valid JSON. |
 | `2` | `--product-name` differs from the label that the store records. |
 
 ## When To Use Each Command
@@ -205,7 +183,8 @@ Dry run: would keep the index record, which matches (identity_hash=81b87699c4d6c
 |---|---|
 | Check what index a product was written with | `show` |
 | Confirm a product is ready for a new ingest run | `verify` |
-| Recover a missing or corrupted index record, with no root attrs hash | `rebuild` |
+| Recover a missing index record, with no root attrs hash | `rebuild` |
+| Recover a corrupted index record | Restore the file from a backup. Without a backup, see [Recover A Corrupted Record Without A Backup](#recover-a-corrupted-record-without-a-backup) |
 | Recover a state that `verify` reports as attrs drift | [Recover From Attrs Drift](#recover-from-attrs-drift) |
 | Migrate a cube that has only a legacy slot-index record | `rebuild` |
 
@@ -228,6 +207,27 @@ state has its own recovery.
 If `firecube zarr slots` warns that the plugin resolved index differs from the
 record, use the plugin that wrote the product, or a new target.
 `rebuild` does not change the record in that case.
+
+## Recover A Corrupted Record Without A Backup
+
+If a backup of the record exists, restore it. Use the steps below only without a backup.
+When neither the record nor the root attrs exist, `rebuild` does not compare the
+declaration with the stored data. A wrong declaration then replaces the identity
+of the product. Use the plugin that wrote the data, with its original version and
+options. Check the identity hash before the write.
+
+1. Copy `zarr.json` in the root of the store to a safe place.
+2. Read the value of the root attr `firecube_resolved_index_identity_hash` in
+   the copy. This is the saved hash.
+3. Remove `.firecube/index/current.json`. Remove the root attrs
+   `firecube_resolved_index_identity_hash` and `firecube_resolved_index`.
+4. Run `firecube zarr index rebuild` with `--dry-run`, the original plugin and
+   the original options. The command prints `identity_hash=` and the first 16
+   characters of the declared hash. It writes nothing.
+5. Compare that value with the first 16 characters of the saved hash.
+6. If the values match, run the same command without `--dry-run`.
+7. If the values differ, do not run `rebuild`. Copy the saved `zarr.json` back,
+   and restore the record from a backup.
 
 ## Migration From v0.1.4.post1
 

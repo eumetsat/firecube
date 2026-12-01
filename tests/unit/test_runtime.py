@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,14 @@ from firecube.core.runtime import (
     export_storage_config_to_env,
 )
 from firecube.core.storage.uri import StorageUri
+
+_AWS_VARS = (
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_DEFAULT_REGION",
+    "AWS_ENDPOINT_URL",
+    "AWS_S3_ADDRESSING_STYLE",
+)
 
 
 def _identity(uri: str, fmt: str = "zarr") -> ProductIdentity:
@@ -69,7 +78,11 @@ class TestExportStorageConfigToEnv:
         assert env["FIRECUBE_BUCKET"] == "my-bucket"
         assert env["FIRECUBE_STORAGE_TYPE"] == "s3"
 
-    def test_s3_with_credentials_exports_aws_aliases(self) -> None:
+    def test_s3_with_credentials_exports_firecube_vars_and_no_aws_aliases(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for k in _AWS_VARS:
+            monkeypatch.delenv(k, raising=False)
         identity = _identity("s3://my-bucket/data/test.zarr")
         cfg = StorageConfig(
             storage_type="s3",
@@ -88,11 +101,8 @@ class TestExportStorageConfigToEnv:
         assert env["FIRECUBE_ENDPOINT_URL"] == "https://s3.example.com"
         assert env["FIRECUBE_REGION"] == "eu-central-1"
         assert env["FIRECUBE_PATH_STYLE"] == "true"
-        assert env["AWS_ACCESS_KEY_ID"] == "AK"
-        assert env["AWS_SECRET_ACCESS_KEY"] == "SK"
-        assert env["AWS_DEFAULT_REGION"] == "eu-central-1"
-        assert env["AWS_ENDPOINT_URL"] == "https://s3.example.com"
-        assert env["AWS_S3_ADDRESSING_STYLE"] == "path"
+        assert not [k for k in _AWS_VARS if k in env]
+        assert not [k for k in _AWS_VARS if k in os.environ]
 
     def test_local_exports_target_path_bare(self) -> None:
         identity = _identity("file:///data/products")
@@ -118,7 +128,11 @@ class TestExportStorageConfigToEnv:
         assert "FIRECUBE_TARGET_PATH" not in env
         assert "FIRECUBE_TARGET_URI" not in env
 
-    def test_path_style_false_emits_virtual_addressing(self) -> None:
+    def test_path_style_false_exports_firecube_flag_and_no_addressing_style(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for k in _AWS_VARS:
+            monkeypatch.delenv(k, raising=False)
         identity = _identity("s3://my-bucket/x.zarr")
         cfg = StorageConfig(storage_type="s3", path_style=False)
         env: dict[str, str] = {}
@@ -126,7 +140,8 @@ class TestExportStorageConfigToEnv:
         export_storage_config_to_env(cfg, identity, env=env)
 
         assert env["FIRECUBE_PATH_STYLE"] == "false"
-        assert env["AWS_S3_ADDRESSING_STYLE"] == "virtual"
+        assert not [k for k in _AWS_VARS if k in env]
+        assert not [k for k in _AWS_VARS if k in os.environ]
 
     def test_omitted_env_writes_to_os_environ(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("FIRECUBE_BUCKET", raising=False)
@@ -141,16 +156,16 @@ class TestExportStorageConfigToEnv:
 
 
 class TestResolveStorageConfigEnvExport:
-    def test_s3_resolve_exports_firecube_and_aws_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_s3_resolve_exports_firecube_env_and_no_aws_env(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         for k in (
             "FIRECUBE_BUCKET",
             "FIRECUBE_TARGET_URI",
             "FIRECUBE_STORAGE_TYPE",
-            "AWS_ACCESS_KEY_ID",
+            *_AWS_VARS,
         ):
             monkeypatch.delenv(k, raising=False)
-
-        import os
 
         cfg = resolve_storage_config(
             env={
@@ -167,7 +182,7 @@ class TestResolveStorageConfigEnvExport:
         assert os.environ.get("FIRECUBE_BUCKET") == "my-bucket"
         assert os.environ.get("FIRECUBE_STORAGE_TYPE") == "s3"
         assert os.environ.get("FIRECUBE_TARGET_URI") == "s3://my-bucket"
-        assert os.environ.get("AWS_ACCESS_KEY_ID") == "AK"
+        assert not [k for k in _AWS_VARS if k in os.environ]
 
     def test_resolve_exports_nothing_by_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import os

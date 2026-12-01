@@ -32,7 +32,8 @@ one HEAD request for each pinned version.
 
 The command exits 0 when the release holds. It exits 1 when the artifact is
 missing or differs, a pinned version is lost, or a bucket setting changed. It also
-exits 1 when the release does not exist.
+exits 1 when the release does not exist. It exits 2 when the store records no
+product label.
 
 ## Read The Result
 
@@ -51,7 +52,10 @@ The `archive:` line has one of three values:
 
 - `present`: the file exists and holds what the inventory records.
 - `missing`: no file exists at the path that the release records.
-- `changed`: the file exists, and an object differs, is absent or is extra.
+- `changed`: the file exists, and an object differs, is absent or is extra. The
+  value also appears when the marker entry `firecube-archive.json` differs from
+  the one that the release expects. It also appears for a file that is not a
+  readable zip file.
 
 Below `archive: changed`, the command lists each key as `changed`, `lost` or
 `added`:
@@ -63,7 +67,9 @@ archive: changed
 checked: 23 objects
 ```
 
-A missing file prints no key lines and no `checked:` line.
+A missing file prints no key lines and no `checked:` line. A file that is not a
+readable zip file prints `archive: changed` with no key lines and no `checked:`
+line.
 
 ### A Zarr Store Artifact
 
@@ -120,8 +126,8 @@ firecube release verify 3.0.0 \
   --sample 100
 ```
 
-The line `checked: sample 100` shows that the command tested a subset. A sample that
-is larger than the number of versions tests all of them and prints
+The line `checked: sample 100` shows that the command tested a subset. A sample
+that is not smaller than the number of versions tests all of them and prints
 `checked: all`. A sample does not prove that every version exists. The option
 applies to a pinned release only. For a copied release, the command ignores it.
 
@@ -171,6 +177,7 @@ artifact.
 | `inventory: lost N` and exit 1, and the version is deleted | A person or a lifecycle rule deleted the pinned version for good. | Follow [Replace A Deleted Version](#replace-a-deleted-version). |
 | `A pinned release needs an s3 product on the fsspec storage driver` (exit 1) | The release pins object versions, and the command used the `obstore` driver. | Run the command with `--storage-driver fsspec`. |
 | `product … has no release '…'` or `has no current release` | The version does not exist, or the product has no release. | Run `firecube release list`. |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no product label. | Run `firecube adopt`. See [Adopt A Foreign Store](adopt-a-foreign-store.md). |
 
 ## Replace A Deleted Version
 
@@ -190,8 +197,15 @@ firecube release create 3.1.0 \
   --yes-i-really-mean-it
 ```
 
-Verify the new release with `firecube release verify 3.1.0`. The old release stays
-in the record and keeps failing. See
+Verify the new release:
+
+```bash
+firecube release verify 3.1.0 \
+  --target "s3://my-bucket/products/MY_PRODUCT.zarr" \
+  --storage-driver fsspec
+```
+
+The old release stays in the record and keeps failing. See
 [Retain As Object Versions](create-a-release.md#retain-as-object-versions) for the
 requirements of the command. To stop the loss in future, delete any lifecycle rule
 that expires old versions, or run `release export` before the rule acts. See

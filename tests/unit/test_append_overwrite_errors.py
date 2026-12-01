@@ -20,6 +20,7 @@ import pytest
 import xarray as xr
 import zarr
 from click.testing import CliRunner
+from zarr.storage import LocalStore
 
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._formatter import FirecubeGroup
@@ -101,9 +102,7 @@ def test_append_order_refuses_calendar_value_at_or_before_stored_maximum(
     stored = group.create_array("time", shape=(3,), dtype="int64", chunks=(3,))
     stored[:] = np.arange(3) * 86400
     stored.attrs.update(attrs)
-    handle = ZarrStoreHandle(
-        store=str(store_dir), storage_options=None, target_uri=f"file://{store_dir}"
-    )
+    handle = ZarrStoreHandle(store=LocalStore(store_dir), target_uri=f"file://{store_dir}")
     incoming = xr.Dataset(
         coords={"time": decode_time_array(np.array([incoming_day * 86400]), attrs)}
     )

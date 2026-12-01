@@ -55,7 +55,6 @@ pytestmark = pytest.mark.unit
 def _make_service() -> AppendResumeService:
     return AppendResumeService(
         read_source_uri=None,
-        read_storage_options=None,
         resume_existing=False,
         append_dim="timestamp",
         chunk_shape=None,

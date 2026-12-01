@@ -46,16 +46,11 @@ class MetadataTarget:
 
 def open_metadata_target(*, session: StorageSession, manager: ChunkManager) -> MetadataTarget:
     """Open the Zarr store of the session's product for document writes, bound to its scope."""
-    from zarr.storage import FsspecStore
-
     from firecube.core.zarr.guard._unit_locks import _store_identity
     from firecube.core.zarr.guard.metadata_authority import MetadataScope
 
     product_uri = session.product.product_uri
-    handle = session.zarr.create_store(product_uri, mode="r+")
-    store = handle.store
-    if isinstance(store, str):
-        store = FsspecStore.from_url(store, storage_options=handle.storage_options, read_only=False)
+    store = session.zarr.create_store(product_uri, mode="r+").store
     scope = MetadataScope(_store_identity(product_uri.to_str(), store), "", backing=store)
     return MetadataTarget(
         manager=manager, product=session.product.product_name, store=store, scope=scope

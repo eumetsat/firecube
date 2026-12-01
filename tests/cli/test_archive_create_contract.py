@@ -26,6 +26,7 @@ import xarray as xr
 import zarr
 from click.testing import CliRunner
 
+import firecube
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from tests.helpers.storage import make_test_binding
@@ -353,3 +354,29 @@ def test_create_records_snapshot_inventory_uri_digest_and_predecessor_in_its_run
             assert meta["archive_digest"] == f"sha256:{digest}"
             assert meta["predecessor"] == predecessor
     assert metas["full"]["inventory"] != metas["incremental"]["inventory"]
+
+
+@pytest.mark.contract
+def test_python_create_accepts_an_uppercase_zip_format_and_writes_a_zip(tmp_path: Path) -> None:
+    store = _adopted_store(tmp_path)
+    archive = tmp_path / "upper.zip"
+
+    with firecube.open_product(store.as_uri(), format="zarr") as product:
+        product.archive.create(archive.as_uri(), format="ZIP")
+
+    assert zipfile.is_zipfile(archive)
+
+
+@pytest.mark.contract
+def test_python_restore_accepts_an_uppercase_zip_format_and_restores_the_store(
+    tmp_path: Path,
+) -> None:
+    store = _adopted_store(tmp_path)
+    archive = tmp_path / "a.zip"
+    assert _create(store, archive).exit_code == 0
+    restored = tmp_path / "r.zarr"
+
+    firecube.restore_archive(archive.as_uri(), restored.as_uri(), format="ZIP")
+
+    values = xr.open_zarr(restored, consolidated=False)["temp"].values
+    assert values.tolist() == np.arange(12.0).reshape(4, 3).tolist()

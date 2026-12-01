@@ -141,9 +141,7 @@ If you abandoned a damaged run, a rebuild is not required. See [Abandon A Damage
 
 ## Upgrade A Store Of The Old Layout
 
-The first writer of this version upgrades a store of the old layout, once. `firecube chunks compact rebuild` is such a writer. The upgrade scans the run history, numbers every run that ended and writes a checkpoint. A measurement on a store of 1,000 old runs on moto counted HTTP requests. The first write after the upgrade cost 5,430 requests on `fsspec` and 5,401 on `obstore`. The second write cost 131 and 113 requests. The first write costs about five requests for each old run, once. Firecube holds it to 5R + 512 requests, where R is the number of old runs.
-
-A smaller test at 100 old runs counted driver calls, not HTTP requests. It measured 1,368 on `fsspec` and 1,408 on `obstore`. The two units differ, so do not compare the two measurements.
+The first writer of this version upgrades a store of the old layout, once. `firecube chunks compact rebuild` is such a writer. The upgrade scans the run history, numbers every run that ended and writes a checkpoint. The first write costs about five requests for each old run, once. Firecube holds it to 5R + 512 requests, where R is the number of old runs. See [Upgrade](../../reference/control-plane-spec.md#upgrade) for the steps and the bound.
 
 If many pods start on a cube of Firecube 0.1.8, each pod that starts before the upgrade ends pays this cost. Run one ingest or `firecube chunks compact rebuild` on one pod first. Then the pods find the new layout.
 

@@ -47,12 +47,13 @@ at the same time.
 
 <figure markdown="span">
   ![GenericZarrIngestor parallelism model showing concurrent batch preparation, serialized appends to one group, and separate write domains for distinct groups.](../../../assets/images/firecube-generic-zarr-parallel-groups.svg){ width="820" }
-  <figcaption markdown="span">Preparation can run concurrently. Appends to one group are serialized; distinct products or groups are separate write domains.</figcaption>
+  <figcaption markdown="span">Preparation can run concurrently. Appends to one group are serialized. Distinct products are separate runs that can proceed together.</figcaption>
 </figure>
 
 Pipeline workers help only when meaningful preparation happens before the
 serialized section. They do not make `build_dataset` or same-group appends
-concurrent. Do not run multiple append writers against the same group.
+concurrent. [Parallelism](../../parallelism.md) lists the safe write domain of
+each plugin class.
 
 ## When To Use Direct Writes
 

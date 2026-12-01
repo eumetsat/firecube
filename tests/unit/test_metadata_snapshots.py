@@ -24,8 +24,10 @@ import numpy as np
 import pytest
 import xarray as xr
 import zarr
+from click.testing import CliRunner
 
 from firecube import open_product
+from firecube.cli.main import cli
 from firecube.cli.snapshot._render import echo_json, echo_snapshot, snapshot_payload
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane import metadata_snapshots as snapshots
@@ -34,6 +36,7 @@ from firecube.core.controlplane.metadata_snapshots import (
     SnapshotRecord,
     take_snapshot_for_product,
 )
+from firecube.core.controlplane.snapshot_diff import NodeDiff, SnapshotDiff
 from firecube.core.errors import (
     ControlPlaneCorruptionError,
     ExclusiveMaintenanceRefusedError,
@@ -838,3 +841,99 @@ def test_restore_writes_the_nested_image_before_the_root_image(tmp_path, fmt):
 
     assert documents.index(GROUP_IMAGE[fmt]) < documents.index(ROOT_IMAGE[fmt])
     assert documents[-1] == ROOT_IMAGE[fmt]
+
+
+# ---- to_dict of the diff types ----------------------------------------------------------------
+
+
+def _hand_node_diff() -> NodeDiff:
+    return NodeDiff(
+        path="v",
+        attributes_added={"new": 1},
+        attributes_removed={"old": "x"},
+        attributes_changed={"note": ("before", "after")},
+        dimension_names=(["x"], ["y"]),
+        fill_value=("NaN", 7.0),
+        physical={"shape": ([4], [9])},
+        extensions={"ext": (ABSENT, {"must_understand": False}), "gone": (None, ABSENT)},
+    )
+
+
+_HAND_NODE_DICT = {
+    "path": "v",
+    "attributes_added": {"new": 1},
+    "attributes_removed": {"old": "x"},
+    "attributes_changed": {"note": {"before": "before", "after": "after"}},
+    "dimension_names": {"before": ["x"], "after": ["y"]},
+    "fill_value": {"before": "NaN", "after": 7.0},
+    "physical": {"shape": {"before": [4], "after": [9]}},
+    "extensions": {
+        "ext": {"after": {"must_understand": False}},
+        "gone": {"before": None},
+    },
+}
+
+
+def test_node_diff_to_dict_drops_the_key_of_an_absent_side_and_keeps_a_present_none():
+    assert _hand_node_diff().to_dict() == _HAND_NODE_DICT
+
+
+def test_snapshot_diff_to_dict_is_json_ready_and_nests_the_node_dicts():
+    diff = SnapshotDiff(
+        before="b" * 8,
+        after="a" * 8,
+        added=("n/zarr.json",),
+        removed=("o/zarr.json",),
+        changed=("v/zarr.json",),
+        nodes=(_hand_node_diff(),),
+        unparsed=("u/zarr.json",),
+    )
+    expected = {
+        "before": "bbbbbbbb",
+        "after": "aaaaaaaa",
+        "added": ["n/zarr.json"],
+        "removed": ["o/zarr.json"],
+        "changed": ["v/zarr.json"],
+        "nodes": [_HAND_NODE_DICT],
+        "unparsed": ["u/zarr.json"],
+    }
+    assert diff.to_dict() == expected
+    assert json.loads(json.dumps(diff.to_dict())) == expected
+
+
+def test_snapshot_diff_json_stdout_is_the_documented_payload(tmp_path):
+    root = _product_store(tmp_path, stamped=True)
+    runner = CliRunner()
+
+    def run(*args):
+        result = runner.invoke(cli, [*args, "--target", root.as_uri()])
+        assert result.exit_code == 0, result.output
+        return result
+
+    run("snapshot", "take")
+    doc = json.loads((root / "v" / "zarr.json").read_text())
+    doc["attributes"]["note"] = "after"
+    (root / "v" / "zarr.json").write_text(json.dumps(doc))
+    run("snapshot", "take")
+    first, second = (s["snapshot_id"] for s in json.loads(run("snapshot", "list", "-f", "json").output))  # fmt: skip
+    out = json.loads(run("snapshot", "diff", first, second, "-f", "json").output)
+    assert out == {
+        "before": first,
+        "after": second,
+        "added": [],
+        "removed": [],
+        "changed": ["v/zarr.json"],
+        "nodes": [
+            {
+                "path": "v",
+                "attributes_added": {"note": "after"},
+                "attributes_removed": {},
+                "attributes_changed": {},
+                "dimension_names": None,
+                "fill_value": None,
+                "physical": {},
+                "extensions": {},
+            }
+        ],
+        "unparsed": [],
+    }

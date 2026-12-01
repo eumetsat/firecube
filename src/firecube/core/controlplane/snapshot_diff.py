@@ -89,6 +89,26 @@ class NodeDiff:
         object.__setattr__(self, "physical", MappingProxyType(dict(self.physical)))
         object.__setattr__(self, "extensions", MappingProxyType(dict(self.extensions)))
 
+    def to_dict(self) -> dict[str, Any]:
+        """Return the node diff as a JSON-ready dict.
+
+        Returns:
+            A dict with one key per attribute. A pair becomes ``{"before": ..., "after": ...}``
+            and the key of an ``ABSENT`` side is left out; an unchanged facet is ``None``.
+        """
+        return {
+            "path": self.path,
+            "attributes_added": dict(self.attributes_added),
+            "attributes_removed": dict(self.attributes_removed),
+            "attributes_changed": _pairs_dict(self.attributes_changed),
+            "dimension_names": None
+            if self.dimension_names is None
+            else _pair_dict(self.dimension_names),
+            "fill_value": None if self.fill_value is None else _pair_dict(self.fill_value),
+            "physical": _pairs_dict(self.physical),
+            "extensions": _pairs_dict(self.extensions),
+        }
+
 
 @dataclass(frozen=True)
 class SnapshotDiff:
@@ -111,6 +131,38 @@ class SnapshotDiff:
     changed: tuple[str, ...]
     nodes: tuple[NodeDiff, ...]
     unparsed: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the diff as a JSON-ready dict.
+
+        Returns:
+            A dict with one key per attribute. The paths are lists and each node is the
+            dict `NodeDiff.to_dict` returns.
+        """
+        return {
+            "before": self.before,
+            "after": self.after,
+            "added": list(self.added),
+            "removed": list(self.removed),
+            "changed": list(self.changed),
+            "nodes": [node.to_dict() for node in self.nodes],
+            "unparsed": list(self.unparsed),
+        }
+
+
+def _pair_dict(pair: tuple[Any, Any]) -> dict[str, Any]:
+    """Return ``{"before": ..., "after": ...}``; the key of an absent side is left out."""
+    before, after = pair
+    payload: dict[str, Any] = {}
+    if before is not ABSENT:
+        payload["before"] = before
+    if after is not ABSENT:
+        payload["after"] = after
+    return payload
+
+
+def _pairs_dict(pairs: Mapping[str, tuple[Any, Any]]) -> dict[str, Any]:
+    return {key: _pair_dict(pair) for key, pair in pairs.items()}
 
 
 def _blob_id(entry: ManifestEntry) -> str:

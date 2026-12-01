@@ -45,7 +45,7 @@ from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
 
 if TYPE_CHECKING:
-    from obstore.store import S3Config
+    from obstore.store import ClientConfig, S3Config
 
 
 log = logging.getLogger(__name__)
@@ -556,12 +556,17 @@ def _obstore_store_from_binding(binding: StorageBinding) -> Any:
     if uri.protocol == "file":
         return _obstore_compat.LocalStore(prefix="/", mkdir=True)
 
+    endpoint_url = binding.driver.endpoint_url
+    client_options: ClientConfig | None = (
+        {"allow_http": True} if endpoint_url and urlparse(endpoint_url).scheme == "http" else None
+    )
     return _obstore_compat.S3Store(
         bucket=uri.authority,
         prefix=_store_prefix_for(binding) or None,
         config=cast(
             "S3Config", _aws_config_from_driver(binding.driver, is_s3=uri.protocol == "s3")
         ),
+        client_options=client_options,
     )
 
 
@@ -590,8 +595,6 @@ def _aws_config_from_driver(driver: StorageDriverConfig, *, is_s3: bool = True) 
             config["aws_session_token"] = credentials.session_token
     if driver.endpoint_url:
         config["aws_endpoint"] = driver.endpoint_url
-        if urlparse(driver.endpoint_url).scheme == "http":
-            config["aws_allow_http"] = "true"
     if driver.region:
         config["aws_region"] = driver.region
     if driver.path_style:

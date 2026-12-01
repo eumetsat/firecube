@@ -50,7 +50,14 @@ For S3 products, configure the S3 storage settings and credentials described in
 | Recover from a crashed run | [Recover Runs And Claims](chunk-manager/recover.md) |
 | Delete stale data or reingest a range | [Delete And Reingest](chunk-manager/delete.md) |
 | Check or rebuild the checkpoint | [Checkpoint](chunk-manager/compact.md) |
-| Create a portable `.tgm` archive | [Create Archives](archive/create.md) |
+| Upgrade a Zarr v2 store to v3 | [Upgrade A Zarr v2 Store To v3](zarr-upgrade.md) |
+| Rechunk a Zarr product | [Rechunk A Zarr Product](zarr-rechunk.md) |
+| Compare two Zarr stores | [Compare Zarr Stores](zarr-compare.md) |
+| Refresh the consolidated metadata of a Zarr product | [Refresh The Consolidated Metadata](zarr-metadata-consolidate.md) |
+| Ingest from a STAC API | [Ingest From A STAC API](ingest-from-a-stac-api.md) |
+| Fix a chunk ownership refusal | [Fix A Chunk Ownership Refusal](fix-chunk-ownership-refusal.md) |
+| Change the metadata of a finished product, snapshot or release it | [Maintenance Operations](maintenance/index.md) |
+| Create a portable `.zip` archive | [Create Archives](archive/create.md) |
 | Inspect or validate an archive | [Inspect And Validate Archives](archive/inspect.md) |
 | Restore an archive to Zarr | [Restore Archives](archive/restore.md) |
 
@@ -72,5 +79,5 @@ For S3 products, configure the S3 storage settings and credentials described in
   through Intake.
 - **[Run Parallel Zarr Writes](parallel-zarr-writes.md)**: preallocate, plan, and run slot workers.
 - **[ChunkManager Operations](chunk-manager/index.md)**: operate the product-local `.firecube/` control plane.
-- **[Archive Operations](archive/index.md)**: create, inspect, validate, or restore `.tgm` archives.
+- **[Archive Operations](archive/index.md)**: create, inspect, validate, or restore `.zip` archives and existing `.tgm` archives.
 - **[ChunkManager Records](../concepts/chunk-management.md)**: understand the model before running commands.

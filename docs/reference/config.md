@@ -9,9 +9,10 @@ Firecube has two configuration surfaces:
   ingestion settings. The schemas below are generated from the actual Python
   dataclasses.
 
-Pass the required ingest command flags explicitly for each run. For ingest,
-`--storage-type` and `--storage-driver` are inferred from the URI scheme by
-default unless overridden.
+Pass `--target` and `--write-mode` explicitly for each ingest run. If you omit
+`--storage-type`, `firecube ingest` infers it from the URI scheme. If you omit
+`--storage-driver`, it uses `fsspec` unless `FIRECUBE_STORAGE_DRIVER` or
+`[storage].driver` selects another driver.
 
 ## Configuration File
 
@@ -44,8 +45,9 @@ resume_existing = true
 ```
 
 `[storage].type` and `FIRECUBE_STORAGE_TYPE` apply only to commands that do not
-take a product URI, for example `chunks --all-products`. For a command that takes a URI,
-the storage type comes from the URI scheme. An explicit `--storage-type` overrides it.
+take a product URI, for example `chunks list --all-products`. For a command that takes a URI,
+the storage type comes from the URI scheme. The command refuses an explicit
+`--storage-type` that disagrees with the scheme.
 
 `[plugins.<name>]` only applies when that plugin is installed in the current
 environment. Use these commands to inspect the effective keys for a plugin:
@@ -60,17 +62,31 @@ Observability environment variables and `[metrics]` keys are listed in
 
 ## Precedence
 
-For storage settings loaded through `StorageConfig`, precedence is:
+The CLI resolves each storage setting from the first source in this list that sets it:
 
 1. CLI overrides
 2. Environment variables
 3. `config.toml`
 4. Built-in defaults
 
-For `firecube ingest`, `--target` and `--write-mode` remain explicit. Pass
-`--input-data` when the plugin reads command-supplied input. Pass
-`--product-name` only to record the label of a new store when the plugin has no
-`PRODUCT_NAME`. The store records the label once in `.firecube/product.json`.
+The Python door `firecube.open_product` reads no `FIRECUBE_*` variable and no `config.toml`. With the `fsspec` driver, a setting left out of `driver=` can still come from the `AWS_*` environment. Give every setting in `driver=`.
+
+### Storage Environment Variables
+
+The CLI reads these variables for the storage settings. Each has a key under `[storage]` in `config.toml`.
+
+| Variable | `[storage]` key |
+|---|---|
+| `FIRECUBE_STORAGE_TYPE` | `type` |
+| `FIRECUBE_STORAGE_DRIVER` | `driver` |
+| `FIRECUBE_ENDPOINT_URL` | `endpoint_url` |
+| `FIRECUBE_REGION` | `region` |
+| `FIRECUBE_ACCESS_KEY` | `access_key` |
+| `FIRECUBE_SECRET_KEY` | `secret_key` |
+| `FIRECUBE_PATH_STYLE` | `path_style` |
+| `FIRECUBE_S3_ANONYMOUS` | `anonymous` |
+
+When the CLI resolves the storage settings, it writes the resolved values back to these `FIRECUBE_*` variables. It writes no `AWS_*` variable. For S3 credentials, see [Configure S3 Access](../operations/s3-access.md).
 
 ## Command-Line Conventions
 
@@ -80,9 +96,20 @@ These rules apply to every command. The [CLI Reference](cli.md) lists the flags 
 
 Every command that takes one product URI uses `-t` or `--target`. `firecube zarr compare` is the exception. It takes two stores as positional arguments.
 
-The store records its product label once, in `.firecube/product.json`. A command that needs the recorded label refuses a store without one and exits with code 2. The message names `firecube adopt`. Pure storage readers and first writes do not refuse such a store. Examples are `zarr validate`, `parquet validate`, `catalog intake`, `advise` and `archive create`.
+The store records its product label once, in `.firecube/product.json`. The CLI never infers the label from the URI path.
 
-`--product-name` is optional on write commands. It records the label of a new store, and the store refuses a different name later. `firecube adopt` and `firecube zarr index rebuild` require it. `firecube archive restore` needs it only when the archive records no label.
+The first write command that creates the store resolves the label from the first of these sources that names one:
+
+1. `--product-name`
+2. `default_product_name` in `[plugins.<name>]` of `config.toml`
+3. the `PRODUCT_NAME` of the plugin
+4. none: the command fails
+
+Every later command reads the label back from `product.json`. If you pass a different `--product-name`, the store refuses it. Pass the recorded label instead.
+
+A command that needs the recorded label refuses a store without one and exits with code 2. The message names `firecube adopt`. Pure storage readers and first writes do not refuse such a store. Examples are `zarr validate`, `parquet validate`, `catalog intake`, `advise` and `archive create`.
+
+`--product-name` is optional on write commands. `firecube adopt` and `firecube zarr index rebuild` require it. `firecube archive restore` needs it only when the archive records no label.
 
 ### Output Format
 
@@ -90,7 +117,18 @@ A command with an output format takes `-f` or `--format`. The values are `table`
 
 ### Dry Run And Confirmation
 
-These commands take `--dry-run`: `ingest`, `snapshot take`, `zarr metadata set`, `zarr metadata apply`, `adopt`, `release create`, `zarr multires`, `zarr index rebuild` and `zarr preallocate`. A dry run writes nothing. `zarr metadata set`, `zarr metadata apply`, `adopt` and `release create` ask for confirmation on a terminal. Off a terminal, they need `--yes-i-really-mean-it` and otherwise exit with code 2. `--dry-run` skips the question.
+A command that takes `--dry-run` shows what it would do and changes nothing. The [CLI Reference](cli.md) lists which commands take the flag.
+
+These commands ask for confirmation before they change the store:
+
+- `adopt`
+- `release create`
+- `snapshot restore`
+- `zarr metadata apply`
+- `zarr metadata set`
+- `zarr upgrade`
+
+On a terminal, each asks the question. Off a terminal, each exits with code 2 unless you pass `--yes-i-really-mean-it`. `--dry-run` skips the question. The `--help` text of any other command that takes `--yes-i-really-mean-it` states its own rule.
 
 ### Root Options
 
@@ -132,9 +170,7 @@ An unexpected error exits with code 70. The command prints one error line and on
 
 Public import: `from firecube.plugin_sdk import EngineConfig`
 
-See [Discover Source Data](../guides/plugins/source-discovery.md)
-for input-filter commands and
-[Configuration Model](../concepts/configuration.md) for configuration precedence.
+For input filters, see [Discover Source Data](../guides/plugins/source-discovery.md).
 
 ::: firecube.plugin_sdk.EngineConfig
     options:
@@ -210,5 +246,6 @@ Plugin authors subclass this dataclass to declare product-specific options.
 ## Next Steps
 
 - **[CLI Reference](cli.md)** — complete command flags
-- **[Configuration Model](../concepts/configuration.md)** — precedence and runtime model
+- **[Configuration Model](../concepts/configuration.md)** — which input belongs where
+- **[Configure S3 Access](../operations/s3-access.md)** — S3 credentials and connection settings
 - **[Observability Reference](observability.md)** — metrics and environment variables

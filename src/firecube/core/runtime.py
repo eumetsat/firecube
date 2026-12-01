@@ -71,10 +71,7 @@ def export_storage_config_to_env(
             target_path / target_uri). When ``None``, location vars are omitted.
         env: Optional mutable mapping to write into; defaults to ``os.environ``.
 
-    We intentionally export both FIRECUBE_* and AWS_* style variables:
-      - FIRECUBE_* is used by Firecube internals and helpers.
-      - AWS_* allows libraries such as fsspec/xarray/zarr to discover
-        credentials and endpoints when working with S3-compatible storage.
+    Firecube internals and helpers read the exported FIRECUBE_* variables.
     """
     target_env: MutableMapping[str, str] = os.environ if env is None else env
 
@@ -97,16 +94,6 @@ def export_storage_config_to_env(
         if identity.product_uri.protocol == "file":
             target_env["FIRECUBE_TARGET_PATH"] = identity.product_uri.path
         target_env["FIRECUBE_TARGET_URI"] = _target_uri_from_config(identity)
-
-    if config.access_key:
-        target_env["AWS_ACCESS_KEY_ID"] = config.access_key
-    if config.secret_key:
-        target_env["AWS_SECRET_ACCESS_KEY"] = config.secret_key
-    if config.region:
-        target_env["AWS_DEFAULT_REGION"] = config.region
-    if config.endpoint_url:
-        target_env["AWS_ENDPOINT_URL"] = config.endpoint_url
-    target_env["AWS_S3_ADDRESSING_STYLE"] = "path" if config.path_style else "virtual"
 
 
 def identity_from_storage_config(storage_config: StorageConfig) -> ProductIdentity | None:

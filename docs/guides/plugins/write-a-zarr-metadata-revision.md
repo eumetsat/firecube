@@ -169,35 +169,15 @@ version that the metadata revision sets.
 
 ## Know What An Ingest Does To Changed Attributes
 
-Firecube records no ownership of an attribute that a metadata revision changed.
-An ingest does not compare the declared value with the metadata revision. The
-schema rules of the write path still apply, and the paths differ.
-
-- With DirectZarr, an ingest without a slot range and `firecube zarr
-  preallocate` write the group attributes that the schema declares over the
-  stored ones. They leave a changed array attribute as it is.
-- With DirectZarr, an ingest with `--slot-start` and `--slot-end` on an
-  existing cube keeps the stored group attributes. It refuses a declared array
-  attribute that differs from the stored one.
-- With GenericZarr, an append keeps the stored group attributes and logs the
-  warning `Group attributes differ from stored; keeping first-write values`. An
-  append adds no new key of the plugin to the stored attributes.
-- With GenericZarr, a first write to an existing root group keeps the keys of
-  the plugin and the stored keys. If both hold a key, the value of the plugin
-  wins. A stored key that the plugin does not set stays.
-
-The refusal of the slot-window ingest has this text:
-
-```text
-Error: Schema drift for group_path='data/data' field="attrs['long_name']": existing='patched' spec='test data'. Use the same attrs when declaring the schema.
-```
+Firecube records no ownership of an attribute that a metadata revision changed,
+so an ingest can replace the changed value. The operator page
+[Know What An Ingest Does To Changed Attributes](../../operations/maintenance/zarr-metadata.md#know-what-an-ingest-does-to-changed-attributes)
+lists what each write path does.
 
 To keep the value of a metadata revision, declare that value in the schema.
 Declare it before the next DirectZarr ingest without a slot range, because that
 ingest overwrites a changed group attribute. For a GenericZarr plugin, declare
-the value before the first write to an existing root group. That write replaces
-a value that an operator set with `zarr metadata set` for each key that the
-plugin sets.
+the value before the first write to an existing root group.
 
 An operator can undo a metadata revision with a snapshot restore. The operator
 can then apply the metadata revision again. See
@@ -330,7 +310,7 @@ The root group now holds `processing_level` `L3` and the attribute
 | Fixing a released metadata revision and keeping its `id` | Publish the fix under a new `id`. The same id at a new version is refused. |
 | Setting a numpy scalar, a numpy array, a set or bytes | Convert it to plain JSON, for example with `.item()` or `.tolist()`. |
 | Reading the clock or a file in `plan` | Use `view.now` and the `StoreView`. |
-| Declaring another value for a key that a metadata revision changed, in a DirectZarr schema | Declare the value of the metadata revision. A DirectZarr ingest writes the declared value over the stored one. |
+| Declaring another value for a key that a metadata revision changed, in a DirectZarr schema | Declare the value of the metadata revision. A DirectZarr ingest can write a declared group attribute over the stored one. An array attribute stays as stored. [Which paths write](../../operations/maintenance/zarr-metadata.md#know-what-an-ingest-does-to-changed-attributes) is on the operator page. |
 
 ## Next Steps
 

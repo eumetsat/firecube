@@ -230,6 +230,7 @@ def test_path_stats_uses_obstore_driver_when_configured(monkeypatch: pytest.Monk
     assert stats == {"bytes": 7, "files": 2}
 
 
+@pytest.mark.usefixtures("uses_default_aws_endpoint")
 def test_generic_parquet_remote_write_uses_obstore_driver_when_configured(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

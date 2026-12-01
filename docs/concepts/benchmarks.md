@@ -111,12 +111,19 @@ processes to the last exit.
 | Buffer off | 358 to 395 s | 364 s | 94.79 GB | 87.6 GB |
 | Buffer on | 90 to 92 s | 91 s | 7.19 GB | ~0 |
 
+One recorded run counted the writes of each stored unit, summed over the 12
+processes. Without the buffer, units were written 1, 5, 20, 21 or 40 times.
+The run made 20,148 payload writes. With the buffer, all 1,632 units were
+written once, so the run made 1,632 payload writes.
+
 The payload written was 13.19 times the final payload with the buffer off and
 1.00 times with it on. The wall-time ratio was about 4.0, with a range of 3.93
 to 4.41. This ratio is for this workload only.
 
-The buffer costs memory. The peak per process rose from 1.1 to 2.55 GiB. The
-process that also writes the static grids rose from 2.5 to 3.6 GiB. At the same
+The buffer costs memory. The peak per process rose from 1.12 to 2.55 GiB for
+the 11 processes that do not write the static grids. The process that also
+writes them rose from 2.52 to 3.60 GiB. The first pair is the largest of the 11
+processes. At the same
 moment, the 12 processes held about 14.2 GiB with the buffer off and about
 25.7 GiB with it on. These figures are medians of 3 rounds. The highest total seen
 at one moment in the 6 rounds was 26.0 GiB, so they are not a capacity bound.

@@ -342,41 +342,18 @@ If you press Ctrl-C while the command works, it exits 130. It records the run as
 `failed` and releases its claims. An interrupt during the final release can
 leave the run `complete` with exit 130. Read the status of the run with
 `chunks runs list` and the claims with `chunks claims list`. If the run is
-`failed`, run the same command again. Steps 2 and 3 are not needed.
+`failed`, run the same command again.
 
-1. If the command stopped with an error, read the message and fix the cause.
-2. If a kill stopped the process, list the runs of the output:
+If the command stopped with an error, read the message and fix the cause. Then
+run the same command again.
 
-   ```bash
-   firecube chunks runs list --target "file:///data/products/MY_PRODUCT_SERIES.zarr"
-   ```
+If a kill stopped the process, follow the row of `zarr rechunk` in
+[Recover After A Killed Maintenance Run](chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+The row covers the claim on the source and the claim on the output. Then run the
+same `firecube zarr rechunk` command again.
 
-   ```text
-   Run ID                               Status     State    Parts Events
-   --------------------------------------------------------------------------------
-   rechunk-51ea4407-e42e-4c73-9d0c-6b626939aa80 started    active   1     1
-   ```
-
-3. Make sure that no process of the run still runs. A hard kill leaves the
-   exclusive claim on the source and on the output. Clear both:
-
-   ```bash
-   firecube chunks claims clear \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --domain MY_PRODUCT:maintenance:exclusive \
-     --force --yes-i-really-mean-it
-   firecube chunks claims clear \
-     --target "file:///data/products/MY_PRODUCT_SERIES.zarr" \
-     --domain MY_PRODUCT:maintenance:exclusive \
-     --force --yes-i-really-mean-it
-   ```
-
-   The domain is the label of the source, followed by `:maintenance:exclusive`.
-   The output uses the same domain unless you gave `--product-name`.
-
-4. Run the same `firecube zarr rechunk` command again.
-
-A run in the status `started` resumes under its own run id:
+After a clear of both claims, the killed run is still `started`. It resumes
+under its own run id if it wrote its journal:
 
 ```text
 resuming the plan of rechunk run rechunk-51ea4407-e42e-4c73-9d0c-6b626939aa80
@@ -391,21 +368,13 @@ kill left in a local output. If a file named like a write temporary remains, the
 run fails and writes no record.
 
 A run in the status `failed` or `abandoned` continues under a new run id. The new
-run records the old one in `resumed_from`. To release the claims of such a run,
-use `chunks runs abandon` on the output, then clear the claim on the source:
+run records the old one in `resumed_from`. A run that stopped with an error is
+`failed`, and the command released its claims.
 
-```bash
-firecube chunks runs abandon \
-  --target "file:///data/products/MY_PRODUCT_SERIES.zarr" \
-  --run-id <run-id> \
-  --reason "rechunk killed" \
-  --yes-i-really-mean-it
-```
-
-The command releases the claims of the output and keeps a failed run `failed`.
-A run in the status `started` becomes `abandoned`. A failed run normally holds
-no claim, because the command releases both claims when it stops with an error.
-See [Recover Runs And Claims](chunk-manager/recover.md).
+If the killed run wrote no journal, the rerun plans afresh. The `started` run
+refuses that rerun until the sweep abandons it. The row of `zarr rechunk` in
+[Recover After A Killed Maintenance Run](chunk-manager/recover.md#recover-after-a-killed-maintenance-run)
+names the sweep.
 
 These rules apply to an output that exists:
 
@@ -450,29 +419,14 @@ holds v3 documents, Firecube accepts it as a source only after a completed
 
 ## Options
 
-The options are those of `firecube zarr rechunk --help`, in the order it prints them.
+[`firecube zarr rechunk`](../reference/cli.md#firecube-zarr-rechunk) lists every
+option with its default. [Choose The Layout](#choose-the-layout) explains the
+layout options. [Set Workers And Memory](#set-workers-and-memory) explains
+`--workers` and `--memory-budget`.
 
-| Option | Meaning |
-|---|---|
-| `-t, --target TEXT` | The URI of the existing product, the source (`file:///abs/path` or `s3://bucket/key`). Required. |
-| `--output TEXT` | The URI of the new product, on the storage of `--target`. It must not exist, unless it holds an unfinished rechunk to resume. Required. |
-| `--storage-type [local\|s3]` | The storage class. Firecube infers it from the URI scheme when you omit it. |
-| `--storage-anonymous` | Use anonymous access for public S3 buckets. |
-| `--storage-driver [fsspec\|obstore]` | The storage backend driver. |
-| `-f, --format [table\|json]` | The output format. The default is `table`. |
-| `--chunks DIM=SIZE,...` | The chunk size per dimension name for every array. Omitted: each array keeps its chunks. |
-| `--shards DIM=SIZE,...\|none` | The shard size per dimension name, or `none` for unsharded arrays. Omitted: each array keeps its shards. |
-| `--codec NAME[:KEY=VALUE,...]` | A codec after the `bytes` codec: `zstd`, `blosc` or `crc32c`, in the order given. Repeat for a chain. The chain replaces all stored codecs, those after `sharding_indexed` included. Omitted: each array keeps its codecs, those after `sharding_indexed` included. |
-| `--chunk-key-encoding default\|v2[:SEP]` | The chunk key encoding of every array. Omitted: `default` with `/`. |
-| `--zarr-format [2\|3]` | The format of the output, 2 or 3. The default is 3. A v2 export has no shards and needs every codec parameter stated. |
-| `--memory-budget TEXT` | The bytes that the plan lets all writers hold together. The default is `2GiB`. |
-| `--workers INTEGER` | The writer threads. The default is 4. The minimum is 1. |
-| `--product-name TEXT` | The label of the output. Omitted: the output takes the label of the source. |
-| `--dry-run` | Show what would happen without making any changes. |
-
-The command takes no `--write-mode` and no `--yes-i-really-mean-it`. The output
-inherits the label of the source. Use `--product-name` to record another label.
-The command takes no `-i/--input-data`.
+The command requires `--target` and `--output`. It takes no `--write-mode`, no
+`--yes-i-really-mean-it` and no `-i/--input-data`. The output inherits the label
+of the source. Use `--product-name` to record another label.
 
 With `--format json`, the command prints one JSON object on stdout and sends the
 progress lines to stderr. The object has the keys `outcome`, `run_id`,
@@ -509,7 +463,7 @@ were.
 | `cannot cross v3_to_v2` | 2 | A v2 export meets a shard, a codec without parameters or another node that has no v2 form. | Change the layout options. See [Export A Zarr v2 Store](#export-a-zarr-v2-store). |
 | `was written by a rechunk that holds no completeness record matching its documents` | 1 | The source is a copy that is not finished or changed after the copy. | Run the rechunk that wrote it again. |
 | `found the output unequal to its source or the source unequal to its pin` | 1 | The comparison or the source check found a difference. The command wrote no record. | Read the listed differences. Restore the changed objects. Choose a new output. |
-| `Cannot run zarr_rechunk for product …: active write claim(s) exist: …:maintenance:exclusive (owner=…)` | 1 | A run holds the claim, or a kill left it. The dry run refuses the same way. The message ends with the `chunks claims clear` command or the `chunks runs abandon` command that removes the block. | Follow [Resume After An Interrupt](#resume-after-an-interrupt). |
+| `Cannot run zarr_rechunk for product …: active write claim(s) exist: …:maintenance:exclusive (owner=…)` | 1 | A run holds the claim, or a kill left it. The dry run refuses the same way. The message ends with the `chunks claims clear` command or the `chunks runs abandon` command that removes the block. | Follow [Recover After A Killed Maintenance Run](chunk-manager/recover.md#recover-after-a-killed-maintenance-run). |
 | `Cannot run zarr_rechunk for product …: non-terminal or unreadable run(s) exist` | 1 | A started run or a damaged run of the product blocks the rechunk. `--status started` does not list a damaged run. | Run the `chunks runs abandon` command that the message prints. Run the rechunk again. |
 | `Aborted!` | 130 | You pressed Ctrl-C. During the work, the command records the run as `failed` and releases its claim. An interrupt during the final release can leave the run `complete`. | Read the status with `chunks runs list` and the claims with `chunks claims list`. If the run is `failed`, run the same command again. See [Resume After An Interrupt](#resume-after-an-interrupt). |
 | `Zstd decompression error` | 70 | A chunk of the source cannot be read. | Restore the chunk. The run is `failed`. Run the rechunk again. |

@@ -3,7 +3,9 @@
 Use this page when a cluster crash, pod eviction, or SIGKILL left multiple
 ingestion runs stuck and multiple write claims blocking a product. The bulk
 sweep flags let you clear all stale state in one pass instead of abandoning
-runs and clearing claims one at a time.
+runs and clearing claims one at a time. To recover one killed maintenance
+command, use the table in
+[Recover After A Killed Maintenance Run](recover.md#recover-after-a-killed-maintenance-run).
 
 !!! warning "Stop all writers before the sweep"
     Stop every writer for the product before you run the sweep. The sweep
@@ -15,10 +17,6 @@ runs and clearing claims one at a time.
     The sweep leaves a fresh claim in place, because a live process can still
     renew it. The dry run previews the claims that the sweep releases and
     leaves.
-
-```bash
-PRODUCT_NAME="MY_PRODUCT"
-```
 
 Pass the product URI through `--target` for every ChunkManager command on
 this page. This binds the command directly to the product without a storage
@@ -179,14 +177,14 @@ blindly. See [Claims the Sweep Leaves](#claims-the-sweep-leaves).
 The list under `Abandoned:` holds the runs that had no live attempt when the
 sweep listed the markers. If a newer attempt of a run is already live at that
 time, the sweep does not abandon the run. The output lists it under
-`Skipped fresh:` instead:
+`Skipped fresh:` instead. For example:
 
 ```text
   Skipped fresh:
     - run-20260710-ghi789
 ```
 
-Leave such a run alone. Its new process is writing.
+Leave such a run alone. Its new process may still be writing.
 
 The sweep decides from the marker listing that it captured when it started.
 A restart that starts after that capture is not in the listing. The sweep can
@@ -279,37 +277,15 @@ If the process stopped, wait until the claim is stale. Then run the sweep
 again. The claim then has a terminal owner, and the sweep releases it.
 
 If a process still renews the claim, stop the process first. Then release the
-claim with one of these commands.
-
-Release every claim of one run, fresh or stale:
-
-```bash
-firecube chunks runs abandon \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --run-id <run id> \
-  --reason "<text>" \
-  --yes-i-really-mean-it
-```
-
-Release one claim:
-
-```bash
-firecube chunks claims clear \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --domain <domain> \
-  --force \
-  --yes-i-really-mean-it
-```
+claim of one run with [Abandon A Stuck Run](recover.md#abandon-a-stuck-run).
+Release one claim with [Clear A Blocking Claim](recover.md#clear-a-blocking-claim).
 
 ## Flag Reference
 
-| Flag | Command | Required | Purpose |
-|---|---|---|---|
-| `--all-stale` | `claims clear` | Yes (or `--domain`) | Clear every stale claim for the product in one pass. |
-| `--all-stale` | `runs abandon` | Yes (or `--run-id`) | Abandon every stale non-terminal run in one pass. Release the stale claims that one terminal run alone owns. Keep fresh claims. With `--dry-run`, list the claims that the sweep would release or leave. |
-| `--dry-run` | both | No | Preview changes without applying them. |
-| `--yes-i-really-mean-it` | both | To mutate | Commit the bulk sweep. Without it, the command automatically uses preview mode. |
-| `--reason` | `runs abandon` | Yes | Operator note recorded with the abandoned run. |
+The flags of `chunks runs abandon` and `chunks claims clear` are in the
+[CLI reference](../../reference/cli.md). Both commands take `--all-stale`,
+`--dry-run` and `--yes-i-really-mean-it`. Without `--yes-i-really-mean-it`, the
+sweep is a preview.
 
 ## Failure Recovery
 
@@ -324,18 +300,10 @@ firecube chunks claims clear \
 
 ## Resume Ingestion
 
-Once the product is clean, rerun ingestion with resume enabled:
-
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --product-name "$PRODUCT_NAME" \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode staged \
-  --option resume_existing=true
-```
+Once the product is clean, rerun the ingestion with
+`--option resume_existing=true`. Keep the `--write-mode` of the first run. The
+full command is in
+[Resume Ingestion](recover.md#resume-ingestion).
 
 ## Next Steps
 

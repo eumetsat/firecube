@@ -6,7 +6,7 @@ be used for fast inspection and cleanup.
 
 Use this page for the concept. Use
 [ChunkManager Operations](../operations/chunk-manager/index.md) when you need to
-inspect, recover, delete, rebuild the checkpoint, or migrate a product.
+inspect, recover, delete, or rebuild the checkpoint.
 
 !!! note
     In `firecube chunks`, "chunk" means a ChunkManager record about Firecube
@@ -64,7 +64,7 @@ Do not edit ChunkManager records by hand.
 
 ## Next Steps
 
-- **[ChunkManager Operations](../operations/chunk-manager/index.md)** — inspect, recover, delete, rebuild the checkpoint, or migrate a product
+- **[ChunkManager Operations](../operations/chunk-manager/index.md)** — inspect, recover, delete, or rebuild the checkpoint
 - **[Product Storage](storage.md)** — understand targets, drivers, and write modes
 - **[Storage & ChunkManager](chunkmanager.md)** — return to the product storage model
 - **[Glossary](glossary.md)** — check related terms such as run, span, claim, and checkpoint

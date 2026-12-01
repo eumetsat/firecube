@@ -17,10 +17,37 @@ from __future__ import annotations
 import pytest
 
 from firecube.core.config import StorageConfig
+from firecube.core.credentials import Credentials
 from firecube.core.storage.driver_config import StorageDriverConfig
 
 
-def test_direct_construction_outside_tests_rejected() -> None:
+@pytest.mark.contract
+def test_from_options_works_outside_tests() -> None:
+    namespace = {
+        "StorageDriverConfig": StorageDriverConfig,
+        "__file__": "src/firecube/_lockdown_probe.py",
+    }
+    code = compile(
+        "def from_options():\n"
+        "    return StorageDriverConfig.from_options(\n"
+        "        endpoint_url='http://h:1', access_key='a', secret_key='b', region='r'\n"
+        "    )\n",
+        "src/firecube/_lockdown_probe.py",
+        "exec",
+    )
+    exec(code, namespace)
+
+    built = namespace["from_options"]()
+    assert built.driver == "fsspec"
+    assert built.endpoint_url == "http://h:1"
+    assert built.credentials == Credentials(access_key="a", secret_key="b")
+    assert built.region == "r"
+    assert built.path_style is True
+    assert built.anonymous is False
+
+
+@pytest.mark.contract
+def test_direct_construction_works_outside_tests() -> None:
     namespace = {
         "StorageDriverConfig": StorageDriverConfig,
         "__file__": "src/firecube/_lockdown_probe.py",
@@ -32,8 +59,7 @@ def test_direct_construction_outside_tests_rejected() -> None:
     )
     exec(code, namespace)
 
-    with pytest.raises(RuntimeError, match="StorageDriverConfig must be constructed"):
-        namespace["construct"]()
+    assert namespace["construct"]().driver == "fsspec"
 
 
 def test_factory_from_storage_config_works() -> None:

@@ -23,7 +23,7 @@ import click
 
 from firecube.cli._shared_options import dry_run_flag, format_option, target_uri_option, yes_flag
 from firecube.core.controlplane.types import RunInfo
-from firecube.core.errors import ProductLabelMissingError
+from firecube.core.errors import ConfigurationError, ProductLabelMissingError
 
 from ._manager import target_product
 
@@ -313,6 +313,9 @@ def abandon_cmd(
         return
 
     assert run_id is not None
+    # A blank reason is refused before the prompt and the dry run, as the abandon itself refuses it.
+    if not reason.strip():
+        raise ConfigurationError("The reason of an abandon must not be empty.")
 
     product = None
     if not dry_run and not yes_i_really_mean_it:

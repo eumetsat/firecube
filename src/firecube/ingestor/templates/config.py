@@ -32,7 +32,7 @@ T = TypeVar("T", bound="TemplateConfig")
 ZARR_MULTI_RES_REMOVED_MESSAGE = Message(
     "zarr_multi_res during ingest has been removed; "
     "run '{multires} <target>' after ingestion instead.",
-    multires=CommandName(("zarr", "multires"), library="ZarrMultiresBuilder.build"),
+    multires=CommandName(("zarr", "multires"), library="p.zarr.multires"),
 )
 
 

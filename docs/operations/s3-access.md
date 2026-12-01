@@ -22,8 +22,9 @@ export FIRECUBE_ACCESS_KEY="your-access-key"
 export FIRECUBE_SECRET_KEY="your-secret-key"
 ```
 
-Environment variables have higher precedence than `config.toml`. Explicit CLI
-values still win over environment variables.
+The CLI gives these variables higher precedence than `config.toml`. Explicit CLI
+values still win over them. The full order is in the
+[Configuration Reference](../reference/config.md#precedence).
 
 ## Store Persistent Settings
 
@@ -37,6 +38,14 @@ region = "your-region"
 access_key = "your-access-key"
 secret_key = "your-secret-key"
 ```
+
+## Do Not Rely On AWS Variables
+
+The CLI sets no `AWS_*` variable. Set every S3 setting that you need through the `FIRECUBE_*` variables or `config.toml`.
+
+If you leave out a setting, the `fsspec` driver can still take it from an `AWS_*` variable in your environment. If such a variable points at another server, unset it.
+
+A Python script does not read the `FIRECUBE_*` variables or `config.toml`. Pass every setting in the `driver=` argument of `firecube.open_product`. See [Ingest A Product From Python](ingest-from-python.md).
 
 ## Run An S3 Ingestion
 
@@ -53,8 +62,10 @@ firecube ingest PLUGIN_NAME \
   --write-mode staged
 ```
 
-The final summary should report
-`s3://your-bucket/products/my_product.zarr` as the `stored_at` value.
+The command prints a JSON summary. For an engine-managed run, the summary has
+a `stored_at` value of `s3://your-bucket/products/my_product.zarr`. If the
+plugin returns a result without a manifest, the summary has `output_path` and
+`output_format` and no `stored_at`.
 
 ## Verify The Product
 
@@ -66,8 +77,8 @@ firecube chunks list \
 ```
 
 See the [Configuration Reference](../reference/config.md#storageconfig) for all
-storage fields and the [Configuration Model](../concepts/configuration.md) for
-precedence rules.
+storage fields, the variables and the precedence rules. See the
+[Configuration Model](../concepts/configuration.md) for where each input belongs.
 
 ## Next Steps
 

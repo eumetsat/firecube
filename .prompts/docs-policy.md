@@ -92,10 +92,13 @@ Move interrupting sections to their canonical owner and link them.
 ## 5. Writing Rules
 
 - Start with the reader's question and dominant need.
+- Open every content page with its reader and the task it serves, in one sentence,
+  before any other material. Landing, compatibility and generated reference pages
+  are exempt.
 - Write "metadata revision" or "Zarr metadata revision" for a recorded change to
   the metadata documents of a cube. Never write the bare word "revision" for that
-  meaning. The mlcast datasets use "dataset revisions" for published versions. A
-  code name, such as the `revision` field of a claim record, keeps its spelling.
+  meaning. A code name, such as the `revision` field of a claim record, keeps its
+  spelling.
 - Explain the user consequence before the architecture.
 - Use public CLI flags and public SDK imports only. Public SDK imports come from
   `firecube.plugin_sdk` and top-level `firecube`. `firecube.ingestor.api` and

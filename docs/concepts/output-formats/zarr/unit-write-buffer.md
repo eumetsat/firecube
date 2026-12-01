@@ -19,8 +19,8 @@ example one channel or one block of rows. For each piece, Firecube reads the
 stored unit back, merges the piece and uploads the whole unit again.
 
 <figure markdown="span">
-  ![Bars count the stored units of one run by how often each was written. Without the buffer, units were written 1, 5, 20, 21 or 40 times. With the buffer, all 1,632 units were written once.](../../../assets/images/unit-write-buffer-writes-per-unit.png){ width="820" }
-  <figcaption markdown="span">Writes per stored unit, summed over 12 processes, in one recorded run. Without the buffer the run made 20,148 payload writes. With it, 1,632.</figcaption>
+  ![Bars count the stored units of one run by how often each was written, without and with the buffer.](../../../assets/images/unit-write-buffer-writes-per-unit.png){ width="820" }
+  <figcaption markdown="span">Writes per stored unit in one recorded run. The counts are in [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3).</figcaption>
 </figure>
 
 ## What The Buffer Does
@@ -64,8 +64,8 @@ The S3 workload below used a sharded layout. Its ratio is for that workload
 only.
 
 <figure markdown="span">
-  ![Recorded wall time of 12 processes falls from a median of 364 seconds without the buffer to 91 seconds with it. The payload written to S3 falls from 94.79 GB to 7.19 GB.](../../../assets/images/unit-write-buffer-preview.png){ width="820" }
-  <figcaption markdown="span">Wall time and payload written for two hours of FCI observations, 6 runs per mode. The table is in [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3).</figcaption>
+  ![Recorded wall time of 12 processes and payload written to S3, with the buffer off and on.](../../../assets/images/unit-write-buffer-preview.png){ width="820" }
+  <figcaption markdown="span">Wall time and payload written, with the buffer off and on. The figures are in [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3).</figcaption>
 </figure>
 
 ## What It Costs
@@ -75,8 +75,8 @@ slot while it assembles them. For sizing, see
 [Performance Tuning](../../performance.md#if-zarr-writes-are-slow).
 
 <figure markdown="span">
-  ![Bars show peak memory per process. The 11 processes that do not write the static grids peak at 1.12 GiB without the buffer and 2.55 GiB with it. The process that also writes them peaks at 2.52 GiB and 3.60 GiB.](../../../assets/images/unit-write-buffer-peak-memory.png){ width="820" }
-  <figcaption markdown="span">Peak memory per process, as the median of 3 recorded runs. The first pair shows the largest of the 11 processes.</figcaption>
+  ![Bars show peak memory per process, with the buffer off and on. One pair is for the processes that do not write the static grids. One pair is for the process that does.](../../../assets/images/unit-write-buffer-peak-memory.png){ width="820" }
+  <figcaption markdown="span">Peak memory per process, with the buffer off and on. The figures are in [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3).</figcaption>
 </figure>
 
 ## Limits

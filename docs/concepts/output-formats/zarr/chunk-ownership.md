@@ -87,7 +87,7 @@ When a worker starts, the refusal leaves the product data unchanged. A refusal i
 
 These arrays are exempt: the time coordinate, engine-owned arrays, and static arrays.
 
-`firecube zarr slots` plans ranges that fit the stored layout.
+`firecube zarr slots` plans ranges that fit the stored layout. To see a refusal and fix it, follow [Fix A Chunk Ownership Refusal](../../../operations/fix-chunk-ownership-refusal.md).
 
 ## Staged Runs
 
@@ -103,9 +103,18 @@ The conditional put has limits:
 
 On a local target the put leaves the guard file in the directory of each merged unit. Snapshot, release, archive and rechunk skip it.
 
-A merged unit that is entirely fill is stored as an object, even when the array does not keep empty chunks. A later direct write of fill to that unit erases the object, unless `zarr_write_empty_chunks` is on for the array. A rechunk omits the object from its output product. If the unit holds a NaN with other bits than the NaN fill, the rechunk keeps the object to preserve those bits.
+A merged unit that is entirely fill is stored as an object, even when the array does not keep empty chunks. A later direct write of fill to that unit erases the object, unless `zarr_write_empty_chunks` is on for the array. Copied releases and full ZIP archives preserve this object. A rechunk omits the object from its output product. If the unit holds a NaN with other bits than the NaN fill, the rechunk keeps the object to preserve those bits.
 
-A merge is not safe in some cases, so Firecube keeps the refusal there. These are a strided write, a storage driver without conditional writes, and a unit above the merge size bound. The refusal also stays for a target array with another encoding than the workspace array. A clipped unit that the target outgrew is also refused. A slot window never merges, because concurrent workers would share the unit. Firecube refuses a window that splits a unit, and a window whose source does not fill a unit, before the first batch. [Fix A Staged Refusal](../../../guides/plugins/direct-zarr.md#fix-a-staged-refusal) lists each message and its fix.
+Firecube keeps the refusal where a merge is not safe:
+
+- A strided write.
+- A storage driver without conditional writes.
+- A unit above the merge size bound of 1 GiB.
+- A target array with another encoding than the workspace array.
+- A unit whose target object has no array document.
+- A clipped unit that the target outgrew.
+
+A slot window never merges, because concurrent workers would share the unit. Before the first batch, Firecube refuses a window that splits a unit. It also refuses a window whose source does not fill a unit. [Recover A Blocked Plan](../../../operations/parallel-zarr-writes.md#recover-a-blocked-plan) lists each message and its fix.
 
 With `--write-mode direct`, a run can update part of a unit without a merge.
 

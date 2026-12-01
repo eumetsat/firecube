@@ -306,9 +306,7 @@ def test_root_first_write_over_stored_attributes_costs_at_most_three_reads_one_w
         calls: Counter[tuple[str, str]] = Counter()
         write_dataset_to_zarr(
             _dataset("2024-01-01", title="incoming"),
-            zarr_store=ZarrStoreHandle(
-                store=_CountingStore(store, calls), storage_options=None, target_uri=str(store)
-            ),
+            zarr_store=ZarrStoreHandle(store=_CountingStore(store, calls), target_uri=str(store)),
             group="",
             mode="w",
             time_dim="timestamp",

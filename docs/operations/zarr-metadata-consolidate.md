@@ -141,18 +141,12 @@ product MY_PRODUCT carries no consolidated metadata image; nothing is written
 
 ## Options
 
-The options are those of `firecube zarr metadata consolidate --help`.
+[`firecube zarr metadata consolidate`](../reference/cli.md#firecube-zarr-metadata-consolidate)
+lists every option with its default. The command requires `--target`. It takes
+no `--write-mode` and no `--yes-i-really-mean-it`.
 
-| Option | Meaning |
-|---|---|
-| `-t, --target TEXT` | The product URI. Required. |
-| `--storage-type [local\|s3]` | The storage class. Firecube infers it from the URI scheme when you omit it. |
-| `--storage-anonymous` | Present but unsupported for this command. The command writes under `.firecube/` and exits 2 with this flag, a dry run included. |
-| `--storage-driver [fsspec\|obstore]` | The storage backend driver. |
-| `-f, --format [table\|json]` | The output format. The default is `table`. |
-| `--dry-run` | Show what would happen without making any changes. |
-
-The command takes no `--write-mode` and no `--yes-i-really-mean-it`.
+Do not pass `--storage-anonymous`. The command writes under `.firecube/`. With
+this flag, it exits 2, a dry run included.
 
 With `--format json`, the command prints one JSON object on stdout and sends the
 progress lines to stderr. The object has the keys `outcome`, `run_id` and
@@ -203,4 +197,4 @@ first, then refresh the image.
 - [Rechunk A Zarr Product](zarr-rechunk.md)
 - [Change Zarr Metadata](maintenance/zarr-metadata.md)
 - [Recover Runs And Claims](chunk-manager/recover.md)
-- [Product reference](../reference/product.md)
+- [Python API](../reference/python-api.md)

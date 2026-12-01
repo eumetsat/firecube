@@ -13,7 +13,7 @@ Import only from these modules. Other Firecube modules can change without notice
 
     The modules `firecube.ingestor.api` and `firecube.core.api` are deprecated. Import from `firecube.plugin_sdk` instead. Firecube will remove both modules in v0.2.0.
 
-The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.extensions`. The Product page documents the top-level `firecube` module.
+The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.extensions`. The Python API page documents the top-level `firecube` module.
 
 <div class="grid cards" markdown>
 
@@ -94,7 +94,7 @@ The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.exten
     The Python door to a product: open it, ingest into it, archive,
     snapshot and release it, maintain its Zarr arrays, and read its records.
 
-    [:octicons-arrow-right-24: Product](product.md)
+    [:octicons-arrow-right-24: Python API](python-api.md)
 
 -   :material-tools:{ .lg .middle } **Core Utilities**
 

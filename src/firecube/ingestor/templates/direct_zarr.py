@@ -1082,19 +1082,16 @@ def _open_zarr_root_for_read(store_uri: str, storage_config: Any) -> Any | None:
     if storage_config is None:
         return None
     handle = create_zarr_store(uri=store_uri, storage_config=storage_config, mode="r")
-    return open_root_read_only(store_uri, **handle.zarr_kwargs())
+    return open_root_read_only(store_uri, store=handle.store)
 
 
 def _open_zarr_store_for_write(store_uri: str, storage_config: Any) -> Any:
     """A writable zarr Store at *store_uri* through the configured driver; no I/O.
 
-    The fsspec driver hands back a URL plus options for a remote target; the
-    metadata authority needs the configured Store object itself.
-
     Raises:
         ConfigurationError: A remote target without a storage configuration.
     """
-    from zarr.storage import FsspecStore, LocalStore
+    from zarr.storage import LocalStore
 
     from firecube.core.filesystem.store_factory import create_zarr_store
     from firecube.core.uris import is_remote_target, local_path_from_target
@@ -1103,12 +1100,7 @@ def _open_zarr_store_for_write(store_uri: str, storage_config: Any) -> Any:
         if is_remote_target(store_uri):
             raise ConfigurationError(f"no storage configuration to open {store_uri} for writing")
         return LocalStore(str(local_path_from_target(store_uri)))
-    handle = create_zarr_store(uri=store_uri, storage_config=storage_config, mode="a")
-    if isinstance(handle.store, str):
-        return FsspecStore.from_url(
-            handle.store, storage_options=handle.storage_options, read_only=False
-        )
-    return handle.store
+    return create_zarr_store(uri=store_uri, storage_config=storage_config, mode="a").store
 
 
 class DirectZarrIngestor(BaseIngestor):

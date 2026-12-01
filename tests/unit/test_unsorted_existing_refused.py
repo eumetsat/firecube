@@ -49,7 +49,6 @@ pytestmark = pytest.mark.unit
 def _service_kwargs(store_path: Path) -> dict[str, Any]:
     return {
         "read_source_uri": store_path.as_uri(),
-        "read_storage_options": None,
         "resume_existing": True,
         "append_dim": "timestamp",
         "chunk_shape": None,

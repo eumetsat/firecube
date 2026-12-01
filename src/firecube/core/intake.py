@@ -40,7 +40,7 @@ from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
-from firecube.core.uris import is_remote_target, storage_uri_from_target
+from firecube.core.uris import storage_uri_from_target
 from firecube.core.zarr.validation import discover_groups
 
 log = logging.getLogger(__name__)
@@ -216,16 +216,14 @@ def _resolve_dataset_store_handle(
     storage_config: Any | None,
     storage_session: StorageSession | None = None,
 ) -> ZarrStoreHandle:
-    """Build a uniform zarr-store handle for ``target_uri``.
+    """Build a read-only zarr-store handle for ``target_uri`` through the session Zarr API.
 
-    Routes remote targets through the session Zarr API so the configured
-    endpoint and credentials are honored on every zarr open. Local targets and
-    config-less calls short-circuit to a plain ``ZarrStoreHandle`` with the URI
-    as the store and ``storage_options=None`` (mirrors the converter's
-    ``_resolve_source_store`` pattern).
+    The handle's store carries the configured driver, endpoint and credentials,
+    for a local target too.
+
+    Raises:
+        ValueError: Neither ``storage_config`` nor ``storage_session`` is given.
     """
-    if not is_remote_target(target_uri) or storage_config is None:
-        return ZarrStoreHandle(store=target_uri, storage_options=None, target_uri=target_uri)
     return _session_for_target(target_uri, storage_config, storage_session).zarr.create_store(
         uri=storage_uri_from_target(target_uri),
         mode="r",

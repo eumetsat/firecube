@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import boto3
@@ -137,6 +138,7 @@ def test_local_write_source_larger_shape_wins(tmp_path):
     assert result["shape"][0] == 50
 
 
+@pytest.mark.usefixtures("uses_default_aws_endpoint")
 def test_s3_write_preserves_larger_target_shape(tmp_path, monkeypatch):
     remote_root = tmp_path / "remote"
     monkeypatch.setattr(
@@ -171,6 +173,7 @@ def test_s3_write_preserves_larger_target_shape(tmp_path, monkeypatch):
         assert result["shape"][0] >= 100, f"zarr.json overwritten! got {result['shape']}"
 
 
+@pytest.mark.usefixtures("uses_default_aws_endpoint")
 def test_s3_write_fresh_target_uploads_zarr_json(tmp_path, monkeypatch):
     remote_root = tmp_path / "remote"
     monkeypatch.setattr(
@@ -197,6 +200,7 @@ def test_s3_write_fresh_target_uploads_zarr_json(tmp_path, monkeypatch):
         assert result["shape"] == [40, 3]
 
 
+@pytest.mark.usefixtures("uses_default_aws_endpoint")
 def test_s3_write_non_zarr_files_always_uploaded(tmp_path, monkeypatch):
     remote_root = tmp_path / "remote"
     monkeypatch.setattr(
@@ -218,3 +222,11 @@ def test_s3_write_non_zarr_files_always_uploaded(tmp_path, monkeypatch):
         )
 
         assert (remote_root / "G" / "val" / "c" / "0").read_bytes() == b"chunk_data"
+
+
+@pytest.mark.skipif(
+    bool(os.environ.get("FIRECUBE_OBJSTORE_URL")),
+    reason="FIRECUBE_OBJSTORE_URL is set; an opt-in external endpoint run keeps the operator's ambient endpoint",
+)
+def test_suite_runs_with_a_dead_ambient_aws_endpoint():
+    assert os.environ.get("AWS_ENDPOINT_URL") == "http://127.0.0.1:9"

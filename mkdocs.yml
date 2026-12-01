@@ -3,11 +3,15 @@ site_description: A plugin-driven batch ingestion engine for building and mainta
 not_in_nav: |
   concepts/plugins/index.md
   quickstart/catalogs.md
+  reference/product.md
   quickstart/configuration.md
   guides/plugins/customize-source-discovery.md
 site_url: https://eumetsat.github.io/firecube/
 repo_url: https://github.com/eumetsat/firecube
 repo_name: eumetsat/firecube
+validation:
+  links:
+    anchors: warn
 extra:
   version:
     provider: mike
@@ -238,7 +242,7 @@ nav:
       - Index Specification: reference/parallelism.md
       - Extensions: reference/extensions.md
       - Zarr Metadata Revision: reference/zarr-metadata-revision.md
-    - Product: reference/product.md
+    - Python API: reference/python-api.md
     - Core Utilities: reference/core-utilities.md
     - CLI Reference: reference/cli.md
     - Configuration: reference/config.md

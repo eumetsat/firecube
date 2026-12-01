@@ -621,3 +621,47 @@ def test_abandon_of_a_damaged_run_with_segments_needs_the_acknowledgement(produc
         product.chunks.runs.abandon("old", reason="r")
 
     assert _state(product, tmp_path / "a") == before
+
+
+def _public(record) -> dict[str, Any]:
+    return {f.name: getattr(record, f.name) for f in dataclasses.fields(record)}
+
+
+def _identity_dict(identity) -> dict[str, Any]:
+    return {
+        "product_name": identity.product_name,
+        "product_uri": identity.product_uri.to_str(),
+        "control_root_uri": identity.control_root_uri.to_str(),
+        "format": identity.format,
+    }
+
+
+@pytest.mark.contract
+def test_chunk_deletion_plan_to_dict_is_json_ready_and_holds_only_public_fields(product):
+    plan = product.chunks.delete_plan(chunk_type="span")
+    assert plan.chunks
+
+    data = plan.to_dict()
+
+    json.dumps(data)
+    assert set(data) == {"identity", "chunks", "total_size", "products_affected", "records_without_storage", "bases"}  # fmt: skip
+    assert data["total_size"] == plan.total_size
+    assert sorted(data["products_affected"]) == sorted(plan.products_affected) == ["same"]
+    assert data["records_without_storage"] == plan.records_without_storage
+    assert len(data["chunks"]) == len(plan.chunks)
+    assert data["chunks"] == [_public(c) for c in plan.chunks]
+    assert data["bases"] == {str(k): v for k, v in dict(plan.bases).items()}
+    assert data["identity"] == _identity_dict(plan.identity)
+
+
+@pytest.mark.contract
+def test_span_deletion_plan_to_dict_is_json_ready_and_holds_only_public_fields(product):
+    plan = product.chunks.delete_span_plan()
+    assert plan.spans
+
+    data = plan.to_dict()
+
+    json.dumps(data)
+    assert set(data) == {"identity", "spans"}
+    assert data["spans"] == [_public(s) for s in plan.spans]
+    assert data["identity"] == _identity_dict(plan.identity)

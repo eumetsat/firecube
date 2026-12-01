@@ -1,7 +1,7 @@
 # Recover Runs And Claims
 
-Use this page when ingestion failed, a pod was killed, or a writer left a
-blocking claim behind.
+Use this page when ingestion failed, a kill stopped a command, or a writer left
+a blocking claim behind.
 
 ## Set The Product Name
 
@@ -37,6 +37,53 @@ Abandon a run only after its process has stopped. An abandoned run whose process
 
 If the run is already `failed`, go to
 [Recover From A Failed Batch](#recover-from-a-failed-batch).
+
+## Recover After A Killed Maintenance Run
+
+Use this section when a kill stopped a maintenance command. A kill is a
+SIGKILL or a pod eviction. Ctrl-C is not a kill. After Ctrl-C, the command
+exits 130, records the run as `failed` and releases its claim. Run the command
+again. `snapshot take` is the exception. It records no run and takes no claim.
+
+A kill leaves up to three things behind:
+
+- The claim that the command held.
+- A run with the status `started`, once the command recorded its start.
+- The attempt marker of that run.
+
+The claim and the marker go stale 120 seconds after the last heartbeat of the
+killed process. A kill after the completion record leaves a `complete` run and
+its claim. The sweep releases that claim.
+
+1. Make sure that no process of the command still runs.
+2. List the runs and the claims. Find the command in the table below.
+3. Wait until the claim shows `stale`. A claim that is not stale needs
+   `--force`.
+4. Do the recovery of the row.
+5. Run the same command again.
+
+In the table, "sweep" means two commands. Run `chunks runs abandon --all-stale`
+and then `chunks claims clear --all-stale`, once for each store that holds a
+claim. [Post-Crash Recovery](post-crash-recovery.md) previews and commits the
+sweep. "Clear the claim" means the steps of
+[Clear A Blocking Claim](#clear-a-blocking-claim).
+
+| Command | A kill leaves | Recovery | Then |
+|---|---|---|---|
+| `archive create` | The claim `<product>:maintenance:archive_create`. No run record until the command finishes the archive. A partial or whole archive file. | Sweep. The claim sweep clears the claim of a kill that left no run. | Inspect the archive file. See [Create Archives](../archive/create.md). Run the same command. |
+| `archive restore` | The claim `<target>:maintenance:exclusive`. A `started` run `archive-restore-…`. A partial restore in the target. | Sweep. | Run the same command with `--overwrite`. |
+| `snapshot take` | No claim and no run. Unreferenced snapshot files. A snapshot record that is not the latest. | None. | Run the same command. |
+| `snapshot restore` | The claim `<product>:maintenance:exclusive`. A `started` run `snapshot-restore-…`. Some documents can be written. | Sweep. | Run the same command with the same snapshot id. The rerun plans from the live documents. |
+| `release create` | The claim `<product>:maintenance:exclusive`. A `started` run `release-…`. A partial artifact. | Sweep. A clear of the claim alone is not enough, because the `started` run refuses the next run. | Inspect the release record and the artifact. See [Create A Release](../maintenance/create-a-release.md). Run the same command. |
+| `zarr metadata apply` | The claim `<product>:maintenance:exclusive`. A `started` run `zarr-metadata-revision-…`. A journal. | If the killed run wrote its journal, clear the claim, or sweep. If the kill came before the journal, sweep. A clear alone leaves the attempt marker, and the rerun refuses. | After a clear, the rerun resumes the journal under the same run id. After the sweep, the rerun plans again under a new run id. |
+| `zarr metadata set` | The claim `<product>:maintenance:exclusive`. A `started` run `zarr-metadata-revision-…`. | Sweep. A clear of the claim alone is not enough. | Run the same call. A document that the killed run wrote can make the new run report `outcome: adopted`. |
+| `zarr rechunk` | The claim on the source and the claim on the output. A `started` run `rechunk-…` on the output. A journal. | If the killed run wrote its journal, clear both claims, or sweep both stores. If the kill came before the journal, sweep both stores. A clear alone leaves the attempt marker, and the rerun refuses. | After a clear, the rerun resumes the run under the same run id. After the sweep of a journaled run, the new run carries on the plan and records `resumed_from`. After the sweep of an unjournaled run, the new run plans afresh. |
+| `zarr upgrade` | The claim `<product>:maintenance:exclusive`. A `started` run `upgrade-…`. A journal. A store that holds v2 and v3 documents. | Clear the claim, or sweep. | After a clear, the rerun resumes the run under the same run id. After the sweep, the new run carries on the plan and records `resumed_from` if the abandoned run left planned v3 documents. Otherwise it plans afresh and records no `resumed_from`. |
+
+Do not abandon a run with `--run-id` when you want to rerun at once. The
+abandon leaves the attempt marker of the run. Every maintenance command
+except `snapshot take` refuses the next run until the sweep removes the marker. The refusal names the
+sweep.
 
 ## Abandon A Stuck Run
 
@@ -94,9 +141,8 @@ releases the claims that the run owns. The abandon of a completed run does not
 undo the completion.
 
 The abandon by `--run-id` leaves the attempt marker of the run. Only the stale
-sweep deletes it. A maintenance command, such as `chunks delete`, refuses while
-the marker exists. See
-[A Marker Blocks The Deletion](delete.md#a-marker-blocks-the-deletion).
+sweep removes it. A maintenance command refuses while the marker exists. See
+[Recover After A Killed Maintenance Run](#recover-after-a-killed-maintenance-run).
 
 Verify:
 
@@ -284,10 +330,9 @@ command then uses the marker of its time coordinate.
 
 Use this section when a command refuses with the message below. The first
 write of this version upgrades the control plane of a store that v0.1.8
-wrote. In the cause of the refusal, the upgrade stopped after its fence. A
-v0.1.8 writer was still active, and a run of the older release ended
-afterwards. Firecube does not change such a store. It refuses, and you
-recover the store by hand.
+wrote. In this case, the upgrade stopped after its fence. A v0.1.8 writer was
+still active, and a run of the older release ended afterwards. Firecube does
+not change such a store. It refuses, and you recover the store by hand.
 
 The refusal reads:
 
@@ -328,6 +373,7 @@ spans and slots as a store where no crash happened. Timestamps differ.
 |---|---|---|
 | Refusal: "The upgrade of MY_PRODUCT was interrupted after its fence" | The upgrade stopped, and a run of v0.1.8 ended after it. The store still names the old layout. | Do not repeat the command. Follow [An upgrade interrupted while an older writer ran](#an-upgrade-interrupted-while-an-older-writer-ran). |
 | `started` run blocks resume | Firecube cannot prove the old process is dead. | Verify the process is gone, then use `chunks runs abandon`. It also releases the claims that only this run owns. |
+| A maintenance command refuses after a kill and names a claim or an attempt marker | The kill left the claim, a `started` run and its marker. An abandon by `--run-id` leaves the marker. | Follow [Recover After A Killed Maintenance Run](#recover-after-a-killed-maintenance-run). |
 | `chunks runs abandon` exits 1 with "could not be listed" | Firecube recorded the abandon but could not list the claims. | Fix the listing error, then run the same abandon again. |
 | `Left claim` line after an abandon | More than one run can own the claim, or another writer replaced it. | Inspect the current owner with `chunks claims list`. Verify that writer is stopped, then use `chunks claims clear`. |
 | Claim remains after crash | No abandon covers the claim. | Verify no writer is active, then use `chunks claims clear`. |

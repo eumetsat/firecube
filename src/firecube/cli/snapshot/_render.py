@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import datetime
 import json
-from collections.abc import Mapping
 from typing import Any
 
 import click
@@ -78,47 +77,9 @@ def snapshot_payload(snapshot: Snapshot) -> dict[str, Any]:
     }
 
 
-def _pair_payload(pair: tuple[Any, Any]) -> dict[str, Any]:
-    """Return ``{"before": ..., "after": ...}``; the key of an absent side is left out."""
-    before, after = pair
-    payload: dict[str, Any] = {}
-    if before is not ABSENT:
-        payload["before"] = before
-    if after is not ABSENT:
-        payload["after"] = after
-    return payload
-
-
-def _pairs_payload(pairs: Mapping[str, tuple[Any, Any]]) -> dict[str, Any]:
-    return {key: _pair_payload(pair) for key, pair in pairs.items()}
-
-
-def _node_payload(node: NodeDiff) -> dict[str, Any]:
-    return {
-        "path": node.path,
-        "attributes_added": dict(node.attributes_added),
-        "attributes_removed": dict(node.attributes_removed),
-        "attributes_changed": _pairs_payload(node.attributes_changed),
-        "dimension_names": None
-        if node.dimension_names is None
-        else _pair_payload(node.dimension_names),
-        "fill_value": None if node.fill_value is None else _pair_payload(node.fill_value),
-        "physical": _pairs_payload(node.physical),
-        "extensions": _pairs_payload(node.extensions),
-    }
-
-
 def diff_payload(diff: SnapshotDiff) -> dict[str, Any]:
     """Return the JSON-ready fields of a diff; a side a key lacks has no ``before`` or ``after``."""
-    return {
-        "before": diff.before,
-        "after": diff.after,
-        "added": list(diff.added),
-        "removed": list(diff.removed),
-        "changed": list(diff.changed),
-        "nodes": [_node_payload(node) for node in diff.nodes],
-        "unparsed": list(diff.unparsed),
-    }
+    return diff.to_dict()
 
 
 def echo_record(record: SnapshotRecord) -> None:

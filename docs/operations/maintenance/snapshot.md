@@ -338,10 +338,12 @@ store. The state after an interrupt depends on how the run stopped:
 - If you press Ctrl-C, the command exits 130. Firecube records the run as
   failed and releases the claim. Run the command again. The rerun needs no
   abandon.
-- If a hard kill stops the process, the run stays started and the claim stays
-  held. The next restore refuses with exit 1. Abandon the run with
-  `chunks runs abandon`. Then run the command again. Follow
-  [Recover Runs And Claims](../chunk-manager/recover.md).
+- If a kill stops the process, the run stays started and the claim stays held.
+  The next restore refuses with exit 1. Follow the row of `snapshot restore` in
+  the table of
+  [Recover After A Killed Maintenance Run](../chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+  An abandon by `--run-id` alone leaves the attempt marker, and the rerun is
+  refused until the sweep removes it.
 
 Another claim or an unfinished run refuses the restore with exit 1.
 
@@ -381,8 +383,8 @@ stopped. Then the documents already match the snapshot.
 A rerun of the same snapshot then records a run that writes no document. Firecube
 reads the keys from the journal of the failed or abandoned restore. The run
 completes. `zarr metadata list` then shows the metadata revision as undone.
-`zarr metadata apply` applies it again. After a hard kill, abandon the started
-run before the rerun. See [Rerun After An Interrupt](#rerun-after-an-interrupt).
+`zarr metadata apply` applies it again. After a kill, recover the started run
+before the rerun. See [Rerun After An Interrupt](#rerun-after-an-interrupt).
 
 See [Change Zarr Metadata](zarr-metadata.md) and
 [Change The Metadata Of An Adopted Store](change-metadata-of-an-adopted-store.md).

@@ -41,6 +41,9 @@ firecube ingest <plugin> \
   --option resume_existing=true
 ```
 
+[DirectZarrIngestor (Region)](../output-formats/zarr/direct-region.md) explains
+which slots `resume_existing` keeps and which slots `force_reingest` replaces.
+
 Use force or deletion workflows only when the operation page tells you to. They
 are recovery actions, not generic retry flags.
 

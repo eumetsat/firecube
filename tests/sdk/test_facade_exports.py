@@ -14,7 +14,6 @@
 
 import builtins
 import importlib
-import importlib.util
 import inspect
 import json
 import pkgutil
@@ -229,7 +228,6 @@ def test_same_names_from_sdk_warn_nothing(tmp_path) -> None:
 
 
 def _firecube_errors() -> ModuleType:
-    assert importlib.util.find_spec("firecube.errors"), "firecube.errors does not exist"
     return importlib.import_module("firecube.errors")
 
 
@@ -289,12 +287,15 @@ def _raised_classes() -> dict[str, type]:
 
 @pytest.mark.contract
 def test_errors_every_raised_name_resolves_to_the_defining_class() -> None:
+    from firecube.ingestor.errors import RemovedConfigKeyError
+
     errors = _firecube_errors()
     raised = _raised_classes()
 
-    assert len(raised) == 56
+    assert len(raised) == 57
     wrong = {n: c for n, c in raised.items() if getattr(errors, n, None) is not c}
     assert not wrong, f"firecube.errors lacks or re-defines: {sorted(wrong)}"
+    assert getattr(errors, "RemovedConfigKeyError", None) is RemovedConfigKeyError
 
 
 @pytest.mark.contract
@@ -302,7 +303,8 @@ def test_errors_all_is_the_raised_names_plus_firecube_error() -> None:
     errors = _firecube_errors()
 
     assert sorted(errors.__all__) == sorted({*_raised_classes(), "FirecubeError"})
-    assert len(errors.__all__) == 57
+    assert len(errors.__all__) == 58
+    assert "RemovedConfigKeyError" in errors.__all__
 
 
 @pytest.mark.contract

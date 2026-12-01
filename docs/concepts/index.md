@@ -9,7 +9,7 @@ configuration surfaces, use the [Reference](../reference/cli.md).
 
 - **[Configuration Model](configuration.md)** — understand CLI flags, config
   files, environment variables, and plugin options.
-- **[Plugins](plugins/index.md)** — choose or build the product-specific code
+- **[Plugins](../guides/plugins/index.md)** — choose or build the product-specific code
   that reads source data and shapes output.
 - **[Output Formats](output-formats/index.md)** — choose Zarr, Parquet, or
   Tensogram from the shape of the product.
@@ -52,7 +52,7 @@ storage writes, resume checks, cleanup state, and observability.
 
 - **[Glossary](glossary.md)** — check Firecube terms without reading every
   concept page.
-- **[Plugins](plugins/index.md)** — understand the product-specific side of an
+- **[Plugins](../guides/plugins/index.md)** — understand the product-specific side of an
   ingestion.
 - **[Output Formats](output-formats/index.md)** — choose the product shape and
   write path.

@@ -14,8 +14,9 @@ For plugin telemetry rules, see
 | `counter` | Value increments a running counter | Adds `_total` when missing |
 | `gauge` | Value sets the current measurement | No suffix added |
 
-Metric names are sanitized for Prometheus and get a `firecube_` prefix when
-missing.
+Firecube sanitizes metric names for Prometheus. It adds the `firecube_` prefix
+when the prefix is missing. A counter that a plugin emits as `scenes_parsed`
+becomes `firecube_scenes_parsed_total`.
 
 ## Labels
 
@@ -26,7 +27,7 @@ Every pushed metric includes these base labels:
 | `plugin` | Plugin name |
 | `product` | Product name |
 | `output_format` | Output format such as `zarr` or `parquet` |
-| `write_mode` | `direct` or `staged` |
+| `write_mode` | `direct` or `staged` for ingest metrics, `rebuild` for index rebuild metrics |
 
 Default optional metadata labels:
 
@@ -45,8 +46,20 @@ label_allowlist = ["frp_variant", "custom_label"]
 export FIRECUBE_METRICS_LABEL_ALLOWLIST="frp_variant,custom_label"
 ```
 
-Avoid labels with unbounded values such as run IDs, batch IDs, file paths,
-timestamps, exception messages, or stack traces.
+Firecube drops a metadata key that is not in the allowlist. A metadata key in
+the allowlist becomes a label. This includes a key named `run_id`.
+
+Firecube also injects the run identifier as the `run_id` label. This happens
+when `FIRECUBE_METRICS_INCLUDE_RUN_ID_LABEL` has the value `1`, `true`, `yes`
+or `on`. The comparison ignores case. Any other value, or no value, does not
+inject the run identifier.
+
+Firecube truncates a string label value to 128 characters. It replaces a
+dictionary, a list of more than 5 items, or an item longer than 64 characters
+with an empty value.
+
+For the rules on label values, see
+[Plugin Observability](../guides/plugins/observability.md).
 
 ## Environment Variables
 
@@ -95,8 +108,13 @@ By default, Firecube groups pushed metrics by:
 instance,plugin,product
 ```
 
-Use grouping keys for per-run separation instead of adding `run_id` as a metric
-label. For example:
+The grouping partitions the pushed metrics by the values of the selected keys.
+Two runs with the same values share one group. For per-run separation, add the
+key `run_id` or another key whose value is unique for each run. The key
+`run_id` takes the run identifier. A key other than `instance`, `plugin`,
+`product` or `run_id` reads its value from `FIRECUBE_PUSHGATEWAY_GROUP_<KEY>`.
+The example below does not separate runs, because every run reads the same
+`workflow` value:
 
 ```bash
 export FIRECUBE_PUSHGATEWAY_GROUPING_KEYS="instance,plugin,product,workflow"
@@ -111,6 +129,9 @@ These metrics are emitted from the run summary.
 
 The telemetry sink may also emit best-effort process memory gauges such as
 `firecube_process_memory_peak_rss_bytes`.
+
+DirectZarr startup and `firecube zarr index rebuild` emit the counter
+`firecube_index_ensured_total` once for each resolved index.
 
 ## Storage Metrics In The Manifest
 

@@ -33,9 +33,9 @@ export OTEL_DEBUG=true
 
 ## What Traces Show
 
-An ingest trace starts at the CLI command, then follows the run through
-discovery, batching, batch processing, writes, finalization, and staged upload
-when S3 staged writes are used.
+An ingest trace starts at the CLI command. The trace then follows the run
+through discovery, batching, batch processing, writes, finalization, and staged
+upload when S3 staged writes are used.
 
 Template spans add detail where the engine owns the work. For example,
 `GenericZarrIngestor` emits preparation and Zarr write spans around each batch.
@@ -74,8 +74,7 @@ firecube ingest <plugin> \
   --option run_id="<external-job-id>"
 ```
 
-Use Pushgateway grouping keys for metric grouping; do not add `run_id` as a
-metric label unless you intentionally accept the higher cardinality. See
+To separate the metrics of one run, use a Pushgateway grouping key. See
 [Observability Reference](../../reference/observability.md#pushgateway-grouping).
 
 ## Next Steps

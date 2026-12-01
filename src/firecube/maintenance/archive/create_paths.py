@@ -31,20 +31,23 @@ _SUFFIX_FORMATS = ((".zip", "zip"), (".tgm", "tensogram"))
 
 
 def resolve_archive_format(archive: str, format: str | None) -> str:
-    """Return `format`, else the archive format its suffix names.
+    """Return `format` in lower case, else the archive format its suffix names.
 
-    A `format` overrides only a suffix that names no format.
+    A `format` overrides only a suffix that names no format. Case does not matter.
 
     Args:
         archive: The archive URI.
-        format: An explicit format, `"zip"` or `"tensogram"`.
+        format: An explicit format, `"zip"` or `"tensogram"`, in any case.
 
     Raises:
         ValueError: `format` is unknown or contradicts a `.zip` or `.tgm` suffix, or it is
             `None` and the suffix is neither.
     """
-    if format is not None and format not in _ARCHIVE_FORMATS:
-        raise ValueError(f"format must be 'zip' or 'tensogram', not {format!r}")
+    given = format
+    if format is not None:
+        format = format.lower()
+        if format not in _ARCHIVE_FORMATS:
+            raise ValueError(f"format must be 'zip' or 'tensogram', not {given!r}")
     name = archive.rstrip("/").lower()
     named = next((fmt for suffix, fmt in _SUFFIX_FORMATS if name.endswith(suffix)), None)
     if format is None:

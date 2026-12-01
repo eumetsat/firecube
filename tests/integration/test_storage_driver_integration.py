@@ -165,7 +165,7 @@ class TestCreateZarrStoreContract:
         result = create_zarr_store(uri=store_path, storage_config=sc, mode="w")
         assert isinstance(result, ZarrStoreHandle)
         assert isinstance(result.store, ObjectStore)
-        assert result.storage_options is None
+        assert not hasattr(result, "storage_options")
 
     def test_obstore_read_mode_is_read_only(self, tmp_path: Path) -> None:
         store_path = str(tmp_path / "contract_ro.zarr")

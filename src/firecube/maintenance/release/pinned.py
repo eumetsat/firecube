@@ -152,8 +152,6 @@ def open_release_store(product: Product, version: str) -> Any:
         ReleaseRefusedError: The storage driver cannot read an object by version.
         ManifestError: The release's inventory is missing or malformed.
     """
-    from zarr.storage import FsspecStore
-
     session = product.session
     manager = session.control_plane()
     try:
@@ -184,8 +182,5 @@ def open_release_store(product: Product, version: str) -> Any:
             version=release.version,
         )
     root = session.product.product_uri
-    handle = session.zarr.create_store(root, mode="r")
-    store = handle.store
-    if isinstance(store, str):
-        store = FsspecStore.from_url(store, storage_options=handle.storage_options, read_only=True)
+    store = session.zarr.create_store(root, mode="r").store
     return pinned_store(store, fs, root, pinned_versions(inventory))

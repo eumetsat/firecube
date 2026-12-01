@@ -170,36 +170,7 @@ MY_PRODUCT               active   run-123:F024             MY_PRODUCT:zarr_regio
 
 ## Check The Checkpoint Status
 
-```bash
-firecube chunks compact status --target "file:///data/products/MY_PRODUCT.zarr"
-```
-
-If no checkpoint exists:
-
-```text
-No checkpoint found for MY_PRODUCT
-```
-
-If a checkpoint exists, expected output resembles:
-
-```text
-Product:    MY_PRODUCT
-Checkpoint: 1
-Head:       1
-Tail:       0
-Age:        33s
-Manifest:   file:///data/products/MY_PRODUCT.zarr/.firecube/checkpoint/manifests/00000000/00000000000000000001.json
-```
-
-`Tail` is the number of ledger entries after the checkpoint.
-
-Use JSON for automation:
-
-```bash
-firecube chunks compact status \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --format json
-```
+Run `firecube chunks compact status --target <uri>` to read the checkpoint, the head of the ledger and the tail. See [Check The Checkpoint Status](compact.md#check-the-checkpoint-status) for the command, the output and the JSON keys.
 
 ## Next Steps
 

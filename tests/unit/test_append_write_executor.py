@@ -44,7 +44,7 @@ def _executor(store, logger=None):
     handle = (
         local_zarr_handle(store)
         if store != "dummy"
-        else ZarrStoreHandle(store="dummy", storage_options=None, target_uri="dummy")
+        else ZarrStoreHandle(store="dummy", target_uri="dummy")
     )
     return AppendWriteExecutor(
         zarr_store=handle,
