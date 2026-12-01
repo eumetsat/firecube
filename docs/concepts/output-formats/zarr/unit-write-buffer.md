@@ -1,5 +1,7 @@
 # How The Unit Write Buffer Works
 
+This page is for plugin authors and operators who consider the unit write buffer. After it, you understand what the buffer saves, what it costs and where it stops.
+
 The unit write buffer is an option of `DirectZarrIngestor`. It makes Firecube
 write each complete stored unit once, instead of once for every piece of data
 that falls into it.
@@ -11,8 +13,8 @@ that falls into it.
 
 ## Why Pieces Are Costly
 
-A stored unit is the part of an array that Zarr keeps as one object. It is a
-shard when the array uses shards. Otherwise it is a chunk.
+[Chunk Ownership](chunk-ownership.md#what-a-stored-unit-is) defines the stored
+unit.
 
 An object store replaces whole objects. A plugin writes data in pieces, for
 example one channel or one block of rows. For each piece, Firecube reads the
@@ -60,8 +62,7 @@ explains this ownership.
 | Unsharded layout, each chunk written once | No change | Nothing was rewritten. |
 | Fast local disk | Little or none | A rewrite costs little. |
 
-The S3 workload below used a sharded layout. Its ratio is for that workload
-only.
+The S3 workload on [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3) used a sharded layout. Its ratio is for that workload only.
 
 <figure markdown="span">
   ![Recorded wall time of 12 processes and payload written to S3, with the buffer off and on.](../../../assets/images/unit-write-buffer-preview.png){ width="820" }
@@ -71,8 +72,8 @@ only.
 ## What It Costs
 
 The buffer trades memory for fewer writes. Each process holds the units of one
-slot while it assembles them. For sizing, see
-[Performance Tuning](../../performance.md#if-zarr-writes-are-slow).
+slot while it assembles them. The measured memory is in
+[Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3).
 
 <figure markdown="span">
   ![Bars show peak memory per process, with the buffer off and on. One pair is for the processes that do not write the static grids. One pair is for the process that does.](../../../assets/images/unit-write-buffer-peak-memory.png){ width="820" }
@@ -86,7 +87,7 @@ and the store is the same.
 
 | Limit | Detail |
 |---|---|
-| Off by default | Set `zarr_unit_write_buffer=true`. |
+| Off by default | The option `zarr_unit_write_buffer` turns it on. |
 | `zarr_region_write_concurrency` | Must be 1. Firecube refuses a higher value. |
 | Write kind | Region writes of rank 3 or more. |
 | Stored unit | One slot deep. |
@@ -102,42 +103,17 @@ array outside the list keeps the normal path.
 
 The supported codecs are `bytes`, `zstd` and `crc32c`. A shard
 (`sharding_indexed`) is supported when its inner codecs are on that list and
-its index codecs are `bytes` then `crc32c`, the default. A typical supported
-array is a sharded array with `zstd` compression:
+its index codecs are `bytes` then `crc32c`, the default.
 
-```json
-"codecs": [
-  {"name": "sharding_indexed", "configuration": {
-    "chunk_shape": [1, 50, 50],
-    "codecs": [
-      {"name": "bytes", "configuration": {"endian": "little"}},
-      {"name": "zstd", "configuration": {"level": 3, "checksum": false}}
-    ],
-    "index_codecs": [
-      {"name": "bytes", "configuration": {"endian": "little"}},
-      {"name": "crc32c"}
-    ],
-    "index_location": "end"
-  }}
-]
-```
+Every other codec is outside the list. Examples are `blosc`, `gzip`, `transpose` and a precision-losing numcodecs filter. A Zarr v2 array and an array with a storage transformer are outside the list too. An array with such a codec keeps the normal path.
 
-These are not supported:
-
-- compression with `blosc` or `gzip`
-- `transpose`, which reorders the dimensions
-- precision-losing numcodecs filters, such as `numcodecs.fixedscaleoffset`
-- a Zarr v2 array, or an array with a storage transformer
-
-To find the codecs of an array, read the `codecs` list in its `zarr.json`. If a
-plugin declares `blosc` compression, the array does not use the buffer. Declare
-`zstd` instead.
+[Configure Zarr Compression](../../../guides/plugins/configure-zarr-compression.md) explains how a plugin sets the codec. [`ZarrTemplateConfig`](../../../reference/config.md#zarrtemplateconfig) lists the options of the Zarr template.
 
 ## Next Steps
 
 - **[Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3)** - review
   the measured workload
-- **[Performance Tuning](../../performance.md#if-zarr-writes-are-slow)** - decide
+- **[Tune Performance](../../../operations/tune-performance.md#if-zarr-writes-are-slow)** - decide
   when to turn the option on
 - **[Unit Write Buffer: MTG FCI L1C To S3](../../../showcase/unit-write-buffer.ipynb)** -
   reproduce the measurement

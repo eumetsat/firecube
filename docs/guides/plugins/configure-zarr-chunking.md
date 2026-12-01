@@ -109,11 +109,36 @@ declared shards.
 
 Slot ranges must cover whole stored chunks or shards. This includes the chunks
 that a time coordinate declares. See
-[Chunk Ownership Refusals](../../operations/parallel-zarr-writes.md#chunk-ownership-refusals).
+[Fix A Refused Slot Range](../../operations/parallel-writes/fix-refused-slot-range.md).
 
 Time coordinates and engine-owned arrays use dense chunks by default. Existing
 arrays keep their layout. Firecube logs a warning only when it changes the
 chunks that Zarr selects by default.
+
+### Use One-Slot Ranges
+
+A one-slot range needs a unit of one slot. Declare a time chunk of 1 and no
+shards for each array that the workers write:
+
+```python
+ZarrArraySpec(
+    name="value",
+    shape=(n_times, 4),
+    dtype=np.float32,
+    chunks=(1, 4),
+    dimension_names=("timestamp", "sample"),
+)
+```
+
+If you declare neither `chunks=` nor `shards=`, a new worker-written array has
+a time chunk of 1 and no shards.
+
+A time coordinate that declares chunks also sets the range size. Declare no
+chunks for it, or chunks of 1.
+
+These rules apply to a new array only. Firecube never changes the layout of an
+existing array. To change the layout of a product, rechunk it into a new
+product. See [Rechunk A Zarr Product](../../operations/zarr/rechunk/index.md).
 
 ## Verify
 
@@ -135,11 +160,12 @@ print(array.chunks)
 | `--option zarr_chunk_shape={"time":5}` without quotes | The shell eats the braces. Quote the whole option. |
 | A dimension name the dataset does not have | Use the dataset's own names, for example `latitude` rather than `lat`. |
 | `zarr_chunk_shape` on a `DirectZarrIngestor` plugin | It has no effect there. Set `chunks=` in the `ZarrArraySpec`. |
-| Slot ranges that split a stored chunk or shard | Plan ranges with `firecube zarr slots`. To allow one-slot ranges, create a new array without sharding and with time chunk 1. |
+| Slot ranges that split a stored chunk or shard | Plan ranges with `firecube zarr slots`. To allow one-slot ranges, create a new array without sharding and with time chunk 1. See [Use One-Slot Ranges](#use-one-slot-ranges). |
 | `get_zarr_config` returns the preset over the operator's options | Fill only the keys absent from `ctx.options`, as above. |
 
 ## Next Steps
 
+- **[Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md)** — why slot ranges must cover whole stored chunks
 - **[Configure Zarr Sharding](configure-zarr-sharding.md)** — many chunks in one file
 - **[Configure Zarr Compression](configure-zarr-compression.md)** — codecs and levels
-- **[Performance Tuning](../../concepts/performance.md)** — choosing chunk sizes for the reads you expect
+- **[Tune Performance](../../operations/tune-performance.md)** — choosing chunk sizes for the reads you expect

@@ -1,148 +1,16 @@
-# Delete And Reingest
+# Delete Spans And Reingest A Range
 
-Use deletion commands when you need to remove old data, retry a failed range, or
-replace a written span.
+Use this page to delete the data that a span wrote and to write a range again. It is for operators who retry a failed range or replace written data. To delete tracked records, see [Delete Records And Data](delete-data-and-records.md).
 
 ```bash
 PRODUCT_NAME="MY_PRODUCT"
 ```
 
-## Preflight
+## Before You Start
 
-The full URI locates the product and the storage objects to delete. If you pass
-it to `--target`, `chunks delete` needs no storage type and no storage
-driver. It needs no `[storage]` section either. This holds for a dry run and a
-real run.
+Follow the [Preflight](delete-data-and-records.md#preflight) of the record deletion. The storage setup, the scope and the marker check hold for `chunks delete-span` too.
 
-The URI does not supply S3 access. For an `s3://` product, make working
-credentials available through the normal credential chain of the default driver.
-Anonymous access is off. If you use a custom endpoint, set it in the storage
-configuration.
-
-A bare product name and `--all-products` still need the storage type and driver.
-For a local product:
-
-```bash
-export FIRECUBE_STORAGE_TYPE=local
-export FIRECUBE_STORAGE_DRIVER=fsspec
-```
-
-`--manifest-only` does not need this storage configuration because it keeps the
-product data.
-
-`chunks delete` and `chunks delete-span` refuse while any attempt marker exists under `.firecube/attempts/`. This includes the marker of an abandoned run. The marker of a run that ended stays until the stale sweep removes it. See [A Marker Blocks The Deletion](#a-marker-blocks-the-deletion).
-
-Confirm no writer is using the product, then inspect the tracked records:
-
-```bash
-firecube chunks list --target "file:///data/products/MY_PRODUCT.zarr" --include-span
-```
-
-## Delete Tracked Records And Storage
-
-Preview first:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --dry-run
-```
-
-Expected output:
-
-```text
-DRY RUN - Would delete:
-  Chunks: 2
-  Products: MY_PRODUCT
-Records without storage objects: 2 (their data stays in storage; use firecube chunks delete-span to delete span data)
-```
-
-Span, run, and schema records have no storage objects of their own: `chunks
-delete` removes the records and leaves the data they describe in place. To
-delete span data, use [`delete-span`](#delete-storage-chunks-from-spans).
-
-Delete after the dry-run matches your intent:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --yes-i-really-mean-it
-```
-
-Expected output:
-
-```text
-Deleted 2 chunks
-Records without storage objects: 2 (their data stays in storage; use firecube chunks delete-span to delete span data)
-```
-
-Verify:
-
-```bash
-firecube chunks list --target "file:///data/products/MY_PRODUCT.zarr"
-```
-
-Expected output:
-
-```text
-No chunks found matching criteria.
-```
-
-## Delete Records Only
-
-Use `--manifest-only` when the storage data should remain but Firecube should
-forget the tracked records:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --manifest-only \
-  --yes-i-really-mean-it
-```
-
-Expected output:
-
-```text
-Deleted 2 chunks
-```
-
-## Delete By Date Range
-
-Preview a date range:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --range 2024-03-01,2024-03-02 \
-  --dry-run
-```
-
-Delete it:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --range 2024-03-01,2024-03-02 \
-  --yes-i-really-mean-it
-```
-
-`--start-date`, `--end-date`, and `--range` filter by ChunkManager record
-timestamps. Use `chunks list --include-span` first when you need to confirm
-semantic coverage.
-
-To filter by the data time range covered by each span (rather than the record
-timestamp), use `--time-range` instead:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --time-range 2024-03-01:2024-03-02 \
-  --dry-run
-```
-
-`--time-range` deletes spans whose data-time window overlaps the given range.
-Use it when you know the data timestamps you want to remove but not the exact
-record timestamps stored in the ChunkManager.
+`chunks delete-span` takes `--target` and no `--all-products`.
 
 ## Delete Storage Chunks From Spans
 
@@ -311,6 +179,8 @@ Reingesting in place refuses insert attempts (timestamps that would land in the 
 existing data), incoming or existing duplicates, and NaT values. State=2
 (deleted) and state=3 (failed_batch) slots are refilled.
 
+To choose between a resume and a force reingest after a failed run, see [Recover From A Failed Batch](recover-failed-batch.md).
+
 A cleanup or a reingest needs no rebuild. The ledger records each change, and a writer writes the [checkpoint](compact.md) at every 10th entry. To write it at once, run `firecube chunks compact rebuild`.
 
 ## A Marker Blocks The Deletion
@@ -327,15 +197,12 @@ firecube chunks runs abandon \
   --yes-i-really-mean-it
 ```
 
-The sweep removes a marker only when its heartbeat is stale and its claims are retired. A marker is stale 120 seconds after its last heartbeat. Do not delete a marker by hand.
+The sweep removes a marker only when its heartbeat is stale and its claims are retired. See [Runs, Claims And Staleness](../../concepts/runs-and-claims.md#staleness). Do not delete a marker by hand. To preview the sweep, see [Post-Crash Recovery](post-crash-recovery.md).
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `--all-products scans the base URI of the [storage] configuration, and none is set.` (exit code 2) | The run has `--all-products` and no `[storage]` section. | Define `[storage]` with a base URI in the configuration file. Or pass `--target <product URI>`. |
-| `Provide exactly one of --target or --all-products.` (exit code 2) | The run has neither flag, or both. | Pass `--target <product URI>` or `--all-products`. |
-| Access denied or no credentials for an `s3://` product | The URI does not supply S3 credentials. | Make credentials available to the default driver. Set the endpoint in the storage configuration if you use one. |
 | Span is not aligned | It does not map cleanly to Zarr time chunks. | Use `--force` only if expanded deletion is acceptable. |
 | `does not contain expected time dimension` | The cube uses a custom time dimension that older span records do not capture. | Re-run with `--time-dim <name>` matching the cube layout. |
 | `explicit time dimension ... contradicts` | `--time-dim` disagrees with the span record or cube metadata. | Drop `--time-dim`, or fix the span records if they are wrong. |
@@ -345,6 +212,7 @@ The sweep removes a marker only when its heartbeat is stale and its claims are r
 
 ## Next Steps
 
+- **[Delete Records And Data](delete-data-and-records.md)** — delete tracked records and storage objects
 - **[Inspect ChunkManager State](inspect.md)** — find records before deletion
 - **[Recover Runs And Claims](recover.md)** — clear active runs or claims that block deletion
 - **[Checkpoint](compact.md)** — write the checkpoint at once after cleanup

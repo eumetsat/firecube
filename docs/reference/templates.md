@@ -127,7 +127,7 @@ array shape, and `resolved_index(ctx).position(group, coordinate)` when a write
 needs the slot index for a timestamp value.
 
 For parallel writes across disjoint slot ranges, see
-[Parallelism](parallelism.md).
+[Parallelism](../concepts/parallelism.md).
 
 ### Schema And Write Types
 

@@ -102,6 +102,18 @@ firecube chunks list \
 `--time-range` uses overlap semantics. A span is included when its time window
 intersects the query window.
 
+On a store with a non-Gregorian calendar, `--time-range` can exit with an error that names a span whose bounds are not Gregorian dates.
+
+## Include Replaced Spans
+
+By default, `chunks list` shows the current state from completed runs only. Add `--include-replaced` to list every recorded span. This includes replaced spans and the spans of failed runs:
+
+```bash
+firecube chunks list \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --include-replaced
+```
+
 ## List Runs
 
 ```bash
@@ -116,6 +128,10 @@ Run ID                               Status     State    Parts Events
 --------------------------------------------------------------------------------
 direct_zarr_capable_test_plugin-host-01ad6e032387414aba42a352d9672c30 complete   active   2     5
 ```
+
+The `Status` column shows one of five values: `started`, `complete`, `failed`, `abandoned` or `damaged`. The `State` column shows `stale` for an old `started` run and `-` for a damaged run. It shows `active` for every other run. See [Runs, Claims And Staleness](../../concepts/runs-and-claims.md) for the meaning.
+
+A `damaged` run has a record that Firecube cannot read. The line below its row names the reason. See [Abandon A Damaged Run](abandon-damaged-run.md).
 
 Filter by status:
 
@@ -175,5 +191,7 @@ Run `firecube chunks compact status --target <uri>` to read the checkpoint, the 
 ## Next Steps
 
 - **[Recover Runs And Claims](recover.md)** — recover when a run or claim blocks ingestion
-- **[Delete And Reingest](delete.md)** — remove data identified by inspection output
+- **[Abandon A Damaged Run](abandon-damaged-run.md)** — abandon a run with the status `damaged`
+- **[Delete Records And Data](delete-data-and-records.md)** — delete records identified by inspection output
+- **[Delete Spans And Reingest A Range](delete.md)** — delete the data of a span
 - **[Checkpoint](compact.md)** — write a missing or damaged checkpoint again

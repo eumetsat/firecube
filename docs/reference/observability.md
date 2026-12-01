@@ -5,7 +5,7 @@ configuration surface.
 
 For the operational model, see [Observability](../concepts/observability/index.md).
 For plugin telemetry rules, see
-[Plugin Observability](../guides/plugins/observability.md).
+[Add Plugin Telemetry](../guides/plugins/observability.md).
 
 ## Metric Kinds
 
@@ -59,7 +59,32 @@ dictionary, a list of more than 5 items, or an item longer than 64 characters
 with an empty value.
 
 For the rules on label values, see
-[Plugin Observability](../guides/plugins/observability.md).
+[Add Plugin Telemetry](../guides/plugins/observability.md).
+
+## Log Fields
+
+Firecube writes one JSON object for each log line when `FIRECUBE_LOG_FORMAT` is
+`json`. The variable `FIRECUBE_LOG_STRUCTURED_FIELDS` selects the fields. It
+takes a comma-separated list and its default is the list below.
+
+| Field | Meaning |
+|---|---|
+| `asctime` | Timestamp of the log line in UTC, format `YYYY-MM-DDTHH:MM:SSZ` |
+| `hostname` | Host that wrote the line |
+| `process` | Process ID |
+| `thread` | Thread ID |
+| `name` | Logger name |
+| `filename` | Source file that logged |
+| `lineno` | Line number in that file |
+| `level` | Log level |
+| `trace_id` | Trace ID of the active span, or an empty string |
+| `span_id` | Span ID of the active span, or an empty string |
+| `message` | Log message |
+
+A field that is not one of these names takes its value from the log record.
+The value is `null` when the record has no such attribute. The `plain` format ignores the
+field list and carries no trace fields. Firecube adds `exc_info` when the line
+records an exception.
 
 ## Environment Variables
 
@@ -88,17 +113,17 @@ Template-specific spans:
 
 ## Config File
 
-Firecube also reads metric settings from `~/.config/firecube/config.toml`:
+Firecube reads metric settings from the `[metrics]` table of
+`~/.config/firecube/config.toml`.
 
-```toml
-[metrics]
-pushgateway_url = "http://localhost:9091"
-label_allowlist = ["frp_variant", "custom_label"]
-```
+| Key | Meaning |
+|---|---|
+| `pushgateway_url` | Pushgateway URL. The environment variable `FIRECUBE_PUSHGATEWAY_URL` overrides it. |
+| `label_allowlist` | List of metadata keys that become labels. Defaults, config values, and environment values are merged. |
 
-Environment variables override the config file for `pushgateway_url`.
-Label allowlists are additive: defaults, config values, and environment values
-are merged.
+The [Configuration Reference](config.md) shows the file in full. To switch the
+push on, see
+[Enable Observability](../operations/enable-observability.md#send-metrics-to-a-pushgateway).
 
 ## Pushgateway Grouping
 
@@ -154,4 +179,4 @@ Plugins should not construct this object manually.
 
 - **[Observability](../concepts/observability/index.md)** — metrics, logs, and traces model
 - **[Metrics](../concepts/observability/metrics.md)** — metric usage and plugin emission
-- **[Plugin Observability](../guides/plugins/observability.md)** — plugin telemetry rules
+- **[Add Plugin Telemetry](../guides/plugins/observability.md)** — plugin telemetry rules

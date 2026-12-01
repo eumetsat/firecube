@@ -21,15 +21,18 @@ created:
 firecube plugins create my-plugin
 ```
 
-The wizard asks for the plugin name, author, email, license, and template. At
-the template prompts, enter the values that match the product:
+The wizard asks for the plugin name, author, email, license, and template.
+Choose the authoring class first. The table in
+[Choose What Your Plugin Produces](index.md#choose-what-your-plugin-produces)
+lists the classes and when to use each. At the template prompts, enter the
+values that match the class:
 
-| Product contract | Authoring class | Wizard selections |
-|---|---|---|
-| Complete, ordered multidimensional datasets with serialized same-group appends | `GenericZarrIngestor` (Append) | `Template`: `zarr`; `Zarr write strategy`: `xarray` |
-| Tables or data frames | `GenericParquetIngestor` (Tabular) | `Template`: `parquet` |
-| Known Zarr indexes or disjoint slot workers writing one group | `DirectZarrIngestor` (Region) | `Template`: `zarr`; `Zarr write strategy`: `zarr-python` |
-| A product no template represents | Custom pipeline, advanced | `Template`: `base` |
+| Authoring class | Wizard selections |
+|---|---|
+| `GenericZarrIngestor` (Append) | `Template`: `zarr`. `Zarr write strategy`: `xarray`. |
+| `GenericParquetIngestor` (Tabular) | `Template`: `parquet` |
+| `DirectZarrIngestor` (Region) | `Template`: `zarr`. `Zarr write strategy`: `zarr-python`. |
+| Custom pipeline, advanced | `Template`: `base` |
 
 The `Template` prompt defaults to `zarr`, and the write strategy defaults to
 `xarray`, so accepting both defaults creates a `GenericZarrIngestor` plugin:

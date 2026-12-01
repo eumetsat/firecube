@@ -26,7 +26,9 @@ for a local source.
   the plugin opens the asset. It is anonymous: Firecube sends no signature and
   no credentials. Firecube reads an `s3://` href with the storage settings of the run.
   A public bucket, such as the one behind `cop-dem-glo-30`, needs
-  `--storage-anonymous`. A private bucket uses the credentials in
+  `--storage-anonymous`. See
+  [Use Anonymous Access For A Public Bucket](s3-access.md#use-anonymous-access-for-a-public-bucket).
+  A private bucket uses the credentials in
   [Configure S3 Access](s3-access.md). Firecube refuses an href with any other
   scheme it cannot open.
 - The API supports STAC item search. A static `catalog.json` catalogue is not
@@ -84,27 +86,8 @@ for a local source.
    ```
 
 3. To read several collections, or a collection and a local directory, repeat
-   `--input-data`. Each value is a `file://`, `s3://` or `stac://` URI.
-   `--stac-search` applies to every `stac://` source:
-
-   ```bash
-   firecube ingest PLUGIN_NAME \
-     --input-data stac://earth-search.aws.element84.com/v1/collections/cop-dem-glo-30 \
-     --input-data file:///data/raw/extra-tiles \
-     --stac-search '{"datetime": "2021-01-01T00:00:00Z/2021-12-31T23:59:59Z"}' \
-     --target file:///data/products/dem.zarr \
-     --product-name dem \
-     --storage-type local \
-     --storage-driver fsspec \
-     --storage-anonymous \
-     --write-mode direct
-   ```
-
-   Firecube ingests a STAC asset once when two `stac://` sources return it.
-   Two results are the same asset when the collection, the item id and the asset
-   key match. The first source wins. A file-tree href and a STAC asset with the same href are not
-   merged. The order of the sources does not change the order of the
-   granules.
+   `--input-data`. The rules for several sources are in
+   [Storage And Data Access](storage-and-data-access.md#several-sources).
 
 ## Verify
 
@@ -148,6 +131,8 @@ printed.
 
 - [Configure S3 Access](s3-access.md) when the API publishes `s3://` hrefs or
   the product is written to S3.
-- [Run Parallel Zarr Writes](parallel-zarr-writes.md): `firecube zarr
+- [Storage And Data Access](storage-and-data-access.md): the source URI kinds and the
+  rules for several sources.
+- [Run Parallel Zarr Writes](parallel-writes/run.md): `firecube zarr
   preallocate` and `firecube zarr slots` take the same `--input-data` and
   `--stac-search` options.

@@ -1,39 +1,16 @@
 # Archive Operations
 
-Use archive operations to turn a finished Zarr product into a portable
-`.zip` file. The command writes a zip archive by default. Both the zip format
-and the deprecated Tensogram `.tgm` format can be inspected, validated, and
-restored back to Zarr. Version v0.2.0 removes the creation of `.tgm` archives.
-Restore of an existing `.tgm` archive stays.
+Use archive operations to turn a finished Zarr product into a portable `.zip` file. The command writes a zip archive by default. You can inspect, validate and restore the archive back to Zarr.
 
-Archive operations are separate from normal product ingestion. An archive
-is a portable artifact; the restored Zarr product gets its own ChunkManager
-state.
+The deprecated Tensogram `.tgm` format still works. Version v0.2.0 removes the creation of `.tgm` archives. Restore of an existing `.tgm` archive stays.
 
-## Prerequisites
+Archive operations are separate from normal product ingestion. An archive is a portable artifact. The restored Zarr product gets its own ChunkManager state.
 
-`.zip` archives need no extra. For `.tgm` archives, install Firecube with the
-tensogram extra:
+An archive is not a release and not a snapshot. See [How A Release Differs From A Snapshot And An Archive](../releases/index.md#how-a-release-differs-from-a-snapshot-and-an-archive).
 
-```bash
-uv pip install 'firecube[tensogram]'
-```
+## Storage Options
 
-The archive commands infer the storage type from the URI scheme. A `file://`
-URI selects `local`, and an `s3://` URI selects `s3`. The driver defaults to
-`fsspec`. The storage flags are optional.
-
-To state a value yourself, pass the flags. The `--storage-type` value must
-match the URI scheme. Otherwise the command exits with an error. The
-`--storage-driver` flag takes `fsspec` or `obstore`.
-
-```bash
---storage-type local
---storage-driver fsspec
-```
-
-For S3-backed products, configure credentials as described in
-[Configuration Reference](../../reference/config.md).
+Only `archive create` and `archive restore` take the storage flags. The rules for the flags are in the [Configuration Reference](../../reference/config.md), and the S3 credentials are in [Configure S3 Access](../s3-access.md).
 
 ## Command Groups
 
@@ -43,15 +20,25 @@ For S3-backed products, configure credentials as described in
 | `firecube archive info` | Show archive metadata. |
 | `firecube archive list` | List archived groups and variables. |
 | `firecube archive validate` | Check archive integrity. |
-| `firecube archive restore` | Restore `.tgm` or `.zip` back to Zarr. |
+| `firecube archive restore` | Restore `.zip` or `.tgm` back to Zarr. |
 
-`.zip` archives must be local files and restore to local targets only.
+The archive file must be a local file for every command. A zip restore writes to a local target only.
 
 ## Next Steps
 
+Zip archives:
+
 - **[Create Archives](create.md)** — create a full or incremental `.zip` archive
 - **[Inspect And Validate Archives](inspect.md)** — inspect metadata or verify archive integrity
-- **[Restore Archives](restore.md)** — restore a `.tgm` or `.zip` file to Zarr
+- **[Restore Archives](restore.md)** — restore a `.zip` file to Zarr
+- **[Archive And Restore From Python](archive-from-python.md)** — archive and restore from a script
+
+Backup chains:
+
 - **[Back Up A Product With Incremental Backups](incremental-backups.md)** — keep the chunk bytes of a product in a chain of `.zip` archives
-- **[Read A Release With Xarray](read-a-release-with-xarray.md)** — open the data of a release from its `.zip` archive
-- **[Tensogram Output Format](../../concepts/output-formats/archive.md)** — format overview
+- **[Read A Release With Xarray](read-a-release-with-xarray.md)** — open the data of a release or a backup from its `.zip` archive
+
+Tensogram (deprecated):
+
+- **[Work With Tensogram Archives](tensogram.md)** — create, inspect or restore a `.tgm` file
+- **[Tensogram Output Format](../../concepts/output-formats/tensogram.md)** — what a Tensogram file is

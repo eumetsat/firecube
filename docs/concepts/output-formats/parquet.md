@@ -1,5 +1,7 @@
 # Parquet
 
+This page is for plugin authors and operators whose product is a table. After it, you understand the Parquet output layout and why a Parquet target needs a fresh store for each run.
+
 Parquet stores tabular data in a columnar format. Use it when the product is a
 collection of rows rather than a multidimensional array.
 
@@ -9,7 +11,7 @@ collection of rows rather than a multidimensional array.
 </figure>
 
 The Firecube target is a Parquet dataset root, not one output file. It contains
-independent part files; parts for non-default groups use their own
+independent part files. Parts for non-default groups use their own
 subdirectories.
 
 Readers should open the target as a Parquet dataset so the query engine can
@@ -21,6 +23,10 @@ Each group and batch writes its own part rather than appending to one shared
 file. Pipeline workers can therefore prepare data and write distinct parts
 concurrently. Non-default groups are separated below the dataset root so their
 parts do not share paths.
+
+Firecube refuses a second run of a Parquet product while an earlier run is active. It also refuses a target that already holds data or an earlier run. This holds when `resume_existing` or `force_reingest` is set.
+
+The Parquet template gives a part no stable identity for the slice that it holds. Firecube therefore cannot replay or resume a run. A run needs a new target.
 
 This differs from sequential Zarr appends, where writes to one group must pass
 through one writer. The tradeoff is that consumers must treat the Parquet target

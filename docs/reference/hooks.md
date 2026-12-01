@@ -6,7 +6,7 @@ subclass `BaseIngestor` directly and implement `_process_batch`.
 
 DirectZarr plugins add the index contract on the template page. See
 [Plugin Templates](templates.md#directzarringestor) and
-[Index Specification](parallelism.md).
+[Index Specification](index-specification.md).
 
 Firecube does not yet expose a public storage-writer protocol for custom
 output code. A new external custom pipeline cannot be implemented using only
@@ -138,9 +138,11 @@ Cooperative hooks: overrides of `batch_setup` and `batch_teardown` must call
 
 ## Runtime Context
 
-`RuntimeIngestContext` is the engine-owned context used to run the pipeline.
-It is not the context type passed to plugin hooks and must not be reused
-across runs.
+The engine builds `RuntimeIngestContext` to run the pipeline. Do not reuse it across runs.
+Two helpers take it: `resolve_output_uri` and `default_aggregate_metrics`.
+`resolve_output_uri` also accepts a `PluginContext`.
+The other hooks on this page receive a `PluginContext`, except `item_size_bytes`, `slice_meta_keys` and `catalog_group_info`.
+Those three take no context. This page makes no claim about the internal methods of the engine.
 
 ::: firecube.plugin_sdk.RuntimeIngestContext
 
@@ -149,5 +151,5 @@ across runs.
 - [Custom pipeline plugins](../guides/plugins/base-ingestor.md)
 - [Plugin extensions](../guides/plugins/extensions.md)
 - [Context & Results](context.md)
-- [Index Specification](parallelism.md)
+- [Index Specification](index-specification.md)
 - [Package and Register a Plugin](../guides/plugins/contract.md)

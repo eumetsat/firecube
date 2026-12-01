@@ -32,7 +32,7 @@ from firecube.plugin_sdk import (
     PluginContext,
     register_ingestor,
 )
-from firecube.ingestor.extensions.duck import DuckDbMixin
+from firecube.ingestor.extensions import DuckDbMixin
 
 
 @register_ingestor("my_plugin")

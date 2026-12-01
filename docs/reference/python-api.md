@@ -6,7 +6,7 @@ Open a product with `firecube.open_product`, used as a context manager. It yield
 
 Most `firecube` commands have a method on `Product`. The restore of an archive is the function `firecube.restore_archive`. `Product.records` reads the listings of releases, snapshots, runs, claims and applied metadata revisions. The commands `archive info`, `archive list`, `archive validate`, `plugins` and `completion` have no counterpart in the top-level `firecube` API. The command `zarr compare` has none either, but `firecube.plugin_sdk` offers `compare_zarr_stores`, described in [Core utilities](core-utilities.md).
 
-The module `firecube` does not re-export exceptions. Import the Firecube-specific errors that a call raises from `firecube.errors`. A call also raises the built-in exceptions that its documentation names, for example `ValueError`. Those stay the built-ins, and `firecube.errors` does not export them. See [Exceptions](exceptions.md).
+The module `firecube` does not re-export exceptions. Import the Firecube-specific errors that a call raises from `firecube.errors`. A call also raises the built-in exceptions that its documentation names, for example `ValueError`. Those stay the built-ins, and `firecube.errors` does not export them. See [Errors](errors.md).
 
 ## Opening a Product
 
@@ -193,7 +193,7 @@ The family `Product.zarr.metadata` works on the metadata documents of the store.
 
 ### Index
 
-The family `Product.zarr.index` works on the resolved-index record. Its record type, `ResolvedIndexRecord`, is on the [Parallelism](parallelism.md#firecube.plugin_sdk.ResolvedIndexRecord) page.
+The family `Product.zarr.index` works on the resolved-index record. Its record type, `ResolvedIndexRecord`, is on the [Parallelism](index-specification.md#firecube.plugin_sdk.ResolvedIndexRecord) page.
 
 ::: firecube.ProductZarrIndex
     options:
@@ -303,8 +303,8 @@ See [`Product.ingest`](#firecube.Product.ingest).
 
 Each definition type and the function `discover` has one entry, on the page that serves plugin authors:
 
-- [`TimeAxis`](parallelism.md#firecube.plugin_sdk.TimeAxis), [`AxisSpec`](parallelism.md#firecube.plugin_sdk.AxisSpec) and [`IndexSpec`](parallelism.md#firecube.plugin_sdk.IndexSpec).
-- [`IntegerAxis`](parallelism.md#firecube.plugin_sdk.IntegerAxis), [`IrregularTimeAxis`](parallelism.md#firecube.plugin_sdk.IrregularTimeAxis) and [`RegularTimeAxis`](parallelism.md#firecube.plugin_sdk.RegularTimeAxis).
+- [`TimeAxis`](index-specification.md#firecube.plugin_sdk.TimeAxis), [`AxisSpec`](index-specification.md#firecube.plugin_sdk.AxisSpec) and [`IndexSpec`](index-specification.md#firecube.plugin_sdk.IndexSpec).
+- [`IntegerAxis`](index-specification.md#firecube.plugin_sdk.IntegerAxis), [`IrregularTimeAxis`](index-specification.md#firecube.plugin_sdk.IrregularTimeAxis) and [`RegularTimeAxis`](index-specification.md#firecube.plugin_sdk.RegularTimeAxis).
 - [`ZarrGroupSpec`](templates.md#firecube.plugin_sdk.ZarrGroupSpec) and [`ZarrArraySpec`](templates.md#firecube.plugin_sdk.ZarrArraySpec).
 - [`discover`](core-utilities.md#firecube.plugin_sdk.discover), [`DiscoveryRequest`](core-utilities.md#firecube.plugin_sdk.DiscoveryRequest) and [`SourceItem`](core-utilities.md#firecube.plugin_sdk.SourceItem).
 - [`IngestResult`](context.md#firecube.plugin_sdk.IngestResult), the result type of `ingest`.
@@ -346,6 +346,6 @@ The constants of the layout types and of the sealing markers follow.
 - [Plugin SDK](plugin-sdk.md)
 - [Core Utilities](core-utilities.md)
 - [CLI Reference](cli.md)
-- [Exceptions](exceptions.md)
+- [Errors](errors.md)
 - [`ManifestError`](exceptions.md#firecube.plugin_sdk.ManifestError)
 - [Storage Drivers](storage-drivers.md)

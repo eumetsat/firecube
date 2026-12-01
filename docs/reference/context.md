@@ -24,10 +24,12 @@ all symbols from `firecube.plugin_sdk`.
     options:
         show_bases: false
         members:
+          - sources
           - source
           - target
           - in_memory
           - output_format
+          - execution
           - storage
           - temp_root
           - force_reingest

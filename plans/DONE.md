@@ -1,5 +1,47 @@
 # Done
 
+## 2026-12-01 — The documentation regroup was done before the tag v0.1.9
+
+**Decision.** The full regroup of the documentation was done before the tag instead of after it. Option B in `plans/TODO.md` had planned it for after the tag. The reason: a page that moves after the tag leaves a stub for a released URL. A page that moves before the tag needs no stub for the new pages. The work is on the branch `132-zarr-layout-migration` and is not committed when this entry is written. This entry says what was built. The bullet "Gates" records what has run.
+
+- Navigation: the section Operations has the groups Storage And Data Access, Run And Tune, Parallel Zarr Writes, Zarr Products, ChunkManager, Archive, Maintenance and Releases. The Releases subchapter `docs/operations/releases/` was committed earlier.
+- Moves: fourteen pages moved to their task groups. Each old path that existed at the tag v0.1.8 keeps a short stub. Eight moves have a stub: the pages on parallel Zarr writes, the chunk-ownership refusal, `zarr compare` and the index, the production guide, the performance page, `reference/parallelism.md` and `concepts/output-formats/archive.md`. Six more pages are newer than the tag and moved to `docs/operations/zarr/` with no stub.
+- New pages, by group:
+    - Operations: the indexes of parallel writes and of Zarr products, the page on a refused slot range, `export-zarr-v2`, `multires` and `validate`.
+    - Operations: `enable-observability` and `storage-and-data-access`.
+    - Archive: `tensogram` and `archive-from-python`.
+    - ChunkManager: `recover-failed-batch`, `recover-interrupted-upgrade` and `delete-data-and-records`.
+    - Concepts: `runs-and-claims`, `maintenance-runs` and `plugin-model`.
+    - Plugin guides: `append-with-a-calendar`, `declare-engine-owned-arrays` and `move-to-plugin-sdk`.
+    - Reference: `errors.md` and `cli-conventions.md`.
+- Cuts: duplicated explanations became links to one owner page.
+- Splits: the page on snapshots is five pages under Operations, Zarr Products, Metadata (index, take, list and show, compare, restore). The page on changing Zarr metadata is split into three pages. They are "Change Zarr Metadata" (`zarr metadata set`), "Apply A Zarr Metadata Revision" (`zarr metadata apply`) and the explanation "Attributes After A Metadata Revision". The old Maintenance group is one page.
+- Stub: `docs/operations/chunk-manager/snapshots.md` existed at the tag v0.1.8. It is restored as a stub that links to "Checkpoint" (`compact.md`).
+- Corrections: the S3 verify step needs `FIRECUBE_STORAGE_TYPE=s3`. The statement of the default archive format, zip or Tensogram, is corrected. The name of the rechunk completeness record is corrected. The claim that distinct groups are always safe is removed.
+- Source: the message of the refusal of an interrupted upgrade (`src/firecube/core/controlplane/_upgrade.py`) names the new recovery page. The message of a refused slot range (`src/firecube/cli/zarr/_slots.py`) names the new page. The docstrings of the sealing markers and the `FIRECUBE_DEBUG` row of `docs/_macros.py` changed.
+- Zarr Products restructure: the group has six subchapters, Adopt And Index, Rechunk, Upgrade, Metadata And Snapshots, Other Layout Commands, and Inspect And Validate. The old pages `rechunk.md`, `upgrade.md` and `resolved-index.md` are split by task: `rechunk/` has six pages, `upgrade/` three and `resolved-index/` four. New landings are `adopt-and-index.md`, `metadata-and-snapshots.md` and `inspect-and-validate.md`. New pages are `compare-strict.md`, split from `compare.md`, and `consolidate-time-coord.md`. `operations/zarr/index.md` is a landing with one row for each page.
+- Concepts: the group Zarr Products holds eight pages: Product Label, The Resolved Index, Consolidated Metadata, Multiresolution Layers, "What A Rechunk Does And What It Costs", "What The Rechunk Gates Protect", "What Changes When A Store Moves From v2 To v3" and "Attributes After A Metadata Revision". Each page owns the explanation that the how-to pages had repeated. The label rule has one owner, and the glossary, the configuration page and the CLI conventions link to it.
+- Parallel writes: `operations/parallel-writes/run.md` is split. `preallocate.md`, `plan-slot-ranges.md` and `start-workers.md` hold the detail of steps 1 to 3. The page `run.md` keeps the overview and the old anchors.
+- Statements corrected in the same work: `adopt` writes the control plane and the label, and writes nothing on a store that is a product already. The tutorial creates an xarray store, adopts it, changes its metadata and compares snapshots, and it creates no release. An omitted layout option of `zarr rechunk` keeps the stored value, except the chunk key encoding and the shard index. A rechunk source holds Zarr v3 documents or Zarr v2 documents, never both. The pages on `zarr compare` list the messages that the command prints. The page on `zarr validate` lists the 15 keys of the report. The list of commands that need stopped writers adds `zarr upgrade`, `zarr rechunk`, `zarr multires` and `zarr consolidate-time-coord`. `zarr index rebuild` needs `--product-name`. The `obstore` exit code of a storage failure is 4, and the two items of `plans/TODO.md` that said 70 are closed.
+- Source defects found by the pass are recorded in `plans/TODO.md`, section "Open after the Zarr Products restructure (2026-12-01)". The change to the line on `-t/--target` in `AGENTS.md` waits for the maintainer.
+- Concepts sweep: the Concepts section was audited and rewritten page by page. The writers read the code or the CLI help for every statement.
+    - New pages: `concepts/control-plane.md`, `concepts/ledger-and-checkpoint.md`, `concepts/output-formats/zip-archive.md`, `concepts/output-formats/zarr/time-axes.md` and `concepts/output-formats/zarr/rerun.md`.
+    - Merges, each with a stub at the old path because the path existed at v0.1.8: `chunkmanager.md` and `chunk-management.md` into `control-plane.md`, `orchestration/write-safety.md` into `parallelism.md`, and `orchestration/execution-shapes.md` into `orchestration/external-orchestrator.md`.
+    - Moves with no stub, because the pages are newer than v0.1.8: `product-label.md` to `concepts/`, `resolved-index.md` to `concepts/output-formats/zarr/`, and `attributes-after-metadata-revision.md` into `concepts/zarr-products/`.
+    - Navigation: the Concepts group has the subgroups Plugins, Configuration And Storage, Output Formats, Zarr Products, Product State, Running And Scheduling, Observability and Measured Behaviour. `concepts/index.md` lists each page once.
+    - Corrected statements: a run with no attempt marker is stale 3600 s after the last update of its record. The rule that admits a concurrent run is stated once, in `parallelism.md`, and the other pages link it. The configuration file accepts five top-level sections. A chunk or a shard is one "stored unit", and the slot rules ask for whole stored units. Zip is the default archive format and Tensogram is deprecated. `zarr_consolidate` makes an ingest write no consolidated image. An interrupt during the final release of a maintenance run can leave the run `complete` with exit 130 and a stale claim.
+    - Decision of the maintainer, 2026-12-01: an ingest that Ctrl-C or SIGTERM interrupts leaves the run `started`. The documentation states the observed behaviour. Ctrl-C releases the claims, SIGTERM keeps them, and the attempt marker stays. The next ingest is refused until `firecube chunks runs abandon` ends the run. A maintenance command records the run `failed` on Ctrl-C. The evidence is one worker. The threaded pipeline was not tested. `plans/TODO.md`, item (a) of the section "Open after the Concepts sweep (2026-12-01)", keeps the open question.
+    - Decision of the maintainer, 2026-12-01: the figures of `concepts/benchmarks.md` stay as they are. `plans/TODO.md`, item (g), records that they have no source in the repository.
+    - Operations pages: the explanations that the Operations pages repeated became links to the Concepts pages. The page on `enable-observability` no longer tells the reader to pass `--option run_id`, which the CLI refuses.
+    - Open items of the sweep are in `plans/TODO.md`, section "Open after the Concepts sweep (2026-12-01)".
+- Gates: gates run at the end of the work. No result is recorded here. The end gate of the maintainer runs `mkdocs build --strict`. That build tests the links and the anchors. The gate also runs these lanes and tools:
+    - The documentation lane, `docs_static or snapshot`, and the fast lane.
+    - `ruff check`, `ruff format --check` and `pyright`.
+    - The budget test of `AGENTS.md`.
+- Open: the parts of option B that the regroup did not do stay in `plans/TODO.md`, section "Due after the v0.1.9 tag". They are the page `docs/reference/archive-format.md`, which does not exist, and any remaining trims. The split of the page on snapshots (`docs/operations/zarr/snapshots/`, five pages) and the page `docs/concepts/zarr-products/attributes-after-metadata-revision.md` are done and are not open.
+
+---
+
 ## 2026-11-30 — Pre-release fixes: one Zarr store factory, no exported `AWS_*` variables, `StorageDriverConfig.from_options`
 
 **Decision.** The findings of 2026-11-30 set the scope, before the tag v0.1.9. The maintainer ruled on each S3 finding on the same day. The work is on the branch `132-zarr-layout-migration`, in the commits of the branch since the base of the work. This entry says what was built. The bullet "Gates" records the results.

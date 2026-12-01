@@ -11,7 +11,7 @@ dimension, is not a Zarr metadata revision.
 The public types are in `firecube.plugin_sdk`. Each link in this guide goes
 to the generated entry of one type in the
 [Zarr Metadata Revision reference](../../reference/zarr-metadata-revision.md). The operator applies
-the metadata revision as described in [Change Zarr Metadata](../../operations/maintenance/zarr-metadata.md).
+the metadata revision as described in [Change Zarr Metadata](../../operations/zarr/change-metadata.md).
 
 Package the plugin as in [Package and Register a Plugin](contract.md). The
 distribution must have a name and a version. Firecube refuses a metadata revision
@@ -73,9 +73,8 @@ pure.
 Give each value in `set` as plain JSON: a string, a number, a boolean, `None`, a
 list or a dict with string keys. Convert a numpy scalar or array with `.item()`
 or `.tolist()`. Firecube refuses a plan with a value that JSON cannot carry, such
-as a numpy array, a set or bytes. It also refuses a value that holds itself. The
-command exits 1 at plan time and names the key. A real run writes no Zarr
-document and no journal, but the snapshot taken before the plan remains.
+as a numpy array, a set or bytes. What the operator sees is in
+[Apply A Metadata Revision From A Plugin](../../operations/zarr/apply-a-metadata-revision.md#know-why-a-plan-is-refused).
 
 If the store already holds the values that the metadata revision sets, the plan
 changes nothing. Firecube then writes only its own stamp. The run reports the
@@ -132,11 +131,8 @@ class NeedsNames:
 ```
 
 If the store has not applied a required metadata revision, the operator command
-exits 1 and writes nothing:
-
-```text
-Error: step 'my-plugin:0.2.0->0.3.0' needs my-plugin:0.1.0->0.2.0 applied first
-```
+exits 1 and writes nothing. The error text is in
+[Apply A Metadata Revision From A Plugin](../../operations/zarr/apply-a-metadata-revision.md#apply-a-required-metadata-revision-first).
 
 ## Write The Dataset Version
 
@@ -170,18 +166,14 @@ version that the metadata revision sets.
 ## Know What An Ingest Does To Changed Attributes
 
 Firecube records no ownership of an attribute that a metadata revision changed,
-so an ingest can replace the changed value. The operator page
-[Know What An Ingest Does To Changed Attributes](../../operations/maintenance/zarr-metadata.md#know-what-an-ingest-does-to-changed-attributes)
-lists what each write path does.
+so an ingest can replace the changed value. The explanation
+[Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md)
+states what each write path does.
 
 To keep the value of a metadata revision, declare that value in the schema.
 Declare it before the next DirectZarr ingest without a slot range, because that
 ingest overwrites a changed group attribute. For a GenericZarr plugin, declare
 the value before the first write to an existing root group.
-
-An operator can undo a metadata revision with a snapshot restore. The operator
-can then apply the metadata revision again. See
-[Apply A Metadata Revision Again After A Restore](../../operations/maintenance/zarr-metadata.md#apply-a-metadata-revision-again-after-a-restore).
 
 ## Know The Identity Rule
 
@@ -201,23 +193,10 @@ safe.
 
 ## Verify
 
-Create a small store and apply the metadata revision through the installed entry
-point. The commands use `/tmp/rain.zarr`. The activated virtual environment must
-contain the package.
+Install the package in the activated virtual environment. List the metadata
+revisions that Firecube finds:
 
 ```bash
-python - <<'EOF'
-import numpy as np
-import zarr
-
-group = zarr.open_group("/tmp/rain.zarr", mode="w", zarr_format=3)
-group.attrs["title"] = "Daily rainfall"
-rate = group.create_array("precip_rate", shape=(4,), chunks=(2,), dtype="f4", dimension_names=["time"])
-rate[:] = np.arange(4)
-rate.attrs["units"] = "mm/h"
-temp = group.create_array("temp", shape=(4,), chunks=(2,), dtype="f4", dimension_names=["time"])
-temp.attrs["long_name"] = "Air temperature"
-EOF
 firecube zarr metadata revisions
 ```
 
@@ -228,75 +207,15 @@ includes this line:
 my-plugin:0.1.0->0.2.0  my-plugin  0.2.0
 ```
 
-`zarr metadata apply` refuses a store that has no control plane. Adopt the store
-first:
-
-```bash
-firecube adopt \
-  --target "file:///tmp/rain.zarr" \
-  --product-name rain \
-  --yes-i-really-mean-it
-```
-
-Off a terminal, `adopt` and `zarr metadata apply` exit with code 2 unless you pass
-`--yes-i-really-mean-it`. On a terminal, they ask for confirmation. `--dry-run` skips the question.
-
-```text
-adopted the store as product rain (run adopt-aee4c651-d814-4963-8179-dffaa476710b, Zarr format 3)
-```
-
-Run the plan without a write. Quote the id, because the shell reads `>`:
-
-```bash
-firecube zarr metadata apply 'my-plugin:0.1.0->0.2.0' \
-  --target "file:///tmp/rain.zarr" \
-  --option level=L3 \
-  --dry-run
-```
-
-```text
-set /:processing_level
-set precip_rate:long_name
-class /:processing_level: descriptive, allowed
-class precip_rate:long_name: descriptive, allowed
-write precip_rate/zarr.json
-write zarr.json
-planned outcome: executed
-```
-
-The metadata revision names `precip_rate` only, because `temp` has a
-`long_name`. Run it without `--dry-run`:
-
-```bash
-firecube zarr metadata apply 'my-plugin:0.1.0->0.2.0' \
-  --target "file:///tmp/rain.zarr" \
-  --option level=L3 \
-  --yes-i-really-mean-it
-```
-
-```text
-set /:processing_level
-set precip_rate:long_name
-class /:processing_level: descriptive, allowed
-class precip_rate:long_name: descriptive, allowed
-write precip_rate/zarr.json
-write zarr.json
-outcome: executed
-before snapshot 53b6222a58a412d5b6899d87bea59283a7a026319b65b2d52865d4e037387d51
-wrote 2 of 2 planned documents
-step my-plugin:0.1.0->0.2.0 executed in run zarr-metadata-revision-a257d5f7-7288-45ff-b6ce-2d8ee95b44fd
-```
-
-The run takes the before snapshot and no other snapshot. The run ids and the
-snapshot ids differ on your machine. Run the same command
-again with the same `--option level=L3`:
-
-```text
-step my-plugin:0.1.0->0.2.0 already applied by run zarr-metadata-revision-a257d5f7-7288-45ff-b6ce-2d8ee95b44fd
-```
-
-The root group now holds `processing_level` `L3` and the attribute
-`firecube_last_modifier`.
+To check what the metadata revision plans, run a dry run against a copy of a
+store. Quote the id, because the shell reads `>`. The steps for a dry run, a real
+run and a rerun are in
+[Apply A Metadata Revision From A Plugin](../../operations/zarr/apply-a-metadata-revision.md).
+If the store records no label, run `firecube adopt` first. See
+[Product Label](../../concepts/product-label.md).
+The tutorial
+[Change Metadata Of An Adopted Store](../../operations/zarr/change-metadata-of-an-adopted-store.md)
+runs the whole flow on a small store.
 
 ## Common Mistakes
 
@@ -310,11 +229,11 @@ The root group now holds `processing_level` `L3` and the attribute
 | Fixing a released metadata revision and keeping its `id` | Publish the fix under a new `id`. The same id at a new version is refused. |
 | Setting a numpy scalar, a numpy array, a set or bytes | Convert it to plain JSON, for example with `.item()` or `.tolist()`. |
 | Reading the clock or a file in `plan` | Use `view.now` and the `StoreView`. |
-| Declaring another value for a key that a metadata revision changed, in a DirectZarr schema | Declare the value of the metadata revision. A DirectZarr ingest can write a declared group attribute over the stored one. An array attribute stays as stored. [Which paths write](../../operations/maintenance/zarr-metadata.md#know-what-an-ingest-does-to-changed-attributes) is on the operator page. |
+| Declaring another value for a key that a metadata revision changed, in a DirectZarr schema | Declare the value of the metadata revision. A DirectZarr ingest can write a declared group attribute over the stored one. An array attribute stays as stored. [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md) explains which paths write. |
 
 ## Next Steps
 
 - **[`ZarrMetadataRevision`](../../reference/zarr-metadata-revision.md#firecube.plugin_sdk.ZarrMetadataRevision)**: the contract of a metadata revision
-- **[Change Zarr Metadata](../../operations/maintenance/zarr-metadata.md)**: apply, resume and inspect a metadata revision
-- **[Create A Release](../../operations/maintenance/create-a-release.md)**: name the state after a metadata revision
-- **[Declare The Schema And Index](direct-zarr.md)**: the root attributes that a plugin must not declare
+- **[Apply A Zarr Metadata Revision](../../operations/zarr/apply-a-metadata-revision.md)**: apply, resume and inspect a metadata revision
+- **[Create A Release](../../operations/releases/create.md)**: name the state after a metadata revision
+- **[Choose The Groups Of A Store](multi-group-writes.md#write-the-cube-at-the-store-root)**: the root attributes that a plugin must not declare

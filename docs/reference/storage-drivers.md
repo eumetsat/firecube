@@ -32,10 +32,10 @@ Choose the driver with one of these surfaces:
 | CLI flag | `--storage-driver obstore` |
 | CLI environment | `FIRECUBE_STORAGE_DRIVER=obstore` |
 | CLI `config.toml` | `driver = "obstore"` under `[storage]` |
-| Python | `StorageDriverConfig.from_options(driver="obstore")` |
+| Python | [`StorageDriverConfig.from_options(driver="obstore")`](python-api.md#firecube.StorageDriverConfig.from_options) |
 
 The three CLI surfaces follow the precedence in the
-[Configuration Reference](config.md#precedence). The complete generated command
+[Configuration Reference](config.md#precedence). The Python surface reads no CLI surface. The complete generated command
 surface is in the [CLI Reference](cli.md), and the generated `StorageConfig`
 schema is in the [Configuration Reference](config.md#storageconfig). For S3
 credentials, see [Configure S3 Access](../operations/s3-access.md).
@@ -60,6 +60,13 @@ below.
 These are filesystem capabilities, not output-format restrictions. Zarr,
 Parquet, archive, and maintenance commands may impose additional requirements;
 use each command's generated CLI reference for its accepted options.
+
+## Driver Limits
+
+The `obstore` driver has these limits:
+
+- DuckDB reads no remote Parquet under `obstore`. A command that needs it fails and names `fsspec`.
+- `obstore` cannot read an object by version. A command that reads a pinned release needs `fsspec`.
 
 ## Next Steps
 

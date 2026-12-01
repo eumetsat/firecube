@@ -38,6 +38,8 @@ ATTR_PREALLOCATED: Final[str] = "firecube_preallocated"
 Presence of this attr (with value ``True``) means the coord array was written
 dense during ``firecube zarr preallocate``. Subsequent ``write_timestamp``
 calls perform an equality drift check instead of creating new chunk files.
+``firecube zarr preallocate`` stamps it on grid-valued and irregular coordinates.
+``firecube zarr consolidate-time-coord`` stamps it with ``ATTR_CONSOLIDATED_AT``.
 """
 
 ATTR_COORD_MANAGED: Final[str] = "firecube_coord_managed"
@@ -46,6 +48,7 @@ ATTR_COORD_MANAGED: Final[str] = "firecube_coord_managed"
 Presence of this attr (with value ``True``) means the materializer may fill
 NaT holes during staged seeding, while pods verify-or-error on writes. It is
 mutually exclusive with ``ATTR_PREALLOCATED``.
+``firecube zarr preallocate`` stamps it on an observed-values coordinate that it materializes.
 """
 
 ATTR_CONSOLIDATED_AT: Final[str] = "firecube_consolidated_at"

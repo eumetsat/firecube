@@ -179,7 +179,7 @@ In the ledger layout, the heartbeat of the attempt marker decides whether a
 run is stale. See [Attempt markers](#attempt-markers). A run record written
 before the ledger is stale when `updated_at` is older than
 `run_stale_threshold_s`. See
-[Recover a Product](../operations/chunk-manager/recover.md).
+[Recover Runs And Claims](../operations/chunk-manager/recover.md).
 
 ### Run states
 
@@ -767,7 +767,7 @@ maintenance run. A collateral span keeps the slots outside the removed chunks.
 The delete replaces a collateral span whole only when all its slots were in
 removed chunks.
 
-See [Write Safety](../concepts/orchestration/write-safety.md) for how claims
+See [Write Safety](../concepts/parallelism.md#concurrent-runs) for how claims
 coordinate concurrent writers.
 
 ## Checkpoint
@@ -892,12 +892,12 @@ These exceptions hold:
 ## Resolved Index: `index/current.json`
 
 The resolved-index record is the durable form of an engine-resolved
-[`IndexSpec`](parallelism.md#firecube.plugin_sdk.IndexSpec). It is written
+[`IndexSpec`](index-specification.md#firecube.plugin_sdk.IndexSpec). It is written
 once, after the first successful resolution, and verified against the plugin
 declaration on every later run. Inspect it with `firecube zarr index show`;
 regenerate it with `firecube zarr index rebuild`. The rendered API reference
 for the record type is
-[`ResolvedIndexRecord`](parallelism.md#firecube.plugin_sdk.ResolvedIndexRecord).
+[`ResolvedIndexRecord`](index-specification.md#firecube.plugin_sdk.ResolvedIndexRecord).
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -1543,11 +1543,12 @@ each documented file names its version explicitly. The compatibility rule:
 
 ## See Also
 
-- [Inspect a Product](../operations/chunk-manager/inspect.md): read these
+- [Inspect ChunkManager State](../operations/chunk-manager/inspect.md): read these
   records with the CLI instead of by hand
-- [Recover a Product](../operations/chunk-manager/recover.md): stale runs and
+- [Recover Runs And Claims](../operations/chunk-manager/recover.md): stale runs and
   claims
-- [Resolved Index Operations](../operations/firecube-index.md): `show`,
+- [Adopt And Index](../operations/zarr/adopt-and-index.md): `show`,
   `verify`, and `rebuild`
-- [Storage Concepts](../concepts/storage.md): staged and direct writes, and
-  where the product root lives
+- [Product Storage](../concepts/storage.md): staged and direct writes
+- [Storage & ChunkManager](../concepts/control-plane.md): where the product root
+  lives

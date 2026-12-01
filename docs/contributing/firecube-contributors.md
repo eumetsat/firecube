@@ -24,8 +24,8 @@ not deep-import runtime internals.
 
 ## Preserve Public Surfaces
 
-Public plugin code relies on the SDK module `firecube.plugin_sdk`. The modules
-`firecube.ingestor.api` and `firecube.core.api` are deprecated until v0.2.0.
+Public plugin code relies on the SDK module `firecube.plugin_sdk`. The
+deprecated modules are listed in [Plugin SDK](../reference/plugin-sdk.md#deprecated-modules).
 
 If a change moves or renames a public symbol, update the API reference and keep a
 compatibility path for the documented deprecation window.
@@ -94,49 +94,25 @@ The storage requests of a command must not grow with the number of prior runs. T
 
 A new command with no row fails the gate. The gate also lists the callers of the whole-history reads. A new caller fails the gate. Choose the class of a new command from what the command reads.
 
-## Test Discipline
+## Run The Checks
 
-Install the test and documentation dependencies before relying on the full suite:
+Install the test and documentation dependencies, and the fixture plugins that pytest needs at startup:
 
 ```bash
 uv sync --extra test --group docs
-```
-
-Pytest session startup requires the in-tree fixture plugins to be installed.
-One editable install provides all of them:
-
-```bash
 uv pip install -e tests/fixtures/firecube_test_plugins
 ```
 
-The CI-style invocation builds the docs first so built-site checks inspect fresh
-HTML:
+The flag `--strict-deps` fails the collection when an optional test package is missing.
+Do not hide a missing optional Python package behind a skip. Install the test extras.
+
+During development, run the fast lane first:
 
 ```bash
-uv run --group docs mkdocs build --strict
-uv run pytest --strict-deps -q --tb=short
-```
-
-`--strict-deps` fails collection when optional test dependencies such as
-Tensogram, obstore, or moto are missing. Do not hide missing optional Python
-packages behind skips; install the test extras instead.
-
-During local development, run a focused subset first:
-
-```bash
-uv run pytest -q
 uv run pytest --strict-deps -m "not slow and not s3 and not docs_static and not snapshot and not race" -q --tb=short
-uv run pytest tests/unit/test_chunk_manager.py -q
 ```
 
-Use pytest skips only for real environment limits: platform-specific behavior,
-hardware-specific requirements, or unavailable external services. Every skip
-needs an explicit reason.
-
-## Contributor Checks
-
-Before marking an internal change done, run the narrow checks that match the
-change:
+Before you mark an internal change done, run the checks that match the change:
 
 ```bash
 uv run ruff check .
@@ -144,11 +120,7 @@ uv run --group docs mkdocs build --strict
 uv run pytest --strict-deps -q --tb=short
 ```
 
-For CLI changes, run the help-text and epilog-example checks:
-
-```bash
-uv run pytest tests/cli/test_help_conformance.py
-```
+Use a pytest skip only for a real limit of the environment, such as the platform, the hardware or an unavailable external service. Give every skip a reason.
 
 If a change adds or renames a public symbol, run the two tests that guard the API reference:
 
@@ -158,24 +130,11 @@ uv run pytest tests/sdk/test_api_docs_coverage.py tests/sdk/test_reference_pages
 
 `tests/sdk/test_api_docs_coverage.py` requires that the API reference renders every export of a public facade, or that an allowlist entry gives a reason for the gap. `tests/sdk/test_reference_pages_stay_generated.py` rejects Python code fences on the pages under `docs/reference/`.
 
-The two tests carry the marker `docs_static`. To run every documentation check, run the lane for `docs_static` and `snapshot`:
-
-```bash
-uv run pytest --strict-deps -m "docs_static or snapshot" -q --tb=short
-```
-
-For documentation-only changes, the docs build is the primary check:
-
-```bash
-uv run --group docs mkdocs build --strict
-```
-
-For storage, observability, ChunkManager, or parallel execution changes, include
-the matching unit and integration tests rather than only the changed file.
+For CLI changes, run `uv run pytest tests/cli/test_help_conformance.py`. For storage, observability, ChunkManager or parallel execution changes, run the matching unit and integration tests.
 
 ## Next Steps
 
 - **[Plugin Templates](../reference/templates.md)** — standard plugin authoring surface
 - **[Hooks & Lifecycle](../reference/hooks.md)** — custom pipeline types
-- **[ChunkManager Records](../concepts/chunk-management.md)** — product state, runs, spans, claims, and the checkpoint
+- **[ChunkManager Records](../concepts/control-plane.md)** — product state, runs, spans, claims, and the checkpoint
 - **[Plugin Development](../guides/plugins/index.md)** — external plugin guides

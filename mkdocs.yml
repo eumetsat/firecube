@@ -1,11 +1,27 @@
 site_name: Firecube
 site_description: A plugin-driven batch ingestion engine for building and maintaining operational analysis-ready data cubes.
 not_in_nav: |
+  concepts/chunkmanager.md
+  concepts/chunk-management.md
+  concepts/orchestration/write-safety.md
+  concepts/orchestration/execution-shapes.md
   concepts/plugins/index.md
   quickstart/catalogs.md
+  operations/maintenance/create-a-release.md
+  operations/maintenance/verify-a-release.md
   reference/product.md
   quickstart/configuration.md
   guides/plugins/customize-source-discovery.md
+  operations/parallel-zarr-writes.md
+  operations/fix-chunk-ownership-refusal.md
+  operations/zarr-compare.md
+  operations/firecube-index.md
+  concepts/production-guide.md
+  concepts/performance.md
+  operations/chunk-manager/snapshots.md
+  reference/parallelism.md
+  concepts/output-formats/archive.md
+  concepts/best-practices.md
 site_url: https://eumetsat.github.io/firecube/
 repo_url: https://github.com/eumetsat/firecube
 repo_name: eumetsat/firecube
@@ -123,8 +139,10 @@ nav:
       - Read Paired Source Files: guides/plugins/paired-source-files.md
     - Write Your Output:
       - Append Datasets To Zarr: guides/plugins/generic-zarr.md
+      - Append Datasets With A Calendar: guides/plugins/append-with-a-calendar.md
       - Write Tables To Parquet: guides/plugins/generic-parquet.md
-      - Route Writes To Multiple Groups: guides/plugins/multi-group-writes.md
+      - Choose The Groups Of A Store: guides/plugins/multi-group-writes.md
+      - Declare A Calendar: guides/plugins/declare-a-calendar.md
     - Customize Zarr Layout:
       - Chunking: guides/plugins/configure-zarr-chunking.md
       - Sharding: guides/plugins/configure-zarr-sharding.md
@@ -132,91 +150,164 @@ nav:
     - Write Zarr Regions In Parallel:
       - Declare The Schema And Index: guides/plugins/direct-zarr.md
       - Discover The Time Axis: guides/plugins/direct-zarr-auto.md
-      - Declare A Calendar: guides/plugins/declare-a-calendar.md
+      - Declare Engine-Owned Arrays: guides/plugins/declare-engine-owned-arrays.md
     - Develop Further:
-      - Add Configuration Options: guides/plugins/add-config-options.md
-      - Add Telemetry: guides/plugins/observability.md
+      - Add Plugin Configuration Options: guides/plugins/add-config-options.md
+      - Add Plugin Telemetry: guides/plugins/observability.md
       - Write A Zarr Metadata Revision: guides/plugins/write-a-zarr-metadata-revision.md
     - Beyond The Templates:
       - Plugin Extensions: guides/plugins/extensions.md
       - Custom Pipeline Plugins: guides/plugins/base-ingestor.md
-    - Publish Your Plugin:
-      - Package and Register: guides/plugins/contract.md
+    - Ship A Plugin:
+      - Package and Register a Plugin: guides/plugins/contract.md
+      - Move To firecube.plugin_sdk: guides/plugins/move-to-plugin-sdk.md
+      - Plugin Registry: plugin-registry/index.md
   - Concepts:
     - Overview: concepts/index.md
     - Glossary: concepts/glossary.md
-    - Configuration Model: concepts/configuration.md
+    - Plugins:
+      - How A Plugin Runs: concepts/plugin-model.md
+    - Configuration And Storage:
+      - Configuration Model: concepts/configuration.md
+      - Product Storage: concepts/storage.md
     - Output Formats:
       - Overview: concepts/output-formats/index.md
       - Zarr:
         - Overview: concepts/output-formats/zarr/index.md
         - GenericZarrIngestor (Append): concepts/output-formats/zarr/generic-append.md
         - DirectZarrIngestor (Region): concepts/output-formats/zarr/direct-region.md
+        - Time Axes: concepts/output-formats/zarr/time-axes.md
+        - Re-Running A Product: concepts/output-formats/zarr/rerun.md
+      - Parallel Writes:
         - How Parallel Writes Stay Safe: concepts/output-formats/zarr/parallel-writes.md
-        - How The Unit Write Buffer Works: concepts/output-formats/zarr/unit-write-buffer.md
         - Chunk Ownership: concepts/output-formats/zarr/chunk-ownership.md
+        - The Unit Write Buffer: concepts/output-formats/zarr/unit-write-buffer.md
+        - The Resolved Index: concepts/output-formats/zarr/resolved-index.md
       - Parquet: concepts/output-formats/parquet.md
-      - Tensogram: concepts/output-formats/archive.md
-    - Storage & ChunkManager:
-      - Overview: concepts/chunkmanager.md
-      - Product Storage: concepts/storage.md
-      - ChunkManager Records: concepts/chunk-management.md
-    - Orchestration:
+      - Archives:
+        - Zip Archives: concepts/output-formats/zip-archive.md
+        - Tensogram (Deprecated): concepts/output-formats/tensogram.md
+    - Zarr Products:
+      - Consolidated Metadata: concepts/zarr-products/consolidated-metadata.md
+      - Multiresolution Layers: concepts/zarr-products/multiresolution-layers.md
+      - What A Rechunk Does And What It Costs: concepts/zarr-products/rechunk.md
+      - What The Rechunk Gates Protect: concepts/zarr-products/rechunk-gates.md
+      - What Changes When A Store Moves From v2 To v3: concepts/zarr-products/v2-to-v3.md
+      - Attributes After A Metadata Revision: concepts/zarr-products/attributes-after-metadata-revision.md
+    - Product State:
+      - What A Product Holds: concepts/control-plane.md
+      - Product Label: concepts/product-label.md
+      - Runs, Claims And Staleness: concepts/runs-and-claims.md
+      - Ledger And Checkpoint: concepts/ledger-and-checkpoint.md
+      - Exclusive Maintenance: concepts/maintenance-runs.md
+    - Running And Scheduling:
       - Overview: concepts/orchestration.md
       - Orchestrator Contract: concepts/orchestration/external-orchestrator.md
-      - Execution Shapes: concepts/orchestration/execution-shapes.md
-      - Scheduling And Write Safety: concepts/orchestration/write-safety.md
+      - Parallelism And Concurrent Runs: concepts/parallelism.md
       - Retries And Recovery: concepts/orchestration/retries.md
     - Observability:
       - Overview: concepts/observability/index.md
       - Metrics: concepts/observability/metrics.md
       - Logs: concepts/observability/logs.md
       - Traces: concepts/observability/traces.md
-    - Best Practices & Performance:
-      - Overview: concepts/best-practices.md
-      - Reproducibility: concepts/reproducibility.md
-      - Production Guide: concepts/production-guide.md
-      - Performance Tuning: concepts/performance.md
-      - Parallelism: concepts/parallelism.md
+    - Measured Behaviour:
       - Benchmarks: concepts/benchmarks.md
+      - Reproducibility: concepts/reproducibility.md
   - Operations:
     - Overview: operations/index.md
-    - Ingest A Product From Python: operations/ingest-from-python.md
     - Storage And Data Access:
+      - Overview: operations/storage-and-data-access.md
       - Configure S3 Access: operations/s3-access.md
+      - Ingest From Python: operations/ingest-from-python.md
       - Ingest From A STAC API: operations/ingest-from-a-stac-api.md
       - Create an Intake Catalog: operations/intake-catalog.md
-    - Zarr:
-      - Run Parallel Zarr Writes: operations/parallel-zarr-writes.md
-      - Fix A Chunk Ownership Refusal: operations/fix-chunk-ownership-refusal.md
-      - Compare Zarr Stores: operations/zarr-compare.md
-      - Upgrade A Zarr v2 Store To v3: operations/zarr-upgrade.md
-      - Rechunk A Zarr Product: operations/zarr-rechunk.md
-      - Refresh Consolidated Zarr Metadata: operations/zarr-metadata-consolidate.md
-      - Inspect And Manage The Resolved Index: operations/firecube-index.md
+    - Run And Tune:
+      - Run In Production: operations/run-in-production.md
+      - Tune Performance: operations/tune-performance.md
+      - Enable Observability: operations/enable-observability.md
+    - Parallel Zarr Writes:
+      - Overview: operations/parallel-writes/index.md
+      - Run Parallel Zarr Writes: operations/parallel-writes/run.md
+      - Preallocate A Product: operations/parallel-writes/preallocate.md
+      - Plan Slot Ranges: operations/parallel-writes/plan-slot-ranges.md
+      - Start And Verify Workers: operations/parallel-writes/start-workers.md
+      - Fix A Refused Slot Range: operations/parallel-writes/fix-refused-slot-range.md
+      - "Tutorial: Fix A Chunk Ownership Refusal": operations/parallel-writes/fix-chunk-ownership-refusal.md
+    - Zarr Products:
+      - Overview: operations/zarr/index.md
+      - Adopt And Index:
+        - Overview: operations/zarr/adopt-and-index.md
+        - Adopt A Foreign Store: operations/zarr/adopt-a-foreign-store.md
+        - Show The Resolved Index: operations/zarr/resolved-index/show.md
+        - Verify The Resolved Index: operations/zarr/resolved-index/verify.md
+        - Rebuild The Resolved Index: operations/zarr/resolved-index/rebuild.md
+        - Recover The Resolved Index: operations/zarr/resolved-index/recover.md
+        - "Tutorial: Change Metadata Of An Adopted Store": operations/zarr/change-metadata-of-an-adopted-store.md
+      - Rechunk:
+        - Rechunk A Zarr Product: operations/zarr/rechunk/index.md
+        - Prepare A Source For A Rechunk: operations/zarr/rechunk/prepare-a-source.md
+        - Choose The Layout Of A Rechunk: operations/zarr/rechunk/choose-a-layout.md
+        - Plan And Run A Rechunk: operations/zarr/rechunk/plan-and-run.md
+        - Verify A Rechunked Product: operations/zarr/rechunk/verify.md
+        - Resume A Rechunk: operations/zarr/rechunk/resume.md
+        - Export A Zarr v2 Store: operations/zarr/export-zarr-v2.md
+      - Upgrade:
+        - Upgrade A Zarr v2 Store To v3: operations/zarr/upgrade/index.md
+        - Run The Upgrade: operations/zarr/upgrade/run.md
+        - Resume An Interrupted Upgrade: operations/zarr/upgrade/resume.md
+      - Metadata And Snapshots:
+        - Overview: operations/zarr/metadata-and-snapshots.md
+        - Change Zarr Metadata: operations/zarr/change-metadata.md
+        - Apply A Zarr Metadata Revision: operations/zarr/apply-a-metadata-revision.md
+        - Refresh The Consolidated Metadata Of A Zarr Product: operations/zarr/consolidate-metadata.md
+        - Snapshots:
+          - Snapshots: operations/zarr/snapshots/index.md
+          - Take A Snapshot: operations/zarr/snapshots/take.md
+          - List And Show Snapshots: operations/zarr/snapshots/list-and-show.md
+          - Compare Two Snapshots: operations/zarr/snapshots/compare.md
+          - Restore A Snapshot: operations/zarr/snapshots/restore.md
+      - Other Layout Commands:
+        - Build Multiresolution Layers: operations/zarr/multires.md
+        - Consolidate The Time Coordinate Of A Zarr Product: operations/zarr/consolidate-time-coord.md
+      - Inspect And Validate:
+        - Inspect And Validate: operations/zarr/inspect-and-validate.md
+        - Compare Zarr Stores: operations/zarr/compare.md
+        - Compare Two Zarr Stores Bit For Bit: operations/zarr/compare-strict.md
+        - Validate A Zarr Group: operations/zarr/validate.md
     - ChunkManager:
       - Overview: operations/chunk-manager/index.md
       - Inspect: operations/chunk-manager/inspect.md
-      - Recover Runs And Claims: operations/chunk-manager/recover.md
-      - Abandon A Damaged Run: operations/chunk-manager/abandon-damaged-run.md
-      - Post-Crash Recovery: operations/chunk-manager/post-crash-recovery.md
-      - Delete And Reingest: operations/chunk-manager/delete.md
+      - Recover:
+        - Recover Runs And Claims: operations/chunk-manager/recover.md
+        - Resume After A Failed Batch: operations/chunk-manager/recover-failed-batch.md
+        - Finish An Interrupted Upgrade: operations/chunk-manager/recover-interrupted-upgrade.md
+        - Post-Crash Recovery: operations/chunk-manager/post-crash-recovery.md
+        - Abandon A Damaged Run: operations/chunk-manager/abandon-damaged-run.md
+      - Delete:
+        - Delete Records And Data: operations/chunk-manager/delete-data-and-records.md
+        - Delete Spans And Reingest A Range: operations/chunk-manager/delete.md
       - Checkpoint: operations/chunk-manager/compact.md
     - Archive:
       - Overview: operations/archive/index.md
-      - Create: operations/archive/create.md
-      - Inspect And Validate: operations/archive/inspect.md
-      - Restore: operations/archive/restore.md
-      - Incremental Backups: operations/archive/incremental-backups.md
-      - Read A Release With Xarray: operations/archive/read-a-release-with-xarray.md
-    - Maintenance:
-      - Overview: operations/maintenance/index.md
-      - Snapshot Metadata: operations/maintenance/snapshot.md
-      - Adopt A Foreign Store: operations/maintenance/adopt-a-foreign-store.md
-      - Change Zarr Metadata: operations/maintenance/zarr-metadata.md
-      - Create A Release: operations/maintenance/create-a-release.md
-      - Verify A Release: operations/maintenance/verify-a-release.md
-      - Change Metadata Of An Adopted Store: operations/maintenance/change-metadata-of-an-adopted-store.md
+      - Zip:
+        - Create: operations/archive/create.md
+        - Inspect And Validate: operations/archive/inspect.md
+        - Restore: operations/archive/restore.md
+        - Archive And Restore From Python: operations/archive/archive-from-python.md
+      - Backup Chains:
+        - Incremental Backups: operations/archive/incremental-backups.md
+        - Read A Release With Xarray: operations/archive/read-a-release-with-xarray.md
+      - Tensogram (Deprecated):
+        - Work With Tensogram Archives: operations/archive/tensogram.md
+    - Maintenance: operations/maintenance/index.md
+    - Releases:
+      - Overview: operations/releases/index.md
+      - Create: operations/releases/create.md
+      - List And Show: operations/releases/list-and-show.md
+      - Verify: operations/releases/verify.md
+      - Compare: operations/releases/compare.md
+      - Export A Pinned Release: operations/releases/export.md
+      - Read A Pinned Release From Python: operations/releases/read-a-pinned-release.md
   - Showcase:
     - Overview: showcase/index.md
     - "Firecube 101: NetCDF To Zarr": showcase/netcdf-to-zarr.ipynb
@@ -226,8 +317,6 @@ nav:
     - Sentinel-3 SLSTR FRP: showcase/sentinel3-fire-detections.ipynb
     - "Slot-Based Parallelism: MTG FCI L1C": showcase/mtg-fci-l1c-benchmarks.ipynb
     - "Unit Write Buffer: MTG FCI L1C To S3": showcase/unit-write-buffer.ipynb
-  - Plugin Registry:
-    - Overview: plugin-registry/index.md
   - Contributing:
     - Overview: contributing/index.md
     - Firecube Contributors: contributing/firecube-contributors.md
@@ -239,13 +328,17 @@ nav:
       - Hooks & Lifecycle: reference/hooks.md
       - Context & Results: reference/context.md
       - Exceptions: reference/exceptions.md
-      - Index Specification: reference/parallelism.md
+      - Core Utilities: reference/core-utilities.md
       - Extensions: reference/extensions.md
       - Zarr Metadata Revision: reference/zarr-metadata-revision.md
-    - Python API: reference/python-api.md
-    - Core Utilities: reference/core-utilities.md
+      - Index Specification: reference/index-specification.md
+    - Python API:
+      - Overview: reference/python-api.md
+      - Errors: reference/errors.md
     - CLI Reference: reference/cli.md
-    - Configuration: reference/config.md
+    - Configuration And Storage:
+      - Configuration: reference/config.md
+      - CLI Conventions: reference/cli-conventions.md
+      - Storage Drivers: reference/storage-drivers.md
     - Observability: reference/observability.md
-    - Storage Drivers: reference/storage-drivers.md
     - Control-Plane Spec: reference/control-plane-spec.md

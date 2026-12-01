@@ -9,14 +9,13 @@ command, use the table in
 
 !!! warning "Stop all writers before the sweep"
     Stop every writer for the product before you run the sweep. The sweep
-    abandons only runs that are **currently stale**. A run is stale when no
-    heartbeat of its attempt marker came for 120 seconds. The committed run sweep also
-    releases claims, but only claims that are stale. A claim is stale 120
-    seconds after its last heartbeat. The sweep releases a stale claim when its
-    owner is a run that the sweep abandons or a run that is already terminal.
-    The sweep leaves a fresh claim in place, because a live process can still
-    renew it. The dry run previews the claims that the sweep releases and
-    leaves.
+    abandons only runs that are **currently stale**. The committed run sweep also
+    releases claims, but only claims that are stale. The sweep releases a stale
+    claim when its owner is a run that the sweep abandons or a run that is
+    already terminal. The sweep leaves a fresh claim in place, because a live
+    process can still renew it. The dry run previews the claims that the sweep
+    releases and leaves. See
+    [Runs, Claims And Staleness](../../concepts/runs-and-claims.md#staleness).
 
 Pass the product URI through `--target` for every ChunkManager command on
 this page. This binds the command directly to the product without a storage
@@ -64,17 +63,7 @@ MY_PRODUCT               stale    run-20260710-abc123:F002 MY_PRODUCT:zarr_regio
 MY_PRODUCT               stale    run-20260710-def456:F003 MY_PRODUCT:zarr_region:F003
 ```
 
-The filter `--status started` does not list a damaged run. List the damaged runs too:
-
-```bash
-firecube chunks runs list \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --status damaged
-```
-
-A damaged run has the status `damaged` and a line that names the reason. A stray file under `runs/`, or a `run.json` that is a directory, is also a damaged run. The sweep in the next steps skips every damaged run. Abandon each one by its id with `chunks runs abandon --run-id`. See [Abandon A Damaged Run](abandon-damaged-run.md).
-
-A damaged run that has event segments blocks more than a started run. These commands refuse, exit 1, name the run and print the `chunks runs abandon` command. They are `chunks list`, also with `--include-replaced`, `chunks compact rebuild` and an ingest that appends. The abandon of such a run needs `--yes-i-really-mean-it`, because the spans of the run leave the projection. Run `chunks runs abandon --dry-run` first. It says what leaves the projection.
+The filter `--status started` does not list a damaged run. The sweep in the next steps skips every damaged run. Abandon each one by its id. See [Abandon A Damaged Run](abandon-damaged-run.md).
 
 If both lists are empty, the product is already clean. Skip to
 [Resume Ingestion](#resume-ingestion).
@@ -230,29 +219,7 @@ No claims found.
 
 ## Step 5: Write The Checkpoint (Optional)
 
-The sweep needs no rebuild. The ledger decides every answer, and a writer writes the [checkpoint](compact.md) at every 10th ledger number. To write it at once, run the rebuild after Step 4. The rebuild refuses while a claim or an unfinished run exists.
-
-```bash
-firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr"
-```
-
-Expected output:
-
-```text
-Rebuilt checkpoint for MY_PRODUCT: checkpoint=<n> head=<n> repaired_blocks=<n>
-```
-
-Preview first if you want to see what the rebuild will do:
-
-```bash
-firecube chunks compact rebuild --target "file:///data/products/MY_PRODUCT.zarr" --dry-run
-```
-
-Expected output:
-
-```text
-[dry-run] Would rebuild checkpoint for product 'MY_PRODUCT'
-```
+The sweep needs no rebuild. To write the checkpoint at once, follow [Rebuild The Checkpoint](compact.md#rebuild-the-checkpoint) after Step 4.
 
 ## Claims the Sweep Leaves
 
@@ -270,8 +237,7 @@ The sweep keeps a claim for one of these reasons:
 - Another writer replaced the claim during the release.
 
 A fresh claim has two possible causes. A process can still run and renew the
-claim, by default every 30 seconds. Or the process stopped less than 120
-seconds ago.
+claim. Or the process stopped less than 120 seconds ago.
 
 If the process stopped, wait until the claim is stale. Then run the sweep
 again. The claim then has a terminal owner, and the sweep releases it.
@@ -279,13 +245,6 @@ again. The claim then has a terminal owner, and the sweep releases it.
 If a process still renews the claim, stop the process first. Then release the
 claim of one run with [Abandon A Stuck Run](recover.md#abandon-a-stuck-run).
 Release one claim with [Clear A Blocking Claim](recover.md#clear-a-blocking-claim).
-
-## Flag Reference
-
-The flags of `chunks runs abandon` and `chunks claims clear` are in the
-[CLI reference](../../reference/cli.md). Both commands take `--all-stale`,
-`--dry-run` and `--yes-i-really-mean-it`. Without `--yes-i-really-mean-it`, the
-sweep is a preview.
 
 ## Failure Recovery
 
@@ -303,10 +262,11 @@ sweep is a preview.
 Once the product is clean, rerun the ingestion with
 `--option resume_existing=true`. Keep the `--write-mode` of the first run. The
 full command is in
-[Resume Ingestion](recover.md#resume-ingestion).
+[Resume Ingestion](recover-failed-batch.md#resume-ingestion).
 
 ## Next Steps
 
 - **[Recover Runs And Claims](recover.md)** — single-run and single-claim recovery
+- **[Abandon A Damaged Run](abandon-damaged-run.md)** — abandon a run that the sweep skips
 - **[Inspect ChunkManager State](inspect.md)** — confirm state before and after recovery
 - **[Checkpoint](compact.md)** — write the checkpoint again

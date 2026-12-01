@@ -13,7 +13,7 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
 - Firecube installed.
 - A plugin that writes Zarr, as a class or as a registered name. See
   [Append Datasets To Zarr](../guides/plugins/generic-zarr.md).
-- Source data that exists on a local path, or on `s3://` or `stac://`.
+- Source data that exists on a local path, or on `s3://` or `stac://`. For a `stac://` source, see [Ingest From A STAC API](ingest-from-a-stac-api.md).
 
 ## Steps
 
@@ -49,6 +49,9 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
 
     Do not set `run_id` in `options`. The engine assigns the id. The call raises
     `ValueError` and writes no run.
+
+    To check a run before you start it, pass `dry_run=True`. The call plans the run,
+    reports what would block it and writes nothing.
 
 3. Read `result.run_id`. The id names the run record of the store. Read the record
     with `p.records.read_run`.
@@ -99,57 +102,11 @@ Use this page when a script or a pipeline starts the ingestion. The call does wh
     )
     ```
 
-6. To archive the product, pass the archive once, as a `file://` URI. The suffix
-    `.zip` or `.tgm` selects the format. A plain path raises `ValueError`. A host in the
-    URI, as in `file://host/archive.zip`, also raises `ValueError`.
+6. To archive the product, or to restore an archive, see
+    [Archive And Restore From Python](archive/archive-from-python.md).
 
-    ```python
-    p.archive.create("file:///data/archives/MY_PRODUCT.zip")
-    ```
-
-    To restore the archive, call the function `firecube.restore_archive`. It takes the
-    archive and the target.
-
-    ```python
-    firecube.restore_archive(
-        "file:///data/archives/MY_PRODUCT.zip", "file:///data/restored/MY_PRODUCT.zarr"
-    )
-    ```
-
-    Pass `format="zip"` or `format="tensogram"` when the suffix names no format. If the
-    suffix is `.zip` or `.tgm`, a `format` that contradicts it raises `ValueError`. The
-    function `firecube.restore_archive` applies the same rules.
-
-    Creating a Tensogram archive emits a `DeprecationWarning`. Create zip archives.
-
-    `p.archive.create` discards its warning lines unless you pass `warn=`. It has no
-    `report=` keyword. `firecube.restore_archive` discards its progress lines and its
-    warning lines unless you pass `report=` or `warn=`.
-
-7. To use a product on S3, build the storage settings with
-    [`StorageDriverConfig.from_options`](../reference/python-api.md#firecube.StorageDriverConfig.from_options).
-    Pass the result as `driver=` to `open_product`. Give the endpoint, the keys and the
-    region of the store.
-
-    ```python
-    from firecube import StorageDriverConfig
-
-    driver = StorageDriverConfig.from_options(
-        endpoint_url="https://s3.example.com",
-        access_key="MY_ACCESS_KEY",
-        secret_key="MY_SECRET_KEY",
-        region="eu-west-1",
-    )
-    with firecube.open_product("s3://my-bucket/MY_PRODUCT.zarr", format="zarr", driver=driver) as p:
-        ...
-    ```
-
-    The function `from_options` selects the `fsspec` driver by default. Pass
-    `driver="obstore"` to it to select the other driver.
-
-    A setting that you give in `driver=` is never overridden by the environment. With the
-    `fsspec` driver, a setting that you leave out can still come from the `AWS_*`
-    environment variables. Give every setting in `driver=`.
+7. To use a product on S3, see [From Python](s3-access.md#from-python) in
+    [Configure S3 Access](s3-access.md).
 
 ## Verify
 
@@ -173,7 +130,6 @@ with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr
 | `ResumeConflictError` | The call would write time steps that a finished run wrote. | Add `resume_existing=True` or `force_reingest=True`. |
 | `RuntimeError` on `p.ingest`, `p.records` or a family | The `with` block of `open_product` ended. | Open the product again, and call inside the block. |
 | `ValueError` that names `run_id` | `options` holds `run_id`. | Remove `run_id` from `options`. |
-| `ValueError` on an archive | The archive is a plain path, names a host, or has a suffix that names no format. Or `format=` contradicts the suffix. | Pass a `file://` URI without a host. End it in `.zip` or `.tgm`, or pass `format=` for another suffix. |
 
 ## Next Steps
 
@@ -181,7 +137,10 @@ with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr
   keyword, every exception and the bounds that apply to a library caller
 - **[`ProductRecords`](../reference/python-api.md#firecube.ProductRecords)**: the other
   records you can read
-- **[Run Parallel Zarr Writes](parallel-zarr-writes.md)**: run the slot windows of a plan
+- **[Archive And Restore From Python](archive/archive-from-python.md)**: archive the
+  product and restore the archive
+- **[Configure S3 Access](s3-access.md#from-python)**: open an S3 product
+- **[Run Parallel Zarr Writes](parallel-writes/run.md)**: run the slot windows of a plan
   on several workers
 - **[Firecube 101: NetCDF To Zarr](../showcase/netcdf-to-zarr.ipynb)** and
   **[Ingest From Python](../showcase/ingest-from-python.ipynb)**: run the calls in a

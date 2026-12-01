@@ -42,7 +42,7 @@
   <rect x="530" y="260" width="285" height="95" class="state"/>
   <text x="672.5" y="292" text-anchor="middle" class="label">ChunkManager</text>
   <text x="672.5" y="316" text-anchor="middle" class="small">runs, spans, claims</text>
-  <text x="672.5" y="339" text-anchor="middle" class="small">snapshots and cleanup state</text>
+  <text x="672.5" y="339" text-anchor="middle" class="small">ledger, checkpoint, cleanup state</text>
 
   <rect x="185" y="435" width="285" height="56" class="sink"/>
   <text x="327.5" y="457" text-anchor="middle" class="label">Readers and catalogs</text>

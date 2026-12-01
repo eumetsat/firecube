@@ -53,5 +53,5 @@
     <text x="105" y="86" text-anchor="middle" class="hint">144-287</text>
     <text x="175" y="86" text-anchor="middle" class="hint">288-431</text>
   </g>
-  <text x="758" y="258" text-anchor="middle" class="hint">boundaries align to Zarr chunks</text>
+  <text x="758" y="258" text-anchor="middle" class="hint">boundaries align to stored units</text>
 </svg>

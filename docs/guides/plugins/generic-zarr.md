@@ -160,13 +160,8 @@ the layout and, where needed, the `build_dataset` change that goes with it:
 
 ## Verify
 
-First check registration and configuration:
-
-```bash
-cd firecube-my-plugin
-firecube plugins describe my_plugin
-firecube ingest my_plugin --show-options
-```
+First check the registration as in
+[Verify The Installation](install-a-plugin.md#verify-the-installation).
 
 Then ingest a small, representative input supported by the product reader:
 
@@ -199,24 +194,8 @@ If built-in discovery does not include the product's source names, pass
 
 ## Write At The Store Root
 
-`GenericZarrIngestor` writes into the group `default`, because the inherited
-`get_batch_groups` returns `["default"]`. To write at the store root, override
-`get_batch_groups` and return `["/"]`:
-
-```python
-    def get_batch_groups(self, items: list[Any], ctx: PluginContext) -> list[str]:
-        return ["/"]
-```
-
-Firecube then calls `build_dataset` with `group="/"`. Return the whole dataset
-from that call.
-
-The verification step then opens the root, not the `default` group. Leave out
-the `group=` argument:
-
-```python
-print(xr.open_zarr("/tmp/my_plugin_out.zarr", consolidated=False))
-```
+To write the dataset at the store root instead of the group `default`, follow
+[Write The Cube At The Store Root](multi-group-writes.md#write-the-cube-at-the-store-root).
 
 ## Common Mistakes
 
@@ -247,7 +226,8 @@ configuration error.
 - **[GenericZarrIngestor (Append)](../../concepts/output-formats/zarr/generic-append.md)** — understand ordering and serialized group writes
 - **[Quickstart](../../quickstart/index.md)** — run an installed NetCDF-to-Zarr plugin
 - **[Firecube 101: NetCDF To Zarr](../../showcase/netcdf-to-zarr.ipynb)** — inspect the example plugin and verify its stored values
-- **[Route Writes To Multiple Groups](multi-group-writes.md)** — write more than the single default group
+- **[Choose The Groups Of A Store](multi-group-writes.md)** — write more than the single default group, or write at the store root
+- **[Append Datasets With A Calendar](append-with-a-calendar.md)** — append datasets on a non-Gregorian CF calendar
 - **[Configure Zarr Chunking](configure-zarr-chunking.md)** — set chunk shape, and from there compression and sharding, before the first real run
 - **[Add Plugin Configuration Options](add-config-options.md)** — declare typed options the plugin validates before ingestion
 - **[NetCDF Preparation](../../reference/core-utilities.md#firecube.plugin_sdk.prepare_netcdf_for_zarr)** and **[String Normalization](../../reference/core-utilities.md#firecube.plugin_sdk.normalize_string_vars)** — prepare arrays for writing

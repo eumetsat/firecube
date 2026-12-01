@@ -344,7 +344,7 @@ def _blocked_refusal(exc: SlotPlanBlockedError, target: str) -> Message:
         "Remediation: preview with "
         "`{preview}`, "
         "then commit with `--yes-i-really-mean-it` and re-ingest using `firecube ingest ... --option force_reingest=true`. "
-        "See docs/operations/parallel-zarr-writes.md#recover-a-blocked-plan.",
+        "See docs/operations/parallel-writes/fix-refused-slot-range.md.",
         details=details,
         preview=Operation(
             "delete_span",

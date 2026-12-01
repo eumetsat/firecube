@@ -3,11 +3,9 @@
 Use this page to check the checkpoint of one product and to write it again.
 The commands are `firecube chunks compact status` and `firecube chunks compact rebuild`.
 
-## What The Checkpoint Is
+## When To Rebuild The Checkpoint
 
-The checkpoint is the stored fold of the ledger in the `.firecube/checkpoint/` directory of the product. A reader starts from it and reads only the ledger entries after it. The ledger decides every answer. If the checkpoint is missing or damaged, a reader replays the ledger. The answer stays correct and the command takes longer.
-
-A writer writes the checkpoint at every 10th ledger number. Rebuild it by hand in these cases:
+A writer writes the checkpoint by itself. [Ledger And Checkpoint](../../concepts/ledger-and-checkpoint.md) explains what the checkpoint is and why a missing one costs time and not correctness. Rebuild it by hand in these cases:
 
 - The checkpoint is damaged.
 - You restored an archive and want the checkpoint now.
@@ -147,15 +145,7 @@ If many pods start on a cube of Firecube 0.1.8, each pod that starts before the 
 
 The upgrade deletes the files of `.firecube/active/` and `.firecube/compact/`. Firecube ignores `.firecube/snapshots/` and `.firecube/LATEST.json`. Delete them to free the space.
 
-Stop every writer of Firecube 0.1.8 before the upgrade. An upgraded store refuses these 0.1.8 writers before any write: a plain ingest, a resume ingest and a `force_reingest` with no slot range. A `force_reingest` with a slot range is not refused first. It can write a run and a chunk before it fails. Going back to 0.1.8 on an upgraded store is not supported.
-
-## Renamed Command
-
-The command group was `firecube chunks snapshots`. The old name stays as a hidden alias for one release. It accepts the same `rebuild` and `status` commands and options. Change your scripts to `firecube chunks compact` now.
-
-The metric names keep their names. They still use the word `snapshot`.
-
-The JSON keys of both commands changed. In the output of `rebuild`, read `checkpoint` and `head` in place of `generation`, and `manifest` in place of `snapshot_path`. Stop reading `records`, `locked` and `remote`. In the output of `status`, read `checkpoint` in place of `generation`. Stop reading `records` and `completed_before`.
+Stop every writer of Firecube 0.1.8 before the upgrade. An upgraded store refuses these 0.1.8 writers before any write: a plain ingest, a resume ingest and a `force_reingest` with no slot range. A `force_reingest` with a slot range is not refused first. It can write a run and a chunk before it fails. Going back to 0.1.8 on an upgraded store is not supported. If an upgrade stopped while an older writer ran, see [Finish An Interrupted Upgrade](recover-interrupted-upgrade.md).
 
 ## Failure Recovery
 
@@ -169,4 +159,5 @@ The JSON keys of both commands changed. In the output of `rebuild`, read `checkp
 ## Next Steps
 
 - **[Inspect ChunkManager State](inspect.md)** — check records after a rebuild
-- **[Delete And Reingest](delete.md)** — clean up after inspection
+- **[Delete Records And Data](delete-data-and-records.md)** — clean up after inspection
+- **[Finish An Interrupted Upgrade](recover-interrupted-upgrade.md)** — recover a store whose upgrade stopped

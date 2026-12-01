@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" role="img" aria-labelledby="title desc">
   <title id="title">Firecube Zarr product layout</title>
-  <desc id="desc">A Firecube Zarr product contains Zarr groups and arrays plus ChunkManager run, span, and claim records.</desc>
+  <desc id="desc">A Firecube Zarr product contains Zarr groups and arrays plus control-plane run, span, and claim records.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 Z" fill="#3b4652"/>
@@ -56,7 +56,7 @@
 
   <path class="line" d="M146 142 V214"/>
   <rect x="36" y="214" width="326" height="104" rx="10" class="control"/>
-  <text x="199" y="244" text-anchor="middle" class="label">ChunkManager</text>
+  <text x="199" y="244" text-anchor="middle" class="label">Control plane</text>
   <text x="199" y="266" text-anchor="middle" class="small">run and write records</text>
   <rect x="74" y="284" width="82" height="30" rx="4" class="record"/>
   <rect x="174" y="284" width="82" height="30" rx="4" class="record"/>
@@ -66,5 +66,5 @@
   <text x="315" y="304" text-anchor="middle" class="small">claims</text>
 
   <path class="softline" d="M362 265 C478 265 510 265 618 265"/>
-  <text x="480" y="350" text-anchor="middle" class="hint">ChunkManager records operational state; Zarr chunks store array data.</text>
+  <text x="480" y="350" text-anchor="middle" class="hint">The control plane records operational state; Zarr chunks store array data.</text>
 </svg>

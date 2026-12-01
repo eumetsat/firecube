@@ -12,4 +12,5 @@ package; see its repository for installation and usage.
 
 To list a plugin here, open a pull request that adds a row to this table.
 See [Package and Register](../guides/plugins/contract.md) for how to publish a
-plugin.
+plugin. To write one, start with the
+[Plugin Development Overview](../guides/plugins/index.md).

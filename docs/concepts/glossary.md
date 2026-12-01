@@ -1,83 +1,126 @@
 # Glossary
 
-Use this page when you need a short definition before reading a deeper concept
-page.
+Read this page when you are a reader of the concept pages and need a short definition of a Firecube term. After it, you can follow the link of a term to the page that owns it.
 
 ## Terms
-
-**Plugin** — Product-specific code that reads source items and shapes output
-data. See [Plugins](../guides/plugins/index.md).
-
-**Run** — One `firecube ingest ...` execution against one product target.
-
-**Batch** — A group of source items processed as one unit of work.
-
-**Product URI** — The full `file://` or `s3://` location of the output product,
-such as `file:///data/products/MY_PRODUCT.zarr`.
-
-**Product root** — The storage location for one Firecube product. It contains
-the readable data store and ChunkManager state.
-
-**Data store** — The product data that users and downstream tools read, such as
-Zarr arrays, Parquet files, or a Tensogram `.tgm` file.
-
-**ChunkManager** — Firecube's product lifecycle surface. It records runs, spans,
-write claims, and cleanup state so products can be inspected, resumed,
-recovered, and cleaned up. `ChunkManager` is the internal class behind the
-`firecube chunks` commands. Read the records from code through `product.records`
-of a `firecube.Product`, which `firecube.open_product` yields. See
-[Records](../reference/python-api.md#firecube.ProductRecords).
-
-**ChunkManager record** — A logical Firecube record about run, span, or claim
-state. It is not a physical Zarr array chunk.
-
-**Zarr chunk** — A physical storage chunk inside a Zarr array. Zarr chunks are
-controlled by output-format tuning options and affect read/write performance.
-
-**Claim** — A write-coordination record used to prevent conflicting work against
-the same product area.
-
-**Span** — A record of what one run wrote, usually with group or time coverage.
-
-**Ledger** — The numbered record of how each run ended and of each change to
-the spans of a product. It lives in `.firecube/ledger/`. The ledger entry that
-takes effect decides the state of a run. See
-[Ledger](../reference/control-plane-spec.md#ledger).
-
-**Checkpoint** — The stored fold of the ledger in `.firecube/checkpoint/`. A
-reader starts from it and reads only the entries after it. It is derived data.
-If it is missing or damaged, a reader replays the ledger. See
-[Checkpoint](../operations/chunk-manager/compact.md).
 
 **Attempt marker** — A file in `.firecube/attempts/` that exists while an
 attempt of a run has not ended. The attempt renews its heartbeat every 30
 seconds. The marker is stale 120 seconds after the last heartbeat. See
-[Attempt markers](../reference/control-plane-spec.md#attempt-markers).
+[Attempt markers](runs-and-claims.md#attempt-markers).
 
-**Storage driver** — The I/O implementation selected for a run, such as
-`fsspec` or `obstore`.
+**Batch** — A group of source items processed as one unit of work.
+
+**Checkpoint** — The stored fold of the ledger in `.firecube/checkpoint/`. It is
+derived data. If it is missing or damaged, a reader replays the ledger. See
+[Ledger And Checkpoint](ledger-and-checkpoint.md#the-checkpoint).
+
+**ChunkManager** — The internal class behind the `firecube chunks` commands. It
+reads and writes the control plane of a product. Read the records from code
+through `product.records` of a `firecube.Product`, which `firecube.open_product`
+yields. See [Records](../reference/python-api.md#firecube.ProductRecords).
+
+**ChunkManager record** — A control-plane record about a run, a span or a claim.
+It is not a Zarr chunk. See
+[A Record Is Not A Zarr Chunk](control-plane.md#a-record-is-not-a-zarr-chunk).
+
+**Claim** — A record that gives one owner the right to write one write domain.
+See [Runs, Claims And Staleness](runs-and-claims.md#claims).
+
+**Config file** — The `config.toml` file that the CLI reads for storage settings and
+plugin defaults. The Python door reads none. See
+[Configuration Reference](../reference/config.md#configuration-file).
+
+**Control plane** — The records that Firecube writes in the directory
+`.firecube/` of a product root, beside the data store. See
+[What A Product Holds](control-plane.md).
+
+**Data store** — The product data that users and downstream tools read, such as
+Zarr arrays, Parquet files, or a Tensogram `.tgm` file. Tensogram is deprecated.
+
+**Dry run** — A run of a command with `--dry-run`. It writes nothing and makes the
+refusals of the real run. `zarr preallocate` is an exception. See
+[Dry Runs](../operations/maintenance/index.md#dry-runs).
+
+**Exclusive maintenance claim** — The claim that a maintenance run takes to keep
+other writers away from the product. See
+[Exclusive Maintenance](maintenance-runs.md).
+
+**Heartbeat** — The time that a claim or marker owner renews every 30 seconds.
+It shows that the owner still runs. See
+[Staleness](runs-and-claims.md#staleness).
+
+**Ledger** — The numbered record of how each run ended and of each change to
+the spans of a product. It lives in `.firecube/ledger/`. The first terminal
+entry of an attempt decides its state. See
+[Ledger And Checkpoint](ledger-and-checkpoint.md#the-ledger).
 
 **Output format** — The shape Firecube writes: Zarr for gridded datacubes,
 Parquet for tabular records, or Tensogram for packaging finished Zarr products.
-
-**Write mode** — The write strategy selected for ingestion. `staged` writes to a
-temporary local product before committing; `direct` writes to the target product
-path directly.
+Tensogram creation is deprecated.
 
 **Pipeline worker** — A worker inside one Firecube run that can prepare or write
-batches concurrently when the plugin class and output format allow it.
+batches concurrently. The plugin class and output format must allow it.
+
+**Plugin** — Product-specific code that reads source items and shapes output
+data. See [Plugins](../guides/plugins/index.md).
+
+**Product label** — The name that a store records once in `.firecube/product.json`.
+See [Product Label](product-label.md).
+
+**Product root** — The storage location for one Firecube product. It contains
+the readable data store and the control plane.
+
+**Product URI** — The full `file://` or `s3://` location of the output product,
+such as `file:///data/products/MY_PRODUCT.zarr`.
+
+**Python door** — The `firecube` package API, entered through `firecube.open_product`.
+It reads no `FIRECUBE_*` variable and no config file. See
+[The Python Door Reads No Environment](configuration.md#the-python-door-reads-no-environment).
+
+**Run** — One execution of a command that writes to a product. An ingest is a
+run. A maintenance command that records its work is a run too. A run has the
+status `started`, `complete`, `failed`, `abandoned` or `damaged`. See
+[Runs](runs-and-claims.md#runs).
 
 **Slot** — One step of the time axis of a product. The cadence of the axis sets
 the length of the step. The axis declares how many slots it has with
 `slot_count` or `end_date`. See [Chunk Ownership](output-formats/zarr/chunk-ownership.md#what-a-slot-is).
 
 **Slot range** — A fixed index range assigned to a direct-Zarr worker. Slot
-ranges must be disjoint and chunk-aligned for safe parallel writes.
+ranges must be disjoint. Each range must cover whole stored units, a chunk or a
+shard, for safe parallel writes.
+
+**Span** — A record of what one batch of a run wrote to one group, usually with
+time, index or region coverage.
+
+**Stale** — The state of a claim, a marker or a run whose last sign of life is
+too old. The default threshold is 120 seconds for a claim and a marker. A run
+without a marker has 3600 seconds. See
+[Staleness](runs-and-claims.md#staleness).
+
+**Storage driver** — The I/O implementation selected for a run, such as
+`fsspec` or `obstore`.
+
+**Storage type** — The class of storage a product lives on, `local` or `s3`. The
+CLI infers it from the URI scheme. See
+[Configuration Reference](../reference/config.md#configuration-file).
+
+**Write domain** — The part of a product that one claim covers, such as one Zarr
+region. Only one owner holds a write domain at a time. See
+[Claims](runs-and-claims.md#claims).
+
+**Write mode** — The write strategy selected for ingestion. `staged` writes to a
+temporary local product before committing. `direct` writes to the target product
+path directly.
+
+**Zarr chunk** — A stored block of one Zarr array. Output-format tuning options
+control it, and it affects read and write performance.
 
 ## Next Steps
 
 - **[Concepts](index.md)** — return to the chapter map
-- **[Storage & ChunkManager](chunkmanager.md)** — understand product state,
+- **[What A Product Holds](control-plane.md)** — understand product state,
   recovery, claims, and cleanup
 - **[Output Formats](output-formats/index.md)** — choose Zarr, Parquet, or
   Tensogram

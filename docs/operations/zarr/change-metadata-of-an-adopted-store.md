@@ -1,20 +1,57 @@
 # Change Metadata Of An Adopted Store
 
-In this tutorial you add a title to a Zarr store that xarray wrote and that you
-adopted. You compare the snapshot from before the change with a snapshot that
-you take after it. At the end you read the store with plain zarr and xarray.
+In this tutorial you create a Zarr store with xarray and adopt it. You add a
+title to the store. You compare the snapshot from before the change with a
+snapshot that you take after it. At the end you read the store with plain zarr
+and xarray.
 
 ## Prerequisites
 
-- Complete [Adopt A Foreign Store](adopt-a-foreign-store.md) with the sample
-  store. The tutorial starts from that store, adopted as the product
-  `MY_PRODUCT`.
 - Install Firecube and activate its virtual environment.
-- Stop every writer of the store.
+- Install `xarray` and `zarr` in the same environment.
+- Make sure that you can write to `/data/products/`. Use another path if you
+  cannot, and change it in every command.
 
-## 1. Read The Store Before The Change
+## 1. Create The Sample Store
 
-Open the store with plain zarr and xarray. Keep the output for step 6.
+Create a Zarr format 2 store with xarray. Firecube did not write it.
+
+```python
+import numpy as np
+import xarray as xr
+
+ds = xr.Dataset(
+    {"temperature": ("time", np.arange(24.0))},
+    coords={"time": np.arange(24)},
+)
+ds.to_zarr("/data/products/MY_PRODUCT.zarr", zarr_format=2, consolidated=True)
+```
+
+The call prints nothing. The directory `/data/products/MY_PRODUCT.zarr` now
+holds the files `.zgroup`, `.zmetadata` and the arrays `temperature` and `time`.
+
+## 2. Adopt The Store
+
+```bash
+firecube adopt \
+  --target "file:///data/products/MY_PRODUCT.zarr" \
+  --product-name MY_PRODUCT \
+  --yes-i-really-mean-it
+```
+
+Expected output resembles:
+
+```text
+adopted the store as product MY_PRODUCT (run adopt-63a5a61d-…, Zarr format 2)
+Warning: the store of product MY_PRODUCT is Zarr format 2. Firecube cannot append to it, so ingest and preallocate do not support this store. Upgrade it to Zarr format 3 with firecube zarr upgrade before you ingest into it.
+```
+
+The warning does not matter here. The tutorial changes metadata only. For the
+options of `adopt`, see [Adopt A Foreign Store](adopt-a-foreign-store.md).
+
+## 3. Read The Store Before The Change
+
+Open the store with plain zarr and xarray. Keep the output for step 8.
 
 ```python
 import zarr
@@ -38,7 +75,7 @@ xarray title: None
 temperature sum: 276.0
 ```
 
-## 2. Preview The Change
+## 4. Preview The Change
 
 ```bash
 firecube zarr metadata set title="Daily temperature" \
@@ -59,7 +96,7 @@ planned outcome: executed
 The plan writes two documents: the root `.zattrs` and the consolidated image.
 The command wrote nothing.
 
-## 3. Run The Change
+## 5. Run The Change
 
 ```bash
 firecube zarr metadata set title="Daily temperature" \
@@ -88,7 +125,7 @@ Copy the snapshot identifier. It is the coherent snapshot from before the
 change. The run takes no snapshot after the change. The sample shortens the
 identifier. Firecube prints 64 hexadecimal digits.
 
-## 4. Take A Snapshot After The Change
+## 6. Take A Snapshot After The Change
 
 ```bash
 firecube snapshot take --target "file:///data/products/MY_PRODUCT.zarr"
@@ -109,7 +146,7 @@ Inventory:    none
 
 Copy the identifier on the `Snapshot:` line.
 
-## 5. Compare The Snapshots
+## 7. Compare The Snapshots
 
 ```bash
 firecube snapshot diff <before-id> <new-id> \
@@ -132,9 +169,9 @@ Nodes:
 Two documents changed. Two root attributes appeared: your `title` and
 `firecube_last_modifier`. No array document changed.
 
-## 6. Read The Store With Plain zarr And xarray
+## 8. Read The Store With Plain zarr And xarray
 
-Run the code of step 1 again. Expected output:
+Run the code of step 3 again. Expected output:
 
 ```text
 zarr format: 2
@@ -148,6 +185,6 @@ change.
 
 ## Next Steps
 
-- **[Change Zarr Metadata](zarr-metadata.md)** — options, attribute classes and recovery
-- **[Create A Release](create-a-release.md)** — name the state after the change
-- **[Snapshot Metadata](snapshot.md)** — list and show snapshots
+- **[Change Zarr Metadata](change-metadata.md)** — options, attribute classes and recovery
+- **[Create A Release](../releases/create.md)** — name the state after the change
+- **[Snapshot Metadata](snapshots/list-and-show.md)** — list and show snapshots

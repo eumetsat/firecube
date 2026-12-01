@@ -4,8 +4,8 @@ Use these workload profiles to understand what Firecube measurements look like.
 Treat the numbers as examples, not promises. Storage hardware, network
 bandwidth, source format, compression, and plugin code all change runtime.
 
-Use [Performance Tuning](performance.md) to choose tuning knobs and
-[Parallelism](parallelism.md) to choose a safe concurrency model.
+Use [Tune Performance](../operations/tune-performance.md) to choose tuning knobs and
+[Parallelism](parallelism.md) to choose a safe concurrency model. To benchmark your own product, follow [Benchmark Your Own Product](../operations/tune-performance.md#benchmark-your-own-product).
 
 ## How To Read Benchmarks
 
@@ -15,10 +15,6 @@ Compare the timing split before comparing total runtime:
 - upload time matters only for staged mode;
 - per-file or per-timestamp time helps compare products of different sizes;
 - throughput is only meaningful when the source work is similar.
-
-Change one setting at a time. If batch size, worker count, compression, storage,
-and sharding all change together, the benchmark will not tell you which change
-helped.
 
 ## Large Spatial Grid, Append-Heavy
 
@@ -94,7 +90,7 @@ performance guarantee, and it does not extend beyond 12 processes.
 
 This workload measured the option `zarr_unit_write_buffer`, explained in
 [How The Unit Write Buffer Works](output-formats/zarr/unit-write-buffer.md) and
-described in [Performance Tuning](performance.md#if-zarr-writes-are-slow). An MTG FCI L1C
+described in [Tune Performance](../operations/tune-performance.md#if-zarr-writes-are-slow). An MTG FCI L1C
 product of two hours of FCI observations from 1 July 2025 used the default
 sharded layout. The
 run used 12 processes with one slot each, to a remote S3 object store.
@@ -133,23 +129,8 @@ setups give other results. An unsharded layout showed the same writes with and
 without the buffer. To repeat the measurement on your own bucket, see the
 notebook [Unit Write Buffer](../showcase/unit-write-buffer.ipynb).
 
-## Benchmark Your Own Product
-
-Start with one representative day or one bounded source window. Record:
-
-- source file count and total input size;
-- output format and write mode;
-- product URI storage type and driver;
-- `pipeline_batch_size`, `pipeline_workers`, and `upload_workers`;
-- Zarr sharding, compression, and staged-write settings;
-- pipeline duration, upload duration, and total duration;
-- failed batches and storage errors.
-
-Then change one setting and run again. Firecube metrics expose the timing split;
-see [Metrics](observability/metrics.md) for the metric model.
-
 ## Next Steps
 
-- **[Performance Tuning](performance.md)** — choose tuning knobs by bottleneck
+- **[Tune Performance](../operations/tune-performance.md#benchmark-your-own-product)** — benchmark your own product and choose tuning knobs by bottleneck
 - **[Parallelism](parallelism.md)** — choose a safe concurrency model
 - **[Metrics](observability/metrics.md)** — inspect timing and throughput signals

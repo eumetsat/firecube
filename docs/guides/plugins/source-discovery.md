@@ -9,7 +9,8 @@ selection with filters.
 ## Use Built-In Discovery
 
 By default a plugin discovers files below each `--input-data` value. Each value
-is a `file://`, `s3://` or `stac://` URI. The plugin receives it as given in
+is a `file://`, `s3://` or `stac://` URI. For a `stac://` value, see
+[Ingest From A STAC API](../../operations/ingest-from-a-stac-api.md). The plugin receives it as given in
 `ctx.sources`. If the run has exactly one value, `ctx.source` is that value.
 To get the local path of a `file://` value, call `local_path_from_target` from
 `firecube.plugin_sdk`. A library caller can pass a local path instead of a URI.

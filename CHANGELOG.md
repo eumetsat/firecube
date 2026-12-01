@@ -7,6 +7,76 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- The documentation has new pages. Each one owns one task or one explanation.
+  - Operations: `operations/storage-and-data-access.md`, `operations/enable-observability.md` and `operations/parallel-writes/index.md`.
+  - Operations, parallel writes: `operations/parallel-writes/fix-refused-slot-range.md`. It says what to do when a slot range is refused.
+  - Operations, Zarr products: `operations/zarr/index.md`, `export-zarr-v2.md`, `multires.md` and `validate.md`.
+  - Operations, archives: `operations/archive/tensogram.md` and `archive-from-python.md`.
+  - Operations, ChunkManager: `recover-failed-batch.md`, `recover-interrupted-upgrade.md` and `delete-data-and-records.md`.
+  - Concepts: `runs-and-claims.md`, `maintenance-runs.md` and `plugin-model.md`.
+  - Plugin guides: `append-with-a-calendar.md`, `declare-engine-owned-arrays.md` and `move-to-plugin-sdk.md`.
+  - Reference: `errors.md` and `cli-conventions.md`.
+- The Zarr Products group of the Operations section has six subchapters. They are Adopt And Index, Rechunk, Upgrade, Metadata And Snapshots, Other Layout Commands, and Inspect And Validate. Each has a landing page or a first page, and one page for each task.
+  - Adopt And Index: `adopt-and-index.md` and the four pages in `resolved-index/` (show, verify, rebuild and recover).
+  - Rechunk: six pages in `rechunk/` (index, prepare a source, choose a layout, plan and run, verify, resume).
+  - Upgrade: three pages in `upgrade/` (index, run, resume).
+  - Metadata And Snapshots: `metadata-and-snapshots.md`.
+  - Other Layout Commands: `consolidate-time-coord.md`. The command had no page before.
+  - Inspect And Validate: `inspect-and-validate.md` and `compare-strict.md`.
+- The Concepts section has a group Zarr Products. It holds six pages: Consolidated Metadata, Multiresolution Layers, two on rechunk, one on the move from v2 to v3, and Attributes After A Metadata Revision.
+- The Concepts section has five new pages. They are `concepts/control-plane.md`, `concepts/ledger-and-checkpoint.md`, `concepts/output-formats/zip-archive.md`, `concepts/output-formats/zarr/time-axes.md` and `concepts/output-formats/zarr/rerun.md`. The first explains what a product holds next to its data. The second explains which record decides how a run ended. The third explains the default archive format. The last two split the page on `DirectZarrIngestor`.
+- The parallel Zarr writes group has three more pages in `operations/parallel-writes/`: Preallocate A Product, Plan Slot Ranges, and Start And Verify Workers.
+
+### Changed
+
+- The Operations section of the documentation has new groups. They are Storage And Data Access, Run And Tune, Parallel Zarr Writes, Zarr Products, ChunkManager, Archive, Maintenance and Releases. Use the navigation to find a page by task.
+- Fourteen pages moved into these groups. A short stub stays at each old path that existed at v0.1.8. The stub links to the new page, so old links keep working. Update your bookmarks to the new paths.
+  - `parallel-zarr-writes.md` and `fix-chunk-ownership-refusal.md` moved to `operations/parallel-writes/`.
+  - `zarr-compare.md` and `firecube-index.md` moved to `operations/zarr/`.
+  - `concepts/production-guide.md` moved to `operations/run-in-production.md`.
+  - `concepts/performance.md` moved to `operations/tune-performance.md`.
+  - `reference/parallelism.md` moved to `reference/index-specification.md`.
+  - `concepts/output-formats/archive.md` moved to `concepts/output-formats/tensogram.md`.
+  - Six pages that are newer than v0.1.8 moved to `operations/zarr/` with no stub. Three are the pages on `zarr upgrade`, `zarr rechunk` and `zarr metadata consolidate`. Three are the pages on adopted stores and metadata.
+- The message that refuses an interrupted upgrade now names `operations/chunk-manager/recover-interrupted-upgrade.md`. The message that refuses a slot range of `zarr slots` now names `operations/parallel-writes/fix-refused-slot-range.md`.
+- The pages cut repeated explanations to links. Each rule now has one owner page.
+- The page on snapshots is now five pages under Operations, Zarr Products, Metadata: an index, `take.md`, `list-and-show.md`, `compare.md` and `restore.md`.
+- The page on changing Zarr metadata is split into three pages. "Change Zarr Metadata" covers `zarr metadata set`. "Apply A Zarr Metadata Revision" covers `zarr metadata apply`. The explanation "Attributes After A Metadata Revision" is in Concepts.
+- The old Maintenance group of the Operations section is now one page.
+- The pages on `zarr rechunk`, `zarr upgrade` and the resolved index are split by task. Each is now a subchapter of Operations, Zarr Products. The old single pages `rechunk.md`, `upgrade.md` and `resolved-index.md` no longer exist. They were newer than v0.1.8, so no stub remains. Update links to the new pages.
+- The page on `zarr compare` covers the default check. The bit-for-bit check `zarr compare --strict` has its own page, `compare-strict.md`.
+- The page `operations/parallel-writes/run.md` now gives the overview of the four steps. Each step with detail links its own page. Old anchors into `run.md` still work.
+- The product label has one owner page, `concepts/product-label.md`. The glossary, the configuration page and the CLI conventions link to it and no longer explain the label.
+- The list of commands that need stopped writers now includes `zarr upgrade`, `zarr rechunk`, `zarr multires` and `zarr consolidate-time-coord`. The documentation now says that `zarr index rebuild` needs `--product-name`, as `adopt` does.
+- The Concepts section of the documentation has new groups. They are Plugins, Configuration And Storage, Output Formats, Zarr Products, Product State, Running And Scheduling, Observability and Measured Behaviour. `concepts/index.md` names each page once. Use it to find a page.
+- Three pairs of Concepts pages are merged, and each old path keeps a stub that links the new page. `concepts/chunkmanager.md` and `concepts/chunk-management.md` are now `concepts/control-plane.md`. `concepts/orchestration/write-safety.md` is now part of `concepts/parallelism.md`. `concepts/orchestration/execution-shapes.md` is now part of `concepts/orchestration/external-orchestrator.md`. Update your bookmarks to the new pages.
+- Three Concepts pages moved and keep no stub, because they are newer than v0.1.8. `product-label.md` is now in `concepts/`. `resolved-index.md` is now in `concepts/output-formats/zarr/`. `attributes-after-metadata-revision.md` is now in `concepts/zarr-products/`.
+- The Operations pages on releases, Tensogram archives, `zarr upgrade`, `zarr rechunk`, `zarr metadata consolidate`, parallel writes and retries link the Concepts pages for the reasons. They no longer repeat them.
+- The stub `operations/chunk-manager/snapshots.md` is restored. It links to the page "Checkpoint", so the URL that existed at v0.1.8 works again.
+
+### Fixed
+
+- The documentation of the S3 verify step now says that the step needs `FIRECUBE_STORAGE_TYPE=s3`.
+- The documentation now gives the right default for the archive format, zip or Tensogram.
+- The documentation now gives the right name of the completeness record of `zarr rechunk`.
+- The documentation of `adopt` now says what the command writes: the control plane and the product label. On a store that is a product already, the command writes no run and exits 0.
+- The documentation of the tutorial "Change Metadata Of An Adopted Store" now matches its steps. You create an xarray store, adopt it, change its metadata and compare snapshots. You create no release.
+- The documentation of `zarr rechunk` now says that an omitted layout option keeps the stored value, except the chunk key encoding and the shard index. A run with no layout option resets both.
+- The documentation of `zarr rechunk` now says that a source holds Zarr v3 documents or Zarr v2 documents, never both.
+- The documentation of `zarr compare` now lists the messages that the command prints for a layout difference and for a content difference.
+- The documentation of `zarr validate` now lists the 15 keys of its JSON report and says that the command has no `--format` option.
+- The documentation no longer says that distinct groups are always safe to write in parallel. The page on parallel writes states the conditions.
+- The documentation now says that a run with no attempt marker is stale 3600 s after the last update of its record. It also says that the stale thresholds are defaults and not fixed values.
+- The documentation now states the rule that admits a concurrent run in one place, `concepts/parallelism.md`. The other pages link it.
+- The documentation of the configuration file now lists the five top-level sections that the code accepts: `storage`, `database`, `plugins`, `archive` and `metrics`.
+- The documentation now says that a slot range must cover whole stored units. A stored unit is a chunk, or a shard when the array is sharded.
+- The documentation now says that Zip is the default archive format and that Tensogram is deprecated. The earlier text named Tensogram for packaging.
+- The documentation now says that `zarr_consolidate` makes an ingest write no consolidated metadata image.
+- The documentation now says what an interrupted ingest leaves. Ctrl-C exits 130 and SIGTERM exits 143. Both leave the run `started` and leave the attempt marker. Ctrl-C releases the claims and SIGTERM keeps them. The next ingest is refused until you run `firecube chunks runs abandon`. A maintenance command that Ctrl-C interrupts records the run `failed`.
+- The documentation of `enable-observability` no longer tells you to pass `--option run_id`, which the CLI refuses with exit 2. Firecube assigns the run id. To tie a run to an external job, set `KFP_RUN_ID`.
+
 ## [0.1.9] - 2026-11-27
 
 ### Added

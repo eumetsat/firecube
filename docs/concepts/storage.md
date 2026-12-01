@@ -1,98 +1,49 @@
 # Product Storage
 
-Product storage answers one practical question: where should Firecube write the
-product, and which storage backend should the run use?
+Read this page if you decide where Firecube writes a product, to learn which storage choices an ingest run makes. After it, you can choose the target, the driver and the write mode.
 
-The output format is a separate choice. A Zarr or Parquet product can be written
-to local disk or S3-compatible object storage by changing the ingest flags.
+The output format is a separate choice. A Zarr or Parquet product can live on local disk or on S3-compatible object storage. The ingest flags select the place.
 
 ## What You Set On Ingest
 
-Every ingest run sets the product target and write mode explicitly:
+Every ingest run sets the product target and the write mode explicitly:
 
-- `--target` is the full product URI, such as `file:///data/products/demo.zarr`
-  or `s3://bucket/products/demo.zarr`.
-- `--storage-type` optionally overrides the type inferred from the URI.
-- `--storage-driver` optionally overrides configuration, environment, or the
-  `fsspec` default.
-- `--write-mode` selects the write strategy, usually `direct` or `staged`.
+- `-t/--target` is the full product URI, such as `file:///data/products/demo.zarr` or `s3://bucket/products/demo.zarr`.
+- `--storage-type` optionally overrides the type that Firecube infers from the URI.
+- `--storage-driver` optionally overrides the configuration, the environment or the `fsspec` default.
+- `-w/--write-mode` selects the write strategy. It takes exactly `direct` or `staged`, and it is required.
 
-Firecube rejects an explicit storage type that conflicts with the target URI.
+Firecube rejects an explicit storage type that conflicts with the target URI. It never infers the write mode from the URI.
 
-## Local Targets
+## Local And S3 Targets
 
-Use a `file://` target when the product lives on local disk, mounted storage, or
-a shared filesystem:
+A `file://` target names local disk, mounted storage or a shared filesystem. It is the simplest place to develop a plugin and to inspect a product with local Python tools. [Run Ingestion](../quickstart/ingestion.md) shows a local run.
 
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target file:///data/products/demo.zarr \
-  --product-name demo \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct
-```
-
-Local targets are the simplest place to develop plugins, test output shape, and
-inspect products with local Python tools.
-
-## S3 Targets
-
-Use an `s3://` target when the product lives in S3 or S3-compatible object
-storage:
-
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target s3://bucket/products/demo.zarr \
-  --product-name demo \
-  --storage-type s3 \
-  --storage-driver fsspec \
-  --write-mode staged
-```
-
-Set S3 credentials, endpoint, and region in the environment or config before the
-run. See [Configure S3 Access](../operations/s3-access.md) for the procedure and
-[Configuration Reference](../reference/config.md) for the full list.
+An `s3://` target names S3 or S3-compatible object storage. The credentials, the endpoint and the region come from the environment or the configuration. [Configure S3 Access](../operations/s3-access.md) shows the procedure. The [Configuration Reference](../reference/config.md) lists the keys.
 
 ## Choose A Driver
 
-Use `fsspec` as the default driver when you need broad local and S3 support,
-including Parquet and DuckDB operations against remote storage.
+Use `fsspec`, the default, when you need broad local and S3 support. It covers Parquet and DuckDB operations against remote storage.
 
-Use `obstore` for supported Zarr workloads when you want the optional
-Rust-backed S3 storage path. Check the compatibility page before choosing it for
-a production run.
+Use `obstore` for supported Zarr workloads when you want the optional Rust-backed S3 path. Read [Driver Limits](../reference/storage-drivers.md#driver-limits) before you choose it for a production run.
 
-The selected driver applies to the whole run: product data and ChunkManager
-records use the same storage backend.
+The driver applies to the whole run. Product data and control-plane records use the same storage backend.
 
 ## Choose A Write Mode
 
-Use `direct` when workers should write directly to the final product target.
-This is common for local output and for workflows where the final storage is the
-right commit point.
+With `direct`, workers write to the final product target. This suits local output and workflows where the final storage is the right commit point.
 
-Use `staged` when Firecube should write to a local workspace first and then copy
-or upload to the final target. This is useful when temporary local writes are
-faster or safer than writing each intermediate step to the final store.
+With `staged`, Firecube writes to a local workspace first. It then copies or uploads the result to the final target. This suits runs where temporary local writes are faster or safer than writes to the final store.
 
-Staged mode uses a local workspace. You can set workspace behavior with plugin
-options such as `--option workspace=/fast-ssd/firecube-work` and
-`--option cleanup_workspace=true`.
+A staged run uses a local workspace. The plugin options `--option workspace=/fast-ssd/firecube-work` and `--option cleanup_workspace=true` set its behaviour.
 
 ## Keep Product State Together
 
-The readable data store and ChunkManager records belong to the same product.
-ChunkManager records live in the product's `.firecube/` directory. Firecube
-archive and restore commands preserve those records for Firecube-generated
-products. If you move or copy a product manually, keep `.firecube/` with the data
-when you want later inspection, resume, recovery, or cleanup to work.
+The product root holds the data store and the `.firecube/` directory. Firecube resumes, inspects and recovers a product only while both stay together. See [What A Product Holds](control-plane.md#why-the-control-plane-lives-beside-the-data) for the reasons.
 
 ## Next Steps
 
 - **[Run Ingestion](../quickstart/ingestion.md)**: run one local ingestion.
 - **[Configure S3 Access](../operations/s3-access.md)**: set credentials and run against S3.
 - **[Storage Drivers](../reference/storage-drivers.md)**: inspect driver values and capabilities.
-- **[ChunkManager Operations](../operations/chunk-manager/index.md)**: inspect, recover, delete, or rebuild the checkpoint.
+- **[What A Product Holds](control-plane.md)**: see what `.firecube/` records.

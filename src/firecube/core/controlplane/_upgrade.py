@@ -386,9 +386,8 @@ class LegacyUpgrade:
             Message(
                 "The upgrade of {product} was interrupted after its fence, and run {run_id} of "
                 "an older release ended after that. The schema.json still names the old layout. "
-                'Do not repeat the command. Follow the recovery under the heading "An upgrade '
-                'interrupted while an older writer ran" on the page '
-                "docs/operations/chunk-manager/recover.md.",
+                "Do not repeat the command. Follow the recovery on the page "
+                "docs/operations/chunk-manager/recover-interrupted-upgrade.md.",
                 product=self._product,
                 run_id=run_id,
             )

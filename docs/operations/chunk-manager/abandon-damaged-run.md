@@ -4,7 +4,7 @@ Use this page when `firecube chunks runs list` shows a run with the status `dama
 
 ## What A Damaged Run Is
 
-Each run keeps a record in `run.json` under `.firecube/runs/`. A run is damaged when Firecube cannot read that record as a valid record. The five run states, and the cases that make a run damaged, are in [Run states](../../reference/control-plane-spec.md#run-states).
+Each run keeps a record in `run.json` under `.firecube/runs/`. A run is damaged when Firecube cannot read that record as a valid record. The five run states, and the cases that make a run damaged, are in [Run states](../../reference/control-plane-spec.md#run-states). For the meaning of each status, see [Runs, Claims And Staleness](../../concepts/runs-and-claims.md#runs).
 
 Firecube never judges a damaged run by its age. A damaged run is therefore never stale.
 
@@ -64,6 +64,14 @@ Skipped damaged (abandon each by --run-id):
 
 Without `--yes-i-really-mean-it`, the sweep is a dry run and prints `Would skip damaged`.
 
+A damaged run that has event segments blocks more than a started run. These commands refuse, exit 1, name the run and print the `chunks runs abandon` command:
+
+- `chunks list`, also with `--include-replaced`
+- `chunks compact rebuild`
+- an ingest that appends
+
+The abandon of such a run needs `--yes-i-really-mean-it`, because the spans of the run leave the projection. Run `chunks runs abandon --dry-run` first. It says what leaves the projection.
+
 ## Abandon The Run
 
 1. Check that no process still writes for the run. The record cannot tell you the age of the run.
@@ -112,3 +120,9 @@ This version has no command that repairs such a run. Do not expect the printed a
 | The abandon exits 1 and says that the claims could not be listed. | Firecube recorded the abandon but did not release the claims. | See [If The Claims Cannot Be Listed](recover.md#if-the-claims-cannot-be-listed). |
 | `chunks list` or `chunks compact rebuild` exits 1 and names a run that is complete. | The run has an event segment that does not parse. The abandon changes nothing for it. | See [A Completed Run With An Unreadable Segment](#a-completed-run-with-an-unreadable-segment). |
 | Many runs are stuck after a crash. | A cluster failure left stale runs and claims. | See [Post-Crash Recovery](post-crash-recovery.md). |
+
+## Next Steps
+
+- **[Inspect ChunkManager State](inspect.md)** — list runs and check their status
+- **[Recover Runs And Claims](recover.md)** — recover after a kill
+- **[Post-Crash Recovery](post-crash-recovery.md)** — sweep stale runs and claims after a crash

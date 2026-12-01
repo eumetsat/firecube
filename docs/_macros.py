@@ -114,7 +114,11 @@ _ENV_VARS: list[dict[str, str]] = [
     {
         "name": "FIRECUBE_DEBUG",
         "default": "unset",
-        "description": "Enables DEBUG logs for Firecube namespaces",
+        "description": (
+            "Enables DEBUG logs for Firecube namespaces. "
+            "It also prints the traceback of an unexpected error. "
+            "Accepts `1`, `true`, `yes` and `on`, in any case"
+        ),
     },
     # Tracing
     {

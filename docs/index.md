@@ -28,12 +28,12 @@ title: Firecube
     Plugins teach Firecube how to read a specific dataset. The engine
     owns the rest of the complexity.
 
--   :material-shield-check:{ .lg .middle } **[Ingestion safety](concepts/chunkmanager.md)**
+-   :material-shield-check:{ .lg .middle } **[Ingestion safety](concepts/control-plane.md)**
 
     ---
 
-    Failed runs resume where they left off. ChunkManager tracks exactly
-    what was written, so no storage inspection is required.
+    Failed runs resume where they left off. The control plane records
+    what Firecube wrote, so no storage inspection is required.
 
 -   :material-source-fork:{ .lg .middle } **[Built-in parallelism](concepts/parallelism.md)**
 

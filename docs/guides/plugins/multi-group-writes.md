@@ -1,9 +1,10 @@
-# Route Writes To Multiple Groups
+# Choose The Groups Of A Store
 
 ## Goal
 
-Write each batch to more than one group in the same Zarr store, for example
-the measurements under `data` and their flags under `flags`.
+Choose which groups a Zarr store holds. Write each batch to more than one
+group, for example the measurements under `data` and their flags under
+`flags`. Or write the cube at the store root.
 
 ## Split One Dataset Into Groups
 
@@ -53,14 +54,43 @@ def build_dataset(self, group, items, ctx):
 `zarr_schema` and names the group on each write. See
 [Declare The Schema And Index](direct-zarr.md).
 
-## DirectZarr Refuses The Root Group Beside A Named Group
+## Write The Cube At The Store Root
 
-`DirectZarrIngestor` refuses a schema that declares the root group `"/"` beside
-a named group. To write the cube at the store root, declare only
-`ZarrGroupSpec(group="/")`. For the same layout on `GenericZarrIngestor`,
-return only `["/"]` from `get_batch_groups`. See
-[Write At The Store Root](generic-zarr.md#write-at-the-store-root) and
-[Write The Cube At The Store Root](direct-zarr.md#write-the-cube-at-the-store-root).
+To write the arrays at the root of the store, use the group `"/"`. The names `"/"` and `""` both name the root group. Declare no other group beside it.
+
+`DirectZarrIngestor` refuses a schema that declares the root group beside a named group. The metadata authority of the root group covers every node of the store.
+
+With `GenericZarrIngestor`, return only `["/"]` from `get_batch_groups`. Firecube then calls `build_dataset` with `group="/"`. Return the whole dataset from that call:
+
+```python
+def get_batch_groups(self, items, ctx):
+    return ["/"]
+```
+
+With `DirectZarrIngestor`, declare one group and use `"/"` as its key in `IndexSpec.groups` and as the `group=` of every write:
+
+```python
+def zarr_schema(self, ctx: PluginContext) -> list[ZarrGroupSpec]:
+    n_times = self.resolved_index(ctx).size("/")
+    return [
+        ZarrGroupSpec(
+            group="/",
+            coord_names=frozenset({"timestamp"}),
+            attrs={"title": "My product"},
+            arrays=[...],
+        )
+    ]
+```
+
+The root group can carry attributes. Firecube refuses six reserved names, because the root document also holds the index mirror and the maintenance stamp. The [Reserved root attributes](../../reference/control-plane-spec.md#reserved-root-attributes) section lists them.
+
+A DirectZarr ingest can replace the root attributes that an operator changed. The explanation [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md) states what each write path does. To keep a changed value, declare it in `ZarrGroupSpec.attrs`.
+
+To verify the layout, open the root and leave out the `group=` argument:
+
+```python
+print(xr.open_zarr("/tmp/my_plugin_out.zarr", consolidated=False))
+```
 
 ## Verify
 

@@ -107,12 +107,26 @@ firecube ingest my_plugin \
   --option scale_factor=0.01
 ```
 
-Unknown keys fail during configuration. Options in the `x_*` namespace bypass
-the declared tiers and are intended for experimental plugin behavior.
+Options in the `x_*` namespace bypass the declared tiers. They are for
+experimental plugin behavior.
 
 Keep product identity, target, storage driver, output format, and write mode in
 their dedicated command flags. Use `--option` only for declared plugin or engine
 settings.
+
+## Know The Options Firecube Refuses
+
+Firecube validates every key before it calls a plugin hook. It refuses these keys:
+
+| Key | Error | Fix |
+|---|---|---|
+| `output_name` | [`RemovedConfigKeyError`](../../reference/errors.md#firecube.errors.RemovedConfigKeyError) | Use `--product-name` or the config key `default_product_name`. |
+| `include_patterns` | `ValueError` | Use `--input-filters` or the config key `input_filters`. |
+| A field of `ExecutionParams`, such as `write_mode` or `slot_start` | `ConfigurationError` | Pass the dedicated flag, such as `--write-mode`. |
+| Any other key that no tier declares | `ValueError` | Declare the key in the plugin configuration, or prefix it with `x_`. |
+
+The error for an unknown key names the plugin and the keys. Run
+`firecube ingest my_plugin --show-options` to list the valid keys.
 
 ## Verify
 

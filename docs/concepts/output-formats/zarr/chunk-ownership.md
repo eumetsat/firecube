@@ -1,20 +1,22 @@
 # Chunk Ownership
 
-Parallel workers must not write the same stored object. This page explains what a slot and a stored object are, why sharing one loses data, and when Firecube refuses a slot range.
+This page is for plugin authors and operators who plan parallel slot ranges. After it, you know what a slot and a stored unit are. You also know why two writers of one unit lose data and when Firecube refuses a slot range.
 
 ## What A Slot Is
 
-A slot is one step of the time axis of a product. The cadence of the axis sets the length of the step. A cadence of 3600 seconds gives one slot for each hour. Slots are numbered from 0. A slot range such as `[0, 100)` holds slots 0 to 99.
+A slot is one step of the time axis of a product. The cadence of the axis sets the length of the step. For example, a cadence of 3600 seconds gives one slot for each hour. Slots are numbered from 0. A slot range such as `[0, 100)` holds slots 0 to 99.
 
-A plugin declares how many slots the axis has with `TimeAxis.grid(...)`. It passes `slot_count` or `end_date`. It must pass one of them and never both. With `end_date`, Firecube computes the count as `(end_date - epoch) // cadence_s`. The `end_date` must align with the cadence.
+A plugin declares how many slots the axis has with `slot_count` or `end_date` of `TimeAxis.grid(...)` or `TimeAxis.observed(...)`. It passes at most one of them. With `end_date`, Firecube computes the count as `(end_date - epoch) // cadence_s`. The `end_date` must align with the cadence.
 
-Both options set how many slots the axis has. Neither option sets the chunk layout. The unit size comes from `chunks=` and `shards=` in `ZarrArraySpec`. An end date therefore does not give one-slot ranges. See [Index types](../../../reference/parallelism.md#index-types).
+If the plugin passes neither, the axis has no fixed extent. This is allowed for a Gregorian calendar. A non-Gregorian calendar requires `slot_count` and rejects `end_date`.
+
+Both options set how many slots the axis has. Neither option sets the chunk layout. The unit size comes from `chunks=` and `shards=` in `ZarrArraySpec`. An end date therefore does not give one-slot ranges. See [Index types](../../../reference/index-specification.md#index-types).
 
 ## What A Stored Unit Is
 
-Zarr stores an array as objects. A stored unit is one such object. For a sharded array, the unit is the shard. Otherwise, the unit is the chunk.
+A stored unit is the object that Zarr stores for part of an array. It is a chunk, or a shard when the array is sharded. Other pages of this section use the term as this page defines it.
 
-A time chunk of 100 means that one unit holds 100 time slots. Slots 0 to 99 share one unit, and slots 100 to 199 share the next.
+For example, take an unsharded array with a time chunk of 100. One unit then holds 100 time slots. Slots 0 to 99 share one unit, and slots 100 to 199 share the next. If the array is sharded, the shard sets the unit size instead.
 
 ```mermaid
 flowchart LR
@@ -34,7 +36,7 @@ slots 200-999`"]:::c
 
 Zarr writes one slot by reading the whole unit, changing the slot in memory, and writing the whole unit back. Two workers can write different slots of one unit. If both read before either writes, each holds a copy without the slots of the other. The worker that writes last erases the slots of the first.
 
-The diagram shows an array of 12 time slots in three units of 4 slots. Worker C has slots 0-5. Worker D has slots 6-11. The two ranges do not overlap, yet both touch unit 2.
+The example diagram shows an array of 12 time slots in three units of 4 slots. Worker C has slots 0-5. Worker D has slots 6-11. The two ranges do not overlap, yet both touch unit 2.
 
 ```mermaid
 flowchart LR
@@ -60,7 +62,7 @@ Firecube accepts worker A with slots 0-3 and worker B with slots 4-11. Their ran
 
 Firecube refuses a slot range that splits a unit of an array that the workers write. It raises `ConfigurationError` before the worker writes. A range that covers whole units passes. A range that ends at the end of the product passes.
 
-The diagram uses units of 100 slots. The ranges `[0, 100)` and `[100, 200)` pass. The ranges `[0, 150)` and `[150, 200)` share unit 2, so Firecube refuses them.
+The example diagram uses units of 100 slots. The ranges `[0, 100)` and `[100, 200)` pass. The ranges `[0, 150)` and `[150, 200)` share unit 2, so Firecube refuses them.
 
 ```mermaid
 flowchart TB
@@ -85,9 +87,9 @@ other half of unit 2`"]:::d
 
 When a worker starts, the refusal leaves the product data unchanged. A refusal in a later batch protects that batch only. Earlier batches of the run can already have written.
 
-These arrays are exempt: the time coordinate, engine-owned arrays, and static arrays.
+The refusal does not check three kinds of array: the time coordinate, engine-owned arrays and static arrays. The planner is stricter than the refusal. If the time coordinate declares chunks, `firecube zarr slots` sizes the ranges to fit them.
 
-`firecube zarr slots` plans ranges that fit the stored layout. To see a refusal and fix it, follow [Fix A Chunk Ownership Refusal](../../../operations/fix-chunk-ownership-refusal.md).
+`firecube zarr slots` plans ranges that fit the stored layout. To see a refusal and fix it, follow [Fix A Chunk Ownership Refusal](../../../operations/parallel-writes/fix-chunk-ownership-refusal.md).
 
 ## Staged Runs
 
@@ -114,30 +116,17 @@ Firecube keeps the refusal where a merge is not safe:
 - A unit whose target object has no array document.
 - A clipped unit that the target outgrew.
 
-A slot window never merges, because concurrent workers would share the unit. Before the first batch, Firecube refuses a window that splits a unit. It also refuses a window whose source does not fill a unit. [Recover A Blocked Plan](../../../operations/parallel-zarr-writes.md#recover-a-blocked-plan) lists each message and its fix.
+A slot window never merges, because concurrent workers would share the unit. Before the first batch, Firecube refuses a window that splits a unit. It also refuses a window whose source does not fill a unit. [Fix A Refused Slot Range](../../../operations/parallel-writes/fix-refused-slot-range.md) lists each message and its fix.
 
 With `--write-mode direct`, a run can update part of a unit without a merge.
 
 ## One-Slot Ranges
 
-A one-slot range needs a unit of one slot. Declare a time chunk of 1 and no shards for each array that the workers write:
-
-```python
-ZarrArraySpec(
-    name="value",
-    shape=(n_times, 4),
-    dtype=np.float32,
-    chunks=(1, 4),
-    dimension_names=("timestamp", "sample"),
-)
-```
-
-Or declare neither `chunks=` nor `shards=`. For a new array that the workers write, Firecube then uses one slot per chunk and does not shard the array. A time coordinate that declares chunks also sets the range size. Declare no chunks for it, or chunks of 1.
-
-This applies to a new array only. Firecube never changes the layout of an existing array. See [In A DirectZarrIngestor Schema](../../../guides/plugins/configure-zarr-chunking.md#in-a-directzarringestor-schema).
+A one-slot range needs a unit of one slot. The unit size comes from the layout of each array that the workers write. Firecube never changes the layout of an existing array. The plugin guide shows how to declare a layout that allows one-slot ranges. See [Use One-Slot Ranges](../../../guides/plugins/configure-zarr-chunking.md#use-one-slot-ranges).
 
 ## Next Steps
 
-- **[Fix A Chunk Ownership Refusal](../../../operations/fix-chunk-ownership-refusal.md)** - cause the refusal on a local store and fix it with planned ranges
+- **[Fix A Chunk Ownership Refusal](../../../operations/parallel-writes/fix-chunk-ownership-refusal.md)** - cause the refusal on a local store and fix it with planned ranges
 - **[How Parallel Zarr Writes Stay Safe](parallel-writes.md)** - see the slot safety model that chunk ownership supports
-- **[Run Parallel Zarr Writes](../../../operations/parallel-zarr-writes.md)** - plan ranges and start workers for your own product
+- **[Fix A Refused Slot Range](../../../operations/parallel-writes/fix-refused-slot-range.md)** - find a refusal message and its action
+- **[Run Parallel Zarr Writes](../../../operations/parallel-writes/run.md)** - plan ranges and start workers for your own product

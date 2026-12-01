@@ -6,10 +6,9 @@ dataset preparation, and time conversion.
 
 `RESERVED_ARRAY_ATTRS`, `assert_attrs_safe()`, and
 `FIRECUBE_STATIC_WRITTEN_ATTR` describe the array attribute keys Firecube
-owns for Zarr writes. The sealing marker constants are operator-tooling
-surface. `firecube zarr preallocate` and `firecube zarr consolidate-time-coord`
-stamp them. They are documented with those commands in
-[CLI reference](cli.md).
+owns for Zarr writes. The sealing marker constants are the keys that
+`firecube zarr preallocate` and `firecube zarr consolidate-time-coord` stamp.
+They are documented in the [Python API](python-api.md#firecube.ATTR_PREALLOCATED).
 
 `compare_zarr_stores()` performs a read-only, driver-aware comparison of two
 Zarr stores and returns `ZarrCompareReport`.
@@ -104,7 +103,7 @@ Zarr stores and returns `ZarrCompareReport`.
 ::: firecube.plugin_sdk.normalize_epoch_iso
 
 `coerce_to_epoch_s()` is documented with the direct-Zarr index types in
-[Index Specification](parallelism.md).
+[Index Specification](index-specification.md).
 
 ## Reserved Array Attributes
 
@@ -113,12 +112,6 @@ Zarr stores and returns `ZarrCompareReport`.
 ::: firecube.plugin_sdk.assert_attrs_safe
 
 ::: firecube.plugin_sdk.FIRECUBE_STATIC_WRITTEN_ATTR
-
-The sealing markers record who owns a time-coordinate array's values.
-`firecube zarr preallocate` stamps `ATTR_PREALLOCATED` on grid-valued
-coordinates and `ATTR_COORD_MANAGED` on observed-values coordinates it
-materializes; `firecube zarr consolidate-time-coord` stamps
-`ATTR_PREALLOCATED` together with `ATTR_CONSOLIDATED_AT`.
 
 `ATTR_PREALLOCATED` and `ATTR_COORD_MANAGED` are documented in
 [Python API](python-api.md#firecube.ATTR_PREALLOCATED).
@@ -161,5 +154,5 @@ materializes; `firecube zarr consolidate-time-coord` stamps
 
 ## See Also
 
-- [Index Specification](parallelism.md)
+- [Index Specification](index-specification.md)
 - [Storage Drivers](storage-drivers.md)

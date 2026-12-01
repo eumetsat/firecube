@@ -2,7 +2,8 @@
 
 Use these pages to operate the `.firecube/` control plane for one product.
 ChunkManager commands inspect and change product-local run history, span
-records, write claims, the checkpoint, and cleanup state.
+records, write claims, and the checkpoint. See
+[What A Product Holds](../../concepts/control-plane.md) for the record kinds.
 
 ## Command Groups
 
@@ -15,6 +16,22 @@ records, write claims, the checkpoint, and cleanup state.
 | `firecube chunks delete-span` | Delete storage chunks described by span records. |
 | `firecube chunks compact` | Check or rebuild the checkpoint. |
 
+## Find The Page For Your Situation
+
+| Situation | Page |
+|---|---|
+| You want to see runs, claims, records or the checkpoint. | [Inspect ChunkManager State](inspect.md) |
+| A kill stopped a command, or a claim blocks a command. | [Recover Runs And Claims](recover.md) |
+| A run recorded `failed` and you want to run it again. | [Resume After A Failed Batch](recover-failed-batch.md) |
+| A crash left many stale runs and claims. | [Post-Crash Recovery](post-crash-recovery.md) |
+| `chunks runs list` shows a run with the status `damaged`. | [Abandon A Damaged Run](abandon-damaged-run.md) |
+| A command refuses because an upgrade stopped while an older writer ran. | [Finish An Interrupted Upgrade](recover-interrupted-upgrade.md) |
+| You want to delete tracked records or storage objects. | [Delete Records And Data](delete-data-and-records.md) |
+| You want to delete the data of a span or write a range again. | [Delete Spans And Reingest A Range](delete.md) |
+| The checkpoint is missing or damaged. | [Checkpoint](compact.md) |
+
+For the meaning of a run, a claim and the word stale, see [Runs, Claims And Staleness](../../concepts/runs-and-claims.md).
+
 ## Locate The Product
 
 Pass the product URI through `-t/--target` so the command locates the product
@@ -25,47 +42,23 @@ If the store records no label, the command exits 2 and names `firecube adopt`.
 firecube chunks list --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
-Expected output resembles:
-
-```text
-Product    Key                       Type   Size (MB)  Date
-------------------------------------------------------------------
-MY_PRODUCT span_<run>_batch_0001...  span   0.0        2026-06-03 ...
-MY_PRODUCT span_<run>_batch_0000...  span   0.0        2026-06-03 ...
-
-Summary: 3 chunks, 0.0 MB total
-```
-
 `firecube chunks` may also print storage-configuration log lines when logging
 is enabled. The command result is the table or JSON payload.
 
-## Storage Configuration For Deletion
+## Choose A Scope
 
-If you pass the product URI to `--target`, the URI names the product.
-Then `chunks delete` needs no storage type, no storage driver and no `[storage]`
-section. The command deletes the storage objects through a filesystem bound to
-that product. This holds for a dry run and for a real run.
+`chunks list`, `chunks claims list` and `chunks delete` take `--target` or `--all-products`. A run with neither flag exits 2. A run with both flags exits 2 too. Both runs print `Provide exactly one of --target or --all-products.`
 
-A `[storage]` target path in the configuration does not change where a run with
-a product URI deletes.
+Every other `chunks` command takes `--target` and no `--all-products`. Without `--target`, such a command exits 2 and prints `Error: Missing option '-t' / '--target'.`
 
-The URI does not supply S3 access. If the URI starts with `s3://`, the command
-uses the default driver and the normal credential chain of that driver. Anonymous
-access is off. Make working credentials available before you run the command. If
-you use a custom endpoint, set it in the storage configuration.
+A `chunks` command with `--target` reads the endpoint and keys only if `FIRECUBE_STORAGE_TYPE` is set or `config.toml` has a `[storage]` section.
 
-`--all-products` still needs a storage configuration. Define a `[storage]` section
-with a base path in the configuration file, or set `FIRECUBE_TARGET_PATH`.
-Without a base, the run exits 2 before it deletes or previews any record. The
-run skips a product that records no label and prints a line on stderr.
-
-Every ChunkManager command needs a scope. A run with neither `--target` nor
-`--all-products` exits 2. A run with both flags exits 2 too. Both runs print
-`Provide exactly one of --target or --all-products.`
+`--all-products` needs a storage configuration. For the setup, see [Storage Setup For `--all-products`](delete-data-and-records.md#preflight).
 
 ## Next Steps
 
 - **[Inspect ChunkManager State](inspect.md)** — list records, runs, claims, or the checkpoint
 - **[Recover Runs And Claims](recover.md)** — recover a stuck run or stale claim
-- **[Delete And Reingest](delete.md)** — run cleanup or reingestion workflows
+- **[Delete Records And Data](delete-data-and-records.md)** — delete tracked records and storage objects
+- **[Delete Spans And Reingest A Range](delete.md)** — delete the data of a span or write a range again
 - **[Checkpoint](compact.md)** — check or rebuild the checkpoint that readers start from

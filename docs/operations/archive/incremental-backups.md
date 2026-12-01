@@ -1,6 +1,6 @@
 # Back Up A Product With Incremental Backups
 
-Use this guide to keep the chunk bytes of a product in a chain of zip archives. The first archive is a full backup. Each later archive is an incremental backup that holds only what changed.
+This guide is for the operator who keeps a product safe with backups. After it, you can write a chain of zip archives, check each link and restore the newest state. The first archive is a full backup. Each later archive is an incremental backup that holds only what changed.
 
 You run the backup by hand, once for each state that you want to keep. A backup captures the product at the moment of the archive. It does not protect the live product between backups.
 
@@ -34,7 +34,7 @@ Archive created: /data/archives/MY_PRODUCT-full.zip
 
 Note the snapshot id. It names this backup in the next step.
 
-A release copied to a local `.zip` file is also a full backup. Create it with `firecube release create <version> --output <file>.zip`. The version then names the backup. See [Create A Release](../maintenance/create-a-release.md).
+A release copied to a local `.zip` file is also a full backup. Create it with `firecube release create <version> --output <file>.zip`. The version then names the backup. See [Create A Release](../releases/create.md).
 
 ## Write The Next Backup
 
@@ -92,13 +92,7 @@ Validate the file:
 firecube archive validate --archive "file:///data/archives/MY_PRODUCT-3.zip"
 ```
 
-Expected output:
-
-```text
-VALID: /data/archives/MY_PRODUCT-3.zip (no issues)
-```
-
-`archive validate` tests one file. A restore tests the whole chain before it writes.
+The command prints `VALID:` and exits 0 for a good file. See [Validate Integrity](inspect.md#validate-integrity). `archive validate` tests one file. A restore tests the whole chain before it writes.
 
 ## Restore From The Newest Backup
 
@@ -178,4 +172,5 @@ Do not overwrite an archive that a later archive names as its predecessor. A res
 - **[Create Archives](create.md#create-an-incremental-archive)** — the rules and refusals of `--since`
 - **[Restore Archives](restore.md)** — the options of `archive restore` and the restore of one archive
 - **[Inspect And Validate Archives](inspect.md)** — the other archive commands
-- **[Create A Release](../maintenance/create-a-release.md)** — copy a release to a full zip backup
+- **[Read A Release With Xarray](read-a-release-with-xarray.md)** — open the data of a backup with xarray
+- **[Create A Release](../releases/create.md)** — copy a release to a full zip backup

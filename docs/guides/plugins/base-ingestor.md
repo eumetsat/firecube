@@ -105,7 +105,8 @@ not provide an output writer or write coordination.
 See [Plugin Extensions](extensions.md#custom-pipeline-lifecycle) for the call
 shape and compatibility limits.
 
-For temporary readers, use [Discover Zipped Data](discover-zipped-data.md).
+For temporary readers, use
+[Manage Temporary Readers](extensions.md#manage-temporary-readers).
 A custom pipeline owns its cleanup boundary, including resources acquired before
 setup fails. The engine does not automatically manage a `BatchResourceRegistry`.
 
@@ -140,6 +141,7 @@ conflict handling, partial-write cleanup, and recovery before deployment.
 
 ## Next Steps
 
+- **[How A Plugin Runs](../../concepts/plugin-model.md)** — see the order in which Firecube calls the hooks
 - **[Plugin Extensions](extensions.md)** — add DuckDB or gridding capabilities
 - **[Hooks & Lifecycle](../../reference/hooks.md)** — look up the batch and result contract
 - **[Package and Register a Plugin](contract.md)** — verify the distribution entry point

@@ -11,7 +11,7 @@ Import only from these modules. Other Firecube modules can change without notice
 
 !!! warning "Deprecated modules"
 
-    The modules `firecube.ingestor.api` and `firecube.core.api` are deprecated. Import from `firecube.plugin_sdk` instead. Firecube will remove both modules in v0.2.0.
+    Firecube removes `firecube.ingestor.api` and `firecube.core.api` in v0.2.0. See [Plugin SDK](plugin-sdk.md#deprecated-modules).
 
 The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.extensions`. The Python API page documents the top-level `firecube` module.
 
@@ -57,18 +57,18 @@ The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.exten
 
     ---
 
-    The error types Firecube raises and plugins may raise or catch.
+    The error types that a plugin can raise or catch.
 
     [:octicons-arrow-right-24: Exceptions](exceptions.md)
 
--   :material-arrow-split-vertical:{ .lg .middle } **Slot-Range Parallelism**
+-   :material-arrow-split-vertical:{ .lg .middle } **Index Specification**
 
     ---
 
-    Types and methods for parallel `DirectZarrIngestor` writes across
-    disjoint slot ranges.
+    The types that declare and resolve the index of a `DirectZarrIngestor`
+    plugin: `TimeAxis`, `IndexSpec` and `ItemInfo`.
 
-    [:octicons-arrow-right-24: Slot-Range Parallelism](parallelism.md)
+    [:octicons-arrow-right-24: Index Specification](index-specification.md)
 
 -   :material-toy-brick:{ .lg .middle } **Extensions**
 
@@ -96,6 +96,15 @@ The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.exten
 
     [:octicons-arrow-right-24: Python API](python-api.md)
 
+-   :material-alert-octagon:{ .lg .middle } **Errors**
+
+    ---
+
+    The errors that a call of `firecube.Product` raises, from
+    `firecube.errors`.
+
+    [:octicons-arrow-right-24: Errors](errors.md)
+
 -   :material-tools:{ .lg .middle } **Core Utilities**
 
     ---
@@ -121,6 +130,15 @@ The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.exten
     The complete `firecube` command tree, generated from the live CLI.
 
     [:octicons-arrow-right-24: CLI Reference](cli.md)
+
+-   :material-console-line:{ .lg .middle } **CLI Conventions**
+
+    ---
+
+    The rules that every `firecube` command follows: flags, URIs and exit
+    codes.
+
+    [:octicons-arrow-right-24: CLI Conventions](cli-conventions.md)
 
 -   :material-chart-line:{ .lg .middle } **Observability**
 

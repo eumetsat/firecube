@@ -249,73 +249,7 @@ The list contains `2049-02-30T00:00:00`.
 
 ## Append Datasets With A Calendar
 
-A `GenericZarrIngestor` plugin needs no declaration. Build the `xarray.Dataset` with a calendar-aware time coordinate. Open the files as in the plugin above, or use `xr.date_range(..., calendar="360_day", use_cftime=True)`. Xarray then writes the `units` and `calendar` attributes on append. Firecube decodes them when it orders and deduplicates appends in both write modes. The [Append Datasets To Zarr](generic-zarr.md) guide shows the plugin. Only the `read_dataset` body changes. Both examples register `my_plugin`. Replace the `ingestor.py` of the first example with the plugin of that guide, and reinstall the project. Do not register two plugins with the same ID.
-
-```python
-with xr.open_dataset(path, decode_times=xr.coders.CFDatetimeCoder(use_cftime=True)) as dataset:
-    return dataset.load()
-```
-
-Create two batches of five daily files. The first batch starts on 2049-01-01. The second batch starts on 2049-01-06:
-
-```python
-from pathlib import Path
-
-import numpy as np
-import xarray as xr
-
-days = xr.date_range("2049-01-01", periods=10, freq="1D", calendar="360_day", use_cftime=True)
-for number, day in enumerate(days):
-    folder = Path("first-batch" if number < 5 else "second-batch")
-    folder.mkdir(exist_ok=True)
-    daily = xr.Dataset(
-        {"value": ("time", np.array([number], dtype=np.float32))},
-        coords={"time": [day]},
-    )
-    daily.to_netcdf(folder / f"day_{number:03d}.nc", engine="h5netcdf")
-```
-
-Ingest the first batch:
-
-```bash
-firecube ingest my_plugin \
-  --input-data "file://$PWD/first-batch" \
-  --target file:///tmp/my_plugin_out.zarr \
-  --product-name my_plugin \
-  --write-mode direct
-```
-
-Firecube refuses a second run into the same store unless you opt in. Add `--option resume_existing=true` to append new timestamps:
-
-```bash
-firecube ingest my_plugin \
-  --input-data "file://$PWD/second-batch" \
-  --target file:///tmp/my_plugin_out.zarr \
-  --product-name my_plugin \
-  --write-mode direct \
-  --option resume_existing=true
-```
-
-Verify that both batches landed and the calendar survived:
-
-```bash
-python -c "
-import xarray as xr
-ds = xr.open_zarr('/tmp/my_plugin_out.zarr', group='default', consolidated=False)
-print(ds.sizes['time'], ds['time'].encoding['units'], ds['time'].encoding['calendar'])
-print(ds['time'].values[[0, -1]])
-"
-```
-
-The expected output for ten daily files that start on 2049-01-01 in the `360_day` calendar, five for each run, is:
-
-```text
-10 days since 2049-01-01 360_day
-[cftime.Datetime360Day(2049, 1, 1, 0, 0, 0, 0, has_year_zero=True)
- cftime.Datetime360Day(2049, 1, 10, 0, 0, 0, 0, has_year_zero=True)]
-```
-
-Compare the calendar, the count and the two dates with the example. Xarray chooses the text of `units`.
+A `GenericZarrIngestor` plugin declares no calendar. The steps for that class are in [Append Datasets With A Calendar](append-with-a-calendar.md).
 
 ## Common Mistakes
 
@@ -330,12 +264,12 @@ Compare the calendar, the count and the two dates with the example. Xarray choos
 | Running `firecube ingest` into a target that is not preallocated | Run `firecube zarr preallocate` first. |
 | Declaring `TimeAxis.observed` with a calendar | Use `TimeAxis.grid` with dates on the grid. |
 | Preallocating again after you change the epoch, `units` or calendar | Firecube refuses and writes no data. Keep the declaration, or preallocate a new target. |
-| Running `firecube archive create --target file:///tmp/my_product.zarr --archive file:///tmp/my_product.tgm` (short flags `-t` and `-a`) on a calendar cube | Without the tensogram extra, the command exits with an error. Install it with `uv pip install 'firecube[tensogram]'`. With the extra, the default `tensogram` format cannot carry `units` and `calendar`, so Firecube refuses the cube. Add `--archive-format zip` and use a `.zip` archive path. A zip archive keeps the whole store, and `firecube archive restore --archive <zip> --target <uri>` returns the coordinate with its `units` and `calendar`. Restoring a `.tgm` archive does not restore the CF `units` and `calendar` of a time coordinate. |
-| Running `firecube chunks list --target file:///tmp/my_product.zarr --time-range 2049-02-01:2049-03-01` (short flag `-t`) on a `360_day` store, or the same filter with `firecube chunks delete` | Firecube reads the recorded span bounds as Gregorian dates. If a bound is not a Gregorian date, such as 30 February, the command exits with an error that names the span. `delete` removes nothing. |
-| Appending a Gregorian batch to a `360_day` store | The batch fails, Firecube records the run as failed and appends nothing. Build the batch on the calendar of the store. |
+| Archiving a calendar cube with `--archive-format tensogram` | Use the default zip format. Tensogram carries no CF time encoding, so Firecube refuses a cube with a non-Gregorian time coordinate. See [Work With Tensogram Archives](../../operations/archive/tensogram.md). |
+| Filtering a `360_day` store with `firecube chunks list --time-range` or `firecube chunks delete --time-range` | Firecube reads the recorded span bounds as Gregorian dates. If a bound is not a Gregorian date, such as 30 February, the command exits with an error that names the span. `delete` removes nothing. |
 
 ## Next Steps
 
 - **[Declare The Schema And Index](direct-zarr.md)** - the full plugin contract this page builds on
-- **[Index Specification Reference](../../reference/parallelism.md#firecube.plugin_sdk.RegularTimeAxis)** - `calendar`, `units` and `slot_count` on the time axes
-- **[Run Parallel Zarr Writes](../../operations/parallel-zarr-writes.md)** - preallocate, plan and start workers
+- **[Index Specification Reference](../../reference/index-specification.md#firecube.plugin_sdk.RegularTimeAxis)** - `calendar`, `units` and `slot_count` on the time axes
+- **[Append Datasets With A Calendar](append-with-a-calendar.md)** - the same calendar on a `GenericZarrIngestor` plugin
+- **[Run Parallel Zarr Writes](../../operations/parallel-writes/run.md)** - preallocate, plan and start workers
