@@ -1,4 +1,4 @@
-# What The Rechunk Gates Protect
+# Rechunk Gates
 
 Operators who meet a rechunk refusal read this page to learn which risk each gate of `firecube zarr rechunk` closes. After it, you understand why the command refuses a source or an output.
 
@@ -12,13 +12,52 @@ The pin is the record that detects a change of the source during the copy. A sna
 
 With an inventory, the command hashes the source again after the copy and compares the digests. With a pinned release, every payload read names the recorded version, so the copy cannot read a newer object. The pin detects a change. It does not stop a writer.
 
-The command refuses a source that has no pin and exits 2. The refusal is a gate and not a courtesy. Without a pin, the command cannot tell a source that changed from a source that was always so. [Pin A Source](../../operations/zarr/snapshots/take.md#pin-a-source) states which pin wins.
+The command refuses a source that has no pin and exits 2. The refusal is a gate and not a courtesy. Without a pin, the command cannot tell a source that changed from a source that was always so.
+
+Five rules decide which pin holds the source:
+
+- For a fresh copy, the pin with the newest snapshot holds the source.
+- A rerun or a resume of a copy keeps the pin that its journal recorded.
+- A newer snapshot without an inventory does not remove an older pin.
+- If the live metadata documents differ from the documents of the pin, the command refuses and exits 1.
+- If the source has no pin, the command refuses and exits 2.
+
+With a pinned release, the checks of the metadata documents read the live source. The verification of the output also reads the live source. A pinned release needs the `fsspec` storage driver. A release that copies the product with `--output` does not pin the source.
+
+### Example: A Source Without A Pin
+
+This example rechunks a product that no snapshot with an inventory pins. The command runs without `--dry-run`:
+
+```bash
+firecube zarr rechunk \
+  --target file:///data/products/gate.zarr \
+  --output file:///data/products/gate_out.zarr \
+  --chunks time=4,lat=3,lon=3
+```
+
+```text
+memory budget 2147483648 bytes, 4 workers
+Error: The source file:///data/products/gate.zarr cannot be read under a stated guarantee: it has no metadata snapshot with an inventory and no pinned release. A rechunk reads a source that its newest metadata snapshot with an inventory or a pinned release pins: run firecube snapshot take --target file:///data/products/gate.zarr --inventory first.
+```
+
+The command exits 2. The message names the command that creates the pin. The command wrote nothing.
 
 ## The Changed-Metadata Gate
 
 The plan comes from the metadata documents of the source. A plan built from documents that differ from the pin would describe a source that the pin does not describe.
 
 The command compares the live metadata documents with the snapshot of the pin before it takes the claims. It compares them again after it holds the claims. If a document was added, removed or changed, the command exits 1 and names the first document. A dry run makes the same comparison.
+
+### Example: A Source Whose Metadata Changed
+
+This example pins the source with `firecube snapshot take --inventory`. A script then sets the attribute `units` on the array `temperature`. The same rechunk command now refuses:
+
+```text
+memory budget 2147483648 bytes, 4 workers
+Error: The metadata of file:///data/products/gate.zarr changed since its snapshot 7746921f6af82f12bca26f6ca9a679b619ab451f776ea7cd74e15f7afd764abe, first at temperature/zarr.json: 1 documents differ. Run firecube snapshot take --target file:///data/products/gate.zarr --inventory before the rechunk.
+```
+
+The command exits 1. The message names `temperature/zarr.json` as the first document that differs. Pin the source again to continue.
 
 ## The Claims On Both Stores
 
@@ -58,7 +97,7 @@ The command uses the record on three occasions:
 
 ## Next Steps
 
-- **[Verify A Rechunked Product](../../operations/zarr/rechunk/verify.md)** — find the record and reuse the copy
-- **[Prepare A Source For A Rechunk](../../operations/zarr/rechunk/prepare-a-source.md)** — meet the gates before the run
-- **[What A Rechunk Does And What It Costs](rechunk.md)** — the phases of a run and their cost
-- **[Runs, Claims And Staleness](../runs-and-claims.md)** — when a claim counts as stale
+- **Task:** [Prepare A Source For A Rechunk](../../operations/zarr/rechunk/prepare-a-source.md) — meet the gates before the run
+- **Task:** [Verify A Rechunked Product](../../operations/zarr/rechunk/verify.md) — find the record and reuse the copy
+- **Next concept:** [Rechunking](rechunk.md) — the phases of a run and their cost
+- **Next concept:** [Runs, Claims And Staleness](../runs-and-claims.md) — when a claim counts as stale

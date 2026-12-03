@@ -105,8 +105,8 @@ A Zarr format 2 store refuses every data writer. The refusal exits 2, comes befo
 
 ## Next Steps
 
-- **[Change Metadata Of An Adopted Store](change-metadata-of-an-adopted-store.md)** — tutorial: add a title and compare snapshots
-- **[Take A Snapshot](snapshots/take.md)** — record the state of the adopted store
-- **[Change Zarr Metadata](change-metadata.md)** — change attributes of an adopted store
-- **[Adopt And Index](adopt-and-index.md)** — read the resolved index of the product
-- **[Zarr Products](index.md)** — choose the next command for the adopted store
+- **Task:** [Change Metadata Of An Adopted Store](change-metadata-of-an-adopted-store.md) — tutorial: add a title and compare snapshots
+- **Next task:** [Take A Snapshot](../snapshots/take.md) — record the state of the adopted store
+- **Next task:** [Change Zarr Metadata](change-metadata.md) — change attributes of an adopted store
+- **Task:** [Adopt And Index](adopt-and-index.md) — read the resolved index of the product
+- **Task:** [Zarr Products](index.md) — choose the next command for the adopted store

@@ -6,7 +6,7 @@ The method returns a read-only Zarr store. Every read names the version identifi
 
 ## Prerequisites
 
-- Make sure that the release is pinned. See [The Two Kinds](index.md#the-two-kinds).
+- Make sure that the release is pinned. See [Pinned Releases](../../concepts/versioning/pinned-releases.md).
 - Use an S3 product on the `fsspec` driver. `open_product` uses that driver by
   default. The `obstore` driver cannot read an object by version.
 - Build the storage settings with `StorageDriverConfig.from_options`. The Python door reads no `FIRECUBE_*` variable. See [Configure S3 Access](../s3-access.md#from-python).
@@ -47,6 +47,6 @@ The method raises these errors:
 
 ## Next Steps
 
-- **[Read A Release With Xarray](../archive/read-a-release-with-xarray.md)**: open a copied release from its `.zip` artifact
-- **[Export A Pinned Release](export.md)**: copy the pinned bytes to an artifact
-- **[Releases](index.md)**: the list of actions
+- **Task:** [Read A Release With Xarray](read-a-release-with-xarray.md) opens a copied release from its `.zip` artifact.
+- **Task:** [Export A Pinned Release](export.md) copies the pinned bytes to an artifact.
+- **Task:** [Releases](index.md) lists the actions.

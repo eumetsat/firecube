@@ -7,7 +7,7 @@ The command reads each object at the version identifier that the release pins. A
 ## Prerequisites
 
 - Make sure that the release is pinned. A copied release holds its bytes in its
-  artifact already. See [The Two Kinds](index.md#the-two-kinds).
+  artifact already. See [Releases](../../concepts/versioning/releases.md#the-content-of-a-release).
 - Use an S3 product and `--storage-driver fsspec`. The `obstore` driver cannot
   read an object by version.
 - Choose a destination where nothing exists.
@@ -69,7 +69,7 @@ For `records no product label`, see [Create A Release](create.md#failure-recover
 
 ## Next Steps
 
-- **[Verify A Release](verify.md)**: verify a release against its inventory
-- **[Create A Release](create.md)**: build a pinned release with `--retain-versions`
-- **[Read A Pinned Release From Python](read-a-pinned-release.md)**: read the pinned bytes without a copy
-- **[Releases](index.md)**: the list of actions
+- **Next task:** [Verify A Release](verify.md) verifies a release against its inventory.
+- **Next task:** [Read A Pinned Release From Python](read-a-pinned-release.md) reads the pinned bytes without a copy.
+- **Task:** [Create A Release](create.md) builds a pinned release with `--retain-versions`.
+- **Task:** [Releases](index.md) lists the actions.

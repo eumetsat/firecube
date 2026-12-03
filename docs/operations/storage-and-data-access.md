@@ -1,6 +1,6 @@
 # Storage And Data Access
 
-Use this page when you must get data into a product or reach a product in storage. After it, you know which page to open for your source, your storage and your door, the command line or Python.
+This page is for operators who must get data into a product or reach a product in storage. After it, you know which page to open for your source, your storage and your door, the command line or Python.
 
 ## Choose A Page
 
@@ -10,7 +10,7 @@ Use this page when you must get data into a product or reach a product in storag
 | Ingest from a Python script | [Ingest A Product From Python](ingest-from-python.md) |
 | Archive a product and restore the archive from a script | [Archive And Restore From Python](archive/archive-from-python.md) |
 | Ingest the granules of a STAC collection | [Ingest From A STAC API](ingest-from-a-stac-api.md) |
-| Publish an Intake catalog for a finished product | [Create an Intake Catalog](intake-catalog.md) |
+| Publish an Intake catalog for a finished product | [Create An Intake Catalog](intake-catalog.md) |
 | Set up the storage for `--all-products` | [Delete Records And Data](chunk-manager/delete-data-and-records.md#preflight) |
 
 ## Source URI Kinds
@@ -38,6 +38,6 @@ The command line and Python read their storage settings from different places. T
 
 ## Next Steps
 
-- **[Configuration Model](../concepts/configuration.md)**: which input belongs on the command line, in the environment or in the config file.
-- **[Product Storage](../concepts/storage.md)**: where Firecube writes a product, and how to choose a driver and a write mode.
-- **[Operations Overview](index.md)**: every operations page.
+- **Concept:** [Configuration Model](../concepts/configuration.md). Which input belongs on the command line, in the environment or in the config file.
+- **Concept:** [Product Storage](../concepts/storage.md). Where Firecube writes a product, and how to choose a driver and a write mode.
+- **Task:** [Operations Overview](index.md). Every operations page.

@@ -71,6 +71,6 @@ If the command refuses a plan, find the message in [Fix A Refused Slot Range](fi
 
 ## Next Steps
 
-- **[Start And Verify Workers](start-workers.md)** - start one worker for each planned range
-- **[Run Parallel Zarr Writes](run.md)** - see the four steps in order
-- **[Fix A Refused Slot Range](fix-refused-slot-range.md)** - find a refusal message and its action
+- **Next task:** [Start And Verify Workers](start-workers.md) - start one worker for each planned range
+- **Task:** [Run Parallel Zarr Writes](run.md) - see the four steps in order
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action

@@ -102,12 +102,32 @@ class Product:
 
     @property
     def identity(self) -> ProductIdentity:
-        """The product's URI, control root, format and label; readable after the block ends."""
+        """The product's URI, control root, format and label; readable after the block ends.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                identity = product.identity
+            print(identity.product_name, identity.product_uri.to_str(), identity.format)
+            ```
+        """
         return self._handle.identity
 
     @property
     def label(self) -> str:
-        """The product label of the store; readable after the block ends."""
+        """The product label of the store; readable after the block ends.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                label = product.label
+            print(label)
+            ```
+        """
         return self._handle.label
 
     @property
@@ -118,47 +138,130 @@ class Product:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for run in product.records.list_runs(status="complete"):
+                    print(run.run_id, run.status)
+            ```
         """
         return self._core_handle().records
 
     @property
     def advise(self) -> ProductAdvise:
-        """The read-only advice commands of the product; they need a product opened as zarr."""
+        """The read-only advice commands of the product; they need a product opened as zarr.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                print(product.advise.batch_size(group="F024/FWI").recommended)
+            ```
+        """
         return ProductAdvise(self._core_handle())
 
     @property
     def archive(self) -> ProductArchive:
-        """The archive commands of the product."""
+        """The archive commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                plan = product.archive.create("file:///data/archives/MY_PRODUCT.zip", dry_run=True)
+                print(plan.archive_format, plan.archive_path)
+            ```
+        """
         return ProductArchive(self._core_handle())
 
     @property
     def catalog(self) -> ProductCatalog:
-        """The catalog commands of the product."""
+        """The catalog commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                catalog = product.catalog.intake("my_plugin", collection_id="my-collection")
+            ```
+        """
         return ProductCatalog(self._core_handle())
 
     @property
     def chunks(self) -> ProductChunks:
-        """The chunk record commands of the product: deletion, runs, claims and the checkpoint."""
+        """The chunk record commands of the product: deletion, runs, claims and the checkpoint.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                plan = product.chunks.delete_plan(pattern=["F024/FWI/*"])
+                print(plan.count)
+            ```
+        """
         return ProductChunks(self._core_handle())
 
     @property
     def parquet(self) -> ProductParquet:
-        """The Parquet commands of the product; they need a product opened as parquet."""
+        """The Parquet commands of the product; they need a product opened as parquet.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.parquet", format="parquet") as product:
+                print(product.parquet.validate().is_valid)
+            ```
+        """
         return ProductParquet(self._core_handle())
 
     @property
     def release(self) -> ProductRelease:
-        """The release commands of the product."""
+        """The release commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                print(product.release.verify().holds)
+            ```
+        """
         return ProductRelease(self._core_handle())
 
     @property
     def snapshot(self) -> ProductSnapshot:
-        """The metadata snapshot commands of the product."""
+        """The metadata snapshot commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                preview = product.snapshot.take(trigger="check", consistency="observation", dry_run=True)
+            ```
+        """
         return ProductSnapshot(self._core_handle())
 
     @property
     def zarr(self) -> ProductZarr:
-        """The Zarr maintenance commands of the product."""
+        """The Zarr maintenance commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                print(product.zarr.validate(group="F024/FWI", time_dim="timestamp").is_valid)
+            ```
+        """
         return ProductZarr(self._core_handle())
 
     def ingest(
@@ -249,6 +352,18 @@ class Product:
             ManifestError: The run starts on a thread other than the main thread.
             ResumeConflictError: The run would write time steps a finished run wrote,
                 and neither `resume_existing` nor `force_reingest` is set.
+
+        Examples:
+            Open a new store with `require_label=False`, so the first run records the plugin's label:
+
+            ```python
+            import firecube
+
+            uri = "file:///data/products/MY_PRODUCT.zarr"
+            with firecube.open_product(uri, format="zarr", require_label=False) as product:
+                result = product.ingest("my_plugin", sources="file:///data/incoming", write_mode="direct")
+                print(result.run_id, product.label)
+            ```
         """
         return run_ingest(
             self,
@@ -291,6 +406,18 @@ class Product:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            Open an unlabelled store under the label to record, then preview the adoption:
+
+            ```python
+            import firecube
+
+            uri = "file:///data/products/MY_PRODUCT.zarr"
+            with firecube.open_product(uri, format="zarr", product_name="MY_PRODUCT", require_label=False) as product:
+                result = product.adopt(dry_run=True)
+                print(result.outcome, result.label_recorded)
+            ```
         """
         return adopt_product(
             self._core_handle(),
@@ -345,6 +472,14 @@ def open_product(
         ProductLabelMismatchError: The store records a label other than `product_name`.
         ManifestError: The stamp or a control-plane record cannot be read.
         ProductLabelConflictError: An unstamped store's records name several labels.
+
+    Examples:
+        ```python
+        import firecube
+
+        with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+            print(product.label, product.identity.format)
+        ```
     """
     with _core_open.open_product(
         target,
@@ -391,6 +526,14 @@ def list_products(
         ValueError: `base` is not a storage URI.
         ManifestError: A store's stamp, run record or claim record cannot be read.
         ProductLabelConflictError: An unstamped store's records name several labels.
+
+    Examples:
+        ```python
+        import firecube
+
+        for found in firecube.list_products("file:///data/products"):
+            print(found.uri.to_str(), found.label)
+        ```
     """
     uri = base if isinstance(base, StorageUri) else StorageUri.parse(base)
     # The scan root names no product, so no label is expected of whatever is stored there.

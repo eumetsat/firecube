@@ -143,8 +143,8 @@ For tabular Parquet output:
 
 ## Next Steps
 
-- **[Run In Production](run-in-production.md)** — set up an unattended job
-- **[Benchmarks](../concepts/benchmarks.md)** — compare measured workload profiles
-- **[Parallelism](../concepts/parallelism.md)** — choose safe concurrency
-- **[Metrics](../concepts/observability/metrics.md)** — inspect timing and throughput signals
-- **[Observability Reference](../reference/observability.md)** — find metric names and environment variables
+- **Next task:** [Run In Production](run-in-production.md). Set up an unattended job.
+- **Concept:** [Benchmarks](../concepts/benchmarks.md). Compare measured workload profiles.
+- **Concept:** [Parallelism](../concepts/parallelism.md). Choose safe concurrency.
+- **Concept:** [Metrics](../concepts/observability/metrics.md). Inspect timing and throughput signals.
+- **Reference:** [Observability Reference](../reference/observability.md). Find metric names and environment variables.

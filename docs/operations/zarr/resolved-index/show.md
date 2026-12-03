@@ -79,6 +79,6 @@ An `integer` group prints a note on stderr and no timestamps. So does an `irregu
 
 ## Next Steps
 
-- **[Verify The Resolved Index](verify.md)** — verify the record against the root attributes and the plugin
-- **[Rebuild The Resolved Index](rebuild.md)** — write a missing record
-- **[Adopt And Index](../adopt-and-index.md)** — choose the next command
+- **Next task:** [Verify The Resolved Index](verify.md) — verify the record against the root attributes and the plugin
+- **Task:** [Rebuild The Resolved Index](rebuild.md) — write a missing record
+- **Task:** [Adopt And Index](../adopt-and-index.md) — choose the next command

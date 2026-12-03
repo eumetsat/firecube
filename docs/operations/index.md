@@ -1,7 +1,8 @@
 # Operations
 
-Use these pages to run coordinated write workflows and to inspect, recover,
-clean up, archive, or restore Firecube products.
+Operators read these pages to run a task against a Firecube product. Each page names the command and the steps to run it. [Concepts](../concepts/index.md) explain how Firecube works. [Reference](../reference/cli.md) lists options and file formats.
+
+## Product Target
 
 Operations commands work against a product URI:
 
@@ -19,121 +20,140 @@ firecube chunks list --target "s3://bucket/products/MY_PRODUCT.zarr"
 
 Storage setup for `--all-products` is in [Delete Records And Data](chunk-manager/delete-data-and-records.md#preflight). For S3 access and the source URI kinds, see [Storage And Data Access](storage-and-data-access.md).
 
-## Common Tasks
+## Storage And Data Access
 
-### Storage And Data Access
+Use this group when you must get data into a product or reach a product in storage.
 
-| Task | Start here |
-|---|---|
-| Choose a page for your source, your storage and your door | [Storage And Data Access](storage-and-data-access.md) |
-| Configure an S3-backed ingestion | [Configure S3 Access](s3-access.md) |
-| Ingest a product from a Python script | [Ingest A Product From Python](ingest-from-python.md) |
-| Ingest from a STAC API | [Ingest From A STAC API](ingest-from-a-stac-api.md) |
-| Create an Intake catalog for a product | [Create an Intake Catalog](intake-catalog.md) |
+- [Storage And Data Access](storage-and-data-access.md): choose the page for your source, your storage and your door, the command line or Python.
+- [Configure S3 Access](s3-access.md): configure credentials and run an installed plugin against an S3 or S3-compatible product target.
+- [Ingest A Product From Python](ingest-from-python.md): run a plugin into a product from a Python script and read the run record.
+- [Ingest From A STAC API](ingest-from-a-stac-api.md): ingest the granules of one STAC API collection instead of a local directory.
+- [Create An Intake Catalog](intake-catalog.md): generate an Intake catalog for an existing Zarr or Parquet product and check that Intake resolves it.
 
-### Run And Tune
+## Production Runs
 
-| Task | Start here |
-|---|---|
-| Choose production defaults around the command | [Run In Production](run-in-production.md) |
-| Tune the speed and memory of a run | [Tune Performance](tune-performance.md) |
-| Connect metrics, logs and traces | [Enable Observability](enable-observability.md) |
+Use this group when an ingest job runs unattended, runs slowly or needs metrics, logs and traces.
 
-### Parallel Zarr Writes
+- [Run In Production](run-in-production.md): set up an unattended ingest job from CI, cron, a container or an orchestrator.
+- [Tune Performance](tune-performance.md): find the phase that dominates a slow or memory-hungry run and change the matching setting.
+- [Enable Observability](enable-observability.md): push metrics, export traces over OTLP, choose a log format and carry one run identifier.
 
-| Task | Start here |
-|---|---|
-| Find the page for a parallel write | [Parallel Zarr Writes](parallel-writes/index.md) |
-| Run several workers against one Zarr group | [Run Parallel Zarr Writes](parallel-writes/run.md) |
-| Preallocate a product before the workers start | [Preallocate A Product](parallel-writes/preallocate.md) |
-| Divide the slots among the workers | [Plan Slot Ranges](parallel-writes/plan-slot-ranges.md) |
-| Start the workers and check their results | [Start And Verify Workers](parallel-writes/start-workers.md) |
-| Fix a refused slot range | [Fix A Refused Slot Range](parallel-writes/fix-refused-slot-range.md) |
-| Fix a chunk ownership refusal, step by step | [Fix A Chunk Ownership Refusal](parallel-writes/fix-chunk-ownership-refusal.md) |
+## Parallel Zarr Writes
 
-### Zarr Products
+Use this group when several workers write one Zarr product.
 
-| Task | Start here |
-|---|---|
-| Find the page for a finished Zarr product | [Zarr Products](zarr/index.md) |
-| Choose between adopting a store and reading its resolved index | [Adopt And Index](zarr/adopt-and-index.md) |
-| Adopt a store that Firecube did not write | [Adopt A Foreign Store](zarr/adopt-a-foreign-store.md) |
-| Show the resolved index of a product | [Show The Resolved Index](zarr/resolved-index/show.md) |
-| Verify the resolved index of a product | [Verify The Resolved Index](zarr/resolved-index/verify.md) |
-| Write a missing resolved index or migrate a legacy one | [Rebuild The Resolved Index](zarr/resolved-index/rebuild.md) |
-| Recover from attrs drift or a corrupt resolved index | [Recover The Resolved Index](zarr/resolved-index/recover.md) |
-| Change the metadata of an adopted store, step by step | [Change Metadata Of An Adopted Store](zarr/change-metadata-of-an-adopted-store.md) |
-| Rechunk a Zarr product | [Rechunk A Zarr Product](zarr/rechunk/index.md) |
-| Prepare a source for a rechunk | [Prepare A Source For A Rechunk](zarr/rechunk/prepare-a-source.md) |
-| Choose the layout of a rechunk | [Choose The Layout Of A Rechunk](zarr/rechunk/choose-a-layout.md) |
-| Preview and run a rechunk | [Plan And Run A Rechunk](zarr/rechunk/plan-and-run.md) |
-| Verify a rechunked product | [Verify A Rechunked Product](zarr/rechunk/verify.md) |
-| Finish a rechunk that stopped | [Resume A Rechunk](zarr/rechunk/resume.md) |
-| Export a Zarr v2 store | [Export A Zarr v2 Store](zarr/export-zarr-v2.md) |
-| Upgrade a Zarr v2 store to v3 | [Upgrade A Zarr v2 Store To v3](zarr/upgrade/index.md) |
-| Run the upgrade of a Zarr v2 store | [Run The Upgrade](zarr/upgrade/run.md) |
-| Finish an upgrade that stopped | [Resume An Interrupted Upgrade](zarr/upgrade/resume.md) |
-| Choose between a metadata change, a snapshot and a refresh | [Metadata And Snapshots](zarr/metadata-and-snapshots.md) |
-| Change the Zarr metadata of a product | [Change Zarr Metadata](zarr/change-metadata.md) |
-| Apply a Zarr metadata revision that a plugin installs | [Apply A Zarr Metadata Revision](zarr/apply-a-metadata-revision.md) |
-| Refresh the consolidated metadata of a Zarr product | [Refresh The Consolidated Metadata Of A Zarr Product](zarr/consolidate-metadata.md) |
-| Learn what a snapshot holds | [Snapshots](zarr/snapshots/index.md) |
-| Take a snapshot of a product | [Take A Snapshot](zarr/snapshots/take.md) |
-| List or show snapshots | [List And Show Snapshots](zarr/snapshots/list-and-show.md) |
-| Compare two snapshots | [Compare Two Snapshots](zarr/snapshots/compare.md) |
-| Put the metadata of a snapshot back | [Restore A Snapshot](zarr/snapshots/restore.md) |
-| Build multiresolution layers | [Build Multiresolution Layers](zarr/multires.md) |
-| Consolidate the time coordinate of a product | [Consolidate The Time Coordinate Of A Zarr Product](zarr/consolidate-time-coord.md) |
-| Choose between a comparison and a validation | [Inspect And Validate](zarr/inspect-and-validate.md) |
-| Compare two Zarr stores | [Compare Zarr Stores](zarr/compare.md) |
-| Prove that two Zarr stores hold the same bits | [Compare Two Zarr Stores Bit For Bit](zarr/compare-strict.md) |
-| Validate a Zarr group | [Validate A Zarr Group](zarr/validate.md) |
+- [Parallel Zarr Writes](parallel-writes/index.md): find the page for your task when several workers write one Zarr product.
+- [Run Parallel Zarr Writes](parallel-writes/run.md): preallocate, plan, start the workers and verify the runs of one parallel write.
+- [Preallocate A Product](parallel-writes/preallocate.md): create or validate the shared schema of a Zarr product before the workers start.
+- [Plan Slot Ranges](parallel-writes/plan-slot-ranges.md): plan the slot ranges of the workers, choose a slot size and find the owner of each group.
+- [Start And Verify Workers](parallel-writes/start-workers.md): start one worker for each planned range and verify the runs.
+- [Fix A Refused Slot Range](parallel-writes/fix-refused-slot-range.md): find the refusal message of a slot range, apply the action and run the range again.
+- [Fix A Chunk Ownership Refusal](parallel-writes/fix-chunk-ownership-refusal.md): cause a chunk ownership refusal on a local store, then fix it with ranges that fit.
 
-### ChunkManager
+## Zarr Products
 
-| Task | Start here |
-|---|---|
-| Find the page for the `.firecube/` control plane | [ChunkManager Operations](chunk-manager/index.md) |
-| Inspect product state | [Inspect ChunkManager State](chunk-manager/inspect.md) |
-| Recover from a crashed run | [Recover Runs And Claims](chunk-manager/recover.md) |
-| Resume ingestion after a failed batch | [Resume After A Failed Batch](chunk-manager/recover-failed-batch.md) |
-| Finish an interrupted upgrade | [Finish An Interrupted Upgrade](chunk-manager/recover-interrupted-upgrade.md) |
-| Recover after a crash | [Post-Crash Recovery](chunk-manager/post-crash-recovery.md) |
-| Abandon a damaged run | [Abandon A Damaged Run](chunk-manager/abandon-damaged-run.md) |
-| Delete records and data | [Delete Records And Data](chunk-manager/delete-data-and-records.md) |
-| Delete stale spans or reingest a range | [Delete Spans And Reingest A Range](chunk-manager/delete.md) |
-| Check or rebuild the checkpoint | [Checkpoint](chunk-manager/compact.md) |
+Use this group when you change, check or move a finished Zarr product.
 
-### Archive
+- [Zarr Products](zarr/index.md): find the page for work on a Zarr product that is already written.
 
-| Task | Start here |
-|---|---|
-| Find the page for an archive task | [Archive Operations](archive/index.md) |
-| Create a portable `.zip` archive | [Create Archives](archive/create.md) |
-| Inspect or validate an archive | [Inspect And Validate Archives](archive/inspect.md) |
-| Restore an archive to Zarr | [Restore Archives](archive/restore.md) |
-| Archive and restore from a script | [Archive And Restore From Python](archive/archive-from-python.md) |
-| Back up a product with incremental backups | [Back Up A Product With Incremental Backups](archive/incremental-backups.md) |
-| Open the data of a release from its archive | [Read A Release With Xarray](archive/read-a-release-with-xarray.md) |
-| Create, inspect or restore a `.tgm` archive | [Work With Tensogram Archives](archive/tensogram.md) |
+### Adopt And Index
 
-### Maintenance
+- [Adopt And Index](zarr/adopt-and-index.md): choose between adopting a foreign store and reading, verifying or rebuilding its resolved index.
+- [Adopt A Foreign Store](zarr/adopt-a-foreign-store.md): adopt a Zarr store that Firecube did not write and run the maintenance commands on it.
+- [Show The Resolved Index](zarr/resolved-index/show.md): print the resolved-index record of a Zarr product, read it as JSON and list time-axis timestamps.
+- [Verify The Resolved Index](zarr/resolved-index/verify.md): verify that the resolved-index record of a Zarr product is sound and read each verdict.
+- [Rebuild The Resolved Index](zarr/resolved-index/rebuild.md): write a missing resolved-index record from a plugin, preview the write or migrate a legacy record.
+- [Recover The Resolved Index](zarr/resolved-index/recover.md): recover the resolved-index record of a Zarr format 3 product after attrs drift or corruption.
+- [Change Metadata Of An Adopted Store](zarr/change-metadata-of-an-adopted-store.md): create a store with xarray, adopt it, add a title and compare the snapshots.
 
-| Task | Start here |
-|---|---|
-| Find the prerequisites and the rules that every maintenance command shares | [Maintenance Operations](maintenance/index.md) |
+### Rechunk
+
+- [Rechunk A Zarr Product](zarr/rechunk/index.md): copy a finished Zarr product into a new layout and prove that the copy equals the source.
+- [Prepare A Source For A Rechunk](zarr/rechunk/prepare-a-source.md): make a finished Zarr product ready as the source of a rechunk: label, pin and no writers.
+- [Choose The Layout Of A Rechunk](zarr/rechunk/choose-a-layout.md): state the chunks, shards, codecs and chunk key encoding of the rechunk output.
+- [Plan And Run A Rechunk](zarr/rechunk/plan-and-run.md): preview and run a rechunk, then read the result as text or as JSON.
+- [Verify A Rechunked Product](zarr/rechunk/verify.md): show that the rechunk output holds the values of the source and use the copy as a source.
+- [Resume A Rechunk](zarr/rechunk/resume.md): finish a rechunk that stopped before it ended by running the same command again.
+- [Export A Zarr v2 Store](zarr/export-zarr-v2.md): write a Zarr v2 copy of a Zarr v3 product for readers of v2 and verify its values.
+
+### Upgrade
+
+- [Upgrade A Zarr v2 Store To v3](zarr/upgrade/index.md): convert a Zarr v2 store to a Zarr v3 product in place. The command writes metadata only.
+- [Run The Upgrade](zarr/upgrade/run.md): convert a small Zarr v2 store to Zarr v3 in place and check the result.
+- [Resume An Interrupted Upgrade](zarr/upgrade/resume.md): finish a Zarr upgrade that stopped before it ended, or find the refusal that blocks it.
+
+### Metadata And Snapshots
+
+- [Metadata And Snapshots](zarr/metadata-and-snapshots.md): choose between a metadata change, a snapshot and a refresh of the consolidated metadata.
+- [Change Zarr Metadata](zarr/change-metadata.md): change attributes in the metadata documents of a finished Zarr product with `zarr metadata set`.
+- [Apply A Zarr Metadata Revision](zarr/apply-a-metadata-revision.md): apply the Zarr metadata revision of a plugin to a finished product and recover from an interrupt.
+- [Refresh The Consolidated Metadata Of A Zarr Product](zarr/consolidate-metadata.md): refresh the consolidated metadata image when readers see an old array shape after an ingest.
+
+### Other Layout Commands
+
+- [Build Multiresolution Layers](zarr/multires.md): add coarser copies of a Zarr v3 latitude and longitude product for viewers.
+- [Consolidate The Time Coordinate Of A Zarr Product](zarr/consolidate-time-coord.md): rewrite the time coordinate of a local product into dense chunks and check the result.
+
+### Inspect And Validate
+
+- [Inspect And Validate](zarr/inspect-and-validate.md): choose between comparing two Zarr stores and validating one group. Every command reads only.
+- [Compare Zarr Stores](zarr/compare.md): show that two Zarr stores hold equivalent data and read the result of the comparison.
+- [Compare Two Zarr Stores Bit For Bit](zarr/compare-strict.md): prove that a copy holds the bits of its source and size the memory.
+- [Validate A Zarr Group](zarr/validate.md): validate one group of a Zarr product, bound the cost and read the JSON report.
+
+## ChunkManager
+
+Use this group when you inspect run history, free a blocked product or clean up the `.firecube/` control plane.
+
+- [ChunkManager Operations](chunk-manager/index.md): find the page for inspecting, recovering or cleaning up the `.firecube/` control plane of a product.
+- [Inspect ChunkManager State](chunk-manager/inspect.md): inspect product state before a recovery or a cleanup. The commands change nothing.
+- [Recover Runs And Claims](chunk-manager/recover.md): free a product after a kill stopped a command or a writer left a blocking claim.
+- [Resume After A Failed Batch](chunk-manager/recover-failed-batch.md): run ingestion again after a run recorded failed, keep the finished batches and check the result.
+- [Finish An Interrupted Upgrade](chunk-manager/recover-interrupted-upgrade.md): recover a store by hand when a command refuses with the message that names an interrupted upgrade.
+- [Post-Crash Recovery](chunk-manager/post-crash-recovery.md): clear stale runs and write claims in one pass after a cluster crash, an eviction or a SIGKILL.
+- [Abandon A Damaged Run](chunk-manager/abandon-damaged-run.md): abandon a run with the status damaged, which blocks writers as a started run does.
+- [Delete Records And Data](chunk-manager/delete-data-and-records.md): delete the tracked records of a product and the storage objects that they name.
+- [Delete Spans And Reingest A Range](chunk-manager/delete.md): delete the data that a span wrote and write the range again.
+- [Checkpoint](chunk-manager/compact.md): check the checkpoint of one product and write it again.
+
+## Snapshots, Releases And Archives
+
+Use this group when you keep a finished product in a known state: a snapshot, a release or an archive.
+
+### Snapshots
+
+- [Snapshots](snapshots/index.md): find the command that records, compares or restores the metadata of a Zarr product.
+- [Take A Snapshot](snapshots/take.md): capture the metadata documents of a product, pin a source with an inventory and read the consistency.
+- [List And Show Snapshots](snapshots/list-and-show.md): find the snapshots of a product and read one record.
+- [Compare Two Snapshots](snapshots/compare.md): see which metadata documents and node attributes differ between two snapshots.
+- [Restore A Snapshot](snapshots/restore.md): preview a restore, put the metadata documents of a snapshot back and recover from an interrupt.
 
 ### Releases
 
-| Task | Start here |
-|---|---|
-| Name a state of a product, keep its bytes or check it later | [Releases](releases/index.md) |
-| Create a release | [Create A Release](releases/create.md) |
-| List or show releases | [List And Show Releases](releases/list-and-show.md) |
-| Verify a release | [Verify A Release](releases/verify.md) |
-| Compare two releases | [Compare Releases](releases/compare.md) |
-| Export a pinned release | [Export A Pinned Release](releases/export.md) |
-| Read a pinned release from Python | [Read A Pinned Release From Python](releases/read-a-pinned-release.md) |
+- [Releases](releases/index.md): name one state of a finished product, keep its bytes and verify later that the state holds.
+- [Create A Release](releases/create.md): build a copied or a pinned release of a finished product and verify it.
+- [List And Show Releases](releases/list-and-show.md): find the releases of a product and read one record.
+- [Verify A Release](releases/verify.md): check that the artifact or the version pins of a release still equal its inventory.
+- [Compare Releases](releases/compare.md): see what differs between a release and the live cube, or between two releases.
+- [Export A Pinned Release](releases/export.md): copy the objects of a pinned release to a new artifact before a bucket rule destroys them.
+- [Read A Pinned Release From Python](releases/read-a-pinned-release.md): read the bytes of a pinned release from Python without a copy.
+- [Read A Release With Xarray](releases/read-a-release-with-xarray.md): open the data of a copied release, a full backup or an incremental backup with xarray.
+
+### Archives
+
+- [Archive Operations](archive/index.md): find the page for turning a finished Zarr product into a portable zip file and back.
+- [Create Archives](archive/create.md): write a full or incremental zip archive of a Zarr product, preview it and recover from a failure.
+- [Inspect And Validate Archives](archive/inspect.md): read the metadata of an archive, list its contents and validate it before a transfer.
+- [Restore Archives](archive/restore.md): restore a zip or tgm archive to a Zarr store, preview it and recover from an interrupt.
+- [Archive And Restore From Python](archive/archive-from-python.md): archive a Firecube product from a script and restore the archive.
+- [Back Up A Product With Incremental Backups](archive/incremental-backups.md): write a chain of zip archives, check each link and restore the newest state.
+- [Work With Tensogram Archives](archive/tensogram.md): create, inspect or restore a Tensogram archive.
+
+## Maintenance
+
+Use this page before you run a command that changes a finished product.
+
+- [Maintenance Operations](maintenance/index.md): read the prerequisites and the rules that every command shares when it changes a finished product.
 
 ## Safety Rules
 
@@ -145,14 +165,6 @@ Storage setup for `--all-products` is in [Delete Records And Data](chunk-manager
 - Keep `.firecube/` with the product unless you are intentionally discarding
   Firecube run history and cleanup state.
 
-## Next Steps
+## Placing A New Page
 
-- **[Storage And Data Access](storage-and-data-access.md)**: choose a page for your source, your storage and your door.
-- **[Run In Production](run-in-production.md)**: choose production defaults around the command.
-- **[Parallel Zarr Writes](parallel-writes/index.md)**: preallocate, plan, and run slot workers.
-- **[Zarr Products](zarr/index.md)**: change, check or move a finished Zarr product.
-- **[ChunkManager Operations](chunk-manager/index.md)**: operate the product-local `.firecube/` control plane.
-- **[Archive Operations](archive/index.md)**: create, inspect, validate, or restore `.zip` archives and existing `.tgm` archives.
-- **[Maintenance Operations](maintenance/index.md)**: the prerequisites and the rules that every maintenance command shares. Snapshot Metadata is under Zarr Products.
-- **[Releases](releases/index.md)**: create, list, verify, compare and export the releases of a product.
-- **[ChunkManager Records](../concepts/control-plane.md)**: understand the model before running commands.
+A task goes to the group that names what the reader runs. If no group names it, add the group to the Operations nav and to this index.

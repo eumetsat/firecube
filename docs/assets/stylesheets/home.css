@@ -1,0 +1,97 @@
+/*
+ * Copyright 2025-2026 EUMETSAT
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/* Home page: hero and alternating bands. Every selector starts with .fc-. */
+.fc-hero {display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3rem; align-items: center; padding: 1rem 0 2.5rem;}
+.fc-hero .fc-logo {width: 10rem; margin: 0;}
+.fc-hero h1 {margin: 0 0 .8rem; font-weight: 700; line-height: 1.2;}
+.fc-hero p {font-size: .95rem; color: var(--md-default-fg-color--light);}
+
+.fc-band, .fc-two {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 2.5rem; align-items: center;}
+.fc-band {padding: 2.5rem 0; border-top: .05rem solid var(--md-default-fg-color--lightest);}
+.fc-band--flip {grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);}
+.fc-band--flip > .fc-text {order: 2;}
+.fc-band--wide {grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr);}
+.fc-band--alt {
+  background: var(--md-code-bg-color);
+  box-shadow: 0 0 0 100vmax var(--md-code-bg-color);
+  clip-path: inset(0 -100vmax);
+}
+/* A band that holds tabs stacks its heading above the tab panels. */
+.fc-tools {display: block;}
+.fc-tools > h2 {margin-top: 0;}
+/* Material shows the active block with display: block, so the grid rule repeats its selectors. */
+.fc-tools .tabbed-set.tabbed-alternate > input:nth-child(1):checked ~ .tabbed-content > :nth-child(1),
+.fc-tools .tabbed-set.tabbed-alternate > input:nth-child(2):checked ~ .tabbed-content > :nth-child(2),
+.fc-tools .tabbed-set.tabbed-alternate > input:nth-child(3):checked ~ .tabbed-content > :nth-child(3) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  column-gap: 2.5rem;
+  grid-template-rows: auto 1fr;
+  align-items: start;
+}
+.fc-tools .tabbed-block > p {grid-column: 1; margin-top: 0;}
+.fc-tools .tabbed-block > p:last-child {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  margin: 0;
+  border: .05rem solid var(--md-default-fg-color--lightest);
+  border-radius: .5rem;
+  background: var(--md-default-bg-color);
+  padding: .4rem;
+}
+.fc-tools .tabbed-block img {width: 100%; height: auto;}
+
+.fc-text h2 {margin-top: 0; line-height: 1.25;}
+.fc-text p {color: var(--md-default-fg-color--light);}
+
+.fc-figure {border: .05rem solid var(--md-default-fg-color--lightest); border-radius: .5rem; background: var(--md-default-bg-color); padding: .4rem;}
+.fc-figure p {margin: 0;}
+.fc-figure img {width: 100%; height: auto;}
+
+.fc-table table {width: 100%; display: table;}
+.fc-table tbody tr:last-child td {color: var(--md-default-fg-color--light); border: .1rem dashed var(--md-primary-fg-color);}
+
+/* Tabs as pills. */
+.fc-band .tabbed-set.tabbed-alternate > .tabbed-labels {box-shadow: none; display: flex; gap: .5rem; flex-wrap: wrap; margin: 0 0 1rem; max-width: none;}
+.fc-band .tabbed-set.tabbed-alternate > .tabbed-labels > label {
+  border: .05rem solid var(--md-default-fg-color--lightest);
+  border-radius: 1rem;
+  padding: .2rem .8rem;
+  font-size: .8rem;
+  font-weight: 600;
+  width: auto;
+}
+.fc-band .tabbed-set.tabbed-alternate > .tabbed-labels::before {display: none;}
+.fc-band .tabbed-set.tabbed-alternate > input:nth-child(1):checked ~ .tabbed-labels > :nth-child(1),
+.fc-band .tabbed-set.tabbed-alternate > input:nth-child(2):checked ~ .tabbed-labels > :nth-child(2),
+.fc-band .tabbed-set.tabbed-alternate > input:nth-child(3):checked ~ .tabbed-labels > :nth-child(3) {
+  background: var(--md-primary-fg-color);
+  border-color: var(--md-primary-fg-color);
+  color: var(--md-primary-bg-color);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fc-table tbody tr:last-child td {animation: fc-pulse 3s ease-in-out infinite;}
+}
+@keyframes fc-pulse {50% {background: var(--md-accent-fg-color--transparent);}}
+
+@media (max-width: 900px) {
+  .fc-hero, .fc-band, .fc-two, .fc-band--flip, .fc-band--wide {grid-template-columns: minmax(0, 1fr); gap: 1.5rem;}
+  .fc-band--flip > .fc-text {order: 0;}
+  .fc-tools .tabbed-set.tabbed-alternate > input:nth-child(n):checked ~ .tabbed-content > :nth-child(n) {grid-template-columns: minmax(0, 1fr);}
+  .fc-tools .tabbed-block > p, .fc-tools .tabbed-block > p:last-child {grid-column: 1; grid-row: auto;}
+  .fc-hero .fc-logo {width: 7rem;}
+}

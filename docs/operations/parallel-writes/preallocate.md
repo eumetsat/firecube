@@ -68,6 +68,6 @@ For the messages `engine-owned arrays [...] are not materialized` and a schema m
 
 ## Next Steps
 
-- **[Plan Slot Ranges](plan-slot-ranges.md)** - plan the ranges of the preallocated product
-- **[Run Parallel Zarr Writes](run.md)** - see the four steps in order
-- **[Fix A Refused Slot Range](fix-refused-slot-range.md)** - find a refusal message and its action
+- **Next task:** [Plan Slot Ranges](plan-slot-ranges.md) - plan the ranges of the preallocated product
+- **Task:** [Run Parallel Zarr Writes](run.md) - see the four steps in order
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action

@@ -55,13 +55,13 @@ The `Consistency` line shows `observation` or `coherent`. See [Read The Consiste
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | `is not a snapshot id: expected 64 lowercase hex digits` | The argument is a prefix or contains capital letters. | Copy the full identifier from `snapshot list`, or pass `latest`. |
-| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../../concepts/product-label.md). |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../concepts/product-label.md). |
 | `No metadata snapshots` | The product has no snapshot. | Run `snapshot take`. See [Take A Snapshot](take.md). |
 | Exit 1 from `show` | The identifier names no snapshot of this product. | Run `snapshot list` and copy an identifier. |
 
 ## Next Steps
 
-- **[Compare Two Snapshots](compare.md)** — see what differs between two snapshots
-- **[Restore A Snapshot](restore.md)** — put the documents of a snapshot back
-- **[Take A Snapshot](take.md)** — capture the metadata documents of a product
-- **[Snapshots](index.md)** — the list of actions
+- **Next task:** [Compare Two Snapshots](compare.md) shows what differs between two snapshots.
+- **Next task:** [Restore A Snapshot](restore.md) puts the documents of a snapshot back.
+- **Task:** [Take A Snapshot](take.md) captures the metadata documents of a product.
+- **Task:** [Snapshots](index.md) lists the actions.

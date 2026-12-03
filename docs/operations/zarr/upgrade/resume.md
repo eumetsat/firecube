@@ -54,6 +54,6 @@ For the refusals before the first write, see [Run The Upgrade](run.md#failure-re
 
 ## Next Steps
 
-- **[Run The Upgrade](run.md)**: preview, run and check the upgrade
-- **[Recover Runs And Claims](../../chunk-manager/recover.md)**: read the runs and clear the claims of a killed command
-- **[Upgrade A Zarr v2 Store To v3](index.md)**: what the command does and which writers it unblocks
+- **Task:** [Run The Upgrade](run.md): preview, run and check the upgrade
+- **Task:** [Recover Runs And Claims](../../chunk-manager/recover.md): read the runs and clear the claims of a killed command
+- **Task:** [Upgrade A Zarr v2 Store To v3](index.md): what the command does and which writers it unblocks

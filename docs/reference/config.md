@@ -169,17 +169,6 @@ writer support is implemented.
         docstring_section_style: table
         members: []
 
-### TensogramTemplateConfig
-
-Public import: `from firecube.plugin_sdk import TensogramTemplateConfig`
-
-::: firecube.plugin_sdk.TensogramTemplateConfig
-    options:
-        show_root_heading: false
-        show_source: false
-        docstring_section_style: table
-        members: []
-
 ### PluginConfig
 
 Public import: `from firecube.plugin_sdk import PluginConfig`

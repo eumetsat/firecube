@@ -157,6 +157,25 @@ class ProductRecords:
         """Return the runs of the product, of one `status` when it is given.
 
         `order="listing"` keeps the store's own enumeration; the default sorts by start time.
+
+        Args:
+            status: Keep only runs of this status, such as `"complete"`. `None` keeps every run.
+            order: `"oldest_first"` sorts by start time; `"listing"` keeps the store's order.
+
+        Returns:
+            The matching runs.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for run in product.records.list_runs(status="complete"):
+                    print(run.run_id, run.started_at)
+            ```
         """
         runs = self._product.manager.list_runs(product=self._product.label, status=status)
         return tuple(runs) if order == "listing" else _oldest_first(runs, lambda r: r.started_at)
@@ -164,14 +183,46 @@ class ProductRecords:
     def read_run(self, run_id: str) -> RunInfo:
         """Return run `run_id`.
 
+        Args:
+            run_id: The id of the run.
+
+        Returns:
+            The run.
+
         Raises:
+            RuntimeError: The block of `open_product` has ended.
             ManifestError: The run is not recorded for the product.
             ControlPlaneCorruptionError: Storage cannot read the run.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                run = product.records.read_run("RUN_ID")
+                print(run.status, run.is_terminal)
+            ```
         """
         return self._product.manager.read_run(product=self._product.label, run_id=run_id)
 
     def unfinished_runs(self) -> UnfinishedRuns:
-        """Return the started and damaged runs by start time, and the unreadable ones."""
+        """Return the started and damaged runs by start time, and the unreadable ones.
+
+        Returns:
+            The runs, oldest first, and the `(run_id, error)` pair of each run storage could not read.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                unfinished = product.records.unfinished_runs()
+                print([run.run_id for run in unfinished.runs], unfinished.unreadable)
+            ```
+        """
         from firecube.core.controlplane.types import UnfinishedRuns
 
         found = self._product.manager.unfinished_runs(product=self._product.label)
@@ -181,16 +232,65 @@ class ProductRecords:
         )
 
     def stale_runs(self) -> tuple[RunInfo, ...]:
-        """Return the started runs whose record is stale, by start time."""
+        """Return the started runs whose record is stale, by start time.
+
+        Returns:
+            The stale runs, oldest first.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ControlPlaneCorruptionError: A run of the product cannot be read.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for run in product.records.stale_runs():
+                    print(run.run_id, run.updated_at)
+            ```
+        """
         runs = self._product.manager.stale_runs(product=self._product.label)
         return _oldest_first(runs, lambda run: run.started_at)
 
     def has_runs(self) -> bool:
-        """Tell whether the product records any run, whatever its state."""
+        """Tell whether the product records any run, whatever its state.
+
+        Returns:
+            `True` when the product records at least one run.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                print(product.records.has_runs())
+            ```
+        """
         return self._product.manager.has_runs(product=self._product.label)
 
     def latest_producer(self) -> RunProducer | None:
-        """Return the producer of the latest-started run that records one, or `None`."""
+        """Return the producer of the latest-started run that records one, or `None`.
+
+        Returns:
+            The producer, or `None` when no run records one.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ManifestError: A run cannot be read.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                producer = product.records.latest_producer()
+                print(producer.plugin if producer else None)
+            ```
+        """
         return self._product.manager.latest_producer(product=self._product.label)
 
     def list_spans(
@@ -212,9 +312,34 @@ class ProductRecords:
         `pattern`, `before`, `after`, `chunk_type`, `meta` and `refuse_unparseable` serve
         the command-line listing.
 
+        Args:
+            group: Keep only records of this group.
+            plugin: Keep only records of this plugin.
+            time_overlaps: Keep only spans whose data time overlaps `(start, end)`, ISO 8601.
+            include_replaced: Keep records already marked replaced too.
+            pattern: A glob over the record keys.
+            before: Keep only records written before this time.
+            after: Keep only records written after this time.
+            chunk_type: Keep only records of this type, such as `span` or `chunk`.
+            meta: Keep only records whose metadata holds each of these values.
+            refuse_unparseable: Raise on span bounds that do not parse instead of leaving them out.
+
+        Returns:
+            The matching records, oldest first by span time.
+
         Raises:
+            RuntimeError: The block of `open_product` has ended.
             UnparseableSpanBoundsError: `refuse_unparseable` is set and a time filter meets
                 span bounds that do not parse.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                spans = product.records.list_spans(group="F024/FWI", time_overlaps=("2025-01-01", "2025-02-01"))
+                print(len(spans))
+            ```
         """
         spans = self._product.manager.list_spans(
             product=self._product.label,
@@ -232,23 +357,102 @@ class ProductRecords:
         return _oldest_first(spans, lambda span: span.timestamp)
 
     def spans_overlapping(self, group: str, start: int, end: int) -> tuple[SpanInfo, ...]:
-        """Return the active spans of `group` that store a slot in `[start, end)`."""
+        """Return the active spans of `group` that store a slot in `[start, end)`.
+
+        An empty or inverted range overlaps no span.
+
+        Args:
+            group: The group name.
+            start: The first slot of the range.
+            end: The slot after the last of the range.
+
+        Returns:
+            The overlapping active spans, oldest first.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                spans = product.records.spans_overlapping("F024/FWI", 0, 24)
+                print([span.key for span in spans])
+            ```
+        """
         spans = self._product.manager.spans_overlapping(
             product=self._product.label, group=group, start=start, end=end
         )
         return _oldest_first(spans, lambda span: span.timestamp)
 
     def spans_of_run(self, run_id: str) -> tuple[SpanInfo, ...]:
-        """Return every active span that run `run_id` recorded."""
+        """Return every active span that run `run_id` recorded.
+
+        Args:
+            run_id: The id of the run.
+
+        Returns:
+            The run's active spans, oldest first.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                spans = product.records.spans_of_run("RUN_ID")
+                print(len(spans))
+            ```
+        """
         spans = self._product.manager.spans_of_run(product=self._product.label, run_id=run_id)
         return _oldest_first(spans, lambda span: span.timestamp)
 
     def has_active_spans(self, *, plugin: str | None = None) -> bool:
-        """Tell whether the product holds an active span, of `plugin` when it is given."""
+        """Tell whether the product holds an active span, of `plugin` when it is given.
+
+        Args:
+            plugin: Count only spans of this plugin. `None` counts every span.
+
+        Returns:
+            `True` when at least one active span matches.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                print(product.records.has_active_spans(plugin="my_plugin"))
+            ```
+        """
         return self._product.manager.has_active_spans(product=self._product.label, plugin=plugin)
 
     def slot_coverage(self, group: str | None = None) -> Mapping[str, tuple[tuple[int, int], ...]]:
-        """Return, per group, the merged half-open slot ranges that active spans store."""
+        """Return, per group, the merged half-open slot ranges that active spans store.
+
+        Args:
+            group: Report only this group. `None` reports every group.
+
+        Returns:
+            The `(start, end)` ranges by group name; a group without a span is absent.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for name, ranges in product.records.slot_coverage().items():
+                    print(name, ranges)
+            ```
+        """
         return self._product.manager.slot_coverage(product=self._product.label, group=group)
 
     def held_claims(
@@ -257,6 +461,25 @@ class ProductRecords:
         """Return every held write claim, stale ones included.
 
         `order="listing"` keeps the store's own enumeration; the default sorts by acquisition time.
+
+        Args:
+            order: `"oldest_first"` sorts by acquisition time; `"listing"` keeps the store's order.
+
+        Returns:
+            The held claims.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ControlPlaneCorruptionError: A claim file cannot be read or parsed.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for claim in product.records.held_claims():
+                    print(claim.domain, claim.owner_id, claim.stale)
+            ```
         """
         claims = self._product.manager.held_claims(product=self._product.label)
         return (
@@ -264,56 +487,211 @@ class ProductRecords:
         )
 
     def stale_claims(self) -> tuple[ClaimInfo, ...]:
-        """Return the write claims whose heartbeat is stale, by acquisition time."""
+        """Return the write claims whose heartbeat is stale, by acquisition time.
+
+        Returns:
+            The stale claims, oldest first.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ControlPlaneCorruptionError: A claim file cannot be read or parsed.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for claim in product.records.stale_claims():
+                    print(claim.domain, claim.last_heartbeat_at)
+            ```
+        """
         claims = self._product.manager.stale_claims(product=self._product.label)
         return _oldest_first(claims, lambda claim: claim.acquired_at)
 
     def find_claim(self, domain_id: str) -> ClaimInfo | None:
-        """Return the claim on `domain_id`, or `None` when nobody holds it."""
+        """Return the claim on `domain_id`, or `None` when nobody holds it.
+
+        Args:
+            domain_id: The write-domain identifier, `product:category:name`.
+
+        Returns:
+            The claim, or `None` when nobody holds it.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ValueError: `domain_id` does not have the form `product:category:name`.
+            ControlPlaneCorruptionError: The claim record cannot be read or parsed.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                claim = product.records.find_claim("MY_PRODUCT:maintenance:exclusive")
+                print(claim.owner_id if claim else None)
+            ```
+        """
         return self._product.manager.find_claim(product=self._product.label, domain_id=domain_id)
 
     def find_index_record(self) -> ResolvedIndexRecord | None:
-        """Return the stored resolved-index record, or `None` when the product has none."""
+        """Return the stored resolved-index record, or `None` when the product has none.
+
+        Returns:
+            The record, or `None` when the product has none.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ManifestError: The stored record is not valid.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                record = product.records.find_index_record()
+                print(record.identity_hash if record else None)
+            ```
+        """
         return self._product.manager.find_index_record(product=self._product.label)
 
     def list_releases(self) -> tuple[ReleaseRecord, ...]:
-        """Return every release of the product, by creation time."""
+        """Return every release of the product, by creation time.
+
+        Returns:
+            The release records, oldest first.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ControlPlaneCorruptionError: A record does not parse or sits under another version's key.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for release in product.records.list_releases():
+                    print(release.version, release.kind, release.created_at)
+            ```
+        """
         releases = self._product.manager.list_releases(self._product.label)
         return _oldest_first(map(_public_release, releases), lambda release: release.created_at)
 
     def read_release(self, version: str) -> ReleaseRecord:
         """Return release `version`.
 
+        Args:
+            version: The release name.
+
+        Returns:
+            The release record.
+
         Raises:
+            RuntimeError: The block of `open_product` has ended.
             ReleaseNotFoundError: The product has no release `version`.
+            ControlPlaneCorruptionError: The record does not parse or names another version.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                release = product.records.read_release("2026.1")
+                print(release.snapshot, release.artifact, release.note)
+            ```
         """
         return _public_release(self._product.manager.read_release(self._product.label, version))
 
     def find_release(self, version: str) -> ReleaseRecord | None:
-        """Return release `version`, or `None` when the product has none."""
+        """Return release `version`, or `None` when the product has none.
+
+        Args:
+            version: The release name.
+
+        Returns:
+            The release record, or `None` when the product has none.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ControlPlaneCorruptionError: The record does not parse or names another version.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                if product.records.find_release("2026.1") is None:
+                    print("not released yet")
+            ```
+        """
         found = self._product.manager.find_release(self._product.label, version)
         return None if found is None else _public_release(found)
 
     def current_release(self) -> ReleaseRecord | None:
         """Return the release that `refs/current.json` names, or `None` when there is none.
 
+        Returns:
+            The current release record, or `None` when there is none.
+
         Raises:
+            RuntimeError: The block of `open_product` has ended.
             ControlPlaneCorruptionError: The ref does not parse or names a missing record.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                current = product.records.current_release()
+                print(current.version if current else None)
+            ```
         """
         current = self._product.manager.current_release(self._product.label)
         return None if current is None else _public_release(current)
 
     def list_snapshots(self) -> tuple[SnapshotRecord, ...]:
-        """Return every metadata snapshot record, by capture time."""
+        """Return every metadata snapshot record, by capture time.
+
+        Returns:
+            The snapshot records, oldest first.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ControlPlaneCorruptionError: A record does not match its id or does not parse.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for record in product.records.list_snapshots():
+                    print(record.snapshot_id, record.trigger, record.consistency)
+            ```
+        """
         records = self._product.manager.list_snapshots(self._product.label)
         return _oldest_first(records, lambda record: record.taken_at)
 
     def read_snapshot(self, snapshot_id: str) -> Snapshot:
         """Return a snapshot record and its manifest; `latest` names the newest.
 
+        Args:
+            snapshot_id: The record id of the snapshot, or `latest`.
+
+        Returns:
+            The snapshot record and its manifest of documents.
+
         Raises:
+            RuntimeError: The block of `open_product` has ended.
             ManifestError: The id is malformed or names no snapshot.
             ControlPlaneCorruptionError: A stored file does not match its id or does not parse.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                snapshot = product.records.read_snapshot("latest")
+                print(snapshot.record.snapshot_id, len(snapshot.documents))
+            ```
         """
         return self._product.manager.read_snapshot(self._product.label, snapshot_id)
 
@@ -325,10 +703,26 @@ class ProductRecords:
         With `mark_undone`, replay the completed snapshot restores and mark each completed
         run whose keys a restore rewrote.
 
+        Args:
+            mark_undone: Mark each completed run whose keys a snapshot restore rewrote.
+
+        Returns:
+            The recorded revision runs, oldest first.
+
         Raises:
+            RuntimeError: The block of `open_product` has ended.
             MigrationRefusedError: A revision run, its journal or a restore record cannot be read.
             RevisionReaderNotBoundError: The product was not opened with
                 `firecube.open_product`.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for run in product.records.list_applied_metadata_revisions(mark_undone=True):
+                    print(run.step_id, run.version, run.undone)
+            ```
         """
         if self._revisions_reader is None:
             raise RevisionReaderNotBoundError

@@ -160,7 +160,7 @@ A store that you adopted has no plugin and gets no warning.
 
 1. Read the recorded runs with `zarr metadata list`, as in [Know What The Command Records](#know-what-the-command-records). The columns are the time, the run, the metadata revision, the distribution and version, the outcome and the status. The outcome is `executed` or `adopted`. The row of an ad-hoc change ends with `ad-hoc` and its note. The list has one row for each recorded run. A failed or abandoned run is in the list with its status.
 2. Take a snapshot of the changed store with `firecube snapshot take`. The run took no snapshot after the change.
-3. Compare the before snapshot of the run with the new snapshot. The identifier of the before snapshot comes from the run output. The diff lists your attribute and `firecube_last_modifier`. It lists no other change. See [Compare Two Snapshots](snapshots/compare.md).
+3. Compare the before snapshot of the run with the new snapshot. The identifier of the before snapshot comes from the run output. The diff lists your attribute and `firecube_last_modifier`. It lists no other change. See [Compare Two Snapshots](../snapshots/compare.md).
 
 ## Allow A Refused Change
 
@@ -234,11 +234,8 @@ The symptoms of `zarr metadata apply` are in
 
 ## Next Steps
 
-- **[Zarr Products](index.md)** — choose another command for a finished product
-- **[Apply A Zarr Metadata Revision](apply-a-metadata-revision.md)** — apply a metadata revision that a plugin installs
-- **[Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md)** — learn what a later ingest does to a changed attribute
-- **[Snapshots](snapshots/index.md)** — take and compare snapshots
-- **[Refresh The Consolidated Metadata Of A Zarr Product](consolidate-metadata.md)** — refresh the consolidated image after an append
-- **[Create A Release](../releases/create.md)** — name the state after the change
-- **[Change Metadata Of An Adopted Store](change-metadata-of-an-adopted-store.md)** — tutorial on a store that xarray wrote
-- **[Recover Runs And Claims](../chunk-manager/recover.md)** — claim and run recovery in detail
+- **Next task:** [Refresh The Consolidated Metadata Of A Zarr Product](consolidate-metadata.md) refreshes the consolidated image after an append.
+- **Next task:** [Create A Release](../releases/create.md) names the state after the change.
+- **Task:** [Apply A Zarr Metadata Revision](apply-a-metadata-revision.md) applies a metadata revision that a plugin installs.
+- **Task:** [Snapshots](../snapshots/index.md) takes and compares snapshots.
+- **Concept:** [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md) explains what a later ingest does to a changed attribute.

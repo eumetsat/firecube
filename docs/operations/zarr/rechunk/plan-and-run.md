@@ -40,7 +40,7 @@ Each `array` line names the strategy for one array. The strategy is `direct_pull
 - `expected RSS` is the memory that the plan counts.
 - `scratch` is the size of the scratch array of a two-stage copy.
 
-`bytes read unknown` is always printed. The plan does not estimate the bytes read. See [What A Rechunk Does And What It Costs](../../../concepts/zarr-products/rechunk.md) for what each strategy reads.
+`bytes read unknown` is always printed. The plan does not estimate the bytes read. See [Rechunking](../../../concepts/zarr-products/rechunk.md) for what each strategy reads.
 
 ## Set Workers And Memory
 
@@ -115,7 +115,7 @@ For a claim that blocks the command, see [Resume A Rechunk](resume.md#failure-re
 
 ## Next Steps
 
-- **[Verify A Rechunked Product](verify.md)** — compare the output with the source and reuse it
-- **[Resume A Rechunk](resume.md)** — finish a copy that stopped
-- **[Choose The Layout Of A Rechunk](choose-a-layout.md)** — change the layout options
-- **[What A Rechunk Does And What It Costs](../../../concepts/zarr-products/rechunk.md)** — what each strategy reads
+- **Next task:** [Verify A Rechunked Product](verify.md) — compare the output with the source and reuse it
+- **Task:** [Resume A Rechunk](resume.md) — finish a copy that stopped
+- **Task:** [Choose The Layout Of A Rechunk](choose-a-layout.md) — change the layout options
+- **Concept:** [Rechunking](../../../concepts/zarr-products/rechunk.md) — what each strategy reads

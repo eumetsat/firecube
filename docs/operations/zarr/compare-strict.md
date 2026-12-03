@@ -43,7 +43,7 @@ The command takes two URIs as arguments and no `-t/--target` option. The options
 
 A difference prints as `<kind>: <detail>`. A layout line starts with `layout`. For a `value` difference, the detail gives the count of differing elements and the index of the first one.
 
-## What Counts As A Difference
+## Difference Criteria
 
 Each of these must be equal. A difference exits 1.
 
@@ -131,7 +131,7 @@ A measurement with every value different gave a peak of 320 MiB for `uint8` stor
 
 ## Next Steps
 
-- **[Compare Zarr Stores](compare.md)**: run the default comparison
-- **[Export A Zarr v2 Store](export-zarr-v2.md)**: write the copy that you compare
-- **[Restore Archives](../archive/restore.md#compare-a-store-with-its-restored-archive)**: compare a restore with its source
-- **[Inspect And Validate](inspect-and-validate.md)**: the list of read-only commands
+- **Task:** [Compare Zarr Stores](compare.md) runs the default comparison.
+- **Task:** [Export A Zarr v2 Store](export-zarr-v2.md) writes the copy that you compare.
+- **Task:** [Restore Archives](../archive/restore.md#compare-a-store-with-its-restored-archive) compares a restore with its source.
+- **Task:** [Inspect And Validate](inspect-and-validate.md) lists the read-only commands.

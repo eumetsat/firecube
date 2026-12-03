@@ -84,7 +84,7 @@ A product without an image gives this output and exit code 0:
 product MY_PRODUCT carries no consolidated metadata image; nothing is written
 ```
 
-## What A Run Records
+## Run Record
 
 The command takes the exclusive maintenance claim and plans again under the claim. It records the run as the maintenance operation `zarr_metadata_consolidate`. The run id starts with `zarr-metadata-consolidate-`. It takes no snapshot and writes no journal.
 
@@ -130,8 +130,8 @@ If the v2 root held a `.zmetadata`, the upgrade builds an image. Run the command
 
 ## Next Steps
 
-- **[Metadata And Snapshots](metadata-and-snapshots.md)** — choose the command that changes or captures metadata
-- **[Consolidated Metadata](../../concepts/zarr-products/consolidated-metadata.md)** — learn why an image goes stale
-- **[Change Zarr Metadata](change-metadata.md)** — change an attribute of a finished product
-- **[Recover Runs And Claims](../chunk-manager/recover.md)** — clear a claim that a kill left behind
-- **[Python API](../../reference/python-api.md)** — call the same operation from a script
+- **Next task:** [Change Zarr Metadata](change-metadata.md) changes an attribute of a finished product.
+- **Task:** [Metadata And Snapshots](metadata-and-snapshots.md) helps you choose the command that changes or captures metadata.
+- **Task:** [Recover Runs And Claims](../chunk-manager/recover.md) clears a claim that a kill left behind.
+- **Concept:** [Consolidated Metadata](../../concepts/zarr-products/consolidated-metadata.md) explains why an image goes stale.
+- **Reference:** [Python API](../../reference/python-api.md) documents the same operation for a script.

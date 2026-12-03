@@ -133,7 +133,7 @@ the refusal. Waiting alone does not lift it either.
 
 1. Confirm that no process of the interrupted ingest runs.
 2. Abandon the run with the command above and `--yes-i-really-mean-it`.
-3. Wait until the abandon is more than 120 seconds old. The wait can be longer than 120 seconds, because the marker ages from its last heartbeat.
+3. Wait until the last heartbeat of the marker is more than 120 seconds old. If the writer stopped more than 120 seconds ago, the marker is already stale. Do not wait.
 4. Sweep the marker:
 
    ```bash
@@ -272,7 +272,7 @@ After you abandon the stuck run, sweep its marker and clear every claim that rem
 
 ## Next Steps
 
-- **[Inspect ChunkManager State](inspect.md)** — confirm current runs and claims
-- **[Resume After A Failed Batch](recover-failed-batch.md)** — rerun ingestion after a failed run
-- **[Post-Crash Recovery](post-crash-recovery.md)** — sweep many stale runs and claims
-- **[Delete Spans And Reingest A Range](delete.md)** — remove a written span or range during recovery
+- **Next task:** [Inspect ChunkManager State](inspect.md). Confirm current runs and claims.
+- **Next task:** [Resume After A Failed Batch](recover-failed-batch.md). Rerun ingestion after a failed run.
+- **Task:** [Post-Crash Recovery](post-crash-recovery.md). Sweep many stale runs and claims.
+- **Task:** [Delete Spans And Reingest A Range](delete.md). Remove a written span or range during recovery.

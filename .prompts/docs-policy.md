@@ -120,6 +120,75 @@ Move interrupting sections to their canonical owner and link them.
 - For explanation, connect and contextualize ideas without adding a procedure
   or exhaustive contract table.
 
+### Concept Pages
+
+A concept page is an explanation under `docs/concepts/`. The glossary and the
+index are exempt from the template and from the example rule. So is a
+compatibility page that only points to its new page. The opening-sentence rule
+above and the no-procedure rule above apply to a concept page, and the template
+adds to them:
+
+1. Title: a noun phrase that names the subject. Never start it with "What".
+2. Lead: one sentence that names the reader and what they understand after the
+   page.
+3. Context: one short paragraph, then body sections with noun-phrase headings.
+4. Example: one sentence that introduces it, then the real command in one code
+   block and its real output in a second code block. A page whose subject has
+   no command shows a real snippet. Label a snippet that was not run as a
+    sketch in the introducing sentence. Place the example after the first rule
+    it shows.
+5. Limits: state them in a `!!! note "Limits"` admonition, only when the page
+   has limits.
+6. Next Steps: at most five links, each labelled `Task`, `Next concept` or
+   `Reference`.
+
+Rules for the Concepts section:
+
+- Group pages by what the user works with. The nav of `mkdocs.yml` holds the
+  groups. A page goes to the group that names the thing the reader works with.
+   If no group names it, add the group to the Concepts nav and to this index.
+- A concept page explains one subject. The overview page of a group may compare the subjects of the group and route to their pages.
+- Order the pages of a group from basic to advanced.
+- Split a group of more than about ten pages into sub-groups.
+- Never write a numbered procedure on a concept page. Link the task instead.
+- Write section headings as noun phrases. Never start one with "What".
+- Write headings in Title Case, as the site does.
+- Keep an instructing sentence to 25 words at most and a describing sentence to
+  20 words at most. Keep paragraphs short.
+- Write in the present tense and the active voice. Do not write "simply",
+  "easily", "currently" or "please".
+- Write placeholders in angle brackets. Write files and fields in code style.
+
+### Task Pages
+
+A task page is a how-to under `docs/operations/`. The Concepts rules on sentence
+length, tense, voice, forbidden words and placeholders apply to it. The template
+adds to them:
+
+1. Title: an imperative that names the task, such as "Take A Snapshot". Never
+   start it with "What".
+2. Lead: one sentence that names the reader and what they can do after the page.
+3. Prerequisites: what must hold before step one.
+4. Steps: numbered, with an imperative or noun-phrase heading. Show each command
+   in one code block and its real output in a second code block. Never put
+   output lines in the command block. Do not change a character of either.
+5. Failure Recovery: a table with the columns Symptom, Meaning and Recovery.
+6. Next Steps: at most five links. Write each item as `- **Role:** [Title](path)`,
+   with Role one of `Task`, `Next task`, `Concept` or `Reference`.
+
+Rules for the Operations section:
+
+- A task page does not explain. Link the Concepts page that explains.
+- Never start a heading with "What". A heading outside the numbered steps is a
+  noun phrase.
+- Group pages by what the reader runs. The nav of `mkdocs.yml` holds the groups.
+  A task goes to the group that names what the reader runs. If no group names it,
+  add the group to the Operations nav and to the Operations index.
+- Split a group of more than about ten pages into sub-groups.
+- The Operations index gives each group one sentence on when the reader needs it,
+  then a list of its pages. Each item is a link whose text equals the H1 of the
+  page, then a task description of 18 words at most.
+
 ## 6. API Reference And Docstrings
 
 The API reference under `docs/reference/` renders public docstrings through

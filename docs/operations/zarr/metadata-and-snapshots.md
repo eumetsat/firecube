@@ -1,6 +1,6 @@
 # Metadata And Snapshots
 
-Use these commands to change the metadata of a finished Zarr product, to capture it and to refresh its consolidated metadata image. None of them writes or moves a chunk.
+This page is for operators who maintain the metadata of a finished Zarr product. After it, you can choose the command that changes the metadata, captures it or refreshes its consolidated metadata image. None of them writes or moves a chunk.
 
 ## Three Jobs
 
@@ -17,14 +17,14 @@ A refresh rebuilds the consolidated metadata image from the live documents. `fir
 | Change an attribute of a node | `firecube zarr metadata set` | [Change Zarr Metadata](change-metadata.md) |
 | Apply a metadata revision that a plugin installs | `firecube zarr metadata apply` | [Apply A Zarr Metadata Revision](apply-a-metadata-revision.md) |
 | Refresh the consolidated metadata image | `firecube zarr metadata consolidate` | [Refresh The Consolidated Metadata Of A Zarr Product](consolidate-metadata.md) |
-| Capture the metadata documents | `firecube snapshot take` | [Take A Snapshot](snapshots/take.md) |
-| List or show snapshots | `firecube snapshot list`, `firecube snapshot show` | [List And Show Snapshots](snapshots/list-and-show.md) |
-| Compare two snapshots | `firecube snapshot diff` | [Compare Two Snapshots](snapshots/compare.md) |
-| Put the documents of a snapshot back | `firecube snapshot restore` | [Restore A Snapshot](snapshots/restore.md) |
+| Capture the metadata documents | `firecube snapshot take` | [Take A Snapshot](../snapshots/take.md) |
+| List or show snapshots | `firecube snapshot list`, `firecube snapshot show` | [List And Show Snapshots](../snapshots/list-and-show.md) |
+| Compare two snapshots | `firecube snapshot diff` | [Compare Two Snapshots](../snapshots/compare.md) |
+| Put the documents of a snapshot back | `firecube snapshot restore` | [Restore A Snapshot](../snapshots/restore.md) |
 
-The page [Snapshots](snapshots/index.md) explains what a snapshot holds.
+The page [Snapshots](../snapshots/index.md) explains what a snapshot holds.
 
-## What Writes And What Reads
+## Writing And Reading Commands
 
 These commands write to the store: `zarr metadata set`, `zarr metadata apply`, `zarr metadata consolidate`, `snapshot take` and `snapshot restore`. `snapshot take` writes under `.firecube/` only.
 
@@ -39,6 +39,6 @@ These commands only read: `zarr metadata revisions`, `zarr metadata list`, `snap
 
 ## Next Steps
 
-- **[Change Zarr Metadata](change-metadata.md)** — change one attribute of a finished product
-- **[Take A Snapshot](snapshots/take.md)** — capture the metadata before a change
-- **[Zarr Products](index.md)** — choose another command for a finished product
+- **Next task:** [Change Zarr Metadata](change-metadata.md) changes one attribute of a finished product.
+- **Task:** [Take A Snapshot](../snapshots/take.md) captures the metadata before a change.
+- **Task:** [Zarr Products](index.md) helps you choose another command for a finished product.

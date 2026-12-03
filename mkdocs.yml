@@ -21,14 +21,23 @@ not_in_nav: |
   operations/chunk-manager/snapshots.md
   reference/parallelism.md
   concepts/output-formats/archive.md
+  operations/archive/read-a-release-with-xarray.md
   concepts/best-practices.md
 site_url: https://eumetsat.github.io/firecube/
 repo_url: https://github.com/eumetsat/firecube
 repo_name: eumetsat/firecube
+copyright: >-
+  <span>Copyright 2025-2026 EUMETSAT · Apache License 2.0</span>
+  <nav aria-label="Project links">
+  <a href="https://github.com/eumetsat/firecube">GitHub</a>
+  <a href="https://github.com/eumetsat/firecube/blob/main/CHANGELOG.md">Changelog</a>
+  <a href="https://eumetsat.github.io/firecube/latest/contributing/">Contributing</a>
+  </nav>
 validation:
   links:
     anchors: warn
 extra:
+  generator: false
   version:
     provider: mike
     default: latest
@@ -39,14 +48,14 @@ theme:
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: deep orange
+      primary: custom
       accent: light blue
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: deep orange
+      primary: custom
       accent: light blue
       toggle:
         icon: material/brightness-4
@@ -64,7 +73,9 @@ theme:
     repo: fontawesome/brands/github
 
 extra_css:
+  - assets/stylesheets/palette.css
   - assets/stylesheets/showcase.css
+  - assets/stylesheets/home.css
 
 markdown_extensions:
   - admonition
@@ -79,6 +90,8 @@ markdown_extensions:
           format: !!python/name:mermaid2.fence_mermaid_custom
   - pymdownx.inlinehilite
   - md_in_html
+  - pymdownx.tabbed:
+      alternate_style: true
   - pymdownx.emoji:
       emoji_index: !!python/name:material.extensions.emoji.twemoji
       emoji_generator: !!python/name:material.extensions.emoji.to_svg
@@ -125,12 +138,12 @@ nav:
   - Quickstart:
     - Overview: quickstart/index.md
     - Installation: quickstart/installation.md
-    - Install the Example Plugin: quickstart/plugins.md
+    - Install The Example Plugin: quickstart/plugins.md
     - Prepare Source Data: quickstart/source-data.md
     - Run Ingestion: quickstart/ingestion.md
   - Plugin Development:
     - Overview: guides/plugins/index.md
-    - Create a Plugin: guides/plugins/create-a-plugin.md
+    - Create A Plugin: guides/plugins/create-a-plugin.md
     - Install Your Plugin: guides/plugins/install-a-plugin.md
     - Prepare Your Source Data:
       - Discover Source Data: guides/plugins/source-discovery.md
@@ -159,7 +172,7 @@ nav:
       - Plugin Extensions: guides/plugins/extensions.md
       - Custom Pipeline Plugins: guides/plugins/base-ingestor.md
     - Ship A Plugin:
-      - Package and Register a Plugin: guides/plugins/contract.md
+      - Package And Register A Plugin: guides/plugins/contract.md
       - Move To firecube.plugin_sdk: guides/plugins/move-to-plugin-sdk.md
       - Plugin Registry: plugin-registry/index.md
   - Concepts:
@@ -167,9 +180,10 @@ nav:
     - Glossary: concepts/glossary.md
     - Plugins:
       - How A Plugin Runs: concepts/plugin-model.md
-    - Configuration And Storage:
+    - Storage & ChunkManager:
       - Configuration Model: concepts/configuration.md
       - Product Storage: concepts/storage.md
+      - Control Plane (ChunkManager): concepts/control-plane.md
     - Output Formats:
       - Overview: concepts/output-formats/index.md
       - Zarr:
@@ -184,18 +198,22 @@ nav:
         - The Unit Write Buffer: concepts/output-formats/zarr/unit-write-buffer.md
         - The Resolved Index: concepts/output-formats/zarr/resolved-index.md
       - Parquet: concepts/output-formats/parquet.md
-      - Archives:
-        - Zip Archives: concepts/output-formats/zip-archive.md
-        - Tensogram (Deprecated): concepts/output-formats/tensogram.md
     - Zarr Products:
       - Consolidated Metadata: concepts/zarr-products/consolidated-metadata.md
       - Multiresolution Layers: concepts/zarr-products/multiresolution-layers.md
-      - What A Rechunk Does And What It Costs: concepts/zarr-products/rechunk.md
-      - What The Rechunk Gates Protect: concepts/zarr-products/rechunk-gates.md
-      - What Changes When A Store Moves From v2 To v3: concepts/zarr-products/v2-to-v3.md
+      - Rechunking: concepts/zarr-products/rechunk.md
+      - Rechunk Gates: concepts/zarr-products/rechunk-gates.md
+      - Zarr v2 To v3 Migration: concepts/zarr-products/v2-to-v3.md
       - Attributes After A Metadata Revision: concepts/zarr-products/attributes-after-metadata-revision.md
+    - Snapshots, Releases And Archives:
+      - Overview: concepts/versioning/index.md
+      - Metadata Snapshots: concepts/versioning/metadata-snapshots.md
+      - Digest Inventories: concepts/versioning/digest-inventories.md
+      - Releases: concepts/versioning/releases.md
+      - Archives: concepts/versioning/archives.md
+      - Pinned Releases: concepts/versioning/pinned-releases.md
+      - Tensogram: concepts/versioning/tensogram.md
     - Product State:
-      - What A Product Holds: concepts/control-plane.md
       - Product Label: concepts/product-label.md
       - Runs, Claims And Staleness: concepts/runs-and-claims.md
       - Ledger And Checkpoint: concepts/ledger-and-checkpoint.md
@@ -220,8 +238,8 @@ nav:
       - Configure S3 Access: operations/s3-access.md
       - Ingest From Python: operations/ingest-from-python.md
       - Ingest From A STAC API: operations/ingest-from-a-stac-api.md
-      - Create an Intake Catalog: operations/intake-catalog.md
-    - Run And Tune:
+      - Create An Intake Catalog: operations/intake-catalog.md
+    - Production Runs:
       - Run In Production: operations/run-in-production.md
       - Tune Performance: operations/tune-performance.md
       - Enable Observability: operations/enable-observability.md
@@ -260,12 +278,6 @@ nav:
         - Change Zarr Metadata: operations/zarr/change-metadata.md
         - Apply A Zarr Metadata Revision: operations/zarr/apply-a-metadata-revision.md
         - Refresh The Consolidated Metadata Of A Zarr Product: operations/zarr/consolidate-metadata.md
-        - Snapshots:
-          - Snapshots: operations/zarr/snapshots/index.md
-          - Take A Snapshot: operations/zarr/snapshots/take.md
-          - List And Show Snapshots: operations/zarr/snapshots/list-and-show.md
-          - Compare Two Snapshots: operations/zarr/snapshots/compare.md
-          - Restore A Snapshot: operations/zarr/snapshots/restore.md
       - Other Layout Commands:
         - Build Multiresolution Layers: operations/zarr/multires.md
         - Consolidate The Time Coordinate Of A Zarr Product: operations/zarr/consolidate-time-coord.md
@@ -287,27 +299,31 @@ nav:
         - Delete Records And Data: operations/chunk-manager/delete-data-and-records.md
         - Delete Spans And Reingest A Range: operations/chunk-manager/delete.md
       - Checkpoint: operations/chunk-manager/compact.md
-    - Archive:
-      - Overview: operations/archive/index.md
-      - Zip:
+    - Snapshots, Releases And Archives:
+      - Snapshots:
+        - Snapshots: operations/snapshots/index.md
+        - Take A Snapshot: operations/snapshots/take.md
+        - List And Show Snapshots: operations/snapshots/list-and-show.md
+        - Compare Two Snapshots: operations/snapshots/compare.md
+        - Restore A Snapshot: operations/snapshots/restore.md
+      - Releases:
+        - Overview: operations/releases/index.md
+        - Create: operations/releases/create.md
+        - List And Show: operations/releases/list-and-show.md
+        - Verify: operations/releases/verify.md
+        - Compare: operations/releases/compare.md
+        - Export A Pinned Release: operations/releases/export.md
+        - Read A Pinned Release From Python: operations/releases/read-a-pinned-release.md
+        - Read A Release With Xarray: operations/releases/read-a-release-with-xarray.md
+      - Archives:
+        - Overview: operations/archive/index.md
         - Create: operations/archive/create.md
         - Inspect And Validate: operations/archive/inspect.md
         - Restore: operations/archive/restore.md
         - Archive And Restore From Python: operations/archive/archive-from-python.md
-      - Backup Chains:
         - Incremental Backups: operations/archive/incremental-backups.md
-        - Read A Release With Xarray: operations/archive/read-a-release-with-xarray.md
-      - Tensogram (Deprecated):
         - Work With Tensogram Archives: operations/archive/tensogram.md
     - Maintenance: operations/maintenance/index.md
-    - Releases:
-      - Overview: operations/releases/index.md
-      - Create: operations/releases/create.md
-      - List And Show: operations/releases/list-and-show.md
-      - Verify: operations/releases/verify.md
-      - Compare: operations/releases/compare.md
-      - Export A Pinned Release: operations/releases/export.md
-      - Read A Pinned Release From Python: operations/releases/read-a-pinned-release.md
   - Showcase:
     - Overview: showcase/index.md
     - "Firecube 101: NetCDF To Zarr": showcase/netcdf-to-zarr.ipynb
@@ -322,6 +338,9 @@ nav:
     - Firecube Contributors: contributing/firecube-contributors.md
   - Reference:
     - Overview: reference/index.md
+    - Python API:
+      - Overview: reference/python-api.md
+      - Errors: reference/errors.md
     - Plugin SDK:
       - Overview: reference/plugin-sdk.md
       - Templates: reference/templates.md
@@ -332,9 +351,6 @@ nav:
       - Extensions: reference/extensions.md
       - Zarr Metadata Revision: reference/zarr-metadata-revision.md
       - Index Specification: reference/index-specification.md
-    - Python API:
-      - Overview: reference/python-api.md
-      - Errors: reference/errors.md
     - CLI Reference: reference/cli.md
     - Configuration And Storage:
       - Configuration: reference/config.md

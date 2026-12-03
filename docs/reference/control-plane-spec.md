@@ -34,6 +34,7 @@ The control plane lives inside the product root, in a directory named
 ```text
 .firecube/
     schema.json                  Layout descriptor
+    product.json                 Product label record: the keys `product` and `stamped_at`
     ledger/<shard>/<number>.json Ledger entry, one file per number
     checkpoint/_hint.json        Pointer to the newest checkpoint
     checkpoint/manifests/<shard>/<number>.json   Manifest of one checkpoint
@@ -54,6 +55,11 @@ The control plane lives inside the product root, in a directory named
     releases/refs/current.json   Pointer to the current release
     releases/inventories/<hash>.json   Inventory of the objects of the product at one cut
 ```
+
+The first control-plane write of a store creates `product.json`, and nothing
+rewrites it. The key `product` holds the label. The key `stamped_at` holds the
+time of the stamp in seconds since the epoch. See
+[Product Label](../concepts/product-label.md).
 
 Only the directories a product has used exist. A serial ingest without a
 declared index has no `index/` directory. A product with no checkpoint has no
@@ -873,9 +879,7 @@ The request count of a question depends on the number of stored slots. A
 question reads one checkpoint block for each 256 stored slots. It does not
 depend on the number of runs.
 
-The cost rows of the test suite count driver calls on local disk. A listing
-never pages there. A cost that appears only on S3, where a listing pages above
-1,000 names, is checked by the request-count campaign.
+On local disk, a listing never pages. On S3, a listing pages above 1,000 names.
 
 These exceptions hold:
 

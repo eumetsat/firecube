@@ -13,7 +13,7 @@ to the generated entry of one type in the
 [Zarr Metadata Revision reference](../../reference/zarr-metadata-revision.md). The operator applies
 the metadata revision as described in [Change Zarr Metadata](../../operations/zarr/change-metadata.md).
 
-Package the plugin as in [Package and Register a Plugin](contract.md). The
+Package the plugin as in [Package And Register A Plugin](contract.md). The
 distribution must have a name and a version. Firecube refuses a metadata revision
 whose entry point has no installed distribution.
 

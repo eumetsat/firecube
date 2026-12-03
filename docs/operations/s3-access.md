@@ -1,6 +1,6 @@
 # Configure S3 Access
 
-Configure credentials and run an installed plugin against an S3 or
+This page is for operators whose product lives on S3. After it, you can configure credentials and run an installed plugin against an S3 or
 S3-compatible product target.
 
 ## Prerequisites
@@ -125,9 +125,9 @@ Give every setting in `driver=`. The reasons are in [The Python Door Reads No En
 
 ## Next Steps
 
-- **[Create an Intake Catalog](intake-catalog.md)**: publish catalog entries for
+- **Next task:** [Create An Intake Catalog](intake-catalog.md). Publish catalog entries for
   an existing Zarr or Parquet product.
-- **[Storage Drivers](../reference/storage-drivers.md)**: compare supported S3
+- **Reference:** [Storage Drivers](../reference/storage-drivers.md). Compare supported S3
   driver behavior.
-- **[Recover Runs And Claims](chunk-manager/recover.md)**: recover after a
+- **Task:** [Recover Runs And Claims](chunk-manager/recover.md). Recover after a
   failed process once no writer is still active.

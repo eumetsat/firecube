@@ -12,7 +12,6 @@ See [Hooks & Lifecycle](hooks.md) for that surface.
     "GenericZarrIngestor",
     "GenericParquetIngestor",
     "DirectZarrIngestor",
-    "GenericTensogramIngestor",
 ]) }}
 
 ## Registration
@@ -81,25 +80,9 @@ methods are optional customizations.
           - output_relpath
           - write_parquet
 
-`ParquetTemplateConfig` currently declares `parquet_partition_by` and
+`ParquetTemplateConfig` declares `parquet_partition_by` and
 `parquet_row_group_size`, but the default writer does not apply either field;
 see the [Configuration Reference](config.md#parquettemplateconfig).
-
-## GenericTensogramIngestor
-
-Subclass `GenericTensogramIngestor` and implement `build_dataset`. The
-template writes each batch through the Tensogram strategy.
-
-::: firecube.plugin_sdk.GenericTensogramIngestor
-    options:
-        show_bases: false
-        inherited_members: true
-        members:
-          - build_dataset
-          - get_batch_groups
-
-Options are declared through
-[`TensogramTemplateConfig`](config.md#tensogramtemplateconfig).
 
 ## DirectZarrIngestor
 

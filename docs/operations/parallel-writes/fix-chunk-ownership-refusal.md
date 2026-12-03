@@ -186,7 +186,7 @@ The plan skips the ranges that completed.
 
 ## Next Steps
 
-- **[Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md)** - understand why Firecube refuses these ranges
-- **[Run Parallel Zarr Writes](run.md)** - run workers against your own product
-- **[Fix A Refused Slot Range](fix-refused-slot-range.md)** - find another refusal message and its action
-- **[Chunking](../../guides/plugins/configure-zarr-chunking.md)** - choose a chunk layout for your plugin
+- **Concept:** [Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md) - understand why Firecube refuses these ranges
+- **Next task:** [Run Parallel Zarr Writes](run.md) - run workers against your own product
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find another refusal message and its action
+- **Task:** [Chunking](../../guides/plugins/configure-zarr-chunking.md) - choose a chunk layout for your plugin

@@ -188,6 +188,15 @@ class ProductAdvise:
             ConfigurationError: The product was not opened as `zarr`.
             GroupNotFoundError: The group does not exist; a `KeyError`.
             NotAGroupError: The path is an array, not a group; a `ValueError`.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                advice = product.advise.batch_size(group="F024/FWI")
+                print(advice.time_chunk_size, advice.recommended)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -228,6 +237,17 @@ class ProductAdvise:
             ValueError: `profile` is unknown.
             NotAGroupError: `group` is an array, not a group; a `ValueError`.
             GroupNotFoundError: The group does not exist; a `KeyError`.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                report = product.advise.compliance(profile="cf-18", group="F024/FWI")
+                print(report.errors, report.warnings, report.info)
+                for finding in report.findings:
+                    print(finding.id, finding.severity, finding.target)
+            ```
         """
         self._product._require_open()
         product = self._product

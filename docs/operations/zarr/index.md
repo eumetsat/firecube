@@ -1,6 +1,6 @@
 # Zarr Products
 
-Use these pages to work on a Zarr product that is already written. The commands change its metadata or its layout, or they inspect and validate it.
+This page is for operators who work on a Zarr product that is already written. After it, you can choose the command that changes its metadata or its layout, or that inspects and validates it.
 
 None of the commands ingests source data. For ingestion at scale, see [Parallel Zarr Writes](../parallel-writes/index.md).
 
@@ -40,11 +40,11 @@ Each row names one page of the group. The last column states what the command of
 | Change an attribute | `firecube zarr metadata set` | Writes the metadata | [Change Zarr Metadata](change-metadata.md) |
 | Apply a metadata revision from a plugin | `firecube zarr metadata apply` | Writes the metadata | [Apply A Zarr Metadata Revision](apply-a-metadata-revision.md) |
 | Refresh the consolidated metadata | `firecube zarr metadata consolidate` | Writes the metadata | [Refresh The Consolidated Metadata Of A Zarr Product](consolidate-metadata.md) |
-| Learn what a snapshot holds | `firecube snapshot` | Reads only | [Snapshots](snapshots/index.md) |
-| Take a snapshot | `firecube snapshot take` | Writes the snapshot | [Take A Snapshot](snapshots/take.md) |
-| List or show snapshots | `firecube snapshot list`, `firecube snapshot show` | Reads only | [List And Show Snapshots](snapshots/list-and-show.md) |
-| Compare two snapshots | `firecube snapshot diff` | Reads only | [Compare Two Snapshots](snapshots/compare.md) |
-| Restore a snapshot | `firecube snapshot restore` | Writes the metadata | [Restore A Snapshot](snapshots/restore.md) |
+| Learn what a snapshot holds | `firecube snapshot` | Reads only | [Snapshots](../snapshots/index.md) |
+| Take a snapshot | `firecube snapshot take` | Writes the snapshot | [Take A Snapshot](../snapshots/take.md) |
+| List or show snapshots | `firecube snapshot list`, `firecube snapshot show` | Reads only | [List And Show Snapshots](../snapshots/list-and-show.md) |
+| Compare two snapshots | `firecube snapshot diff` | Reads only | [Compare Two Snapshots](../snapshots/compare.md) |
+| Restore a snapshot | `firecube snapshot restore` | Writes the metadata | [Restore A Snapshot](../snapshots/restore.md) |
 | Build multiresolution layers | `firecube zarr multires` | Writes the layers | [Build Multiresolution Layers](multires.md) |
 | Consolidate the time coordinate | `firecube zarr consolidate-time-coord` | Rewrites the coordinate | [Consolidate The Time Coordinate Of A Zarr Product](consolidate-time-coord.md) |
 | Compare two stores | `firecube zarr compare` | Reads only | [Compare Zarr Stores](compare.md) |
@@ -65,6 +65,6 @@ Take a snapshot before and after a change. A release names one state and detects
 
 ## Next Steps
 
-- **[Adopt A Foreign Store](adopt-a-foreign-store.md)** — start here for a store that Firecube did not write
-- **[Rechunk A Zarr Product](rechunk/index.md)** — change the layout of a product
-- **[Python API](../../reference/python-api.md)** — call the same operations from a script
+- **Task:** [Adopt A Foreign Store](adopt-a-foreign-store.md) is the start for a store that Firecube did not write.
+- **Task:** [Rechunk A Zarr Product](rechunk/index.md) changes the layout of a product.
+- **Reference:** [Python API](../../reference/python-api.md) documents the same operations for a script.

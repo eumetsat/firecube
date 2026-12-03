@@ -20,7 +20,7 @@ firecube ingest <plugin> \
 
 One job then has one product URI, one run record and one set of ChunkManager records to inspect.
 
-Use a full product URI, such as `s3://bucket/products/MY_PRODUCT.zarr`. The plugin class owns the output format. The storage flags are in [Product Storage](../concepts/storage.md#what-you-set-on-ingest). The label of the product is in [Target And Label](../reference/cli-conventions.md#target-and-label). The sources of every setting are in the [Configuration Model](../concepts/configuration.md).
+Use a full product URI, such as `s3://bucket/products/MY_PRODUCT.zarr`. The plugin class owns the output format. The storage flags are in [Product Storage](../concepts/storage.md#ingest-settings). The label of the product is in [Target And Label](../reference/cli-conventions.md#target-and-label). The sources of every setting are in the [Configuration Model](../concepts/configuration.md).
 
 ## Preview A Run
 
@@ -38,7 +38,7 @@ A dry run writes nothing. It prints the batches, the groups and the result of th
 
 ## Keep ChunkManager Records With The Product
 
-ChunkManager records live in the `.firecube/` directory of the product. They are product state and not disposable logs. If you move, copy or restore a product by hand, keep `.firecube/` with the data. Firecube archive operations preserve it. The reasons are in [Keep Product State Together](../concepts/storage.md#keep-product-state-together). The inspection and recovery commands are in [Operations](index.md).
+ChunkManager records live in the `.firecube/` directory of the product. They are product state and not disposable logs. If you move, copy or restore a product by hand, keep `.firecube/` with the data. Firecube archive operations preserve it. The reasons are in [Product State Placement](../concepts/storage.md#product-state-placement). The inspection and recovery commands are in [Operations](index.md).
 
 ## Upgrade An Old Cube Before Many Pods Start
 
@@ -106,7 +106,7 @@ Enable metrics, traces and JSON logs before the first production run. The steps 
 
 ## Next Steps
 
-- **[Tune Performance](tune-performance.md)** — tune batches, writes, uploads and memory
-- **[Enable Observability](enable-observability.md)** — push metrics, export traces, set the log format
-- **[Parallelism](../concepts/parallelism.md)** — choose safe workers and write domains
-- **[Operations](index.md)** — inspect, recover and clean up products
+- **Next task:** [Tune Performance](tune-performance.md). Tune batches, writes, uploads and memory.
+- **Next task:** [Enable Observability](enable-observability.md). Push metrics, export traces, set the log format.
+- **Concept:** [Parallelism](../concepts/parallelism.md). Choose safe workers and write domains.
+- **Task:** [Operations](index.md). Inspect, recover and clean up products.

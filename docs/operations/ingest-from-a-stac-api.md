@@ -1,6 +1,6 @@
 # Ingest From A STAC API
 
-Ingest the granules of one collection of a STAC API instead of a local
+This page is for operators who read source granules from a STAC API. After it, you can ingest the granules of one collection instead of a local
 directory or an S3 prefix.
 
 ## When To Use This
@@ -129,10 +129,10 @@ printed.
 
 ## Next Steps
 
-- [Configure S3 Access](s3-access.md) when the API publishes `s3://` hrefs or
+- **Task:** [Configure S3 Access](s3-access.md). Use it when the API publishes `s3://` hrefs or
   the product is written to S3.
-- [Storage And Data Access](storage-and-data-access.md): the source URI kinds and the
+- **Task:** [Storage And Data Access](storage-and-data-access.md). The source URI kinds and the
   rules for several sources.
-- [Run Parallel Zarr Writes](parallel-writes/run.md): `firecube zarr
+- **Task:** [Run Parallel Zarr Writes](parallel-writes/run.md). `firecube zarr
   preallocate` and `firecube zarr slots` take the same `--input-data` and
   `--stac-search` options.

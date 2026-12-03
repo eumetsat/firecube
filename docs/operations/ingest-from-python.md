@@ -1,6 +1,6 @@
 # Ingest A Product From Python
 
-Run a plugin into a product from a Python script, and read back the record of the run.
+This page is for developers who start ingestion from a Python script. After it, you can run a plugin into a product and read back the record of the run.
 
 ## When To Use This
 
@@ -133,15 +133,12 @@ with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr
 
 ## Next Steps
 
-- **[`Product.ingest`](../reference/python-api.md#firecube.Product.ingest)**: every
-  keyword, every exception and the bounds that apply to a library caller
-- **[`ProductRecords`](../reference/python-api.md#firecube.ProductRecords)**: the other
-  records you can read
-- **[Archive And Restore From Python](archive/archive-from-python.md)**: archive the
-  product and restore the archive
-- **[Configure S3 Access](s3-access.md#from-python)**: open an S3 product
-- **[Run Parallel Zarr Writes](parallel-writes/run.md)**: run the slot windows of a plan
-  on several workers
-- **[Firecube 101: NetCDF To Zarr](../showcase/netcdf-to-zarr.ipynb)** and
-  **[Ingest From Python](../showcase/ingest-from-python.ipynb)**: run the calls in a
-  notebook
+- **Reference:** [`Product.ingest`](../reference/python-api.md#firecube.Product.ingest). Every
+  keyword, every exception and the bounds that apply to a library caller.
+- **Reference:** [`ProductRecords`](../reference/python-api.md#firecube.ProductRecords). The other
+  records you can read.
+- **Next task:** [Archive And Restore From Python](archive/archive-from-python.md). Archive the
+  product and restore the archive.
+- **Task:** [Configure S3 Access](s3-access.md#from-python). Open an S3 product.
+- **Task:** [Run Parallel Zarr Writes](parallel-writes/run.md). Run the slot windows of a plan
+  on several workers.

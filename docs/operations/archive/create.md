@@ -27,7 +27,7 @@ Archive created: /data/archives/MY_PRODUCT.zip
 
 The zip archive holds the whole product. The archive must be a local file.
 
-If the product has a control plane, the command takes a snapshot and a digest inventory of the product first. The archive holds exactly the objects of that inventory. See [What The Archive Records](#what-the-archive-records).
+If the product has a control plane, the command takes a snapshot and a digest inventory of the product first. The archive holds exactly the objects of that inventory. See [Archive Marker Contents](#archive-marker-contents).
 
 If the product has no control plane, the command writes the zip archive without a snapshot, an inventory or a marker. The output has no `Snapshot:` line.
 
@@ -89,9 +89,9 @@ One refusal comes later, after the command takes a new snapshot. The message sta
 
 An incremental archive always needs a new path. A full archive keeps its `--overwrite` rules. See [Overwrite An Existing Archive](#overwrite-an-existing-archive).
 
-## What The Archive Records
+## Archive Marker Contents
 
-A zip archive of a product that has a control plane holds the objects of the product and one extra entry, `firecube-archive.json`, the marker. The marker holds eight fields. They name the mode, the predecessor, the inventory, the metadata manifest and the deleted keys. The table of the fields is in [the control-plane specification](../../reference/control-plane-spec.md#releases-releases).
+[The Archive Marker](../../concepts/versioning/archives.md#the-archive-marker) explains the entry `firecube-archive.json`. The [control-plane specification](../../reference/control-plane-spec.md#releases-releases) lists its fields.
 
 The `metadata_manifest` field is not a snapshot id. `snapshot show` refuses it with `no metadata snapshot`. Use the `Snapshot:` id that `archive create` prints.
 
@@ -99,11 +99,11 @@ Read the marker with `firecube archive info`. See [Inspect And Validate Archives
 
 The run `archive-create-…` also records the snapshot, the inventory, the archive path, the archive digest, the mode and the chain length in its journal. A later `--since` finds the predecessor from that journal.
 
-## Create A Tensogram Archive (Deprecated)
+## Create A Tensogram Archive
 
 Only the Tensogram format takes `--group`, `--start-date`, `--end-date` and `--variables`. A zip archive holds the whole product. The command exits 2 if you pass one of these options with the zip format.
 
-Version v0.2.0 ends the creation of `.tgm` archives. See [Work With Tensogram Archives](tensogram.md#create-a-tensogram-archive).
+See [Work With Tensogram Archives](tensogram.md#create-a-tensogram-archive).
 
 ## Overwrite An Existing Archive
 
@@ -185,7 +185,7 @@ Do not overwrite an archive that a later archive names as its predecessor. If no
 
 ## Next Steps
 
-- **[Back Up A Product With Incremental Backups](incremental-backups.md)** — keep a chain of zip archives
-- **[Inspect And Validate Archives](inspect.md)** — inspect metadata or contents
-- **[Restore Archives](restore.md)** — restore the archive to Zarr
-- **[Work With Tensogram Archives](tensogram.md)** — create a deprecated `.tgm` archive
+- **Next task:** [Inspect And Validate Archives](inspect.md). Inspect metadata or contents.
+- **Next task:** [Restore Archives](restore.md). Restore the archive to Zarr.
+- **Task:** [Back Up A Product With Incremental Backups](incremental-backups.md). Keep a chain of zip archives.
+- **Task:** [Work With Tensogram Archives](tensogram.md). Create a `.tgm` archive.

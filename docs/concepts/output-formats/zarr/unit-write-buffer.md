@@ -8,12 +8,12 @@ that falls into it.
 
 <figure markdown="span">
   ![Without the buffer, three pieces make three read, merge and upload cycles on one stored unit. With the buffer, Firecube collects the pieces in memory and uploads the complete unit once.](../../../assets/images/firecube-unit-write-buffer.svg){ width="820" }
-  <figcaption markdown="span">The same three pieces reach the same stored unit. The buffer changes how many times the unit travels.</figcaption>
+  <figcaption markdown="span">The same three pieces reach the same stored unit. The buffer changes how many times the unit travels. The stored unit is a shard when the array is sharded, else a chunk. The final store is the same in both cases.</figcaption>
 </figure>
 
 ## Why Pieces Are Costly
 
-[Chunk Ownership](chunk-ownership.md#what-a-stored-unit-is) defines the stored
+[Chunk Ownership](chunk-ownership.md#stored-units) defines the stored
 unit.
 
 An object store replaces whole objects. A plugin writes data in pieces, for
@@ -25,11 +25,44 @@ stored unit back, merges the piece and uploads the whole unit again.
   <figcaption markdown="span">Writes per stored unit in one recorded run. The counts are in [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3).</figcaption>
 </figure>
 
-## What The Buffer Does
+## Buffer Behaviour
 
 With `zarr_unit_write_buffer=true`, Firecube collects the pieces of one stored
 unit in memory. When the run has supplied every cell of the unit, Firecube
 writes the complete unit once.
+
+### Example: Turning The Buffer On
+
+The buffer is a template option. The option list of a plugin names it. This
+command lists the options of the test plugin `direct_zarr_capable_test_plugin`:
+
+```bash
+firecube ingest direct_zarr_capable_test_plugin --show-options
+```
+
+The `[Template Options]` section contains these lines, among others:
+
+```text
+  --option zarr_region_write_concurrency
+  --option zarr_shard_shape
+  --option zarr_sharding
+  --option zarr_time_encoding
+  --option zarr_unit_write_buffer
+  --option zarr_write_empty_chunks
+```
+
+To turn the buffer on, add the option to the ingest command. The command
+exits with status 0. The test plugin writes one-dimensional slices. These are
+outside the [limits](#limits), so the run keeps the normal write path.
+
+```bash
+firecube ingest direct_zarr_capable_test_plugin \
+  --input-data file:///data/products/in \
+  --target file:///data/products/p.zarr \
+  --product-name direct_zarr_capable_test_product \
+  --write-mode direct \
+  --option zarr_unit_write_buffer=true
+```
 
 Firecube builds the unit with Zarr itself. For each stored unit it creates a
 scratch Zarr array in an in-memory Zarr store, the Zarr
@@ -69,7 +102,7 @@ The S3 workload on [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3
   <figcaption markdown="span">Wall time and payload written, with the buffer off and on. The figures are in [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3).</figcaption>
 </figure>
 
-## What It Costs
+## Memory Cost
 
 The buffer trades memory for fewer writes. Each process holds the units of one
 slot while it assembles them. The measured memory is in
@@ -111,12 +144,8 @@ Every other codec is outside the list. Examples are `blosc`, `gzip`, `transpose`
 
 ## Next Steps
 
-- **[Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3)** - review
-  the measured workload
-- **[Tune Performance](../../../operations/tune-performance.md#if-zarr-writes-are-slow)** - decide
-  when to turn the option on
-- **[Unit Write Buffer: MTG FCI L1C To S3](../../../showcase/unit-write-buffer.ipynb)** -
-  reproduce the measurement
-- **[How Parallel Zarr Writes Stay Safe](parallel-writes.md)** - see how
-  processes own separate stored units
-- **[Zarr](index.md)** - compare the Zarr write models
+- **Task:** [Tune Performance](../../../operations/tune-performance.md#if-zarr-writes-are-slow) shows when to turn the option on.
+- **Task:** [Unit Write Buffer: MTG FCI L1C To S3](../../../showcase/unit-write-buffer.ipynb) reproduces the measurement.
+- **Next concept:** [How Parallel Zarr Writes Stay Safe](parallel-writes.md) explains how processes own separate stored units.
+- **Next concept:** [Zarr](index.md) compares the Zarr write models.
+- **Reference:** [Benchmarks](../../benchmarks.md#unit-write-buffer-sharded-s3) reports the measured workload.

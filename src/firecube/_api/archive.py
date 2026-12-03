@@ -125,6 +125,15 @@ class ProductArchive:
             ArchiveRefusedError: The archive path, `since` or the store refuses the archive.
             ArchiveClaimError: Another claim, an unfinished run or a damaged run blocks it.
             ArchiveConversionError: The archive cannot be written.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.archive.create("file:///data/archives/MY_PRODUCT.zip")
+                print(result.archive_format, result.file_size_bytes, result.run_id)
+            ```
         """
         self._product._require_open()
         archive_format = resolve_archive_format(archive, format)
@@ -193,6 +202,16 @@ def restore_archive(
         BackupChainError: The backup chain of an incremental archive is broken.
         ArchiveClaimError: Another claim, an unfinished run or a damaged run blocks it.
         ArchiveConversionError: The archive or the target refuses the restore.
+
+    Examples:
+        ```python
+        import firecube
+
+        result = firecube.restore_archive(
+            "file:///data/archives/MY_PRODUCT.zip", "file:///data/products/RESTORED.zarr"
+        )
+        print(result.run_id, result.summary)
+        ```
     """
     from firecube._api.product import open_product
 

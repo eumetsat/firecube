@@ -38,11 +38,11 @@ The command writes the completeness record last, in the output at `.firecube/run
 
 The record holds the layout digest, the source, the digest of every Zarr document and the after snapshot. The text result prints its path on the line `completeness record`. The JSON result holds it in `completeness_record`.
 
-An output without a matching record is not a finished copy. [What The Rechunk Gates Protect](../../../concepts/zarr-products/rechunk-gates.md) explains the record.
+An output without a matching record is not a finished copy. [Rechunk Gates](../../../concepts/zarr-products/rechunk-gates.md) explains the record.
 
 ## Reuse The Copy As A Source
 
-A finished copy that you did not change is a valid source. Pin the copy as [Pin A Source](../snapshots/take.md#pin-a-source) states. Then run `firecube zarr rechunk` with the copy as `--target`. See [Prepare A Source For A Rechunk](prepare-a-source.md).
+A finished copy that you did not change is a valid source. Pin the copy as [Pin A Source](../../snapshots/take.md#pin-a-source) states. Then run `firecube zarr rechunk` with the copy as `--target`. See [Prepare A Source For A Rechunk](prepare-a-source.md).
 
 - If the documents of the copy changed after the run, the record no longer matches. An ingest into the copy changes its documents. Rechunk the original source again into a new output.
 - After a completed `zarr upgrade` of the copy, the record still matches. Firecube applies each completed upgrade to the documents of the record and compares the result with the live documents. A copy that you edited before the upgrade does not match.
@@ -77,7 +77,7 @@ Error: The source file:///data/products/MY_PRODUCT_SERIES.zarr was written by a 
 
 ## Next Steps
 
-- **[Resume A Rechunk](resume.md)** — finish a copy that stopped before the record
-- **[Compare Two Zarr Stores Bit For Bit](../compare-strict.md)** — read each difference of a strict comparison
-- **[Upgrade A Zarr v2 Store To v3](../upgrade/index.md)** — upgrade a Zarr v2 export in place
-- **[Rechunk A Zarr Product](index.md)** — the order of the pages
+- **Task:** [Resume A Rechunk](resume.md) — finish a copy that stopped before the record
+- **Task:** [Compare Two Zarr Stores Bit For Bit](../compare-strict.md) — read each difference of a strict comparison
+- **Task:** [Upgrade A Zarr v2 Store To v3](../upgrade/index.md) — upgrade a Zarr v2 export in place
+- **Task:** [Rechunk A Zarr Product](index.md) — the order of the pages

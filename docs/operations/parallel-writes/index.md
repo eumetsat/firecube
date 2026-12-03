@@ -35,6 +35,6 @@ A killed worker can leave a run or a claim behind. Use [Recover Runs And Claims]
 
 ## Next Steps
 
-- **[Run Parallel Zarr Writes](run.md)** - start with the four steps
-- **[Preallocate A Product](preallocate.md)** - run the first step
-- **[Slot-Based Parallelism: MTG FCI L1C](../../showcase/mtg-fci-l1c-benchmarks.ipynb)** - reproduce the setup with a public plugin
+- **Task:** [Run Parallel Zarr Writes](run.md) - start with the four steps
+- **Next task:** [Preallocate A Product](preallocate.md) - run the first step
+- **Task:** [Slot-Based Parallelism: MTG FCI L1C](../../showcase/mtg-fci-l1c-benchmarks.ipynb) - reproduce the setup with a public plugin

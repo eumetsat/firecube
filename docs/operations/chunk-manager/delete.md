@@ -212,7 +212,7 @@ The sweep removes a marker only when its heartbeat is stale and its claims are r
 
 ## Next Steps
 
-- **[Delete Records And Data](delete-data-and-records.md)** — delete tracked records and storage objects
-- **[Inspect ChunkManager State](inspect.md)** — find records before deletion
-- **[Recover Runs And Claims](recover.md)** — clear active runs or claims that block deletion
-- **[Checkpoint](compact.md)** — write the checkpoint at once after cleanup
+- **Task:** [Delete Records And Data](delete-data-and-records.md). Delete tracked records and storage objects.
+- **Task:** [Inspect ChunkManager State](inspect.md). Find records before deletion.
+- **Task:** [Recover Runs And Claims](recover.md). Clear active runs or claims that block deletion.
+- **Next task:** [Checkpoint](compact.md). Write the checkpoint at once after cleanup.

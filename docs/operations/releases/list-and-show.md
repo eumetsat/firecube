@@ -71,7 +71,7 @@ The rows hold for `release show`, `release verify`, `release diff` and
 
 ## Next Steps
 
-- **[Create A Release](create.md)**: build a release
-- **[Verify A Release](verify.md)**: verify a release against its inventory
-- **[Compare Releases](compare.md)**: see what differs between releases
-- **[Releases](index.md)**: the list of actions
+- **Next task:** [Create A Release](create.md) builds a release.
+- **Next task:** [Verify A Release](verify.md) verifies a release against its inventory.
+- **Next task:** [Compare Releases](compare.md) shows what differs between releases.
+- **Task:** [Releases](index.md) lists the actions.

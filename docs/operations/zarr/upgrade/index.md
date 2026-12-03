@@ -1,8 +1,8 @@
 # Upgrade A Zarr v2 Store To v3
 
-Operators use `firecube zarr upgrade` to convert a Zarr v2 store to a Zarr v3 product in place. The Firecube data writers accept the result.
+Operators use this page to convert a Zarr v2 store to a Zarr v3 product in place with `firecube zarr upgrade`. After it, the Firecube data writers accept the result.
 
-## What The Command Does
+## Command Behaviour
 
 The command writes metadata documents only. It never moves or rewrites a chunk. To change the chunk layout, use `firecube zarr rechunk` instead.
 
@@ -16,13 +16,13 @@ The command runs these steps, in this order:
 6. It deletes every v2 document. The root documents go last.
 7. It records the run as complete. It takes no second snapshot.
 
-If the comparison finds a difference, the command deletes the v3 documents it wrote. See [Why The Upgrade Compares Before It Deletes](../../../concepts/zarr-products/v2-to-v3.md#why-the-upgrade-compares-before-it-deletes) and [What Stays](../../../concepts/zarr-products/v2-to-v3.md#what-stays) for the reasons.
+If the comparison finds a difference, the command deletes the v3 documents it wrote. See [Why The Upgrade Compares Before It Deletes](../../../concepts/zarr-products/v2-to-v3.md#why-the-upgrade-compares-before-it-deletes) and [Kept Chunks And Metadata Revisions](../../../concepts/zarr-products/v2-to-v3.md#kept-chunks-and-metadata-revisions) for the reasons.
 
 ## When To Use The Command
 
 Use the command when you hold a Zarr v2 store and want a Firecube data writer to write to it. The store can be one that Firecube did not write. It can also be a v2 store that you want to write to again.
 
-## What The Data Writers Refuse
+## Data Writer Refusals
 
 Every data writer refuses a store that holds v2 documents. This applies to a v2 store and to a store that holds both formats. The refusal exits 2 and comes before any write. The message names `firecube zarr upgrade`. These commands are data writers:
 
@@ -49,7 +49,7 @@ The commands `firecube adopt`, `firecube release create` and `firecube snapshot 
 
 ## Next Steps
 
-- **[Run The Upgrade](run.md)**: preview, run and check the upgrade of one store
-- **[What Changes When A Store Moves From v2 To v3](../../../concepts/zarr-products/v2-to-v3.md)**: the reasons behind the rules above
-- **[Adopt A Foreign Store](../adopt-a-foreign-store.md)**: record the label that the upgrade needs
-- **[Zarr Products](../index.md)**: choose the command for a finished Zarr product
+- **Next task:** [Run The Upgrade](run.md): preview, run and check the upgrade of one store
+- **Concept:** [Zarr v2 To v3 Migration](../../../concepts/zarr-products/v2-to-v3.md): the reasons behind the rules above
+- **Task:** [Adopt A Foreign Store](../adopt-a-foreign-store.md): record the label that the upgrade needs
+- **Task:** [Zarr Products](../index.md): choose the command for a finished Zarr product

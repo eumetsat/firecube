@@ -1,4 +1,4 @@
-# Create a Plugin
+# Create A Plugin
 
 ## Goal
 

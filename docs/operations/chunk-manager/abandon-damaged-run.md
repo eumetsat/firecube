@@ -1,8 +1,8 @@
 # Abandon A Damaged Run
 
-Use this page when `firecube chunks runs list` shows a run with the status `damaged`. A damaged run blocks writers, as a started run does.
+This page is for operators whose `firecube chunks runs list` shows a run with the status `damaged`. After it, you can find the run, abandon it and check what the abandon changes. A damaged run blocks writers, as a started run does.
 
-## What A Damaged Run Is
+## Damaged Run Definition
 
 Each run keeps a record in `run.json` under `.firecube/runs/`. A run is damaged when Firecube cannot read that record as a valid record. The five run states, and the cases that make a run damaged, are in [Run states](../../reference/control-plane-spec.md#run-states). For the meaning of each status, see [Runs, Claims And Staleness](../../concepts/runs-and-claims.md#runs).
 
@@ -42,7 +42,7 @@ The `Status` column reads `damaged`. The `State` column shows `-`, because a dam
 
 A run with the status `damaged` does not show under `--status started`.
 
-## What A Damaged Run Blocks
+## Operations A Damaged Run Blocks
 
 A damaged run blocks writers, as a `started` run does. A normal or resume ingest of the product exits 1, names the run and prints the command that abandons it:
 
@@ -92,7 +92,7 @@ Error: Run 'run-20260710-abc123' is damaged (unreadable_run_meta). It has 2 even
 
 The refusal writes nothing to the run directory.
 
-## What The Abandon Changes For Readers
+## Abandon Effect On Readers
 
 The ledger decides which spans a reader sees. The abandon records an entry in the ledger, and the spans of the run leave the answers of `firecube chunks list`. The [checkpoint](compact.md) applies the same fold. You do not rebuild it after the abandon.
 
@@ -123,6 +123,6 @@ This version has no command that repairs such a run. Do not expect the printed a
 
 ## Next Steps
 
-- **[Inspect ChunkManager State](inspect.md)** — list runs and check their status
-- **[Recover Runs And Claims](recover.md)** — recover after a kill
-- **[Post-Crash Recovery](post-crash-recovery.md)** — sweep stale runs and claims after a crash
+- **Next task:** [Inspect ChunkManager State](inspect.md). List runs and check their status.
+- **Task:** [Recover Runs And Claims](recover.md). Recover after a kill.
+- **Task:** [Post-Crash Recovery](post-crash-recovery.md). Sweep stale runs and claims after a crash.

@@ -1,13 +1,13 @@
 # Parallelism And Concurrent Runs
 
-Operators and authors of external orchestrators read this page to choose workers and to learn which runs Firecube starts side by side. After it, you can name the write domain of each plugin class. You can also predict whether Firecube admits a second run.
+If you operate Firecube jobs, you learn which runs Firecube admits side by side and how to choose workers.
 
 <figure markdown="span">
   ![Firecube parallelism models: pipeline workers, Parquet files, append-Zarr runs for separate products, direct-Zarr slot workers, and staged upload workers.](../assets/images/firecube-parallelism-models.svg){ width="900" }
   <figcaption markdown="span">Each model owns a different write domain. Pick workers from the output format, not from CPU count alone.</figcaption>
 </figure>
 
-## Start With Your Plugin Class
+## Parallelism By Plugin Class
 
 `GenericParquetIngestor` can use pipeline workers for preparation and writes. Each batch writes an independent Parquet file, so workers do not share one mutable output file. Firecube refuses a second job on a Parquet product while an earlier run of it has not ended.
 
@@ -34,7 +34,31 @@ A write domain is the part of the product that one writer owns while it writes. 
 - Parquet: one writer per output file path.
 - `GenericZarrIngestor`: one append writer per Zarr group.
 - `DirectZarrIngestor` slots: one writer per disjoint range of whole stored units.
-- Tensogram packaging: one writer per `.tgm` output.
+
+For `DirectZarrIngestor` slots, `firecube zarr slots` plans the ranges. The example runs it on a product that `firecube zarr preallocate` created with 1000 slots in the group `data`. The plugin is the test plugin `regular_axis_dense_coord`. The option `--slot-size 250` splits the group into four ranges, one for each worker.
+
+```bash
+firecube zarr slots regular_axis_dense_coord \
+  --target file:///data/products/pz.zarr \
+  --product-name regular_axis_dense_coord \
+  --write-mode direct \
+  --slot-size 250 \
+  --format table
+echo "exit code: $?"
+```
+
+Each row is a half-open range `[slot_start, slot_end)`. The ranges touch and do not overlap, so Firecube admits all four workers together. The command is read-only. The columns are tab-separated and aligned here for reading.
+
+```text
+group  slot_start  slot_end
+data   0           250
+data   250         500
+data   500         750
+data   750         1000
+exit code: 0
+```
+
+The example shows the plan only. It shows no refused overlap, because a refusal needs an unfinished run that holds an overlapping range.
 
 The write domain is not the rule that admits a run. Firecube admits runs per product. The next section states that rule.
 
@@ -78,12 +102,13 @@ A maintenance command is not a run in this sense. It takes the exclusive mainten
 - Raising the worker count before you check whether upload or storage is the bottleneck.
 - Clearing runs or claims before you check that no writer is still active.
 
-Firecube fails closed when it cannot prove that parallel writes are safe. Use [ChunkManager Operations](../operations/chunk-manager/index.md) for recovery commands.
+!!! note "Limits"
+    Firecube fails closed when it cannot prove that parallel writes are safe. Use [ChunkManager Operations](../operations/chunk-manager/index.md) for recovery commands.
 
 ## Next Steps
 
-- **[Tune Performance](../operations/tune-performance.md)** — decide whether workers, staged mode, sharding or upload tuning helps
-- **[GenericZarrIngestor](../guides/plugins/generic-zarr.md)** — implement serialized Zarr appends
-- **[Parquet](output-formats/parquet.md)** — write tabular outputs with parallel batch files
-- **[Run Parallel Zarr Writes](../operations/parallel-writes/run.md)** — operate `DirectZarrIngestor` slot workers
-- **[Orchestration](orchestration.md)** — schedule several Firecube jobs
+- **Task:** [Run Parallel Zarr Writes](../operations/parallel-writes/run.md) operates `DirectZarrIngestor` slot workers.
+- **Task:** [Tune Performance](../operations/tune-performance.md) decides whether workers, staged mode, sharding or upload tuning helps.
+- **Next concept:** [Orchestration](orchestration.md) covers scheduling of several Firecube jobs.
+- **Next concept:** [Parquet](output-formats/parquet.md) covers tabular outputs with parallel batch files.
+- **Reference:** [`EngineConfig`](../reference/config.md#engineconfig) lists the defaults of the worker options.

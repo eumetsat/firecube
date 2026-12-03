@@ -1,6 +1,6 @@
 # Orchestrator Contract
 
-Authors of a scheduler job, a CI step or a workflow read this page to learn what an orchestrator provides for a Firecube command. After it, you can write a step that starts `firecube ingest` and say which side owns each concern.
+If you write a scheduler job, CI step or workflow, you learn who owns each concern of a Firecube command.
 
 The external orchestrator starts Firecube commands. Firecube runs the ingestion and protects the product while that command is active.
 
@@ -31,7 +31,7 @@ This boundary makes Firecube portable. You need no Firecube scheduler integratio
 - Write-safety checks for claims and direct-Zarr slot ranges.
 - Metrics, logs and traces that the command emits.
 
-## What Every Ingest Command Needs
+## Required Ingest Inputs
 
 A `firecube ingest` command needs four inputs:
 
@@ -46,6 +46,42 @@ Firecube refuses the command when one of these is missing. Every other input has
 - The product label comes from `--product-name`, the `default_product_name` key of the plugin in `config.toml`, or the `PRODUCT_NAME` of the plugin. The first source that names a label wins.
 - The plugin class fixes the output format. No flag selects it.
 
+The example runs one command without `--write-mode`. Firecube refuses it and the exit code is 2, which tells the orchestrator that the invocation is wrong. A retry cannot fix this exit code. The second command carries the missing option and exits with 0. Both commands use the test plugin `e2e_zarr`.
+
+```bash
+firecube ingest e2e_zarr \
+  --input-data file:///data/products/src \
+  --target file:///data/products/x.zarr \
+  --product-name e2e_zarr
+echo "exit code: $?"
+
+firecube ingest e2e_zarr \
+  --input-data file:///data/products/src \
+  --target file:///data/products/x.zarr \
+  --product-name e2e_zarr \
+  --write-mode direct > result.json 2> job.log
+echo "exit code: $?"
+```
+
+The first command prints the refusal on stderr. The second prints nothing here, because the result goes to `result.json` and the logs go to `job.log`.
+
+```text
+Usage: firecube ingest [OPTIONS] PLUGIN
+Try 'firecube ingest --help' for help.
+
+Error: Invalid ingest configuration:
+  - --write-mode is required (not inferred from the URI scheme).
+  --write-mode staged    write to workspace first, then upload to target
+  --write-mode direct    stream directly to target (no local copy)
+
+For local targets (file://): use --write-mode direct
+For S3 targets (s3://): use --write-mode staged (uploads after processing)
+exit code: 2
+exit code: 0
+```
+
+The exit codes that an orchestrator reads are in [Exit Codes](../../reference/cli-conventions.md#exit-codes). Exit code 1 means a check found a problem or the library refused the operation, for example a failed batch. [Retries And Recovery](retries.md) shows that case.
+
 [Configuration Model](../configuration.md) explains these sources. Use [Run Ingestion](../../quickstart/ingestion.md) for runnable examples and the [CLI Reference](../../reference/cli.md) for the complete command surface.
 
 ## Execution Shapes
@@ -54,7 +90,7 @@ Firecube runs wherever the `firecube` CLI runs. The command stays explicit. The 
 
 <figure markdown="span">
   ![Shell, scheduled job, container step, and workflow fan-out all start the same firecube ingest command.](../../assets/images/firecube-execution-shapes.svg){ width="860" }
-  <figcaption markdown="span">Different external orchestrators can start the same command shape. Firecube does not require an orchestrator-specific API.</figcaption>
+  <figcaption markdown="span">Different external orchestrators can start the same command shape. Firecube does not require an orchestrator-specific API. The orchestrator changes scheduling, retries, resources and credentials. The command stays explicit and portable.</figcaption>
 </figure>
 
 These shapes start the same command:
@@ -79,8 +115,8 @@ Keep the command portable:
 
 ## Next Steps
 
-- **[Parallelism And Concurrent Runs](../parallelism.md)** — decide what can run in parallel
-- **[Retries And Recovery](retries.md)** — decide what a retry does
-- **[Configuration Model](../configuration.md)** — check CLI, config file and environment precedence
-- **[Observability](../observability/index.md)** — connect logs, metrics and traces to external orchestrator jobs
-- **[Run In Production](../../operations/run-in-production.md)** — choose production defaults around the command
+- **Next concept:** [Parallelism And Concurrent Runs](../parallelism.md) states what can run in parallel.
+- **Next concept:** [Retries And Recovery](retries.md) states what a retry does.
+- **Next concept:** [Configuration Model](../configuration.md) states the precedence of CLI, config file and environment.
+- **Task:** [Run In Production](../../operations/run-in-production.md) sets production defaults around the command.
+- **Reference:** [Exit Codes](../../reference/cli-conventions.md#exit-codes) lists every exit code.

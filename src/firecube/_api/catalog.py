@@ -80,6 +80,15 @@ class ProductCatalog:
             TypeError: `plugin` is neither a class nor a string.
             ValueError: No plugin is registered under the name `plugin`.
             NoCatalogableGroupsError: The store holds no catalogable group for the plugin.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                catalog = product.catalog.intake("my_plugin", collection_id="my-collection")
+                print(sorted(catalog))
+            ```
         """
         self._product._require_open()
         product = self._product

@@ -28,7 +28,7 @@ See [Adopt A Foreign Store](../adopt-a-foreign-store.md) and [Product Label](../
 
 ## Pin The Source
 
-The command refuses a source that has no pin. Pin the source as [Pin A Source](../snapshots/take.md#pin-a-source) states. That page also states which pin holds the source.
+The command refuses a source that has no pin. Pin the source as [Pin A Source](../../snapshots/take.md#pin-a-source) states. [The Pin](../../../concepts/zarr-products/rechunk-gates.md#the-pin) states which pin holds the source.
 
 If you change a metadata document of the source after the pin, pin the source again. For the meaning of a pin and the reason for the gate, see [The Pin](../../../concepts/zarr-products/rechunk-gates.md#the-pin).
 
@@ -76,7 +76,7 @@ The command stops before it writes in every row of the table.
 
 ## Next Steps
 
-- **[Choose The Layout Of A Rechunk](choose-a-layout.md)** — set chunks, shards, codecs and chunk key encoding
-- **[Rechunk A Zarr Product](index.md)** — the order of the pages and the limits
-- **[Pin A Source](../snapshots/take.md#pin-a-source)** — the rules that decide which pin holds the source
-- **[What The Rechunk Gates Protect](../../../concepts/zarr-products/rechunk-gates.md)** — why the command refuses these sources
+- **Next task:** [Choose The Layout Of A Rechunk](choose-a-layout.md) — set chunks, shards, codecs and chunk key encoding
+- **Task:** [Rechunk A Zarr Product](index.md) — the order of the pages and the limits
+- **Task:** [Pin A Source](../../snapshots/take.md#pin-a-source) — the steps that pin the source
+- **Concept:** [Rechunk Gates](../../../concepts/zarr-products/rechunk-gates.md) — why the command refuses these sources

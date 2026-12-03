@@ -96,7 +96,7 @@ MY_PRODUCT.zarr/temperature/1.0
 MY_PRODUCT.zarr/temperature/1.1
 ```
 
-The root `zarr.json` now holds the consolidated image. The run keeps one snapshot, `upgrade-before`, which it takes before the first write. To see what changed, take a snapshot of the result and compare it with `upgrade-before`. See [Compare Two Snapshots](../snapshots/compare.md).
+The root `zarr.json` now holds the consolidated image. The run keeps one snapshot, `upgrade-before`, which it takes before the first write. To see what changed, take a snapshot of the result and compare it with `upgrade-before`. See [Compare Two Snapshots](../../snapshots/compare.md).
 
 Run the command again. Check that nothing is left to do. The command exits 0 and writes nothing:
 
@@ -180,8 +180,8 @@ Error: The Zarr array 'a' has a null v2 fill_value and lacks 1 of 2 chunks, the 
 
 ## Next Steps
 
-- **[Resume An Interrupted Upgrade](resume.md)**: finish a run that stopped before it ended
-- **[Refresh The Consolidated Metadata Of A Zarr Product](../consolidate-metadata.md#after-an-upgrade)**: refresh the image after a later ingest
-- **[Change Zarr Metadata](../change-metadata.md)**: change an attribute of the upgraded product
-- **[Compare Zarr Stores](../compare.md)**: compare the upgraded store with another store
-- **[What Changes When A Store Moves From v2 To v3](../../../concepts/zarr-products/v2-to-v3.md)**: the reasons behind the rules
+- **Task:** [Resume An Interrupted Upgrade](resume.md): finish a run that stopped before it ended
+- **Next task:** [Refresh The Consolidated Metadata Of A Zarr Product](../consolidate-metadata.md#after-an-upgrade): refresh the image after a later ingest
+- **Next task:** [Change Zarr Metadata](../change-metadata.md): change an attribute of the upgraded product
+- **Task:** [Compare Zarr Stores](../compare.md): compare the upgraded store with another store
+- **Concept:** [Zarr v2 To v3 Migration](../../../concepts/zarr-products/v2-to-v3.md): the reasons behind the rules

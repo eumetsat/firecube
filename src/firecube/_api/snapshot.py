@@ -100,6 +100,15 @@ class ProductSnapshot:
         Raises:
             ValueError: `trigger` is empty, or `consistency` does not fit a snapshot with no run id.
             ProductLabelMismatchError: The store records another label.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                record = product.snapshot.take(trigger="before rechunk", consistency="observation")
+                print(record.snapshot_id, record.taken_at)
+            ```
         """
         self._product._require_open()
         return take_snapshot_for_product(
@@ -125,6 +134,16 @@ class ProductSnapshot:
         Raises:
             ManifestError: An id is malformed or names no snapshot.
             ControlPlaneCorruptionError: A stored file does not match its id or does not parse.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                before, after = product.records.list_snapshots()[-2:]
+                diff = product.snapshot.diff(before.snapshot_id, after.snapshot_id)
+                print(diff.added, diff.removed, diff.changed)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -156,6 +175,16 @@ class ProductSnapshot:
             SnapshotRestoreRefusedError: The snapshot or the product refuses the restore.
             ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run blocks it.
             MetadataStateError: A document changed after the plan read it.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                record = product.records.list_snapshots()[0]
+                result = product.snapshot.restore(record.snapshot_id, dry_run=True)
+                print(result.outcome, result.documents, result.removed)
+            ```
         """
         self._product._require_open()
         return restore_snapshot_for_product(

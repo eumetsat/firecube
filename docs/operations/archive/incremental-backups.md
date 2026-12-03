@@ -84,7 +84,7 @@ Previous backup URI: file:///data/archives/MY_PRODUCT-2.zip
 Deleted keys:   0
 ```
 
-For a backup whose predecessor is not a release, `Previous release:` shows the run id of the predecessor. The marker fields are in [What The Archive Records](create.md#what-the-archive-records).
+For a backup whose predecessor is not a release, `Previous release:` shows the run id of the predecessor. The marker fields are in [Archive Marker Contents](create.md#archive-marker-contents).
 
 Validate the file:
 
@@ -169,8 +169,8 @@ Do not overwrite an archive that a later archive names as its predecessor. A res
 
 ## Next Steps
 
-- **[Create Archives](create.md#create-an-incremental-archive)** — the rules and refusals of `--since`
-- **[Restore Archives](restore.md)** — the options of `archive restore` and the restore of one archive
-- **[Inspect And Validate Archives](inspect.md)** — the other archive commands
-- **[Read A Release With Xarray](read-a-release-with-xarray.md)** — open the data of a backup with xarray
-- **[Create A Release](../releases/create.md)** — copy a release to a full zip backup
+- **Task:** [Create Archives](create.md#create-an-incremental-archive). The rules and refusals of `--since`.
+- **Task:** [Restore Archives](restore.md). The options of `archive restore` and the restore of one archive.
+- **Task:** [Inspect And Validate Archives](inspect.md). The other archive commands.
+- **Next task:** [Read A Release With Xarray](../releases/read-a-release-with-xarray.md). Open the data of a backup with xarray.
+- **Task:** [Create A Release](../releases/create.md). Copy a release to a full zip backup.

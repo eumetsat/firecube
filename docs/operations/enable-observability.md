@@ -97,5 +97,5 @@ If the command has a slot window, Firecube appends `__slot=<start>-<end>` to the
 
 ## Next Steps
 
-- **[Observability Reference](../reference/observability.md)** — environment variables, labels, spans and log fields
-- **[Retries And Recovery](../concepts/orchestration/retries.md)** — what a retry keeps and replaces, and why each retry gets a new run identifier
+- **Reference:** [Observability Reference](../reference/observability.md). Environment variables, labels, spans and log fields.
+- **Concept:** [Retries And Recovery](../concepts/orchestration/retries.md). What a retry keeps and replaces, and why each retry gets a new run identifier.

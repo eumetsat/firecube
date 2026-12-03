@@ -63,6 +63,6 @@ same kind. Two cases are not compared:
 
 ## Next Steps
 
-- **[Verify A Release](verify.md)**: verify a release against its inventory
-- **[Snapshot Metadata](../zarr/snapshots/compare.md)**: compare two snapshots of the metadata
-- **[Releases](index.md)**: the list of actions
+- **Next task:** [Verify A Release](verify.md) verifies a release against its inventory.
+- **Task:** [Snapshot Metadata](../snapshots/compare.md) compares two snapshots of the metadata.
+- **Task:** [Releases](index.md) lists the actions.

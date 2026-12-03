@@ -94,6 +94,16 @@ class ProductRelease:
             ReleaseRefusedError: The artifact, the pins or an existing record refuse the release.
             ReleaseConflictError: A record of `version` exists and the metadata changed since.
             ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run blocks it.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                output = firecube.StorageUri.parse("file:///data/releases/MY_PRODUCT-2026.1.zip")
+                result = product.release.create(version="2026.1", output=output, note="first release")
+                print(result.outcome, result.release.version)
+            ```
         """
         self._product._require_open()
         return create_release_for_product(
@@ -122,6 +132,15 @@ class ProductRelease:
         Raises:
             ReleaseNotFoundError: A named release does not exist.
             ManifestError: A release's snapshot or inventory is missing.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                diff = product.release.diff("2026.1")
+                print(diff.before, diff.after, diff.metadata)
+            ```
         """
         self._product._require_open()
         return diff_release_for_product(self._product, before, after)
@@ -151,6 +170,16 @@ class ProductRelease:
             ReleaseNotFoundError: No such release.
             ReleaseNotPinnedError: The release is copied, not pinned.
             ReleaseRefusedError: The driver, the output or the bytes read refuse the export.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("s3://my-bucket/MY_PRODUCT.zarr", format="zarr") as product:
+                output = firecube.StorageUri.parse("s3://my-bucket/exports/MY_PRODUCT-2026.1")
+                result = product.release.export("2026.1", output=output)
+                print(result.objects, result.bytes_copied)
+            ```
         """
         self._product._require_open()
         return export_release_for_product(
@@ -179,6 +208,15 @@ class ProductRelease:
             ValueError: `sample` is less than 1.
             ReleaseNotFoundError: No such release, or no current release.
             ManifestError: The release's inventory is missing.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                check = product.release.verify(version="2026.1")
+                print(check.version, check.holds)
+            ```
         """
         self._product._require_open()
         return verify_release_for_product(self._product, version=version, sample=sample)
@@ -198,6 +236,15 @@ class ProductRelease:
             ReleaseNotFoundError: No such release.
             ReleaseNotPinnedError: The release records no object versions.
             ReleaseRefusedError: The storage driver cannot read an object by version.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("s3://my-bucket/MY_PRODUCT.zarr", format="zarr") as product:
+                # A read-only Zarr store; open it with zarr.open_group(store, mode="r").
+                store = product.release.open_store("2026.1")
+            ```
         """
         self._product._require_open()
         return open_release_store(self._product, version)

@@ -1,8 +1,8 @@
 # Adopt And Index
 
-Use `firecube adopt` to take over a Zarr store that Firecube did not write. Use `firecube zarr index` to read, verify and rebuild the resolved-index record of a product.
+This page is for operators who hold a Zarr store that Firecube did not write. After it, you can take over the store with `firecube adopt`. You can read, verify and rebuild the resolved-index record of a product with `firecube zarr index`.
 
-## What These Commands Do
+## Command Behaviour
 
 Adoption gives a foreign store a control plane and a product label. It writes no Zarr document and no chunk. It writes no resolved-index record either.
 
@@ -34,7 +34,7 @@ These prerequisites hold for every page of this chapter.
 
 ## Next Steps
 
-- **[Adopt A Foreign Store](adopt-a-foreign-store.md)** — start here for a store that Firecube did not write
-- **[Zarr Products](index.md)** — choose the command for a finished Zarr product
-- **[Snapshots](snapshots/index.md)** — record the metadata of an adopted store
-- **[Index Specification Reference](../../reference/index-specification.md)** — the types of `IndexSpec` and `ResolvedIndexRecord`
+- **Task:** [Adopt A Foreign Store](adopt-a-foreign-store.md) — start here for a store that Firecube did not write
+- **Task:** [Zarr Products](index.md) — choose the command for a finished Zarr product
+- **Next task:** [Snapshots](../snapshots/index.md) — record the metadata of an adopted store
+- **Reference:** [Index Specification Reference](../../reference/index-specification.md) — the types of `IndexSpec` and `ResolvedIndexRecord`

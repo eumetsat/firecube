@@ -15,7 +15,7 @@ for the write and concurrency model.
 
 ## Edit The Plugin Class
 
-Follow [Create a Plugin](create-a-plugin.md), select `zarr` and the `xarray`
+Follow [Create A Plugin](create-a-plugin.md), select `zarr` and the `xarray`
 write strategy, then [install the plugin](install-a-plugin.md).
 
 Edit `src/firecube_my_plugin/ingestor.py`. Keep the generated registration and

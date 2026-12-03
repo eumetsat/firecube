@@ -81,7 +81,7 @@ contract: [Declare The Schema And Index](direct-zarr.md).
 
 ## Next Steps
 
-- **[Create a Plugin](create-a-plugin.md)** — create a package with the
+- **[Create A Plugin](create-a-plugin.md)** — create a package with the
   interactive command
 - **[How A Plugin Runs](../../concepts/plugin-model.md)** — see what Firecube
   runs around a plugin and in which order it calls the hooks

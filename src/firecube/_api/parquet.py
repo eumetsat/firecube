@@ -209,6 +209,15 @@ class ProductParquet:
 
         Raises:
             ConfigurationError: The product was not opened as `parquet`.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.parquet", format="parquet") as product:
+                check = product.parquet.validate()
+                print(check.is_valid, check.files_checked)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -259,6 +268,15 @@ class ProductParquet:
                 unknown, `output` is remote, or `output` is not a `file://` URI.
             ValueError: `output` is not a storage URI.
             StorageError: DuckDB failed to write the file.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.parquet", format="parquet") as product:
+                result = product.parquet.consolidate(output="file:///data/out/MY_PRODUCT.parquet")
+                print(result.output, result.duration_s)
+            ```
         """
         self._product._require_open()
         product = self._product

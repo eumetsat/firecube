@@ -1,7 +1,7 @@
 # Post-Crash Recovery
 
-Use this page when a cluster crash, pod eviction, or SIGKILL left multiple
-ingestion runs stuck and multiple write claims blocking a product. The bulk
+This page is for operators whose cluster crash, pod eviction, or SIGKILL left multiple
+ingestion runs stuck and multiple write claims blocking a product. After it, you can clear the stale state in one pass. The bulk
 sweep flags let you clear all stale state in one pass instead of abandoning
 runs and clearing claims one at a time. To recover one killed maintenance
 command, use the table in
@@ -9,7 +9,7 @@ command, use the table in
 
 !!! warning "Stop all writers before the sweep"
     Stop every writer for the product before you run the sweep. The sweep
-    abandons only runs that are **currently stale**. The committed run sweep also
+    abandons only runs that are **stale**. The committed run sweep also
     releases claims, but only claims that are stale. The sweep releases a stale
     claim when its owner is a run that the sweep abandons or a run that is
     already terminal. The sweep leaves a fresh claim in place, because a live
@@ -68,7 +68,7 @@ The filter `--status started` does not list a damaged run. The sweep in the next
 If both lists are empty, the product is already clean. Skip to
 [Resume Ingestion](#resume-ingestion).
 
-## Step 2: Preview the Run Sweep
+## Step 2: Preview The Run Sweep
 
 Run a dry-run to see which runs `--all-stale` would abandon and which claims
 it would release:
@@ -106,7 +106,7 @@ is missing, it is not yet stale. Wait for the staleness threshold to pass, or
 use `--run-id` for that run after you verify its process is gone. If a claim
 shows `Would leave claim`, see [Claims the Sweep Leaves](#claims-the-sweep-leaves).
 
-## Step 3: Preview the Claim Sweep
+## Step 3: Preview The Claim Sweep
 
 Run a dry-run to see which claims `--all-stale` would clear:
 
@@ -133,7 +133,7 @@ If the output matches the claims you saw in Step 1, proceed to Step 4. If a
 claim is missing, it is not yet stale. Wait for the staleness threshold to
 pass, or use `--domain` with `--force` after you verify the writer is gone.
 
-## Step 4: Commit the Sweep
+## Step 4: Commit The Sweep
 
 Abandon the stale runs first, then clear the stale claims that remain. The
 run sweep releases a claim only if the claim is stale. The owner of the claim
@@ -221,7 +221,7 @@ No claims found.
 
 The sweep needs no rebuild. To write the checkpoint at once, follow [Rebuild The Checkpoint](compact.md#rebuild-the-checkpoint) after Step 4.
 
-## Claims the Sweep Leaves
+## Claims The Sweep Leaves
 
 The sweep prints `Left claim` for a claim that it kept. The dry run prints
 `Would leave claim` for the same claim.
@@ -266,7 +266,7 @@ full command is in
 
 ## Next Steps
 
-- **[Recover Runs And Claims](recover.md)** — single-run and single-claim recovery
-- **[Abandon A Damaged Run](abandon-damaged-run.md)** — abandon a run that the sweep skips
-- **[Inspect ChunkManager State](inspect.md)** — confirm state before and after recovery
-- **[Checkpoint](compact.md)** — write the checkpoint again
+- **Task:** [Recover Runs And Claims](recover.md). Single-run and single-claim recovery.
+- **Task:** [Abandon A Damaged Run](abandon-damaged-run.md). Abandon a run that the sweep skips.
+- **Task:** [Inspect ChunkManager State](inspect.md). Confirm state before and after recovery.
+- **Next task:** [Checkpoint](compact.md). Write the checkpoint again.

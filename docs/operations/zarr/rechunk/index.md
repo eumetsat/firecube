@@ -1,12 +1,12 @@
 # Rechunk A Zarr Product
 
-Use `firecube zarr rechunk` to copy a finished Zarr product into a new product with another layout.
+This page is for operators who hold a finished Zarr product. After it, you can copy the product into a new product with another layout with `firecube zarr rechunk`.
 
-## What Rechunk Does
+## Rechunk Behaviour
 
 Rechunk reads the product at `--target`, the source, and writes a new product at `--output`. The output has other chunks, shards, codecs, chunk key encoding or Zarr format.
 
-The source stays as it is. The command proves that the output equals the source bit for bit. See [What A Rechunk Does And What It Costs](../../../concepts/zarr-products/rechunk.md).
+The source stays as it is. The command proves that the output equals the source bit for bit. See [Rechunking](../../../concepts/zarr-products/rechunk.md).
 
 ## When To Use It
 
@@ -42,7 +42,7 @@ The command writes no Zarr document and no chunk to the source. It takes a claim
 
 ## Next Steps
 
-- **[Prepare A Source For A Rechunk](prepare-a-source.md)** — start here
-- **[What The Rechunk Gates Protect](../../../concepts/zarr-products/rechunk-gates.md)** — why the command refuses what it refuses
-- **[Zarr Products](../index.md)** — choose another command for a finished product
-- **[Maintenance Operations](../../maintenance/index.md)** — the claim, dry-run and confirmation rules
+- **Next task:** [Prepare A Source For A Rechunk](prepare-a-source.md) — start here
+- **Concept:** [Rechunk Gates](../../../concepts/zarr-products/rechunk-gates.md) — why the command refuses what it refuses
+- **Task:** [Zarr Products](../index.md) — choose another command for a finished product
+- **Task:** [Maintenance Operations](../../maintenance/index.md) — the claim, dry-run and confirmation rules

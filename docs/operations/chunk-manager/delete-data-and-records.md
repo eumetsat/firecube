@@ -171,6 +171,6 @@ firecube chunks delete \
 
 ## Next Steps
 
-- **[Delete Spans And Reingest A Range](delete.md)** — delete the data that a span wrote, or replace a range
-- **[Inspect ChunkManager State](inspect.md)** — find records before deletion
-- **[Checkpoint](compact.md)** — write the checkpoint at once after cleanup
+- **Task:** [Delete Spans And Reingest A Range](delete.md). Delete the data that a span wrote, or replace a range.
+- **Task:** [Inspect ChunkManager State](inspect.md). Find records before deletion.
+- **Next task:** [Checkpoint](compact.md). Write the checkpoint at once after cleanup.

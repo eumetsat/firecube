@@ -21,7 +21,7 @@ the remaining commands.
 
 1. **[Installation](installation.md)**: Create `.venv`, install Firecube from
    PyPI, and verify the CLI.
-2. **[Install the Example Plugin](plugins.md)**: Clone and install the
+2. **[Install The Example Plugin](plugins.md)**: Clone and install the
    `firecube-quickstart-plugin` example.
 3. **[Prepare Source Data](source-data.md)**: Generate four deterministic
    NetCDF files for the example ingestion.

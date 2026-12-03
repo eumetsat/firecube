@@ -89,7 +89,7 @@ The command takes no `--write-mode` and no `--yes-i-really-mean-it`. [`firecube 
 
 Do not pass `--storage-anonymous`. The command rewrites arrays, and the flag is for reading public buckets. The command does not refuse the flag.
 
-## What The Run Changes
+## Run Changes
 
 The command walks the root group and every group below it. It stages the new coordinate as a sibling named `<coordinate>.consolidating`. Then it replaces the original array with the sibling.
 
@@ -130,7 +130,7 @@ A dry run names the state. `Recovery state: partial pre-swap` means that a stale
 
 ## Next Steps
 
-- **[Validate A Zarr Group](validate.md)** — check the group after the rewrite
-- **[Preallocate A Product](../parallel-writes/preallocate.md)** — see the markers that preallocation stamps
-- **[Exclusive Maintenance](../../concepts/maintenance-runs.md#commands-that-only-check)** — learn how the command checks the claim
-- **[Zarr Products](index.md)** — choose another command for a finished product
+- **Next task:** [Validate A Zarr Group](validate.md) validates the group after the rewrite.
+- **Task:** [Preallocate A Product](../parallel-writes/preallocate.md) shows the markers that preallocation stamps.
+- **Task:** [Zarr Products](index.md) helps you choose another command for a finished product.
+- **Concept:** [Exclusive Maintenance](../../concepts/maintenance-runs.md#commands-that-only-check) explains how the command checks the claim.

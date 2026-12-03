@@ -1,5 +1,44 @@
 # Done
 
+## 2026-12-03 — Snapshots, Releases And Archives are one group of Concepts pages and one group of Operations pages
+
+**Decision.** The maintainer approved the mock of the group "Snapshots, Releases And Archives". The Concepts page Metadata Snapshot, which held four concepts, is replaced by seven pages in `docs/concepts/versioning/`. Each page has one subject. The work is not committed when this entry is written.
+
+- Concepts pages: an overview, Metadata Snapshots, Digest Inventories, Releases, Archives, Pinned Releases and Tensogram. Twelve figures carry the pages. Five are new static SVG files, and every figure file has an `.ABOUT` file.
+- Operations: the group replaces the groups Archive and Releases and the subchapter Snapshots of Zarr Products. The five snapshot pages moved to `docs/operations/snapshots/`. The page `read-a-release-with-xarray.md` moved to `docs/operations/releases/` and keeps a stub, because it existed when the 0.1.9 section was cut.
+- Removed with no stub: `docs/concepts/zarr-products/metadata-snapshot.md` and `docs/concepts/output-formats/zip-archive.md`. Neither shipped in a release.
+- Operations landing pages and `take.md` link the Concepts pages instead of explaining.
+- Tensogram: the documentation uses neutral wording. The code still warns about a deprecation. See `plans/TODO.md`, section "Open after the versioning pages (2026-12-03)".
+- Test history is out of five public pages: `releases/create.md`, `chunk-manager/recover-interrupted-upgrade.md`, `runs-and-claims.md`, `control-plane-spec.md` and `zarr-products/rechunk.md`.
+- Gates: the results are in the report of the work, not here.
+
+---
+
+## 2026-12-03 — The Operations pages follow one task template, and the group "Run And Tune" is now "Production Runs"
+
+**Decision.** The maintainer chose the mock variant 1a. The landing pages of the subchapters stay. The group "Run And Tune" is now "Production Runs". The work is on the branch `132-zarr-layout-migration` and is not committed when this entry is written.
+
+- Evidence: the writers counted 75 Operations pages. They renamed 18 headings that started with "What" in 14 pages. They cut the Next Steps of six pages from 7 or 8 links to 5. The pages are `archive/index.md`, `maintenance/index.md`, `parallel-writes/run.md`, `ingest-from-python.md`, `releases/create.md` and `zarr/change-metadata.md`.
+- Policy: `.prompts/docs-policy.md` has the section "Task Pages". `docs/operations/index.md` lists each group with a sentence and a described list, and ends with the rule for placing a new page.
+- Metadata Snapshot: the new page `docs/concepts/zarr-products/metadata-snapshot.md` explains a snapshot, an inventory, a release and an archive. The review corrected two statements of its draft. `snapshot take` takes no maintenance claim, and `release create` and `archive create` do. An incremental archive also holds every Zarr metadata document.
+- Open items of this round are in `plans/TODO.md`, section "Open after the Concept examples round (2026-12-03)".
+- Gates: gates run at the end of the work. No result is recorded here.
+
+---
+
+## 2026-12-03 — The Concepts pages carry a practical example, and the grouping follows the Kubernetes concept pages
+
+**Decision.** The maintainer chose to take the grouping, the presentation and the rules of the Kubernetes concept pages. The maintainer did not take their landing pages or their wording. The maintainer chose the mock variant 2a. The 36 content pages that were revised carry a practical example. `benchmarks.md` is the named exception and stays untouched by ruling of the maintainer. The glossary, the index and the compatibility stubs are exempt. No title or heading of a Concepts page starts with "What". The work is on the branch `132-zarr-layout-migration` and is not committed when this entry is written.
+
+- Navigation: the group "Storage & ChunkManager" is back. It holds Configuration Model, Product Storage and Control Plane (ChunkManager). Four titles changed: Rechunking, Rechunk Gates, Zarr v2 To v3 Migration and Control Plane (ChunkManager).
+- Index and policy: `docs/concepts/index.md` lists each group with a sentence on when to read it and ends with the rule for placing a new page. `.prompts/docs-policy.md` has the section "Concept Pages". Next Steps links carry the labels `Task`, `Next concept` or `Reference`. Limits sit in a note.
+- Evidence: the examples were run on throwaway stores. Each example shows the real command and its real output. The S3 command was not run the S3 command on `concepts/storage.md`, which is a sketch.
+- Evidence, count: `docs/concepts` holds 48 pages. `grep -L '^```' docs/concepts -r` lists 12 of them with no code block. Eleven of the 12 are exempt: `index.md`, `glossary.md` and nine stubs. The stubs are `production-guide.md`, `performance.md`, `best-practices.md`, `chunkmanager.md`, `chunk-management.md`, `output-formats/archive.md`, `orchestration/write-safety.md`, `orchestration/execution-shapes.md` and `plugins/index.md`. The twelfth, `benchmarks.md`, has no example and is not exempt by the policy. The other 36 pages have a code block.
+- Open items of this round are in `plans/TODO.md`, section "Open after the Concept examples round (2026-12-03)".
+- Gates: gates run at the end of the work. No result is recorded here.
+
+---
+
 ## 2026-12-01 — The documentation regroup was done before the tag v0.1.9
 
 **Decision.** The full regroup of the documentation was done before the tag instead of after it. Option B in `plans/TODO.md` had planned it for after the tag. The reason: a page that moves after the tag leaves a stub for a released URL. A page that moves before the tag needs no stub for the new pages. The work is on the branch `132-zarr-layout-migration` and is not committed when this entry is written. This entry says what was built. The bullet "Gates" records what has run.

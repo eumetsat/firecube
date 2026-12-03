@@ -1,6 +1,6 @@
 # Checkpoint
 
-Use this page to check the checkpoint of one product and to write it again.
+This page is for operators who must check the checkpoint of one product. After it, you can write the checkpoint again.
 The commands are `firecube chunks compact status` and `firecube chunks compact rebuild`.
 
 ## When To Rebuild The Checkpoint
@@ -158,6 +158,6 @@ Stop every writer of Firecube 0.1.8 before the upgrade. An upgraded store refuse
 
 ## Next Steps
 
-- **[Inspect ChunkManager State](inspect.md)** — check records after a rebuild
-- **[Delete Records And Data](delete-data-and-records.md)** — clean up after inspection
-- **[Finish An Interrupted Upgrade](recover-interrupted-upgrade.md)** — recover a store whose upgrade stopped
+- **Next task:** [Inspect ChunkManager State](inspect.md). Check records after a rebuild.
+- **Task:** [Delete Records And Data](delete-data-and-records.md). Clean up after inspection.
+- **Task:** [Finish An Interrupted Upgrade](recover-interrupted-upgrade.md). Recover a store whose upgrade stopped.

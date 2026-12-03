@@ -2,10 +2,10 @@
 
 Operators use `firecube release create` to build a release of a finished product and verify it.
 
-Give exactly one of `--output` and `--retain-versions`. The option `--output` writes a copied release. The option `--retain-versions` writes a pinned release. See [The Two Kinds](index.md#the-two-kinds).
+Give exactly one of `--output` and `--retain-versions`. The option `--output` writes a copied release. The option `--retain-versions` writes a pinned release. See [Releases](../../concepts/versioning/releases.md#the-content-of-a-release).
 
-The command writes files under `.firecube/` and, for a copied release, the artifact. See [What A Release Writes](index.md#what-a-release-writes). To pin the metadata and an inventory without a release, see
-[Snapshot Metadata](../zarr/snapshots/take.md#take-a-snapshot-with-an-inventory).
+The command writes files under `.firecube/` and, for a copied release, the artifact. See [The Artifact Of A Copied Release](../../concepts/versioning/releases.md#the-artifact-of-a-copied-release). To pin the metadata and an inventory without a release, see
+[Snapshot Metadata](../snapshots/take.md#take-a-snapshot-with-an-inventory).
 
 ## Prerequisites
 
@@ -196,7 +196,7 @@ reports the change.
 
 ## Retain As Object Versions
 
-This option is experimental. Firecube tested it against a mock S3 server only.
+This option is experimental.
 Run `release verify` on your store after the first release.
 
 `--retain-versions` records the version identifier of every object of the cube
@@ -432,11 +432,8 @@ For the staging directory of a killed `release export`, see
 
 ## Next Steps
 
-- **[Releases](index.md)**: the two kinds of release and the list of actions
-- **[Verify A Release](verify.md)**: verify a release against its inventory
-- **[Snapshot Metadata](../zarr/snapshots/take.md)**: pin the metadata, with or without an inventory
-- **[Create Archives](../archive/create.md)**: write an incremental backup that starts from a release
-- **[Restore Archives](../archive/restore.md)**: rebuild a product from an archive
-- **[Rechunk A Zarr Product](../zarr/rechunk/prepare-a-source.md#pin-the-source)**: a pinned release can pin the source of a rechunk
-- **[Change Zarr Metadata](../zarr/change-metadata.md)**: write the version attribute before a release
-- **[Maintenance Operations](../maintenance/index.md)**: overview of the command groups
+- **Next task:** [Verify A Release](verify.md) verifies a release against its inventory.
+- **Next task:** [Create Archives](../archive/create.md) writes an incremental backup that starts from a release.
+- **Task:** [Releases](index.md) describes the two kinds of release and lists the actions.
+- **Task:** [Snapshot Metadata](../snapshots/take.md) pins the metadata, with or without an inventory.
+- **Task:** [Change Zarr Metadata](../zarr/change-metadata.md) writes the version attribute before a release.

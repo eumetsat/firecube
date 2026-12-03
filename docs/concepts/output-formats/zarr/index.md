@@ -4,7 +4,7 @@ This page is for plugin authors who choose how a product writes its Zarr arrays.
 
 Zarr stores multidimensional data as chunked arrays. A product can contain one or more groups. Each group can contain arrays with their own dimensions, data types, chunk shapes and attributes.
 
-Chunking lets readers retrieve part of a large product without reading every value. The layout also affects write safety and performance. Two writers must never share a stored unit. [Chunk Ownership](chunk-ownership.md#what-a-stored-unit-is) defines the term.
+Chunking lets readers retrieve part of a large product without reading every value. The layout also affects write safety and performance. Two writers must never share a stored unit. [Chunk Ownership](chunk-ownership.md#stored-units) defines the term.
 
 <figure markdown="span">
   ![Firecube Zarr product layout showing groups, arrays, physical chunks, and the control plane.](../../../assets/images/firecube-zarr-store-layout.svg){ width="820" }
@@ -13,7 +13,7 @@ Chunking lets readers retrieve part of a large product without reading every val
 
 ## Zarr Data And Control-Plane Records
 
-The control plane is the set of Firecube records under `.firecube/` beside the product. It describes runs, written spans and active claims. These records are not Zarr chunks. Zarr tools read the arrays. [The Control Plane](../../control-plane.md) explains what a product holds.
+The control plane is the set of Firecube records under `.firecube/` beside the product. It describes runs, written spans and active claims. These records are not Zarr chunks. Zarr tools read the arrays. [Control Plane (ChunkManager)](../../control-plane.md) explains what a product holds.
 
 ## Choose A Zarr Write Model
 
@@ -29,6 +29,26 @@ Choose sequential appends when complete dataset batches represent the product na
 
 Add slot-range parallelism only when several processes must write one Zarr group. The product must also satisfy the fixed-layout requirements. A `DirectZarrIngestor` without the slot contract stays a serial writer.
 
+## Example: The Hook That Each Class Requires
+
+Each authoring class leaves one hook for the plugin to implement. This script prints the abstract hooks of the two classes:
+
+```python
+import firecube.plugin_sdk as sdk
+
+for name in ("GenericZarrIngestor", "DirectZarrIngestor"):
+    print(name, sorted(getattr(sdk, name).__abstractmethods__))
+```
+
+The script prints:
+
+```text
+GenericZarrIngestor ['build_dataset']
+DirectZarrIngestor ['zarr_schema']
+```
+
+A `GenericZarrIngestor` plugin returns datasets. A `DirectZarrIngestor` plugin declares the schema and then emits write intents.
+
 ## Related Subjects
 
 - [Time Axes And Coordinate Ownership](time-axes.md) explains what the coordinate array stores.
@@ -38,7 +58,7 @@ Add slot-range parallelism only when several processes must write one Zarr group
 
 ## Next Steps
 
-- **[GenericZarrIngestor (Append)](generic-append.md)**: understand the `GenericZarrIngestor` write model
-- **[DirectZarrIngestor (Region)](direct-region.md)**: understand the `DirectZarrIngestor` write model
-- **[Plugin Development](../../../guides/plugins/index.md)**: choose and implement a plugin authoring class
-- **[Tune Performance](../../../operations/tune-performance.md)**: tune chunking, sharding, compression and batch size
+- **Task:** [Plugin Development](../../../guides/plugins/index.md) shows how to choose and implement a plugin authoring class.
+- **Task:** [Tune Performance](../../../operations/tune-performance.md) tunes chunking, sharding, compression and batch size.
+- **Next concept:** [GenericZarrIngestor (Append)](generic-append.md) explains the `GenericZarrIngestor` write model.
+- **Next concept:** [DirectZarrIngestor (Region)](direct-region.md) explains the `DirectZarrIngestor` write model.

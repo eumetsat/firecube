@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 364" role="img" aria-labelledby="title desc">
   <title id="title">Firecube Parquet output layout</title>
   <desc id="desc">Firecube writes one Parquet file per group and batch; each file contains row groups, column chunks, and footer metadata.</desc>
   <defs>
@@ -56,5 +56,4 @@
   <rect x="628" y="296" width="242" height="34" rx="6" class="footer"/>
   <text x="749" y="318" text-anchor="middle" class="small">footer metadata</text>
 
-  <text x="704" y="356" text-anchor="middle" class="hint">column chunks keep tabular records efficient to scan and filter</text>
 </svg>

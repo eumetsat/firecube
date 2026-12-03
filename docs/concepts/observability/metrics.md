@@ -1,6 +1,6 @@
 # Metrics
 
-Operators and plugin authors read this page to learn which metrics a Firecube run emits and who owns them. After it, you can tell an engine metric from a plugin metric.
+If you operate Firecube or write a plugin, you learn which metrics a run emits and who owns them.
 
 Use metrics when you need counts, durations, throughput, storage failures, or
 small product-specific measurements from a Firecube run.
@@ -12,7 +12,37 @@ Pushgateway at the end. A scrape interval can miss a short command.
 To configure the push, see
 [Enable Observability](../../operations/enable-observability.md#send-metrics-to-a-pushgateway).
 
-## What Firecube Emits
+The `[metrics]` table of the config file accepts two keys, `pushgateway_url` and `label_allowlist`. If no Pushgateway URL is set, Firecube pushes nothing. The example sets `pushgateway_url` in a config file and runs one ingest of the test plugin `e2e_zarr`. A local HTTP listener on port 9391 stands in for the Pushgateway. It is not a Pushgateway. It records each request in `push.log`, so the example shows the request that Firecube sends.
+
+```toml
+[metrics]
+pushgateway_url = "http://127.0.0.1:9391"
+```
+
+```bash
+export FIRECUBE_CONFIG=/data/products/cfg/config.toml
+firecube ingest e2e_zarr \
+  --input-data file:///data/products/src \
+  --target file:///data/products/mt1.zarr \
+  --product-name e2e_zarr \
+  --write-mode direct > result.json 2> job.log
+echo "exit code: $?"
+head -n 1 push.log
+grep '^# TYPE' push.log | head -n 4
+```
+
+The request is one `PUT` to the grouping path of the run. The body is in the Prometheus text format and holds 48 `# TYPE` lines. The output lists the first four. `FIRECUBE_CONFIG` selects the config file, as [Configuration Reference](../../reference/config.md) states.
+
+```text
+exit code: 0
+PUT /metrics/job/firecube/instance/host/plugin/e2e_zarr/product/e2e_zarr
+# TYPE firecube_process_memory_peak_rss_bytes gauge
+# TYPE firecube_pipeline_workers gauge
+# TYPE firecube_pipeline_batch_size gauge
+# TYPE firecube_pipeline_batches_total counter
+```
+
+## Engine Metrics
 
 The engine emits the standard run metrics automatically. They are batch counts, file counts,
 timings of the pipeline, storage and validation, error counts, and related
@@ -52,8 +82,8 @@ lists every standard run metric with its kind.
 
 ## Next Steps
 
-- **[Enable Observability](../../operations/enable-observability.md)** — push metrics to a Pushgateway
-- **[Observability Reference](../../reference/observability.md)** — complete metric, label, grouping, and environment-variable reference
-- **[Add Plugin Telemetry](../../guides/plugins/observability.md)** — add one custom metric to a plugin
-- **[Logs](logs.md)** — structured logs and stdout/stderr behavior
-- **[Traces](traces.md)** — what a trace shows
+- **Task:** [Enable Observability](../../operations/enable-observability.md) pushes metrics to a Pushgateway.
+- **Task:** [Add Plugin Telemetry](../../guides/plugins/observability.md) adds one custom metric to a plugin.
+- **Next concept:** [Logs](logs.md) explains structured logs and the split of stdout and stderr.
+- **Next concept:** [Traces](traces.md) explains the spans of a run.
+- **Reference:** [Observability Reference](../../reference/observability.md) lists every metric, label, grouping key and environment variable.

@@ -49,9 +49,67 @@ The cost of a question grows with the entries after the newest checkpoint. With 
 
 A reader never writes a checkpoint and never repairs a block. The next writer rebuilds a damaged block from its predecessor and the entries between. An operator can write the checkpoint at once with `firecube chunks compact rebuild`.
 
-## Where To Go Next
+## Example: Ledger And Checkpoint Files
 
-- **[Checkpoint](../operations/chunk-manager/compact.md)**: check the checkpoint and write it again.
-- **[Runs, Claims And Staleness](runs-and-claims.md)**: learn when a run counts as stale.
-- **[What A Product Holds](control-plane.md)**: see where the ledger sits among the other records.
-- **[Control-Plane Specification](../reference/control-plane-spec.md#ledger)**: read the entry format and the ledger rules.
+This example follows a product through six ingest runs. The ledger holds one entry for each run. After five runs, the ledger holds entries 1 to 5. A writer writes the first checkpoint at entry 10, so none exists yet:
+
+```console
+firecube chunks compact status --target file:///data/products/p.zarr
+```
+
+```text
+No checkpoint found for e2e_zarr
+```
+
+The command `firecube chunks compact rebuild` then writes the checkpoint at the head of the ledger:
+
+```console
+firecube chunks compact rebuild --target file:///data/products/p.zarr
+```
+
+```text
+Rebuilt checkpoint for e2e_zarr: checkpoint=5 head=5 repaired_blocks=0
+```
+
+The sixth run then adds entry 6. The `Tail` is the one entry after the checkpoint:
+
+```console
+firecube chunks compact status --target file:///data/products/p.zarr
+```
+
+```text
+Product:    e2e_zarr
+Checkpoint: 5
+Head:       6
+Tail:       1
+Age:        1s
+Manifest:   file:///data/products/p.zarr/.firecube/checkpoint/manifests/00000000/00000000000000000005.json
+```
+
+The directory `ledger/` holds one file for each number. The directory `checkpoint/` holds the blocks, the hint and the manifests:
+
+```console
+ls .firecube/checkpoint .firecube/ledger/00000000
+```
+
+```text
+.firecube/checkpoint:
+blocks
+_hint.json
+manifests
+
+.firecube/ledger/00000000:
+00000000000000000001.json
+00000000000000000002.json
+00000000000000000003.json
+00000000000000000004.json
+00000000000000000005.json
+00000000000000000006.json
+```
+
+## Next Steps
+
+- **Task:** [Checkpoint](../operations/chunk-manager/compact.md) shows how to check the checkpoint and write it again.
+- **Next concept:** [Runs, Claims And Staleness](runs-and-claims.md) explains when a run counts as stale.
+- **Next concept:** [Control Plane (ChunkManager)](control-plane.md) shows where the ledger sits among the other records.
+- **Reference:** [Control-Plane Specification](../reference/control-plane-spec.md#ledger) gives the entry format and the ledger rules.

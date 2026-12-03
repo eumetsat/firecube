@@ -1,11 +1,6 @@
 # API Reference
 
-Firecube has two public Python modules.
-
-- `firecube.plugin_sdk` is for plugin authors. Import from it to build a plugin. It provides templates, hooks, context and result types, array specs, errors, and storage and time helpers.
-- `firecube` is for scripts and tools. Open a product with `firecube.open_product`. The methods of the `firecube.Product` it yields do what the `firecube` commands do.
-
-Plugins can also import the optional module `firecube.ingestor.extensions`. It holds regridding and DuckDB helpers.
+Firecube has two public Python modules: `firecube` and `firecube.plugin_sdk`. Plugins can also import the optional module `firecube.ingestor.extensions`. It holds regridding and DuckDB helpers.
 
 Import only from these modules. Other Firecube modules can change without notice.
 
@@ -13,18 +8,32 @@ Import only from these modules. Other Firecube modules can change without notice
 
     Firecube removes `firecube.ingestor.api` and `firecube.core.api` in v0.2.0. See [Plugin SDK](plugin-sdk.md#deprecated-modules).
 
-The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.extensions`. The Python API page documents the top-level `firecube` module.
-
 <div class="grid cards" markdown>
+
+-   :material-cog-play:{ .lg .middle } **Python API**
+
+    ---
+
+    The module `firecube`, for scripts and pipelines that open and maintain a product.
+
+    [:octicons-arrow-right-24: Python API](python-api.md)
 
 -   :material-package-variant-closed:{ .lg .middle } **Plugin SDK**
 
     ---
 
-    The import rule for `firecube.plugin_sdk`, the deprecated `api` modules, and a
-    map of the Plugin SDK pages.
+    The module `firecube.plugin_sdk`, for plugin authors, and a map of the Plugin SDK pages.
 
     [:octicons-arrow-right-24: Plugin SDK](plugin-sdk.md)
+
+-   :material-alert-octagon:{ .lg .middle } **Errors**
+
+    ---
+
+    The errors that a call of `firecube.Product` raises, from
+    `firecube.errors`.
+
+    [:octicons-arrow-right-24: Errors](errors.md)
 
 -   :material-puzzle:{ .lg .middle } **Templates**
 
@@ -86,24 +95,6 @@ The Plugin SDK pages document `firecube.plugin_sdk` and `firecube.ingestor.exten
     The types a plugin uses to declare a metadata-only Zarr metadata revision.
 
     [:octicons-arrow-right-24: Zarr Metadata Revision](zarr-metadata-revision.md)
-
--   :material-cog-play:{ .lg .middle } **Product**
-
-    ---
-
-    The Python door to a product: open it, ingest into it, archive,
-    snapshot and release it, maintain its Zarr arrays, and read its records.
-
-    [:octicons-arrow-right-24: Python API](python-api.md)
-
--   :material-alert-octagon:{ .lg .middle } **Errors**
-
-    ---
-
-    The errors that a call of `firecube.Product` raises, from
-    `firecube.errors`.
-
-    [:octicons-arrow-right-24: Errors](errors.md)
 
 -   :material-tools:{ .lg .middle } **Core Utilities**
 

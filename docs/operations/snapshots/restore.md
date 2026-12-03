@@ -8,7 +8,7 @@ A typical use is the undo of a metadata revision. Restore the snapshot that the 
 
 Meet the [shared prerequisites](index.md#prerequisites). Stop every writer of the product first.
 
-## What The Command Writes
+## Written Documents
 
 The command writes only Zarr documents outside `.firecube/`. It writes a document only if its bytes differ from the bytes in the snapshot. It removes a `.zattrs` or `.zmetadata` that the snapshot lacks, in a node that both hold.
 
@@ -64,7 +64,7 @@ Check these facts in the output:
 - The last line names the run. The run id starts with `snapshot-restore-`.
 - The last line counts the documents that changed.
 
-If another claim, an unfinished run or a damaged run exists, the command refuses before it writes. The restore writes the root image last. [Exclusive Maintenance](../../../concepts/maintenance-runs.md) explains the claim and the run record.
+If another claim, an unfinished run or a damaged run exists, the command refuses before it writes. The restore writes the root image last. [Exclusive Maintenance](../../concepts/maintenance-runs.md) explains the claim and the run record.
 
 The before snapshot is the way back. To undo the restore, restore the identifier on the `before snapshot` line. The run takes no snapshot after the writes. The undo puts back the documents of the before snapshot. A rebuilt consolidated image can differ in bytes from the image of the snapshot. So can the undo.
 
@@ -105,9 +105,9 @@ A change of attributes is not a layout change. The restore puts such attributes 
 
 A rerun never resumes a restore. Run the same command again with the same snapshot identifier. The rerun plans from the live documents. It converges on the documents of the snapshot, apart from a rebuilt consolidated image. It takes a new before snapshot.
 
-[Interrupt And Kill](../../../concepts/maintenance-runs.md#interrupt-and-kill) states what Ctrl-C and a kill leave behind. After Ctrl-C, run the command again. The rerun needs no abandon.
+[Interrupt And Kill](../../concepts/maintenance-runs.md#interrupt-and-kill) states what Ctrl-C and a kill leave behind. After Ctrl-C, run the command again. The rerun needs no abandon.
 
-After a kill, the next restore refuses with exit 1. Follow the row of `snapshot restore` in [Recover After A Killed Maintenance Run](../../chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
+After a kill, the next restore refuses with exit 1. Follow the row of `snapshot restore` in [Recover After A Killed Maintenance Run](../chunk-manager/recover.md#recover-after-a-killed-maintenance-run).
 
 Another claim or an unfinished run refuses the restore with exit 1.
 
@@ -115,13 +115,13 @@ Another claim or an unfinished run refuses the restore with exit 1.
 
 A restore can undo a Zarr metadata revision. If the restore writes a different value for a key that a metadata revision wrote, Firecube marks it undone. `zarr metadata list` shows the state `undone` and names the rewritten keys. `zarr metadata apply` then applies the metadata revision again.
 
-[Apply A Metadata Revision Again After A Restore](../apply-a-metadata-revision.md#apply-a-metadata-revision-again-after-a-restore) owns the rules for the mark and for the rerun.
+[Apply A Metadata Revision Again After A Restore](../zarr/apply-a-metadata-revision.md#apply-a-metadata-revision-again-after-a-restore) owns the rules for the mark and for the rerun.
 
 Firecube counts the keys of a restore only when the restore completes. An interrupted restore can write all the keys of a metadata revision before it stops. A rerun of the same snapshot then writes no document. Firecube reads the keys from the journal of the failed or abandoned restore. The run completes, and `zarr metadata list` shows the metadata revision as undone.
 
 After a kill, recover the started run before the rerun. See [Rerun After An Interrupt](#rerun-after-an-interrupt).
 
-See also [Change The Metadata Of An Adopted Store](../change-metadata-of-an-adopted-store.md).
+See also [Change The Metadata Of An Adopted Store](../zarr/change-metadata-of-an-adopted-store.md).
 
 ## Failure Recovery
 
@@ -129,16 +129,16 @@ See also [Change The Metadata Of An Adopted Store](../change-metadata-of-an-adop
 |---|---|---|
 | `is not a snapshot id: expected 64 lowercase hex digits` | The argument is a prefix or contains capital letters. | Copy the full identifier from `snapshot list`. |
 | `names no fixed snapshot` (exit 1) | You passed `latest` to `snapshot restore`. | Pass the full identifier from `snapshot list`. |
-| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../../concepts/product-label.md). |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../concepts/product-label.md). |
 | `Confirmation required: snapshot restore changes the store` (exit 2) | The command has no terminal and no `--yes-i-really-mean-it`. | Add the flag, or add `--dry-run`. |
 | `the data layout changed since it was taken` (exit 1) | A node appeared or vanished, or its layout changed. The restore wrote nothing. | Restore a snapshot that matches the layout. |
 | `holds both Zarr v3 and v2 metadata` (exit 1) | An interrupted `zarr upgrade` left both formats. The restore wrote nothing. | Finish or run the upgrade again. |
-| `Cannot run … for product …: active write claim(s) exist` (exit 1) | A run holds the claim, or a kill left it. A dry run refuses alike. | Follow [Recover Runs And Claims](../../chunk-manager/recover.md). |
+| `Cannot run … for product …: active write claim(s) exist` (exit 1) | A run holds the claim, or a kill left it. A dry run refuses alike. | Follow [Recover Runs And Claims](../chunk-manager/recover.md). |
 
 ## Next Steps
 
-- **[Change Zarr Metadata](../change-metadata.md)** — apply a metadata revision again after a restore
-- **[List And Show Snapshots](list-and-show.md)** — find the identifier of a snapshot
-- **[Compare Two Snapshots](compare.md)** — see what a restore would change
-- **[Recover Runs And Claims](../../chunk-manager/recover.md)** — sweep a claim that a kill left
-- **[Snapshots](index.md)** — the list of actions
+- **Next task:** [Change Zarr Metadata](../zarr/change-metadata.md) applies a metadata revision again after a restore.
+- **Task:** [List And Show Snapshots](list-and-show.md) finds the identifier of a snapshot.
+- **Task:** [Compare Two Snapshots](compare.md) shows what a restore would change.
+- **Task:** [Recover Runs And Claims](../chunk-manager/recover.md) sweeps a claim that a kill left.
+- **Task:** [Snapshots](index.md) lists the actions.

@@ -43,12 +43,12 @@ If the snapshots are equal, the command prints `No differences`. The command exi
 | Symptom | Meaning | Recovery |
 |---|---|---|
 | `is not a snapshot id: expected 64 lowercase hex digits` | The argument is a prefix or contains capital letters. | Copy the full identifier from `snapshot list`, or pass `latest`. |
-| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../../concepts/product-label.md). |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../concepts/product-label.md). |
 | Exit 1 from `diff` | An identifier names no snapshot of this product. | Run `snapshot list` and copy an identifier. |
 
 ## Next Steps
 
-- **[Restore A Snapshot](restore.md)** — put the documents of a snapshot back
-- **[Change Zarr Metadata](../change-metadata.md)** — change attributes and get a coherent snapshot of the state before the change
-- **[List And Show Snapshots](list-and-show.md)** — find the identifier of a snapshot
-- **[Snapshots](index.md)** — the list of actions
+- **Next task:** [Restore A Snapshot](restore.md) puts the documents of a snapshot back.
+- **Task:** [Change Zarr Metadata](../zarr/change-metadata.md) changes attributes and gives a coherent snapshot of the state before the change.
+- **Task:** [List And Show Snapshots](list-and-show.md) finds the identifier of a snapshot.
+- **Task:** [Snapshots](index.md) lists the actions.

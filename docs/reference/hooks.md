@@ -152,4 +152,4 @@ Those three take no context. This page makes no claim about the internal methods
 - [Plugin extensions](../guides/plugins/extensions.md)
 - [Context & Results](context.md)
 - [Index Specification](index-specification.md)
-- [Package and Register a Plugin](../guides/plugins/contract.md)
+- [Package And Register A Plugin](../guides/plugins/contract.md)

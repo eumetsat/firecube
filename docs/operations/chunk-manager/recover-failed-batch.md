@@ -100,6 +100,6 @@ command then uses the marker of its time coordinate.
 
 ## Next Steps
 
-- **[Recover Runs And Claims](recover.md)** — free a product after a kill
-- **[Delete Spans And Reingest A Range](delete.md)** — clear a range before you reingest it
-- **[Inspect ChunkManager State](inspect.md)** — check the runs after the retry
+- **Task:** [Recover Runs And Claims](recover.md). Free a product after a kill.
+- **Task:** [Delete Spans And Reingest A Range](delete.md). Clear a range before you reingest it.
+- **Next task:** [Inspect ChunkManager State](inspect.md). Check the runs after the retry.

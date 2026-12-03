@@ -86,7 +86,7 @@ Every refusal before the first write leaves the source and the output as they we
 
 ## Next Steps
 
-- **[Plan And Run A Rechunk](plan-and-run.md)** — preview the plan and run the copy
-- **[Export A Zarr v2 Store](../export-zarr-v2.md)** — write the output as Zarr v2
-- **[Configure Zarr Chunking](../../../guides/plugins/configure-zarr-chunking.md)** — declare the new layout in the plugin after the rechunk
-- **[Rechunk A Zarr Product](index.md)** — the order of the pages
+- **Next task:** [Plan And Run A Rechunk](plan-and-run.md) — preview the plan and run the copy
+- **Task:** [Export A Zarr v2 Store](../export-zarr-v2.md) — write the output as Zarr v2
+- **Task:** [Configure Zarr Chunking](../../../guides/plugins/configure-zarr-chunking.md) — declare the new layout in the plugin after the rechunk
+- **Task:** [Rechunk A Zarr Product](index.md) — the order of the pages

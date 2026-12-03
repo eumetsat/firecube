@@ -2,13 +2,39 @@
 
 This page is for plugin authors and operators who run `DirectZarrIngestor` a second time on one product. After it, you know what a re-run keeps, replaces and refuses. You also know which option fits which case.
 
-## What A Re-Run Decides
+## The Two Re-Run Options
 
 A store that holds earlier runs refuses a run that covers slots of those runs. The options `resume_existing` and `force_reingest` lift the refusal. A run with a slot window disjoint from every earlier span needs neither option.
 
 The two options differ in one respect. A resume keeps a written slot. A forced re-ingest replaces it. If you set both options, `force_reingest` wins and the run skips nothing.
 
-## What A Resume Keeps
+## Example: A Refused Second Run And A Resume
+
+The example uses the test plugin `direct_zarr_capable_test_plugin`. It writes 200 slots and ignores the source directory. The first run writes all 200 slots:
+
+```bash
+firecube ingest direct_zarr_capable_test_plugin \
+  --input-data file:///data/products/in \
+  --target file:///data/products/p.zarr \
+  --product-name direct_zarr_capable_test_product \
+  --write-mode direct
+```
+
+The second run uses the same command. The store already holds a run that covers the slots, so the command exits with status 1 and prints:
+
+```text
+Error: Existing entries for product 'direct_zarr_capable_test_product' (plugin=direct_zarr_capable_test_plugin) detected. Rerun with --option resume_existing=true to continue, or --option force_reingest=true to overwrite. Use --option validate_zarr=true to inspect storage (may be slow).
+```
+
+The third run adds `--option resume_existing=true` to the same command. It exits with status 0. The earlier run covers every slot, so the run skips all 200. The run summary reports the number as `timestamps_skipped`:
+
+```text
+      "timestamps_skipped": 200,
+```
+
+With `--option force_reingest=true` in place of the resume option, the run exits with status 0 and reports `"timestamps_skipped": 0`. It writes the 200 slots again.
+
+## Slots A Resume Keeps
 
 A slot counts as written when an active span of a complete run covers it. A resume skips such a slot whole. It skips every array of the slot and its coordinate. It skips the slot even when the earlier run wrote only some of its arrays.
 
@@ -16,17 +42,17 @@ A resume does not compare the incoming values with the stored values of a skippe
 
 The run records the number of skipped slots as `timestamps_skipped`. A batch with nothing left to write ends as a no-op span.
 
-## What A Resume Writes
+## Slots A Resume Writes
 
 A resume writes every slot that no complete run covers. If only a failed or abandoned run touched a slot, the resume writes it again.
 
 In staged write mode, a resume can write only part of a stored unit that the target holds. Firecube merges the stored cells of the target into that unit, so the resume completes. The run record shows only the slots that the run wrote. [Chunk Ownership](chunk-ownership.md#staged-runs) explains the merge and its limits.
 
-## What A Forced Re-Ingest Replaces
+## Slots A Forced Re-Ingest Replaces
 
 With `force_reingest`, the run replaces written slots with the incoming values. Firecube records each replacement in the [control plane](../../control-plane.md).
 
-## What A Resume Refuses
+## Cases A Resume Refuses
 
 A resume refuses two cases:
 
@@ -41,7 +67,7 @@ A window that differs from the window of an active run in the same group and ove
 
 ## Next Steps
 
-- **[`DirectZarrIngestor` guide](../../../guides/plugins/direct-zarr.md#run-it-again)**: pass the options in a second run
-- **[Chunk Ownership](chunk-ownership.md)**: why a staged resume merges stored units
-- **[Recover Runs And Claims](../../../operations/chunk-manager/recover.md)**: abandon a run that blocks a window
-- **[Runs, Claims And Staleness](../../runs-and-claims.md)**: when an active run counts as stale
+- **Task:** [`DirectZarrIngestor` guide](../../../guides/plugins/direct-zarr.md#run-it-again) shows how to pass the options in a second run.
+- **Task:** [Recover Runs And Claims](../../../operations/chunk-manager/recover.md) shows how to abandon a run that blocks a window.
+- **Next concept:** [Chunk Ownership](chunk-ownership.md) explains why a staged resume merges stored units.
+- **Next concept:** [Runs, Claims And Staleness](../../runs-and-claims.md) explains when an active run counts as stale.

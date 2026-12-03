@@ -2,12 +2,12 @@
 
 Read this page if you meet the refusal "records no product label". It explains what the label is, who records it and why commands check it. After it, you can say which commands need a label.
 
-## What The Label Is
+## The Label
 
 A store records its product label once, in the file `.firecube/product.json`. The file holds the label and the time of the stamp:
 
 ```json
-{"product": "MY_PRODUCT", "stamped_at": 1796130681.7159636}
+{"product": "MY_PRODUCT", "stamped_at": 1796304690.2102458}
 ```
 
 Nothing rewrites the file. The run records and the claims of the store carry the same label.
@@ -33,13 +33,49 @@ The label ties every record of a store to one product name. A command that reads
 
 A store without a label has no such name to check. A command that writes to it would have to invent one. Most commands refuse instead.
 
-## What A Command Does Without A Label
+## A Command Without A Label
 
-A command that takes `--target` reads the recorded label back. If the store records no label, most commands exit 2 and write nothing:
+A command that takes `--target` reads the recorded label back. If the store records no label, most commands exit 2 and write nothing.
+
+### Example: The Refusal And The Fix
+
+This example uses a Zarr store that Firecube did not write. It holds the data and no `.firecube/` directory. The command `firecube chunks list` reads the label and finds none:
+
+```console
+firecube chunks list --target file:///data/products/u.zarr
+echo $?
+```
 
 ```text
-Error: The product at file:///data/products/MY_PRODUCT.zarr records no product label. Record one with firecube adopt --target file:///data/products/MY_PRODUCT.zarr --product-name <label>.
+Error: The product at file:///data/products/u.zarr records no product label. Record one with firecube adopt --target file:///data/products/u.zarr --product-name <label>.
+2
 ```
+
+The message names the fix. The command `firecube adopt` records the label. Off a terminal, it needs `--yes-i-really-mean-it`. The run ID that the command prints differs on every run:
+
+```console
+firecube adopt --target file:///data/products/u.zarr --product-name MY_PRODUCT --yes-i-really-mean-it
+cat /data/products/u.zarr/.firecube/product.json
+```
+
+```text
+adopted the store as product MY_PRODUCT (run adopt-1f4ac321-efbb-42e8-84b5-f9b60da28e06, Zarr format 3)
+{"product": "MY_PRODUCT", "stamped_at": 1796304690.2102458}
+```
+
+The store now records the label. The command `firecube chunks runs list` lists the adopt run:
+
+```console
+firecube chunks runs list --target file:///data/products/u.zarr
+```
+
+```text
+Run ID                               Status     State    Parts Events
+--------------------------------------------------------------------------------
+adopt-1f4ac321-efbb-42e8-84b5-f9b60da28e06 complete   active   2     2
+```
+
+### Commands That Open A Store Without A Label
 
 Some commands open a store that records no label. Among them are:
 
@@ -50,14 +86,23 @@ Some commands open a store that records no label. Among them are:
 
 Three more cases differ. `zarr compare` takes two URIs and opens no labelled product. A `firecube chunks` command given a base URI skips each store that records no label. The new product of `zarr rechunk` takes its label from the source or from `--product-name`.
 
+### A Second Label
+
 If the store records a label and the command passes another `--product-name`, the command exits 2. The refusal names both labels. `firecube zarr rechunk` is the exception: its `--product-name` names the label of the new product.
 
 ## How Adopt Records The Label
 
-Adopt stamps the label of a store that records none. If the store has a control plane and records the label that you pass, adopt changes nothing and prints `nothing to adopt`. If the store holds only the file `product.json` with that label, adopt still creates the schema and the ledger and records an adopt run. If the store records another label, adopt exits 2 and writes nothing. [Adopt A Foreign Store](../operations/zarr/adopt-a-foreign-store.md) lists the outcomes for each state of the store.
+Adopt stamps the label of a store that records none. For a store that records a label already, the outcome depends on the label and the files of the store:
 
-## Related Pages
+- If the store has a control plane and records the label that you pass, adopt changes nothing. It prints `nothing to adopt`.
+- If the store holds only `product.json` with that label, adopt creates the schema and the ledger. It also records an adopt run.
+- If the store records another label, adopt exits 2 and writes nothing.
 
-- **[Adopt A Foreign Store](../operations/zarr/adopt-a-foreign-store.md)**: record the label of a store that Firecube did not write
-- **[What A Product Holds](control-plane.md)**: see where the label sits among the records of the control plane
-- **[Maintenance Operations](../operations/maintenance/index.md)**: the claim and confirmation rules of the maintenance commands
+[Adopt A Foreign Store](../operations/zarr/adopt-a-foreign-store.md) lists the outcomes for each state of the store.
+
+## Next Steps
+
+- **Task:** [Adopt A Foreign Store](../operations/zarr/adopt-a-foreign-store.md) records the label of a store that Firecube did not write.
+- **Next concept:** [Control Plane (ChunkManager)](control-plane.md) shows where the label sits among the records of the control plane.
+- **Next concept:** [Exclusive Maintenance](maintenance-runs.md) explains how the claim binds the recorded label.
+- **Reference:** [Target And Label](../reference/cli-conventions.md#target-and-label) lists the options that name the label.

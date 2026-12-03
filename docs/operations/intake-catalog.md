@@ -1,7 +1,7 @@
-# Create an Intake Catalog
+# Create An Intake Catalog
 
-Generate an [Intake](https://intake.readthedocs.io/) catalog for an existing
-Zarr or Parquet product, then confirm that Intake can resolve a source.
+This page is for operators who publish a product to analysts. After it, you can generate an [Intake](https://intake.readthedocs.io/) catalog for an existing
+Zarr or Parquet product and confirm that Intake can resolve a source.
 
 ## Prerequisites
 
@@ -70,7 +70,7 @@ Parquet group becomes a source in the generated catalog.
 
 ## Next Steps
 
-- **[Configure S3 Access](s3-access.md)**: configure credentials for S3-backed
+- **Task:** [Configure S3 Access](s3-access.md). Configure credentials for S3-backed
   products.
-- **[Intake documentation](https://intake.readthedocs.io/)**: load and use the
+- **Reference:** [Intake documentation](https://intake.readthedocs.io/). Load and use the
   catalog sources.

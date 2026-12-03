@@ -1,3 +1,3 @@
 # Tensogram
 
-This page moved. Use **[Tensogram](tensogram.md)**.
+This page moved. Use **[Tensogram](../versioning/tensogram.md)**.

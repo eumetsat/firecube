@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 430" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 34 1040 350" role="img" aria-labelledby="title desc">
   <title id="title">Firecube parallelism models</title>
   <desc id="desc">Firecube supports pipeline workers, Parquet file writes, GenericZarr runs for separate products, DirectZarr slot workers, and staged upload workers.</desc>
   <defs>
@@ -19,7 +19,6 @@
     </style>
   </defs>
 
-  <text x="520" y="34" text-anchor="middle" class="label">Pick the parallel model from the write domain</text>
 
   <rect x="28" y="62" width="190" height="294" rx="12" class="panel"/>
   <text x="123" y="94" text-anchor="middle" class="label">Pipeline</text>

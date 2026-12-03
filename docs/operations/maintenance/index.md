@@ -1,6 +1,6 @@
 # Maintenance Operations
 
-This page holds the prerequisites and the rules that the commands share when they change a finished product. These commands cover metadata, layout, snapshot, release and archive. The pages that own each family are [Zarr Products](../zarr/index.md), [Snapshot Metadata](../zarr/snapshots/index.md), [Releases](../releases/index.md) and [Archive Operations](../archive/index.md).
+This page is for operators who change a finished product. After it, you know the prerequisites and the rules that the maintenance commands share. These commands cover metadata, layout, snapshot, release and archive. The pages that own each family are [Zarr Products](../zarr/index.md), [Snapshot Metadata](../snapshots/index.md), [Releases](../releases/index.md) and [Archive Operations](../archive/index.md).
 
 The metadata, snapshot and release commands do not write a chunk. Two options of `release create` read chunk objects: `--output` reads them to
 copy them, and `--retain-versions` lists their versions.
@@ -84,10 +84,8 @@ On a terminal, the command asks a question. Off a terminal, the command exits 2 
 
 ## Next Steps
 
-- **[Exclusive Maintenance](../../concepts/maintenance-runs.md)** — learn how a maintenance run keeps other writers away
-- **[Snapshot Metadata](../zarr/snapshots/index.md)** — capture, list, show and compare snapshots
-- **[Adopt A Foreign Store](../zarr/adopt-a-foreign-store.md)** — give a store that Firecube did not write a control plane
-- **[Change Zarr Metadata](../zarr/change-metadata.md)** — change an attribute with a Zarr metadata revision
-- **[Releases](../releases/index.md)** — name a state of the product, keep its bytes and detect drift since a release
-- **[Change Metadata Of An Adopted Store](../zarr/change-metadata-of-an-adopted-store.md)** — tutorial: create an xarray store, adopt it, change its metadata and compare snapshots
-- **[Write A Zarr Metadata Revision](../../guides/plugins/write-a-zarr-metadata-revision.md)** — plugin authors: ship your own Zarr metadata revision
+- **Concept:** [Exclusive Maintenance](../../concepts/maintenance-runs.md) - learn how a maintenance run keeps other writers away
+- **Task:** [Snapshot Metadata](../snapshots/index.md) - capture, list, show and compare snapshots
+- **Task:** [Adopt A Foreign Store](../zarr/adopt-a-foreign-store.md) - give a store that Firecube did not write a control plane
+- **Task:** [Change Zarr Metadata](../zarr/change-metadata.md) - change an attribute with a Zarr metadata revision
+- **Task:** [Releases](../releases/index.md) - name a state of the product, keep its bytes and detect drift since a release

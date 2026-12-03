@@ -4,6 +4,10 @@ Read this page when you are a reader of the concept pages and need a short defin
 
 ## Terms
 
+**Archive** — One local file that holds a finished Zarr product. A zip archive
+keeps the bytes and the history of the control plane. See
+[Archives](versioning/archives.md).
+
 **Attempt marker** — A file in `.firecube/attempts/` that exists while an
 attempt of a run has not ended. The attempt renews its heartbeat every 30
 seconds. The marker is stale 120 seconds after the last heartbeat. See
@@ -33,10 +37,14 @@ plugin defaults. The Python door reads none. See
 
 **Control plane** — The records that Firecube writes in the directory
 `.firecube/` of a product root, beside the data store. See
-[What A Product Holds](control-plane.md).
+[Control Plane (ChunkManager)](control-plane.md).
 
 **Data store** — The product data that users and downstream tools read, such as
-Zarr arrays, Parquet files, or a Tensogram `.tgm` file. Tensogram is deprecated.
+Zarr arrays or Parquet files.
+
+**Digest inventory** — The list of every object of a product with its size and
+its digest. A release and an archive always take one. See
+[Digest Inventories](versioning/digest-inventories.md).
 
 **Dry run** — A run of a command with `--dry-run`. It writes nothing and makes the
 refusals of the real run. `zarr preallocate` is an exception. See
@@ -55,9 +63,12 @@ the spans of a product. It lives in `.firecube/ledger/`. The first terminal
 entry of an attempt decides its state. See
 [Ledger And Checkpoint](ledger-and-checkpoint.md#the-ledger).
 
-**Output format** — The shape Firecube writes: Zarr for gridded datacubes,
-Parquet for tabular records, or Tensogram for packaging finished Zarr products.
-Tensogram creation is deprecated.
+**Metadata snapshot** — A byte-exact copy of the Zarr metadata documents of a
+product at one moment. It holds no chunk bytes. See
+[Metadata Snapshots](versioning/metadata-snapshots.md).
+
+**Output format** — The shape Firecube writes: Zarr for gridded datacubes
+or Parquet for tabular records.
 
 **Pipeline worker** — A worker inside one Firecube run that can prepare or write
 batches concurrently. The plugin class and output format must allow it.
@@ -78,6 +89,10 @@ such as `file:///data/products/MY_PRODUCT.zarr`.
 It reads no `FIRECUBE_*` variable and no config file. See
 [The Python Door Reads No Environment](configuration.md#the-python-door-reads-no-environment).
 
+**Release** — A version name that you choose, bound to one verified state of a
+product. A copied release keeps the objects. A pinned release keeps their version
+ids. See [Releases](versioning/releases.md).
+
 **Run** — One execution of a command that writes to a product. An ingest is a
 run. A maintenance command that records its work is a run too. A run has the
 status `started`, `complete`, `failed`, `abandoned` or `damaged`. See
@@ -85,7 +100,7 @@ status `started`, `complete`, `failed`, `abandoned` or `damaged`. See
 
 **Slot** — One step of the time axis of a product. The cadence of the axis sets
 the length of the step. The axis declares how many slots it has with
-`slot_count` or `end_date`. See [Chunk Ownership](output-formats/zarr/chunk-ownership.md#what-a-slot-is).
+`slot_count` or `end_date`. See [Chunk Ownership](output-formats/zarr/chunk-ownership.md#slots).
 
 **Slot range** — A fixed index range assigned to a direct-Zarr worker. Slot
 ranges must be disjoint. Each range must cover whole stored units, a chunk or a
@@ -120,8 +135,7 @@ control it, and it affects read and write performance.
 ## Next Steps
 
 - **[Concepts](index.md)** — return to the chapter map
-- **[What A Product Holds](control-plane.md)** — understand product state,
+- **[Control Plane (ChunkManager)](control-plane.md)** — understand product state,
   recovery, claims, and cleanup
-- **[Output Formats](output-formats/index.md)** — choose Zarr, Parquet, or
-  Tensogram
+- **[Output Formats](output-formats/index.md)** — choose Zarr or Parquet
 - **[Parallelism](parallelism.md)** — choose a safe parallel model

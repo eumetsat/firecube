@@ -1,4 +1,4 @@
-# Install the Example Plugin
+# Install The Example Plugin
 
 ## When To Use This
 

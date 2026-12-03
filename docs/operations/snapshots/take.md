@@ -28,7 +28,7 @@ Inventory:    none
 
 The sample shortens each identifier. Firecube prints 64 hexadecimal digits.
 
-The command reads no chunk. It creates the directory `.firecube/metadata/` in the store and writes nothing else. The [Control-Plane Spec](../../../reference/control-plane-spec.md#metadata-snapshots-metadata) describes the layout of that directory.
+The command reads no chunk. It creates the directory `.firecube/metadata/` in the store and writes nothing else. The [Control-Plane Spec](../../reference/control-plane-spec.md#metadata-snapshots-metadata) describes the layout of that directory.
 
 Add `-f json` to print the record as JSON with sorted keys.
 
@@ -50,23 +50,11 @@ The command reads the metadata documents before and after it hashes the objects.
 
 ## Pin A Source
 
-A pin is the reference that detects a change of a source during a long copy. A writer outside Firecube can change an object while `firecube zarr rechunk` copies the source. The command compares the source with its pin after the copy. See [Rechunk A Zarr Product](../../../concepts/zarr-products/rechunk-gates.md#the-pin).
+To pin a source for a rechunk, take a snapshot with `--inventory`. See [Take A Snapshot With An Inventory](#take-a-snapshot-with-an-inventory). On a versioned S3 bucket, create a pinned release instead. See [Retain As Object Versions](../releases/create.md#retain-as-object-versions).
 
-Two records pin a source:
+If a rechunk exits 1 because the live metadata differs from the pin, take a new snapshot with `--inventory`. If it exits 2 because the source has no pin, run the command that the message names.
 
-- A snapshot that you take with `--inventory`. After the copy, the command hashes the source again and compares it with the inventory. This costs one extra read of the source.
-- A pinned release that you make with `firecube release create --retain-versions`. It records the version identifier of every object on a versioned S3 bucket. Every payload read during the copy names the recorded version.
-
-With a pinned release, the checks of the metadata documents read the live source. The verification of the output also reads the live source. A pinned release needs the `fsspec` storage driver. See [Retain As Object Versions](../../releases/create.md#retain-as-object-versions).
-
-A release that copies the product with `--output` does not pin the source.
-
-These rules decide which pin holds the source:
-
-- The pin with the newest snapshot holds the source.
-- A newer snapshot without an inventory does not remove an older pin.
-- If the live metadata documents differ from the documents of the pin, the command refuses and exits 1. Take a new snapshot with `--inventory`.
-- If the source has no pin, the command refuses and exits 2. The message names `firecube snapshot take --inventory`.
+[The Pin](../../concepts/zarr-products/rechunk-gates.md#the-pin) explains what a pin detects and which pin holds the source.
 
 ## Preview A Snapshot
 
@@ -103,24 +91,21 @@ Inventory:    would write one digest inventory of 23 objects
 
 ## Read The Consistency
 
-The `Consistency` line shows how far you can trust a snapshot:
+The `Consistency` line shows `observation` or `coherent`. `snapshot take` always makes an `observation`. [The Consistency Of A Snapshot](../../concepts/versioning/metadata-snapshots.md#the-consistency-of-a-snapshot) explains both values.
 
-- `observation`: the command took no claim. A writer that runs at the same time can make the snapshot mix states.
-- `coherent`: a maintenance run took the snapshot while it held the exclusive claim. The claim refuses the Firecube writers that check it. It does not stop the writers listed in [Maintenance Operations](../../maintenance/index.md#prerequisites).
-
-`snapshot take` always makes an `observation`. `zarr metadata set`, `zarr metadata apply`, `snapshot restore` and `release create` make `coherent` snapshots. See [Change Zarr Metadata](../change-metadata.md), [Restore A Snapshot](restore.md) and [Create A Release](../../releases/create.md).
+To get a `coherent` snapshot, run [Change Zarr Metadata](../zarr/change-metadata.md), [Restore A Snapshot](restore.md) or [Create A Release](../releases/create.md).
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../../concepts/product-label.md). |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../concepts/product-label.md). |
 | A snapshot that mixes old and new values | A writer ran while `snapshot take` read the documents. | Stop the writers. Take the snapshot again. |
 | `--inventory` exits 1 and names a changed document | A metadata document changed while the command hashed the objects. | Stop the writers. Run the command again. |
 
 ## Next Steps
 
-- **[List And Show Snapshots](list-and-show.md)** — find the snapshot that you took
-- **[Rechunk A Zarr Product](../rechunk/index.md)** — copy a product into another layout from a snapshot with an inventory
-- **[Create A Release](../../releases/create.md)** — bind a coherent snapshot to a version name
-- **[Snapshots](index.md)** — the list of actions
+- **Next task:** [List And Show Snapshots](list-and-show.md) finds the snapshot that you took.
+- **Next task:** [Create A Release](../releases/create.md) binds a coherent snapshot to a version name.
+- **Task:** [Rechunk A Zarr Product](../zarr/rechunk/index.md) copies a product into another layout from a snapshot with an inventory.
+- **Task:** [Snapshots](index.md) lists the actions.

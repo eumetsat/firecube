@@ -185,6 +185,6 @@ change.
 
 ## Next Steps
 
-- **[Change Zarr Metadata](change-metadata.md)** — options, attribute classes and recovery
-- **[Create A Release](../releases/create.md)** — name the state after the change
-- **[Snapshot Metadata](snapshots/list-and-show.md)** — list and show snapshots
+- **Next task:** [Change Zarr Metadata](change-metadata.md) — options, attribute classes and recovery
+- **Next task:** [Create A Release](../releases/create.md) — name the state after the change
+- **Task:** [Snapshot Metadata](../snapshots/list-and-show.md) — list and show snapshots

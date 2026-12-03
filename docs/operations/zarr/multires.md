@@ -105,6 +105,6 @@ If the command stops part way, run it again.
 
 ## Next Steps
 
-- **[Snapshot Metadata](snapshots/take.md)** — record the metadata of the product after the build
-- **[Multiresolution Layers](../../concepts/zarr-products/multiresolution-layers.md)** — learn what the layers are and what they cost
-- **[Python API](../../reference/python-api.md)** — call `Product.zarr.multires` from a script
+- **Next task:** [Snapshot Metadata](../snapshots/take.md) records the metadata of the product after the build.
+- **Concept:** [Multiresolution Layers](../../concepts/zarr-products/multiresolution-layers.md) explains what the layers are and what they cost.
+- **Reference:** [Python API](../../reference/python-api.md) documents `Product.zarr.multires` for a script.

@@ -97,11 +97,8 @@ If a plan or a worker refuses, find its message on [Fix A Refused Slot Range](fi
 
 ## Next Steps
 
-- **[Preallocate A Product](preallocate.md)** - create the shared schema
-- **[Plan Slot Ranges](plan-slot-ranges.md)** - plan the ranges
-- **[Start And Verify Workers](start-workers.md)** - write the ranges and verify the runs
-- **[Fix A Refused Slot Range](fix-refused-slot-range.md)** - find a refusal message and its action
-- **[How Parallel Zarr Writes Stay Safe](../../concepts/output-formats/zarr/parallel-writes.md)** - understand the slot safety model
-- **[Slot-Based Parallelism: MTG FCI L1C](../../showcase/mtg-fci-l1c-benchmarks.ipynb)** - reproduce the setup with a public plugin
-- **[Parallelism And Concurrent Runs](../../concepts/parallelism.md#concurrent-runs)** - learn which runs Firecube admits side by side
-- **[CLI Reference](../../reference/cli.md)** - look up all slot and ingest flags
+- **Task:** [Start And Verify Workers](start-workers.md) - write the ranges and verify the runs
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action
+- **Concept:** [How Parallel Zarr Writes Stay Safe](../../concepts/output-formats/zarr/parallel-writes.md) - understand the slot safety model
+- **Concept:** [Parallelism And Concurrent Runs](../../concepts/parallelism.md#concurrent-runs) - learn which runs Firecube admits side by side
+- **Reference:** [CLI Reference](../../reference/cli.md) - look up all slot and ingest flags

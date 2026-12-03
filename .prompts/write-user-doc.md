@@ -67,7 +67,7 @@ Expected result:
 
 ## Troubleshooting
 
-| Symptom | Cause | Fix |
+| Symptom | Meaning | Recovery |
 |---------|-------|-----|
 | Command fails with `...` | Missing required input | Run `...` |
 

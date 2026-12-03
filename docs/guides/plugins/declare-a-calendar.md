@@ -8,7 +8,7 @@ Every time axis has a calendar. If you declare none, the calendar is `proleptic_
 
 ## Prerequisites
 
-Read the [`DirectZarrIngestor` guide](direct-zarr.md#implement-the-plugin) first. The four hooks, the write factories and the operator workflow are the same here. The example below reads NetCDF granules whose time variable carries `calendar = "360_day"`. Create the project as in [Create a Plugin](create-a-plugin.md), and install it as in [Install Your Plugin](install-a-plugin.md). Replace the generated `ingestor.py` with the listing below. Do not change the generated `__init__.py`, because the listing uses the generated class name `MyPluginIngestor`. The page needs `xarray`, `cftime` and `h5netcdf` in that environment.
+Read the [`DirectZarrIngestor` guide](direct-zarr.md#implement-the-plugin) first. The four hooks, the write factories and the operator workflow are the same here. The example below reads NetCDF granules whose time variable carries `calendar = "360_day"`. Create the project as in [Create A Plugin](create-a-plugin.md), and install it as in [Install Your Plugin](install-a-plugin.md). Replace the generated `ingestor.py` with the listing below. Do not change the generated `__init__.py`, because the listing uses the generated class name `MyPluginIngestor`. The page needs `xarray`, `cftime` and `h5netcdf` in that environment.
 
 ## Create The Input Files
 

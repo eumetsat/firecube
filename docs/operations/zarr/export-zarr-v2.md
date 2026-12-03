@@ -14,7 +14,7 @@ Export a Zarr v3 source. A Zarr v2 source fails only if it holds an integer arra
 
 The example exports the product `MY_PRODUCT` with the array `temperature`. The export changes the chunk size to 4 time steps and compresses with zstd.
 
-1. Pin the source as [Pin A Source](snapshots/take.md#pin-a-source) states.
+1. Pin the source as [Pin A Source](../snapshots/take.md#pin-a-source) states.
 
 2. Preview the export. A dry run writes nothing, takes no claim and creates no output:
 
@@ -127,6 +127,6 @@ Error: Zarr array 'temperature' cannot cross v3_to_v2: codec {"configuration": {
 
 ## Next Steps
 
-- **[Rechunk A Zarr Product](rechunk/index.md)** — change the layout and keep Zarr v3
-- **[Compare Two Zarr Stores Bit For Bit](compare-strict.md)** — prove that two stores hold the same values
-- **[Upgrade A Zarr v2 Store To v3](upgrade/index.md)** — the reverse direction, in place
+- **Task:** [Rechunk A Zarr Product](rechunk/index.md) — change the layout and keep Zarr v3
+- **Task:** [Compare Two Zarr Stores Bit For Bit](compare-strict.md) — prove that two stores hold the same values
+- **Task:** [Upgrade A Zarr v2 Store To v3](upgrade/index.md) — the reverse direction, in place

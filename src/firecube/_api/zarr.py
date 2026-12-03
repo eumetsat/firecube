@@ -279,13 +279,31 @@ class ProductZarr:
 
     @property
     def metadata(self) -> ProductZarrMetadata:
-        """The Zarr metadata revision commands of the product."""
+        """The Zarr metadata revision commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.zarr.metadata.consolidate(dry_run=True)
+            ```
+        """
         self._product._require_open()
         return ProductZarrMetadata(self._product)
 
     @property
     def index(self) -> ProductZarrIndex:
-        """The resolved-index commands of the product."""
+        """The resolved-index commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                print(product.zarr.index.verify().outcome)
+            ```
+        """
         self._product._require_open()
         return ProductZarrIndex(self._product)
 
@@ -315,6 +333,15 @@ class ProductZarr:
             UpgradeRefusedError: The store's documents refuse the upgrade.
             UpgradeVerificationError: The two views differ; the v3 documents are removed.
             ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run blocks it.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.zarr.upgrade(dry_run=True)
+                print(result.outcome, result.created)
+            ```
         """
         self._product._require_open()
         return upgrade_product(
@@ -366,6 +393,18 @@ class ProductZarr:
             RechunkRefusedError: The source changed since its pin, or the target holds other content.
             RechunkVerificationError: The target differs from the source.
             ExclusiveMaintenanceRefusedError: A claim or a run blocks the source or the target.
+
+        Examples:
+            ```python
+            import firecube
+            layout = firecube.ArrayLayout(chunks={"timestamp": 720, "lat": 90, "lon": 90})
+            profile = firecube.LayoutProfile("series", (firecube.LayoutRule(layout, array="*"),))
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.zarr.rechunk(
+                    target="file:///data/products/MY_PRODUCT_SERIES.zarr", profile=profile,
+                    memory_budget=8 * 2**30, dry_run=True,
+                )
+            ```
         """
         self._product._require_open()
         return rechunk_product(
@@ -435,6 +474,16 @@ class ProductZarr:
             SlotWindowError: The slot window or slot group does not fit the resolved index.
             SchemaDriftError: An existing array disagrees with the plan.
             ProductUnderMaintenanceError: Another owner holds the exclusive maintenance claim.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                product.zarr.preallocate(
+                    "my_plugin", write_mode="direct", input_data="file:///data/incoming"
+                )
+            ```
         """
         self._product._require_open()
         _require_write_mode(write_mode)
@@ -533,6 +582,18 @@ class ProductZarr:
             SlotPlanBlockedError: Chunk alignment leaves remaining slots no window covers.
             SlotPlanCeilingError: The plan exceeds the range ceiling.
             SlotPlanError: The plugin's index, schema or slot size is unusable.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                plans = product.zarr.slots(
+                    "my_plugin", write_mode="direct", input_data="file:///data/incoming", slot_size=24
+                )
+                for plan in plans:
+                    print(plan.name, plan.total, plan.range_count)
+            ```
         """
         self._product._require_open()
         _require_write_mode(write_mode)
@@ -594,6 +655,15 @@ class ProductZarr:
             ValueError: The dataset cannot be opened.
             ConfigurationError: A named coordinate is missing, not 1-D, or not on its own dimension.
             ZarrFormatRefusedError: The store holds Zarr v2 metadata.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                plan = product.zarr.multires(group="F024/FWI", dry_run=True)
+                print(plan.layers)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -658,6 +728,15 @@ class ProductZarr:
             ProductUnderMaintenanceError: Another owner holds the exclusive maintenance claim.
             SchemaDriftError: A group's store state forbids consolidation.
             ZarrFormatRefusedError: The store holds Zarr v2 metadata.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                summary = product.zarr.consolidate_time_coord(dry_run=True)
+                print(summary.scanned, summary.eligible, summary.consolidated_groups)
+            ```
         """
         self._product._require_open()
         if chunk_size is not None and chunk_size <= 0:
@@ -703,6 +782,15 @@ class ProductZarr:
             FileNotFoundError: The group does not exist in the product.
             ValueError: The group cannot be validated.
             TimeoutError: `on_timeout` is `"fail"` and a budget ran out.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                report = product.zarr.validate(group="F024/FWI", time_dim="timestamp", timeout=60)
+                print(report.is_valid, report.validity_issues)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -777,6 +865,15 @@ class ProductZarrMetadata:
             AttributeClassError: The plan changes an attribute its class refuses.
             MigrationPlanError: The revision refuses its options or fails to plan.
             ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run blocks it.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.zarr.metadata.apply("my_revision", dry_run=True)
+                print(result.outcome, result.documents)
+            ```
         """
         self._product._require_open()
         return apply_zarr_metadata_revision(
@@ -827,6 +924,17 @@ class ProductZarrMetadata:
             AttributeClassError: The plan changes an attribute its class refuses.
             MigrationRefusedError: A real run finds the store without a control plane.
             ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run blocks it.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.zarr.metadata.set(
+                    {"title": "Fire weather index"}, node="F024/FWI", note="add a title"
+                )
+                print(result.outcome, result.documents)
+            ```
         """
         self._product._require_open()
         return apply_ad_hoc_zarr_metadata_revision(
@@ -864,6 +972,15 @@ class ProductZarrMetadata:
             MetadataConsolidationRefusedError: The store holds both Zarr formats, or has no control plane.
             MigrationPlanError: The store has no root group, or an image cannot be built.
             ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run blocks it.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.zarr.metadata.consolidate(dry_run=True)
+                print(result.outcome, result.documents)
+            ```
         """
         self._product._require_open()
         return consolidate_zarr_metadata(
@@ -935,6 +1052,15 @@ class ProductZarrIndex:
             ResolvedIndexConflictError: The control plane holds a different record.
             ResolvedIndexAttrsConflictError: The root attribute disagrees with the stored record.
             ProductUnderMaintenanceError: Another owner holds the exclusive maintenance claim.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.zarr.index.rebuild("my_plugin", dry_run=True)
+                print(result.outcome, result.identity_hash)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -974,6 +1100,15 @@ class ProductZarrIndex:
             ValueError: `options` are given without `plugin`, or `plugin` names no registered plugin.
             IndexRecordError: The plugin declares no index or a failing one.
             ManifestError: The root attributes cannot be read.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                verdict = product.zarr.index.verify("my_plugin")
+                print(verdict.outcome, verdict.detail)
+            ```
         """
         self._product._require_open()
         product = self._product

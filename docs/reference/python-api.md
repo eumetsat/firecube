@@ -1,12 +1,6 @@
 # Python API
 
-This page is the reference of the top-level `firecube` package, the Python door to a product for its whole life. It covers ingest, maintenance and reading records. Use it in scripts, pipelines and tools. A plugin does not need it, because a plugin imports from `firecube.plugin_sdk`.
-
-Open a product with `firecube.open_product`, used as a context manager. It yields a `firecube.Product`. Act through the methods of that object.
-
-Most `firecube` commands have a method on `Product`. The restore of an archive is the function `firecube.restore_archive`. `Product.records` reads the listings of releases, snapshots, runs, claims and applied metadata revisions. The commands `archive info`, `archive list`, `archive validate`, `plugins` and `completion` have no counterpart in the top-level `firecube` API. The command `zarr compare` has none either, but `firecube.plugin_sdk` offers `compare_zarr_stores`, described in [Core utilities](core-utilities.md).
-
-The module `firecube` does not re-export exceptions. Import the Firecube-specific errors that a call raises from `firecube.errors`. A call also raises the built-in exceptions that its documentation names, for example `ValueError`. Those stay the built-ins, and `firecube.errors` does not export them. See [Errors](errors.md).
+The module `firecube` is the Python door to a product, for scripts and pipelines. Open a product with `firecube.open_product` as a context manager, which yields a `firecube.Product`. The Firecube-specific errors that a call raises come from `firecube.errors`, listed on the [Errors](errors.md) page. Built-in exceptions such as `ValueError` stay built-ins.
 
 ## Opening a Product
 
@@ -340,6 +334,10 @@ The constants of the layout types and of the sealing markers follow.
 ::: firecube.ATTR_PREALLOCATED
 
 ::: firecube.ATTR_COORD_MANAGED
+
+!!! note "Commands without a counterpart"
+
+    The commands `archive info`, `archive list`, `archive validate`, `plugins` and `completion` have no counterpart in `firecube`. The command `zarr compare` has none either. Use `compare_zarr_stores` from `firecube.plugin_sdk` instead, described in [Core Utilities](core-utilities.md).
 
 ## See Also
 

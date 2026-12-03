@@ -2,11 +2,11 @@
 
 This page is for plugin authors who must choose a `TimeAxis` constructor. After it, you know what each constructor stores in the coordinate array. You also know why only the engine writes that array.
 
-## What A Time Axis Decides
+## The Declared Time Axis
 
 The declared time axis decides two things. It decides which values the coordinate array stores. It decides which part of Firecube writes those values.
 
-A plugin declares the axis as one entry of its `IndexSpec`. The values in this example are illustrations:
+A plugin declares the axis as one entry of its `IndexSpec`. The values in this snippet are illustrations:
 
 ```python
 from firecube.plugin_sdk import IndexSpec, TimeAxis
@@ -36,6 +36,63 @@ Firecube therefore materializes the coordinate values before the workers start. 
   ![Preallocate is the single writer of the time coordinate array. Ingest workers write data arrays and only verify coordinate values. A strip shows what the coordinate array stores in each axis regime.](../../../assets/images/firecube-time-axis-ownership.svg){ width="860" }
   <figcaption markdown="span">One writer for the coordinate array. Workers verify. The strip shows the stored values per regime.</figcaption>
 </figure>
+
+## Example: The Four Constructors
+
+The script builds one axis with each constructor and resolves it with `resolve_index_spec`. It prints the number of slots that the axis resolves to. Look at the last two results. A `TimeAxis.discovered` axis has no extent until Firecube reads the source items. The `TimeAxis.grid` call refuses both `slot_count` and `end_date`.
+
+```python
+from firecube.plugin_sdk import IndexSpec, TimeAxis, resolve_index_spec
+
+
+def size(axis):
+    spec = IndexSpec(name="demo", groups={"data": axis})
+    return resolve_index_spec(spec, time_dim_name="timestamp").size("data")
+
+
+grid = TimeAxis.grid(
+    coordinate="timestamp",
+    epoch="2024-01-01T00:00:00Z",
+    cadence_s=600,
+    end_date="2024-01-02T00:00:00Z",
+)
+observed = TimeAxis.observed(
+    coordinate="timestamp", epoch="2024-01-01T00:00:00Z", cadence_s=600, slot_count=6
+)
+explicit = TimeAxis.explicit(
+    coordinate="timestamp",
+    values=["2024-01-01T00:00:00Z", "2024-01-01T00:07:00Z", "2024-01-01T01:30:00Z"],
+)
+discovered = TimeAxis.discovered(coordinate="timestamp")
+
+print("grid", size(grid))
+print("observed", size(observed))
+print("explicit", size(explicit))
+try:
+    print("discovered", size(discovered))
+except Exception as exc:
+    print("discovered", type(exc).__name__, exc)
+try:
+    TimeAxis.grid(
+        coordinate="timestamp",
+        epoch="2024-01-01T00:00:00Z",
+        cadence_s=600,
+        slot_count=6,
+        end_date="2024-01-02T00:00:00Z",
+    )
+except Exception as exc:
+    print("grid both", type(exc).__name__, exc)
+```
+
+The script prints:
+
+```text
+grid 144
+observed 6
+explicit 3
+discovered ExtentUnknownError irregular axis has no explicit values
+grid both ValueError at most one of end_date/slot_count may be set; leave both None for serial-mode without a fixed horizon
+```
 
 ## The Four Regimes
 
@@ -77,7 +134,7 @@ In each pair, the first option is stricter and the second is more honest. Grid e
 
 ## Next Steps
 
-- **[The `DirectZarrIngestor` guide](../../../guides/plugins/direct-zarr.md#choose-the-time-axis)**: choose and declare an axis step by step
-- **[Index Specification Reference](../../../reference/index-specification.md#index-types)**: the constructor signatures
-- **[Re-Running A Product](rerun.md)**: what a second run keeps, replaces and refuses
-- **[The Resolved Index](resolved-index.md)**: the record that stores the resolved axis
+- **Task:** [The `DirectZarrIngestor` guide](../../../guides/plugins/direct-zarr.md#choose-the-time-axis) shows how to choose and declare an axis.
+- **Next concept:** [Re-Running A Product](rerun.md) explains what a second run keeps, replaces and refuses.
+- **Next concept:** [The Resolved Index](resolved-index.md) explains the record that stores the resolved axis.
+- **Reference:** [Index Specification Reference](../../../reference/index-specification.md#index-types) lists the constructor signatures.

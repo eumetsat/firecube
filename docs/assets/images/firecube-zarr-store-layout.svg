@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 354" role="img" aria-labelledby="title desc">
   <title id="title">Firecube Zarr product layout</title>
   <desc id="desc">A Firecube Zarr product contains Zarr groups and arrays plus control-plane run, span, and claim records.</desc>
   <defs>
@@ -66,5 +66,4 @@
   <text x="315" y="304" text-anchor="middle" class="small">claims</text>
 
   <path class="softline" d="M362 265 C478 265 510 265 618 265"/>
-  <text x="480" y="350" text-anchor="middle" class="hint">The control plane records operational state; Zarr chunks store array data.</text>
 </svg>

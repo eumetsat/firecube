@@ -32,4 +32,4 @@ A use of a name that is not in `firecube.plugin_sdk` raises a `DeprecationWarnin
 ## Next Steps
 
 - **[Plugin SDK](../../reference/plugin-sdk.md)**: the import rule and the list of deprecated modules
-- **[Package and Register a Plugin](contract.md)**: the entry point of a plugin package
+- **[Package And Register A Plugin](contract.md)**: the entry point of a plugin package

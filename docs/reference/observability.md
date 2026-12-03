@@ -107,7 +107,6 @@ Template-specific spans:
 | Template path | Additional spans |
 |---|---|
 | `GenericZarrIngestor` | `firecube.batch.prepare`, `firecube.batch.zarr_write` |
-| Tensogram output | `firecube.batch.prepare`, `firecube.batch.tensogram_write` |
 | `GenericParquetIngestor` | Uses the common batch span unless the plugin emits its own spans |
 | `DirectZarrIngestor` | Uses the common batch span unless the plugin emits its own spans |
 

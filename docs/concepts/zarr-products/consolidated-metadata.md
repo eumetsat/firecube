@@ -2,7 +2,9 @@
 
 Operators who read or refresh a product read this page to learn what the consolidated metadata image of a Zarr product is. After it, you understand why a reader sees an old array shape after an ingest.
 
-## What The Image Is
+A product on object storage holds one metadata document for each array and group. A reader that opens the tree needs one request for each document. The consolidated image removes most of those requests. It also makes the reader depend on a copy.
+
+## The Image
 
 A consolidated image is a copy of the array and group documents of a group. In a Zarr v3 product, the copy sits in the `zarr.json` of the group. In a Zarr v2 product, it sits in the `.zmetadata` of the group.
 
@@ -22,7 +24,7 @@ A `firecube zarr upgrade` of a v2 store builds the image of the root `zarr.json`
 
 The default reader of zarr-python and xarray trusts the image if one exists. A reader that passes `consolidated=False` ignores the image and reads the live documents.
 
-A reader that passes `consolidated=True` needs an image. If the product has none, xarray raises a `ValueError`. See [Read A Release With Xarray](../../operations/archive/read-a-release-with-xarray.md).
+A reader that passes `consolidated=True` needs an image. If the product has none, xarray raises a `ValueError`. See [Read A Release With Xarray](../../operations/releases/read-a-release-with-xarray.md).
 
 ## Why A Reader Sees An Old Shape
 
@@ -30,7 +32,36 @@ An ingest that grows an array writes the live document of the array. It does not
 
 After such an ingest, Firecube logs one warning for the run. The warning names the refresh command. It covers the image of the root `zarr.json` only. A stale image in a child group gives no warning.
 
-## What A Refresh Does
+### Example: A Reader Sees An Old Shape
+
+This example uses a Zarr v3 product whose array `temperature` grew from 4 to 6 rows after an image existed. The script opens the product twice with xarray. The first call trusts the image. The second call passes `consolidated=False` and reads the live documents.
+
+```python
+import xarray as xr
+
+path = "/data/products/cm.zarr"
+print(xr.open_zarr(path)["temperature"].shape)
+print(xr.open_zarr(path, consolidated=False)["temperature"].shape)
+```
+
+```text
+(4, 3)
+(6, 3)
+```
+
+The default reader returns the old shape `(4, 3)`. The live document says `(6, 3)`. Run the refresh to make the image match:
+
+```bash
+firecube zarr metadata consolidate --target file:///data/products/cm.zarr
+```
+
+```text
+wrote zarr.json in run zarr-metadata-consolidate-f323742c-4487-4530-9592-70cfccc9b9cf
+```
+
+The same script now prints `(6, 3)` twice. The run id varies.
+
+## Refresh Behaviour
 
 A refresh rebuilds the image of each group that already carries one. It builds each image from the live documents below that group. Child groups come first and the root comes last.
 
@@ -50,15 +81,16 @@ Three commands write an image that exists. None of them creates one.
 
 Other commands, such as `firecube snapshot restore` and `firecube zarr compare --strict`, also act on the image. [Metadata And Snapshots](../../operations/zarr/metadata-and-snapshots.md) and [Compare Two Zarr Stores Bit For Bit](../../operations/zarr/compare-strict.md) state what they do.
 
-## What A Refresh Protects
+## Refresh Safeguards
 
 A refresh writes an image only while the document still holds the bytes that the plan read. If a document changes during the run, the run can stop with some images refreshed. The next run plans again from the live documents.
 
-A refresh does not repair a wrong live document. It copies what the documents say. If a reader must not trust an old image, refresh it or open the product with `consolidated=False`.
+!!! note "Limits"
+    A refresh does not repair a wrong live document. It copies what the documents say. If a reader must not trust an old image, refresh it or open the product with `consolidated=False`.
 
 ## Next Steps
 
-- **[Refresh The Consolidated Metadata Of A Zarr Product](../../operations/zarr/consolidate-metadata.md)** — refresh the image after an ingest
-- **[Metadata And Snapshots](../../operations/zarr/metadata-and-snapshots.md)** — choose the command that changes or captures metadata
-- **[Compare Two Zarr Stores Bit For Bit](../../operations/zarr/compare-strict.md)** — see how the strict comparison treats the image
-- **[Exclusive Maintenance](../maintenance-runs.md)** — learn how a refresh keeps other writers away
+- **Task:** [Refresh The Consolidated Metadata Of A Zarr Product](../../operations/zarr/consolidate-metadata.md) — refresh the image after an ingest
+- **Task:** [Metadata And Snapshots](../../operations/zarr/metadata-and-snapshots.md) — choose the command that changes or captures metadata
+- **Next concept:** [Exclusive Maintenance](../maintenance-runs.md) — how a refresh keeps other writers away
+- **Task:** [Compare Two Zarr Stores Bit For Bit](../../operations/zarr/compare-strict.md) — how the strict comparison treats the image

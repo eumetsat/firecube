@@ -114,5 +114,5 @@ INVALID: /data/archives/BAD.zip (1 issue(s))
 
 ## Next Steps
 
-- **[Create Archives](create.md)** — rebuild or replace an archive
-- **[Restore Archives](restore.md)** — restore a validated archive to a Zarr product
+- **Task:** [Create Archives](create.md). Rebuild or replace an archive.
+- **Next task:** [Restore Archives](restore.md). Restore a validated archive to a Zarr product.

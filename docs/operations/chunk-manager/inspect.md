@@ -1,6 +1,6 @@
 # Inspect ChunkManager State
 
-Use inspection commands before recovery or cleanup. They do not change product
+This page is for operators who must see the state of a product before recovery or cleanup. After it, you can list records, runs, claims and the checkpoint. The commands do not change product
 state.
 
 ## List Records
@@ -170,7 +170,7 @@ Expected output resembles:
 firecube chunks claims list --target "file:///data/products/MY_PRODUCT.zarr"
 ```
 
-If no writer currently owns a write domain, expected output is:
+If no writer owns a write domain, expected output is:
 
 ```text
 No claims found.
@@ -190,8 +190,8 @@ Run `firecube chunks compact status --target <uri>` to read the checkpoint, the 
 
 ## Next Steps
 
-- **[Recover Runs And Claims](recover.md)** — recover when a run or claim blocks ingestion
-- **[Abandon A Damaged Run](abandon-damaged-run.md)** — abandon a run with the status `damaged`
-- **[Delete Records And Data](delete-data-and-records.md)** — delete records identified by inspection output
-- **[Delete Spans And Reingest A Range](delete.md)** — delete the data of a span
-- **[Checkpoint](compact.md)** — write a missing or damaged checkpoint again
+- **Next task:** [Recover Runs And Claims](recover.md). Recover when a run or claim blocks ingestion.
+- **Next task:** [Abandon A Damaged Run](abandon-damaged-run.md). Abandon a run with the status `damaged`.
+- **Next task:** [Delete Records And Data](delete-data-and-records.md). Delete records identified by inspection output.
+- **Task:** [Delete Spans And Reingest A Range](delete.md). Delete the data of a span.
+- **Task:** [Checkpoint](compact.md). Write a missing or damaged checkpoint again.

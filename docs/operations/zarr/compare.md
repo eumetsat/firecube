@@ -50,7 +50,7 @@ array a: firecube_static_written None != True
 
 An attribute that differs prints as `attrs[<key>] <left> != <right>`. A key that one store lacks shows as `<missing>`. Two attributes that hold the same NaN value are equal.
 
-## What The Comparison Covers
+## Comparison Coverage
 
 The comparison covers array paths, shape, data type, chunks, dimension names, public attributes, the static-array marker `firecube_static_written` and values. It ignores the runtime trace attributes. It treats two NaN values as equal, whatever their payload.
 
@@ -70,8 +70,8 @@ The comparison allows no tolerance, repairs nothing and prints no JSON. Use it w
 
 ## Next Steps
 
-- **[Compare Two Zarr Stores Bit For Bit](compare-strict.md)**: prove that a copy holds the same bits
-- **[Compare A Store With Its Restored Archive](../archive/restore.md#compare-a-store-with-its-restored-archive)**: test a restore
-- **[Inspect And Validate](inspect-and-validate.md)**: the list of read-only commands
-- **[Export A Zarr v2 Store](export-zarr-v2.md)**: write a copy that a Zarr v2 reader opens
-- **[Run Parallel Zarr Writes](../parallel-writes/run.md)**: write a product with several workers
+- **Next task:** [Compare Two Zarr Stores Bit For Bit](compare-strict.md) proves that a copy holds the same bits.
+- **Task:** [Compare A Store With Its Restored Archive](../archive/restore.md#compare-a-store-with-its-restored-archive) tests a restore.
+- **Task:** [Inspect And Validate](inspect-and-validate.md) lists the read-only commands.
+- **Task:** [Export A Zarr v2 Store](export-zarr-v2.md) writes a copy that a Zarr v2 reader opens.
+- **Task:** [Run Parallel Zarr Writes](../parallel-writes/run.md) writes a product with several workers.

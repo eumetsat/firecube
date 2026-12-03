@@ -45,6 +45,4 @@
   <path d="M 250 392 L 360 392 L 390 264" class="arrow"/>
   <path d="M 620 233 L 752 233" class="arrow"/>
 
-  <text x="505" y="333" text-anchor="middle" class="small">The external orchestrator changes scheduling, retries, resources, and credentials.</text>
-  <text x="505" y="355" text-anchor="middle" class="small">The Firecube command remains explicit and portable.</text>
 </svg>

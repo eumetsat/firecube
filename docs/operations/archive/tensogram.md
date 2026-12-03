@@ -2,8 +2,7 @@
 
 This page is for the operator who must create, inspect or restore a Tensogram `.tgm` archive. After it, you can run each of the three tasks and you know what a restore returns.
 
-!!! warning "Tensogram creation ends in v0.2.0"
-    Do not start new work on `--archive-format tensogram`. Version v0.2.0 ends the creation of `.tgm` archives. Restore of an existing `.tgm` archive stays. Use the zip format for a new archive. See [Create Archives](create.md).
+[Tensogram](../../concepts/versioning/tensogram.md) explains what a `.tgm` file holds and how it differs from a zip archive.
 
 ## Prerequisites
 
@@ -35,13 +34,7 @@ firecube archive create \
   --compression zstd
 ```
 
-The command prints this warning on stderr, then creates the archive:
-
-```text
-Warning: --archive-format tensogram is deprecated. v0.2.0 removes creation of .tgm archives; restore of existing .tgm files stays. Use zip.
-```
-
-Expected output resembles:
+The command also prints a notice on stderr before it creates the archive. Expected stdout resembles:
 
 ```text
 Archive created: /data/archives/MY_PRODUCT.tgm
@@ -169,7 +162,7 @@ Zarr restored: file:///data/restored/MY_PRODUCT.zarr
 
 The label, dry-run and overwrite rules are the rules of every restore. See [Restore Archives](restore.md).
 
-A restore returns the spans and the runs of the product, not the claims, the snapshots or the releases. See [Tensogram And Zarr](../../concepts/output-formats/tensogram.md#tensogram-and-zarr).
+A restore returns the spans and the runs of the product, not the claims, the snapshots or the releases. See [Tensogram And Zarr](../../concepts/versioning/tensogram.md#tensogram-and-zarr).
 
 To keep a release, copy it to a zip file with `release create <version> --output <file>.zip`. See [Create A Copied Release](../releases/create.md#create-a-copied-release).
 
@@ -211,6 +204,6 @@ Do not use `zarr compare` to gate a Tensogram restore. To validate the archive i
 
 ## Next Steps
 
-- **[Concept: Tensogram](../../concepts/output-formats/tensogram.md)** — what a Tensogram file is and how it relates to Zarr
-- **[Restore Archives](restore.md)** — the rules of a restore, an overwrite and a recovery
-- **[Archive Operations](index.md)** — the map of all archive commands
+- **Concept:** [Tensogram](../../concepts/versioning/tensogram.md). What a Tensogram file is and how it relates to Zarr.
+- **Task:** [Restore Archives](restore.md). The rules of a restore, an overwrite and a recovery.
+- **Task:** [Archive Operations](index.md). The map of all archive commands.

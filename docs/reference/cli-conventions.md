@@ -27,7 +27,22 @@ These commands ask for confirmation before they change the store:
 - `zarr metadata set`
 - `zarr upgrade`
 
-On a terminal, each asks the question. Off a terminal, each exits with code 2 unless you pass `--yes-i-really-mean-it`. `--dry-run` skips the question. The `--help` text of any other command that takes `--yes-i-really-mean-it` states its own rule.
+On a terminal, each asks the question. Off a terminal, each exits with code 2 unless you pass `--yes-i-really-mean-it`. `--dry-run` skips the question.
+
+The commands in this table skip the confirmation under conditions of their own:
+
+| Command | When it asks | Without a terminal |
+|---|---|---|
+| `archive create` | Only with `--overwrite`. | With `--overwrite`, exits with code 2 unless you pass the flag. |
+| `archive restore` | Only with `--overwrite`. | With `--overwrite`, exits with code 2 unless you pass the flag. |
+| `chunks claims clear` | For one claim, selected with `--domain`. | Exits with code 2 unless you pass the flag. |
+| `chunks claims clear --all-stale` | Never. | Lists the stale claims as a dry run. With the flag, clears them. |
+| `chunks runs abandon` | For one run, selected with `--run-id`. A damaged run needs the flag even on a terminal, but only when the run has event segments. | Exits with code 2 unless you pass the flag. |
+| `chunks runs abandon --all-stale` | Never. | Lists the stale runs as a dry run. With the flag, abandons them. |
+| `chunks delete` | Before a deletion that is not a dry run. With `--include-metadata`, the flag is required even with `--dry-run`. | Reads the answer from standard input. With `--all-products`, exits with code 2 unless you pass the flag. |
+| `chunks delete-span` | Before a deletion that is not a dry run. | Reads the answer from standard input. Empty standard input exits with code 130. |
+
+The `--help` text of any other command that takes `--yes-i-really-mean-it` states its own rule. For example, `zarr slots` uses the flag for another purpose.
 
 ## Root Options
 

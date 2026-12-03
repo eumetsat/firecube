@@ -19,7 +19,7 @@ firecube zarr index rebuild \
   --product-name my_product
 ```
 
-The command loads the plugin, calls `index_spec()` and resolves the declaration. It writes the record to `.firecube/index/current.json` and mirrors the hash on the root attributes. It records one `rebuild` run. See [What Rebuild Does](../../../concepts/output-formats/zarr/resolved-index.md#what-rebuild-does).
+The command loads the plugin, calls `index_spec()` and resolves the declaration. It writes the record to `.firecube/index/current.json` and mirrors the hash on the root attributes. It records one `rebuild` run. See [Rebuild Behaviour](../../../concepts/output-formats/zarr/resolved-index.md#rebuild-behaviour).
 
 Expected output when the store held no record:
 
@@ -122,7 +122,7 @@ Run `firecube zarr upgrade` first. See [Upgrade A Zarr v2 Store To v3](../upgrad
 
 ## Next Steps
 
-- **[Verify The Resolved Index](verify.md)** — verify the record after the rebuild
-- **[Show The Resolved Index](show.md)** — read the record
-- **[Recover The Resolved Index](recover.md)** — recover from attrs drift or a corrupt record
-- **[Adopt And Index](../adopt-and-index.md)** — choose the next command
+- **Next task:** [Verify The Resolved Index](verify.md) — verify the record after the rebuild
+- **Task:** [Show The Resolved Index](show.md) — read the record
+- **Task:** [Recover The Resolved Index](recover.md) — recover from attrs drift or a corrupt record
+- **Task:** [Adopt And Index](../adopt-and-index.md) — choose the next command

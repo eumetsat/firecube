@@ -118,7 +118,7 @@ Firecube compares every metadata document of the run as canonical JSON, not only
 
 ## Apply A Metadata Revision Again After A Restore
 
-A snapshot restore can undo a metadata revision. See [Restore A Snapshot](snapshots/restore.md). Firecube decides the state of a metadata revision for each key that it changed. For each key, the latest recorded write decides. A write is a completed metadata revision or a completed restore.
+A snapshot restore can undo a metadata revision. See [Restore A Snapshot](../snapshots/restore.md). Firecube decides the state of a metadata revision for each key that it changed. For each key, the latest recorded write decides. A write is a completed metadata revision or a completed restore.
 
 Firecube compares the values as canonical JSON. Take any key whose latest write is a restore with a value that differs from the metadata revision. Then `zarr metadata list` marks the metadata revision `undone`. The order of keys does not matter in this comparison, and `NaN` equals `NaN`. The value `true` is not the value `1`.
 
@@ -179,8 +179,8 @@ The table of [Change Zarr Metadata](change-metadata.md#failure-recovery) lists t
 
 ## Next Steps
 
-- **[Change Zarr Metadata](change-metadata.md)** — change one attribute without a plugin
-- **[Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md)** — learn what a later ingest does to a changed attribute
-- **[Write A Zarr Metadata Revision](../../guides/plugins/write-a-zarr-metadata-revision.md)** — the plugin author's side
-- **[Snapshots](snapshots/index.md)** — take, compare and restore snapshots
-- **[Recover Runs And Claims](../chunk-manager/recover.md)** — claim and run recovery in detail
+- **Task:** [Change Zarr Metadata](change-metadata.md) changes one attribute without a plugin.
+- **Task:** [Write A Zarr Metadata Revision](../../guides/plugins/write-a-zarr-metadata-revision.md) shows the plugin author's side.
+- **Task:** [Snapshots](../snapshots/index.md) takes, compares and restores snapshots.
+- **Task:** [Recover Runs And Claims](../chunk-manager/recover.md) recovers runs and claims in detail.
+- **Concept:** [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md) explains what a later ingest does to a changed attribute.

@@ -1,6 +1,6 @@
 # Observability
 
-Operators and plugin authors who connect Firecube to monitoring read this page to learn which signals one command emits. It names the page that explains each signal. After it, you can choose the signal that answers your question.
+If you connect Firecube to monitoring, you learn which signals one command emits and which page explains each.
 
 Firecube is a batch CLI, not a long-running service. One `firecube ingest` command emits signals while it runs and flushes what it can before the process exits.
 
@@ -23,7 +23,24 @@ Firecube uses a batch-friendly model because one command is short-lived:
 - Logs are written as the command runs.
 - Traces are recorded while spans are active and flushed before exit.
 
-The control plane is separate from observability. Use ChunkManager operations when you need to inspect resume state, stuck runs, claims or cleanup records. [What A Product Holds](../control-plane.md) explains the records.
+The example runs one ingest of the test plugin `e2e_zarr` and keeps the two streams apart. The result goes to `result.json` and the logs go to `job.log`. The first line of `job.log` is one JSON object. Look at `trace_id` and `span_id`: they join the line to a trace.
+
+```bash
+firecube ingest e2e_zarr \
+  --input-data file:///data/products/src \
+  --target file:///data/products/lg1.zarr \
+  --product-name e2e_zarr \
+  --write-mode direct > result.json 2> job.log
+echo "exit code: $?"
+head -n 1 job.log
+```
+
+```text
+exit code: 0
+{"asctime":"2026-12-03T13:35:44Z","hostname":"worker-01","process":1123139,"thread":279191611369248,"name":"firecube.ingestor.e2e_zarr","filename":"resume_guard.py","lineno":150,"level":"INFO","trace_id":"addf1fba09c8a7daeaa3c62336ff2f49","span_id":"8c48dd19b49dd345","message":"resume-guard: duration=0.0003s runs_enumerated=0 spans_scanned=0 product=e2e_zarr"}
+```
+
+The control plane is separate from observability. Use ChunkManager operations when you need to inspect resume state, stuck runs, claims or cleanup records. [Control Plane (ChunkManager)](../control-plane.md) explains the records.
 
 ## Where To Start
 
@@ -39,9 +56,6 @@ Plugin authors emit product-specific metrics and spans through `ctx.telemetry`. 
 
 ## Next Steps
 
-- **[Enable Observability](../../operations/enable-observability.md)** — push metrics, export traces, set the log format, correlate a run
-- **[Metrics](metrics.md)** — what a run emits
-- **[Logs](logs.md)** — stdout/stderr and the shape of a log line
-- **[Traces](traces.md)** — what a trace shows
-- **[Observability Reference](../../reference/observability.md)** — complete metric, environment-variable, label, and span reference
-- **[Add Plugin Telemetry](../../guides/plugins/observability.md)** — emit custom metrics and spans from a plugin
+- **Task:** [Enable Observability](../../operations/enable-observability.md) pushes metrics, exports traces, sets the log format and correlates a run.
+- **Next concept:** [Metrics](metrics.md), [Logs](logs.md) and [Traces](traces.md) explain the three signals.
+- **Reference:** [Observability Reference](../../reference/observability.md) lists every metric, environment variable, label and span.

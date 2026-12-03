@@ -1,3 +1,3 @@
 # ChunkManager Records
 
-This page moved. Use **[What A Product Holds](control-plane.md)**.
+This page moved. Use **[Control Plane (ChunkManager)](control-plane.md)**.

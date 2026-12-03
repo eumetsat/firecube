@@ -12,7 +12,7 @@ The refusal reads:
 The upgrade of MY_PRODUCT was interrupted after its fence, and run <run id> of an older release ended after that. The schema.json still names the old layout. Do not repeat the command. Follow the recovery on the page docs/operations/chunk-manager/recover-interrupted-upgrade.md.
 ```
 
-Do not repeat the command before you finish the recovery. The procedure below was verified on a local directory. It was not tested on an object store.
+Do not repeat the command before you finish the recovery.
 
 ## Procedure
 
@@ -49,5 +49,5 @@ After the recovery, a run of this version finds the same runs, ledger, spans and
 
 ## Next Steps
 
-- **[Recover Runs And Claims](recover.md)** — recover after a kill
-- **[Checkpoint](compact.md#upgrade-a-store-of-the-old-layout)** — read the cost of the upgrade
+- **Task:** [Recover Runs And Claims](recover.md). Recover after a kill.
+- **Task:** [Checkpoint](compact.md#upgrade-a-store-of-the-old-layout). Read the cost of the upgrade.

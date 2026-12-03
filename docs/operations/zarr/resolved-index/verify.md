@@ -21,7 +21,7 @@ Expected output resembles:
 VERIFIED resolved index e005a8267701c3fe
 ```
 
-The command verifies that the record can be read, is not in the legacy format and matches the root attributes of the product. It writes nothing and takes no claim. See [What Verify Compares](../../../concepts/output-formats/zarr/resolved-index.md#what-verify-compares).
+The command verifies that the record can be read, is not in the legacy format and matches the root attributes of the product. It writes nothing and takes no claim. See [Comparisons Of Verify](../../../concepts/output-formats/zarr/resolved-index.md#comparisons-of-verify).
 
 If the root attributes hold no hash, the command prints one line before the verdict and exits 0:
 
@@ -83,7 +83,7 @@ firecube zarr index verify \
 
 ## Next Steps
 
-- **[Rebuild The Resolved Index](rebuild.md)** — write a missing record or migrate a legacy one
-- **[Recover The Resolved Index](recover.md)** — recover from attrs drift or a corrupt record
-- **[Show The Resolved Index](show.md)** — read the record
-- **[Adopt And Index](../adopt-and-index.md)** — choose the next command
+- **Next task:** [Rebuild The Resolved Index](rebuild.md) — write a missing record or migrate a legacy one
+- **Task:** [Recover The Resolved Index](recover.md) — recover from attrs drift or a corrupt record
+- **Task:** [Show The Resolved Index](show.md) — read the record
+- **Task:** [Adopt And Index](../adopt-and-index.md) — choose the next command

@@ -7,7 +7,7 @@ confirm the data cube looks the way you expect.
 
 - Firecube is installed in the quickstart `.venv`, and that environment is active.
 - The `quickstart_plugin` plugin from
-  [Install the Example Plugin](plugins.md) is installed.
+  [Install The Example Plugin](plugins.md) is installed.
 - The four files from [Prepare Source Data](source-data.md) exist under
   `sample_data/`.
 - Commands run from the `firecube-quickstart/` directory.
@@ -92,7 +92,7 @@ staged source data, and produced a Zarr cube you can open with `xarray`.
   against S3 or an S3-compatible service.
 - **[Storage Drivers](../reference/storage-drivers.md)**: choose a different
   storage backend for the product.
-- **[Create an Intake Catalog](../operations/intake-catalog.md)**: make this
+- **[Create An Intake Catalog](../operations/intake-catalog.md)**: make this
   product discoverable through Intake.
 - **[Plugin Development](../guides/plugins/index.md)**: build a plugin for
   your own dataset.

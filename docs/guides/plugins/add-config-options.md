@@ -5,7 +5,7 @@
 Declare product-specific options that Firecube validates before calling plugin
 hooks.
 
-## Add Configuration to an Existing Plugin
+## Add Configuration To An Existing Plugin
 
 Define the configuration next to an already working plugin:
 

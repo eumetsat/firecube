@@ -3,5 +3,5 @@ description: Diagram of three pieces reaching one stored unit, without the unit 
 copyright: Copyright 2026 EUMETSAT
 license: Apache-2.0
 license_url: https://www.apache.org/licenses/LICENSE-2.0
-date: 2026-11-05
+date: 2026-12-03
 about_resource: firecube-unit-write-buffer.svg

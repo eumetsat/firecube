@@ -71,7 +71,7 @@ A resume applies the scratch rules to the location that the journal records. The
 
 ## Next Steps
 
-- **[Verify A Rechunked Product](verify.md)** — verify the output after the run ends
-- **[Recover Runs And Claims](../../chunk-manager/recover.md)** — clear a claim or sweep a run
-- **[Interrupt And Kill](../../../concepts/maintenance-runs.md#interrupt-and-kill)** — what Ctrl-C and a kill leave behind
-- **[Rechunk A Zarr Product](index.md)** — the order of the pages
+- **Next task:** [Verify A Rechunked Product](verify.md) — verify the output after the run ends
+- **Task:** [Recover Runs And Claims](../../chunk-manager/recover.md) — clear a claim or sweep a run
+- **Concept:** [Interrupt And Kill](../../../concepts/maintenance-runs.md#interrupt-and-kill) — what Ctrl-C and a kill leave behind
+- **Task:** [Rechunk A Zarr Product](index.md) — the order of the pages

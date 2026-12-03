@@ -23,6 +23,52 @@ Firecube discovers the source items and forms a batch. The plugin reads the batc
   <figcaption markdown="span">Each returned dataset is appended along the declared dimension. The plugin shapes the dataset. Firecube performs the append.</figcaption>
 </figure>
 
+## Example: The Time Dimension Before And After An Append
+
+The example runs the `e2e_zarr` test plugin twice on one target. The plugin is in `tests/fixtures/firecube_test_plugins`. Each source directory holds one NetCDF file with two time steps. Look at the length of the `timestamp` dimension after each run.
+
+The first run creates the group:
+
+```bash
+firecube ingest e2e_zarr \
+  --input-data file:///data/products/a \
+  --target file:///data/products/p.zarr \
+  --product-name e2e_zarr \
+  --write-mode staged
+```
+
+The second run reads the other directory. The store already holds a run, so the command adds `--option resume_existing=true`. [Re-Running A Product](rerun.md) explains the option.
+
+```bash
+firecube ingest e2e_zarr \
+  --input-data file:///data/products/b \
+  --target file:///data/products/p.zarr \
+  --product-name e2e_zarr \
+  --write-mode staged \
+  --option resume_existing=true
+```
+
+This script reads the group after each run:
+
+```python
+import xarray as xr
+
+ds = xr.open_zarr("/data/products/p.zarr", group="default", consolidated=False)
+print(dict(ds.sizes))
+print(ds.timestamp.values.astype("datetime64[h]"))
+```
+
+The output after the first run, then after the second run:
+
+```text
+{'timestamp': 2, 'y': 2, 'x': 3}
+['2024-01-01T00' '2024-01-01T12']
+{'timestamp': 4, 'y': 2, 'x': 3}
+['2024-01-01T00' '2024-01-01T12' '2024-01-02T00' '2024-01-02T12']
+```
+
+The second dataset begins where the first ended. The plugin did not compute an index.
+
 ## Data Contract
 
 Each returned dataset must meet three conditions:
@@ -51,12 +97,8 @@ Pipeline workers prepare batches concurrently, but `build_dataset` and the appen
 
 ## Next Steps
 
-- **[`GenericZarrIngestor` Guide](../../../guides/plugins/generic-zarr.md)** —
-  implement the dataset hook
-- **[DirectZarrIngestor (Region)](direct-region.md)** — compare explicit array placement
-  with dataset appends
-- **[Quickstart](../../../quickstart/index.md)** — run an installed NetCDF-to-Zarr plugin
-- **[Firecube 101: NetCDF To Zarr](../../../showcase/netcdf-to-zarr.ipynb)** — inspect
-  the example plugin and read its stored values
-- **[Parallelism](../../parallelism.md)** — compare write domains across output
-  formats
+- **Task:** [`GenericZarrIngestor` Guide](../../../guides/plugins/generic-zarr.md) shows how to implement the dataset hook.
+- **Task:** [Quickstart](../../../quickstart/index.md) runs an installed NetCDF-to-Zarr plugin.
+- **Next concept:** [DirectZarrIngestor (Region)](direct-region.md) compares explicit array placement with dataset appends.
+- **Next concept:** [Parallelism](../../parallelism.md) compares write domains across output formats.
+- **Reference:** [Firecube 101: NetCDF To Zarr](../../../showcase/netcdf-to-zarr.ipynb) shows the example plugin and its stored values.

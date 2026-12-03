@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 392" role="img" aria-labelledby="title desc">
   <title id="title">GenericZarrIngestor append parallelism model</title>
   <desc id="desc">Pipeline workers can prepare batches in parallel, but appends to one Zarr group are serialized. Separate jobs can write separate products concurrently. Firecube refuses a second run of one product while an earlier run is active.</desc>
   <defs>
@@ -61,5 +61,4 @@
   <text x="834" y="178" text-anchor="middle" class="small">product: A</text>
   <text x="834" y="276" text-anchor="middle" class="small">product: B</text>
 
-  <text x="480" y="398" text-anchor="middle" class="hint">Same group: serialized append writes. Separate products: safe concurrent jobs.</text>
 </svg>

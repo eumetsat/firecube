@@ -1,6 +1,6 @@
 # How A Plugin Runs
 
-This page is for a plugin author who wants to know what Firecube does around the plugin code. After it, you can place each hook in the run and say which side owns which decision.
+If you write a plugin, you learn what Firecube does around your code and where each hook runs.
 
 ## The Split Of Work
 
@@ -10,13 +10,60 @@ Firecube owns everything around that meaning. It reads the options, discovers an
 
 The split has one consequence. A plugin never writes to the store itself, and it never records a run. A template class turns the data that the plugin returns into writes.
 
-## What A Template Adds
+## Template Responsibilities
 
 A template class is a `BaseIngestor` that already implements the batch step. Each template fixes what the plugin returns.
 
 - `GenericZarrIngestor` asks for one `xarray.Dataset` for each group and batch.
 - `GenericParquetIngestor` asks for one table for each group and batch.
 - `DirectZarrIngestor` asks for the array schema, the index and a list of write intents.
+
+The example is the whole plugin `e2e_zarr`, a test plugin. It subclasses `GenericZarrIngestor` and implements one hook, `build_dataset`. The plugin opens the source files and returns one `xarray.Dataset`. It never writes to the store. Firecube discovers the files, batches them and writes the output.
+
+```python
+from __future__ import annotations
+
+from typing import Any, ClassVar
+
+import xarray as xr
+
+from firecube.plugin_sdk import GenericZarrIngestor, PluginContext, register_ingestor
+
+
+@register_ingestor("e2e_zarr")
+class E2eZarrIngestor(GenericZarrIngestor):
+    PRODUCT_NAME: ClassVar[str] = "e2e_zarr"
+
+    def build_dataset(
+        self,
+        group: str,
+        items: list[Any],
+        ctx: PluginContext,
+    ) -> xr.Dataset | None:
+        _ = group
+        if not items:
+            return None
+        datasets = [xr.open_dataset(ctx.materialize(item), engine="h5netcdf") for item in items]
+        renamed = [ds.rename({"time": "timestamp"}) if "time" in ds.dims else ds for ds in datasets]
+        combined = xr.concat(
+            renamed,
+            dim=self.time_dim_name,
+            data_vars="minimal",
+            coords="minimal",
+            compat="equals",
+            join="exact",
+        )
+        return combined.sortby(self.time_dim_name).load()
+```
+
+The command `firecube plugins describe e2e_zarr` lists the plugin and the options of each tier. The four lines below are its first lines. The plugin runs in the ingest examples of [Orchestration](orchestration.md).
+
+```text
+Name:        e2e_zarr
+Version:     0.1.0 (firecube-test-plugins)
+Module:      e2e_zarr_test_plugin.ingestor
+Product:     e2e_zarr
+```
 
 A custom pipeline subclasses `BaseIngestor` and implements the batch step itself. It then owns the writes. The guide [Custom Pipeline Plugins](../guides/plugins/base-ingestor.md) states what that costs.
 
@@ -42,7 +89,7 @@ A `GenericZarrIngestor` commits its appends in the order of the batches, even wi
 
 Inside the batch step, `cleanup_batch_data` and `batch_teardown` run in a `finally` block. They run when the batch succeeds and when it fails.
 
-## What A Hook Receives
+## Hook Arguments
 
 The hooks that [Hooks & Lifecycle](../reference/hooks.md) documents receive a `PluginContext`, except three. `item_size_bytes`, `slice_meta_keys` and `catalog_group_info` take no context. Two helpers take a `RuntimeIngestContext`: `resolve_output_uri` and `default_aggregate_metrics`. `resolve_output_uri` also accepts a `PluginContext`. This page makes no claim about the internal methods of the engine.
 
@@ -52,14 +99,16 @@ A plugin reports metrics and spans only through `ctx.telemetry`. Firecube owns t
 
 The reference [Context & Results](../reference/context.md) lists every member.
 
-## What Changes In A Custom Pipeline
+## Custom Pipeline Differences
 
 The template classes call `batch_setup` and `batch_teardown` around the batch step. A direct `BaseIngestor` subclass has no such wrapper. Call the two hooks in the batch step. Keep the teardown in a `finally` block.
 
-A custom pipeline also gets none of the write claims that the Zarr and Parquet templates take. It must coordinate its own writes.
+!!! note "Limits"
+    A custom pipeline gets none of the write claims that the Zarr and Parquet templates take. It must coordinate its own writes.
 
 ## Next Steps
 
-- **[Plugin Development Overview](../guides/plugins/index.md)**: choose the class that fits the product
-- **[Hooks & Lifecycle](../reference/hooks.md)**: look up each hook
-- **[Plugin Extensions](../guides/plugins/extensions.md#custom-pipeline-lifecycle)**: call the lifecycle hooks of a mixin from a custom pipeline
+- **Task:** [Plugin Development Overview](../guides/plugins/index.md) helps you choose the class that fits the product.
+- **Task:** [Plugin Extensions](../guides/plugins/extensions.md#custom-pipeline-lifecycle) calls the lifecycle hooks of a mixin from a custom pipeline.
+- **Next concept:** [Observability](observability/index.md) shows how a plugin reports metrics and spans.
+- **Reference:** [Hooks & Lifecycle](../reference/hooks.md) lists each hook.

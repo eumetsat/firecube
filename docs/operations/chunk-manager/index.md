@@ -1,9 +1,9 @@
 # ChunkManager Operations
 
-Use these pages to operate the `.firecube/` control plane for one product.
+This page is for operators who run the `.firecube/` control plane of one product. After it, you know which page covers your situation.
 ChunkManager commands inspect and change product-local run history, span
 records, write claims, and the checkpoint. See
-[What A Product Holds](../../concepts/control-plane.md) for the record kinds.
+[Control Plane (ChunkManager)](../../concepts/control-plane.md) for the record kinds.
 
 ## Command Groups
 
@@ -57,8 +57,8 @@ A `chunks` command with `--target` reads the endpoint and keys only if `FIRECUBE
 
 ## Next Steps
 
-- **[Inspect ChunkManager State](inspect.md)** — list records, runs, claims, or the checkpoint
-- **[Recover Runs And Claims](recover.md)** — recover a stuck run or stale claim
-- **[Delete Records And Data](delete-data-and-records.md)** — delete tracked records and storage objects
-- **[Delete Spans And Reingest A Range](delete.md)** — delete the data of a span or write a range again
-- **[Checkpoint](compact.md)** — check or rebuild the checkpoint that readers start from
+- **Task:** [Inspect ChunkManager State](inspect.md). List records, runs, claims, or the checkpoint.
+- **Task:** [Recover Runs And Claims](recover.md). Recover a stuck run or stale claim.
+- **Task:** [Delete Records And Data](delete-data-and-records.md). Delete tracked records and storage objects.
+- **Task:** [Delete Spans And Reingest A Range](delete.md). Delete the data of a span or write a range again.
+- **Task:** [Checkpoint](compact.md). Check or rebuild the checkpoint that readers start from.

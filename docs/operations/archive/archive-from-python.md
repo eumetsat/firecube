@@ -1,6 +1,6 @@
 # Archive And Restore From Python
 
-Use this page when a script archives a Firecube product and restores the archive. After it, you hold a `.zip` archive of the product and a restored copy that records its own run.
+This page is for the operator who archives and restores a Firecube product from a script. After it, you hold a `.zip` archive of the product and a restored copy that records its own run.
 
 The commands `firecube archive create` and `firecube archive restore` do the same work. See [Archive Operations](index.md).
 
@@ -35,8 +35,6 @@ The commands `firecube archive create` and `firecube archive restore` do the sam
 
 3. Pass `format="zip"` or `format="tensogram"` when the suffix names no format. If the suffix is `.zip` or `.tgm`, a `format` that contradicts it raises `ValueError`. Both calls apply this rule.
 
-    Creating a Tensogram archive emits a `DeprecationWarning`. Create zip archives.
-
     `p.archive.create` discards its warning lines unless you pass `warn=`. It has no `report=` keyword. `firecube.restore_archive` discards its progress lines and its warning lines unless you pass `report=` or `warn=`.
 
 To preview an archive before you write it, pass `dry_run=True` to either call. The call reads only and returns the plan.
@@ -63,7 +61,7 @@ Expected result: one line with a `run_id` that starts with `archive-restore-` an
 
 ## Next Steps
 
-- **[Restore Archives](restore.md)**: the rules of a restore from the command line.
-- **[Create Archives](create.md)**: full and incremental archives from the command line.
-- **[`ProductArchive`](../../reference/python-api.md#firecube.ProductArchive)** and **[`restore_archive`](../../reference/python-api.md#firecube.restore_archive)**: every keyword and every exception.
-- **[Ingest A Product From Python](../ingest-from-python.md)**: write the product that you archive.
+- **Task:** [Restore Archives](restore.md). The rules of a restore from the command line.
+- **Task:** [Create Archives](create.md). Full and incremental archives from the command line.
+- **Reference:** [`ProductArchive`](../../reference/python-api.md#firecube.ProductArchive) and [`restore_archive`](../../reference/python-api.md#firecube.restore_archive). Every keyword and every exception.
+- **Task:** [Ingest A Product From Python](../ingest-from-python.md). Write the product that you archive.

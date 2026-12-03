@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="title desc">
   <title id="title">Firecube output format choices</title>
-  <desc id="desc">Source products enter Firecube and become Zarr, Parquet, or Tensogram outputs.</desc>
+  <desc id="desc">Source products enter Firecube and become Zarr or Parquet outputs.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 Z" fill="#3b4652"/>
@@ -12,7 +12,6 @@
       .engine{fill:#fff4ed;stroke:#ff7043;stroke-width:2}
       .zarr{fill:#eef8f2;stroke:#2f9d65;stroke-width:2}
       .parquet{fill:#f3f1ff;stroke:#6f62d2;stroke-width:2}
-      .archive{fill:#fff8df;stroke:#d6a400;stroke-width:2}
       .line{stroke:#3b4652;stroke-width:2.5;fill:none;marker-end:url(#arrow)}
     </style>
   </defs>
@@ -32,17 +31,13 @@
   <text x="413" y="190" text-anchor="middle" class="small">engine runs batches</text>
   <text x="413" y="215" text-anchor="middle" class="small">storage and ChunkManager</text>
 
-  <path class="line" d="M508 180 C560 180 560 86 612 86"/>
-  <path class="line" d="M508 180 H612"/>
-  <path class="line" d="M508 180 C560 180 560 274 612 274"/>
+  <path class="line" d="M508 180 C560 180 560 114 612 114"/>
+  <path class="line" d="M508 180 C560 180 560 246 612 246"/>
 
-  <rect x="612" y="42" width="300" height="72" rx="10" class="zarr"/>
-  <text x="762" y="72" text-anchor="middle" class="label">Zarr</text>
-  <text x="762" y="96" text-anchor="middle" class="small">gridded datacubes</text>
-  <rect x="612" y="144" width="300" height="72" rx="10" class="parquet"/>
-  <text x="762" y="174" text-anchor="middle" class="label">Parquet</text>
-  <text x="762" y="198" text-anchor="middle" class="small">rows, detections, records</text>
-  <rect x="612" y="246" width="300" height="72" rx="10" class="archive"/>
-  <text x="762" y="276" text-anchor="middle" class="label">Tensogram</text>
-  <text x="762" y="300" text-anchor="middle" class="small">portable .tgm product</text>
+  <rect x="612" y="78" width="300" height="72" rx="10" class="zarr"/>
+  <text x="762" y="108" text-anchor="middle" class="label">Zarr</text>
+  <text x="762" y="132" text-anchor="middle" class="small">gridded datacubes</text>
+  <rect x="612" y="210" width="300" height="72" rx="10" class="parquet"/>
+  <text x="762" y="240" text-anchor="middle" class="label">Parquet</text>
+  <text x="762" y="264" text-anchor="middle" class="small">rows, detections, records</text>
 </svg>

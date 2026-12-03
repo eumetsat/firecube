@@ -507,19 +507,46 @@ class ProductChunks:
 
     @property
     def runs(self) -> ProductChunkRuns:
-        """The run record commands of the product."""
+        """The run record commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="stale after a crash", dry_run=True)
+            ```
+        """
         self._product._require_open()
         return ProductChunkRuns(self._product)
 
     @property
     def claims(self) -> ProductChunkClaims:
-        """The write claim commands of the product."""
+        """The write claim commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                sweep = product.chunks.claims.clear_stale(dry_run=True)
+            ```
+        """
         self._product._require_open()
         return ProductChunkClaims(self._product)
 
     @property
     def compact(self) -> ProductChunkCompact:
-        """The checkpoint commands of the product."""
+        """The checkpoint commands of the product.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                print(product.chunks.compact.status().exists)
+            ```
+        """
         self._product._require_open()
         return ProductChunkCompact(self._product)
 
@@ -552,6 +579,15 @@ class ProductChunks:
         Raises:
             TypeError: `pattern` is a single string, not a sequence of patterns.
             UnparseableSpanBoundsError: `time_overlaps` meets a span whose bounds do not parse.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                plan = product.chunks.delete_plan(pattern=["F024/FWI/*"], chunk_type="chunk")
+                print(plan.count, plan.total_size)
+            ```
         """
         self._product._require_open()
         if isinstance(pattern, str):
@@ -626,6 +662,17 @@ class ProductChunks:
                 storage deletion was attempted; the error names the attempted keys and leaves
                 the records as they are. `storage_only` never raises it.
             ManifestError: A claim, an unfinished run or exclusive maintenance blocks the deletion.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                plan = product.chunks.delete_plan(pattern=["F024/FWI/*"], chunk_type="chunk")
+                if plan.count:
+                    result = product.chunks.delete(plan, manifest_only=True)
+                    print(result.deleted_chunks, result.manifest_errors)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -679,6 +726,15 @@ class ProductChunks:
 
         Returns:
             The opaque plan; its `count` is 0 when nothing matches.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                plan = product.chunks.delete_span_plan(run_id="RUN_ID", group="F024/FWI")
+                print(plan.count)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -741,6 +797,16 @@ class ProductChunks:
             ManifestError: A claim, an unfinished run or exclusive maintenance blocks the deletion.
             ValueError: `time_dim` contradicts the time dimension a span records or its
                 state array names; nothing is deleted.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                plan = product.chunks.delete_span_plan(run_id="RUN_ID")
+                result = product.chunks.delete_span(plan, dry_run=True)
+                print(result.deleted_keys, result.deleted_spans, result.errors)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -809,6 +875,15 @@ class ProductChunkRuns:
             ManifestError: The run is not recorded, or the claims cannot be listed after
                 the abandon is recorded; abandon it again to release them.
             RunAlreadyTerminalError: The run's attempt completed before the abandon.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.chunks.runs.abandon("RUN_ID", reason="the node was lost")
+                print(result.status, result.released_claims)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -848,6 +923,15 @@ class ProductChunkRuns:
             ConfigurationError: `reason` is empty or blank; nothing is written.
             ControlPlaneCorruptionError: Storage cannot read a run.
             ManifestError: The claims cannot be listed; nothing is abandoned.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="stale after a crash", dry_run=True)
+                print(sweep.previewed, sweep.skipped_fresh)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -897,6 +981,15 @@ class ProductChunkClaims:
         Raises:
             ClaimConflictError: The claim is fresh and `force` is not set, or another writer
                 changed it during the release.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for claim in product.records.stale_claims():
+                    print(claim.domain, product.chunks.claims.clear(claim.domain).cleared)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -914,6 +1007,15 @@ class ProductChunkClaims:
 
         Raises:
             ProductLabelMismatchError: The store records another label.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                sweep = product.chunks.claims.clear_stale(dry_run=True)
+                print(sweep.previewed, sweep.skipped_fresh)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -953,6 +1055,15 @@ class ProductChunkCompact:
             ProductLabelMismatchError: The store records another label; nothing is written.
             LayoutUnknownError: The store names a layout this version does not write.
             ManifestError: Claims or unfinished runs exist; nothing is written.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                result = product.chunks.compact.rebuild()
+                print(result.checkpoint, result.head, result.written)
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -974,6 +1085,15 @@ class ProductChunkCompact:
 
         Raises:
             ManifestError: The hint or the manifest it names is damaged.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                status = product.chunks.compact.status()
+                print(status.exists, status.tail, status.age_human)
+            ```
         """
         self._product._require_open()
         product = self._product

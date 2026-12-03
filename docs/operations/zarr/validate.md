@@ -91,7 +91,7 @@ A report that covers no array is not valid. The command exits 1 and the report c
 
 ## Next Steps
 
-- **[Compare Zarr Stores](compare.md)**: prove that two stores hold the same values
-- **[Inspect And Validate](inspect-and-validate.md)**: the list of read-only commands
-- **[Run Parallel Zarr Writes](../parallel-writes/run.md)**: plan and resume slot-range ingestion
-- **[Tune Performance](../tune-performance.md)**: find the slow phase of a run
+- **Next task:** [Compare Zarr Stores](compare.md) proves that two stores hold the same values.
+- **Task:** [Inspect And Validate](inspect-and-validate.md) lists the read-only commands.
+- **Task:** [Run Parallel Zarr Writes](../parallel-writes/run.md) plans and resumes slot-range ingestion.
+- **Task:** [Tune Performance](../tune-performance.md) finds the slow phase of a run.

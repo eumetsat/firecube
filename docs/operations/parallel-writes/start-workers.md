@@ -87,7 +87,7 @@ If a worker refuses a range, find its message in [Fix A Refused Slot Range](fix-
 
 ## Next Steps
 
-- **[Fix A Refused Slot Range](fix-refused-slot-range.md)** - find a refusal message and its action
-- **[Run Parallel Zarr Writes](run.md)** - see the four steps in order
-- **[Parallelism And Concurrent Runs](../../concepts/parallelism.md#concurrent-runs)** - learn which runs Firecube admits side by side
-- **[CLI Reference](../../reference/cli.md)** - look up all slot and ingest flags
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action
+- **Task:** [Run Parallel Zarr Writes](run.md) - see the four steps in order
+- **Concept:** [Parallelism And Concurrent Runs](../../concepts/parallelism.md#concurrent-runs) - learn which runs Firecube admits side by side
+- **Reference:** [CLI Reference](../../reference/cli.md) - look up all slot and ingest flags

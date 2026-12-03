@@ -1,4 +1,4 @@
-# Package and Register a Plugin
+# Package And Register A Plugin
 
 ## Goal
 
@@ -48,7 +48,7 @@ ingestion using representative input data for the selected plugin path.
 ## Next Steps
 
 - **[Plugin Development Overview](index.md)** — review the public authoring classes
-- **[Create a Plugin](create-a-plugin.md)** — generate a package with matching registration metadata
+- **[Create A Plugin](create-a-plugin.md)** — generate a package with matching registration metadata
 - **[Install Your Plugin](install-a-plugin.md)** — verify discovery before publishing
 - **[Add Plugin Configuration Options](add-config-options.md)** — declare typed plugin options
 - **[Move To firecube.plugin_sdk](move-to-plugin-sdk.md)** — replace imports of the deprecated modules

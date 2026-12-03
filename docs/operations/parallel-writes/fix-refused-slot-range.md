@@ -1,6 +1,6 @@
 # Fix A Refused Slot Range
 
-Use this page when `firecube zarr slots` or `firecube ingest` refuses a slot range or blocks a plan. Find the message in the tables, apply the action and run the range again. The page assumes that you already run parallel writes as in [Run Parallel Zarr Writes](run.md).
+This page is for operators whose `firecube zarr slots` or `firecube ingest` refuses a slot range or blocks a plan. After it, you can fix the range and run it again. Find the message in the tables, apply the action and run the range again. The page assumes that you already run parallel writes as in [Run Parallel Zarr Writes](run.md).
 
 For the reasons behind a refusal, read [Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md). To see a refusal on a local store, follow [Fix A Chunk Ownership Refusal](fix-chunk-ownership-refusal.md).
 
@@ -77,6 +77,6 @@ The first message adds `without an array document` when the target object has no
 
 ## Next Steps
 
-- **[Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md)** - understand why Firecube refuses these ranges
-- **[Run Parallel Zarr Writes](run.md)** - plan ranges and start workers
-- **[Recover Runs And Claims](../chunk-manager/recover.md)** - clear a claim that a kill left behind
+- **Concept:** [Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md) - understand why Firecube refuses these ranges
+- **Task:** [Run Parallel Zarr Writes](run.md) - plan ranges and start workers
+- **Task:** [Recover Runs And Claims](../chunk-manager/recover.md) - clear a claim that a kill left behind

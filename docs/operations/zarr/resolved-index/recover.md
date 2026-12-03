@@ -89,7 +89,7 @@ If `firecube zarr slots` warns that the plugin resolved index differs from the r
 
 ## Next Steps
 
-- **[Verify The Resolved Index](verify.md)** — read each verdict of the command
-- **[Rebuild The Resolved Index](rebuild.md)** — write a record when the store holds none
-- **[The Resolved Index](../../../concepts/output-formats/zarr/resolved-index.md)** — why `rebuild` trusts the plugin when nothing else exists
-- **[Chunk Manager Operations](../../chunk-manager/index.md)** — inspect and recover the wider control plane
+- **Next task:** [Verify The Resolved Index](verify.md) — read each verdict of the command
+- **Task:** [Rebuild The Resolved Index](rebuild.md) — write a record when the store holds none
+- **Concept:** [The Resolved Index](../../../concepts/output-formats/zarr/resolved-index.md) — why `rebuild` trusts the plugin when nothing else exists
+- **Task:** [Chunk Manager Operations](../../chunk-manager/index.md) — inspect and recover the wider control plane

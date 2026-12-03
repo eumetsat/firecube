@@ -214,7 +214,7 @@ that expires old versions, or run `release export` before the rule acts. See
 
 ## Next Steps
 
-- **[Create A Release](create.md)**: build a release and read its limits
-- **[Export A Pinned Release](export.md)**: copy the bytes of a pinned release before a bucket rule destroys them
-- **[Compare Releases](compare.md)**: see what changed in the live cube since a release
-- **[Releases](index.md)**: the two kinds of release and the list of actions
+- **Next task:** [Export A Pinned Release](export.md) copies the bytes of a pinned release before a bucket rule destroys them.
+- **Next task:** [Compare Releases](compare.md) shows what changed in the live cube since a release.
+- **Task:** [Create A Release](create.md) builds a release and states its limits.
+- **Task:** [Releases](index.md) describes the two kinds of release and lists the actions.

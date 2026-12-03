@@ -70,6 +70,14 @@ INTENTIONALLY_UNDOCUMENTED: dict[str, dict[str, str]] = {
         "IndexedRegionStrategy": "engine write strategy",
         "RegionWriteStrategy": "engine write strategy",
         "TensogramWriteStrategy": "engine write strategy",
+        "GenericTensogramIngestor": (
+            "not documented as an output format: ingest through the engine fails; "
+            "see plans/TODO.md 'Tensogram ingest output'"
+        ),
+        "TensogramTemplateConfig": (
+            "not documented as an output format: ingest through the engine fails; "
+            "see plans/TODO.md 'Tensogram ingest output'"
+        ),
         # Structural protocols consumed by the engine, not implemented by
         # plugin authors directly.
         "DatasetProducer": "structural protocol",
@@ -132,9 +140,17 @@ INTENTIONALLY_UNDOCUMENTED: dict[str, dict[str, str]] = {
     "firecube.plugin_sdk": {
         "CatalogGroupInfo": "no reference directive documents this name yet",
         "IngestContext": "no reference directive documents this name yet",
+        "GenericTensogramIngestor": (
+            "not documented as an output format: ingest through the engine fails; "
+            "see plans/TODO.md 'Tensogram ingest output'"
+        ),
         "Ingestor": "no reference directive documents this name yet",
         "ItemManifestEntry": "no reference directive documents this name yet",
         "SourceFile": "no reference directive documents this name yet",
+        "TensogramTemplateConfig": (
+            "not documented as an output format: ingest through the engine fails; "
+            "see plans/TODO.md 'Tensogram ingest output'"
+        ),
         "decode_time_array": "no reference directive documents this name yet",
         "discover_ingestors": "no reference directive documents this name yet",
         "read_chunk_grid_with_shards": "no reference directive documents this name yet",

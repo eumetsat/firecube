@@ -2,7 +2,7 @@
 
 This page is for the operator who must restore an archive to a Zarr store. After it, you can preview a restore, run it, verify the result, replace an existing target and recover from an interrupted restore.
 
-Use `firecube archive restore` to restore a `.zip` or `.tgm` archive into a Zarr store. The examples use a zip archive. The `.tgm` rules are in [Work With Tensogram Archives](tensogram.md#restore-a-tensogram-archive). Restore of an existing `.tgm` archive stays after v0.2.0 ends the creation of `.tgm` archives.
+Use `firecube archive restore` to restore a `.zip` or `.tgm` archive into a Zarr store. The examples use a zip archive. The `.tgm` rules are in [Work With Tensogram Archives](tensogram.md#restore-a-tensogram-archive).
 
 ```bash
 ARCHIVE_URI="file:///data/archives/MY_PRODUCT.zip"
@@ -184,7 +184,7 @@ The target can hold a partial restore until step 2 ends.
 
 ## Next Steps
 
-- **[Inspect And Validate Archives](inspect.md)** — confirm archive contents before restoring
-- **[Read A Release With Xarray](read-a-release-with-xarray.md)** — open the data of a release from its archive or from a restored copy
-- **[Verify A Release](../releases/verify.md)** — check the archives of a release before you need them
-- **[ChunkManager Operations](../chunk-manager/index.md)** — inspect or operate the restored product state
+- **Task:** [Inspect And Validate Archives](inspect.md). Confirm archive contents before restoring.
+- **Next task:** [Read A Release With Xarray](../releases/read-a-release-with-xarray.md). Open the data of a release from its archive or from a restored copy.
+- **Task:** [Verify A Release](../releases/verify.md). Check the archives of a release before you need them.
+- **Next task:** [ChunkManager Operations](../chunk-manager/index.md). Inspect or operate the restored product state.
