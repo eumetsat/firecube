@@ -339,14 +339,17 @@ def abandon_cmd(
     product_name = product.label
     if dry_run:
         # The dry run reads the run as the abandon would, and writes nothing.
-        run = product.records.read_run(run_id)
+        preview = product.chunks.runs.abandon(run_id, reason=reason, dry_run=True)
         click.echo(
             f"[dry-run] Would abandon run '{run_id}' for product "
             f"'{product_name}' (reason: {reason})"
         )
-        leave = _projection_leave_text(run)
-        if leave is not None:
-            click.echo(f"[dry-run] {leave} The abandon needs --yes-i-really-mean-it.")
+        if preview.confirmation_required:
+            click.echo(
+                f"[dry-run] Run '{run_id}' is damaged ({preview.damage}). It has "
+                f"{preview.event_segments} event segment(s). Abandoning it makes its spans "
+                "leave the projection. The abandon needs --yes-i-really-mean-it."
+            )
         return
 
     # The flag, or the confirmation above, has acknowledged the abandon by now.

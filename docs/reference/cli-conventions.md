@@ -8,7 +8,7 @@ The [CLI Reference](cli.md) lists the flags of each command. The [Configuration 
 
 Every command that takes one product URI uses `-t` or `--target`. `firecube zarr compare` is the exception. It takes two stores as positional arguments.
 
-A store records its product label once. [Product Label](../concepts/product-label.md) explains where the label comes from and why commands check it. A command that passes another `--product-name` than the recorded label exits with code 2. The refusal names both labels.
+A store records its product label once. [Product Label](../concepts/product-label.md) explains where the label comes from and why commands check it. A command that passes another `--product-name` than the recorded label exits with code 2. The refusal names both labels. `zarr rechunk` is the exception: its `--product-name` sets the label of the new product.
 
 Some commands open a store that records no label. Among them are:
 

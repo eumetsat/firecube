@@ -1,97 +1,157 @@
 # Validate A Zarr Group
 
-This page is for the operator of a finished or running Zarr product. After it, you can validate one group with `firecube zarr validate`, bound its cost, and read the report.
+Operators use this task to validate one group of a Zarr product. After it, you can read the report of `firecube zarr validate` and bound the cost of the scan.
 
-The command only reads. It validates dimension shapes, data types, chunk boundaries and the required metadata of the group. It prints a JSON report and exits 1 when the group is not valid.
+The command reads only. It covers the shapes, the data types, the chunk grid and the required markers of the group.
 
-## Validate One Group
+## Before You Begin
 
-Pass the product URI and the group path:
+- Pass the product URI with `--target` and the group path with `--group`.
+- If the product is on S3, configure the credentials first. See [Configure S3 Access](../s3-access.md).
+- The CLI command needs no product label. In Python, pass `require_label=False` to [`open_product`][firecube.open_product] for a product without a label.
+- If the product has neither a `firecube_timestamp_state` array nor a marked time coordinate, pass `--time-dim`. See Failure Recovery.
+- Install `jq` for step 2.
 
-```bash
-firecube zarr validate \
-  --target file:///data/products/MY_PRODUCT.zarr \
-  --group MY_GROUP
-```
+The examples run in the directory of the learning path, `/tmp/firecube-docs`, or any directory built the same way. They validate the group `default` of the cube `out/quickstart_plugin_out.zarr` from [Run Ingestion](../../getting-started/learn/run-an-ingest.md). On S3, substitute your target URI.
 
-The command infers the storage type from the URI. Pass `--storage-type` and `--storage-driver` to override it. The command needs no product label.
+## Step 1: Validate The Group
 
-## Bound The Cost
+The report is JSON on standard output. The command writes one INFO line to standard error. The group is valid when `is_valid` is `true`. The command then exits 0.
 
-The command can be slow on a store with many chunks. Set a budget to limit the chunk scan of each array:
+=== "CLI"
 
-```bash
-firecube zarr validate \
-  --target file:///data/products/MY_PRODUCT.zarr \
-  --group MY_GROUP \
-  --max-chunks 10000 \
-  --on-timeout warn
-```
+    ```bash
+    firecube zarr validate \
+      --target "file://${PWD}/out/quickstart_plugin_out.zarr" \
+      --group default
+    echo "exit code: $?"
+    ```
 
-`--max-chunks` caps the chunks that the command counts in the scan of one array. `--timeout` caps the wall-clock seconds of the scan of one array. Both options have no default, so the scan has no budget until you pass one. The command starts the budget again for each array.
+    ```text
+    {"asctime":"2026-12-04T11:04:08Z","hostname":"worker-1","process":3771914,"thread":264686557849376,"name":"firecube.core.zarr.validation","filename":"validation.py","lineno":984,"level":"INFO","trace_id":"","span_id":"","message":"No explicit time dimension name provided; auto-detecting from stored Zarr metadata"}
+    {
+      "product": "quickstart_plugin_out.zarr",
+      "group": "default",
+      "shape": [],
+      "chunk_shape": [],
+      "expected_chunks": {
+        "default/firecube_timestamp_state:timestamp": 1,
+        "default/humidity_pct:timestamp": 1,
+        "default/humidity_pct:latitude": 1,
+        "default/humidity_pct:longitude": 1,
+        "default/temperature_c:timestamp": 1,
+        "default/temperature_c:latitude": 1,
+        "default/temperature_c:longitude": 1,
+        "default/timestamp:timestamp": 1
+      },
+      "max_indices": {
+        "default/firecube_timestamp_state:timestamp": 0,
+        "default/humidity_pct:timestamp": 0,
+        "default/humidity_pct:latitude": 0,
+        "default/humidity_pct:longitude": 0,
+        "default/temperature_c:timestamp": 0,
+        "default/temperature_c:latitude": 0,
+        "default/temperature_c:longitude": 0,
+        "default/timestamp:timestamp": 0
+      },
+      "extra_chunks": [],
+      "budget_exceeded": false,
+      "chunks_processed": 0,
+      "arrays_checked": [
+        "default/firecube_timestamp_state",
+        "default/humidity_pct",
+        "default/temperature_c",
+        "default/timestamp"
+      ],
+      "absent_chunk_indices": {
+        "default/firecube_timestamp_state": [],
+        "default/humidity_pct": [],
+        "default/temperature_c": [],
+        "default/timestamp": []
+      },
+      "info_notes": [],
+      "validity_issues": [],
+      "static_marker_failures": [],
+      "is_valid": true
+    }
+    exit code: 0
+    ```
 
-The budget does not limit the whole run. Before the scan, the command reads the whole time coordinate and the state array. It also lists the chunk keys of each array. A large budget does not shorten these steps.
+=== "Python"
 
-`--on-timeout warn` is the default. It returns a partial report when a budget runs out. If the command gates a CI job or a post-ingest step, pass `--on-timeout fail`. The command then prints a `TimeoutError` and exits 70.
+    {{ python_example("ProductZarr.validate", "validate") }}
 
-## Read The Report
+Three fields need a decision from you. The field `validity_issues` lists the problems of the time coordinate, the state array and the array lengths. The field `static_marker_failures` lists the static arrays that lack the `firecube_static_written` marker. The field `info_notes` explains each skipped step.
 
-The report is JSON on standard output. The log goes to standard error. Two fields need a decision from you.
+## Step 2: Bound The Cost
 
-`static_marker_failures` lists the static arrays that lack the `firecube_static_written` marker. An array is static when its first dimension is neither the time dimension nor `firecube_timestamp_state`. The command evaluates an array that you name with `--group`. It also evaluates each array that has the time dimension in another position than the first.
+A store with many chunks makes the scan slow. Set a budget for the chunk scan of each array. The option `--max-chunks` caps the chunks that the command counts in one array. The option `--timeout` caps the seconds of one array. Both options have no default.
 
-If the list is not empty after a parallel run, the worker of the static arrays did not finish. Run the slot range of that worker again. Then validate the group again.
+=== "CLI"
 
-`info_notes` holds messages that explain a skipped validation step. A note that names `--time-dim` means the command could not find the time dimension.
+    ```bash
+    firecube zarr validate \
+      --target "file://${PWD}/out/quickstart_plugin_out.zarr" \
+      --group default \
+      --max-chunks 1 \
+      2>/dev/null | jq '{budget_exceeded, chunks_processed, is_valid}'
+    ```
 
-## Report Keys
+    ```text
+    {
+      "budget_exceeded": true,
+      "chunks_processed": 4,
+      "is_valid": true
+    }
+    ```
 
-The report has 15 keys. When the scan covers more than one array, the keys of `expected_chunks` and `max_indices` read `<array path>:<dimension>`. With one array, they are the dimension names.
+=== "Python"
 
-| Key | Type | Value |
+    {{ python_example("ProductZarr.validate", "validate-bounded") }}
+
+The field `budget_exceeded` is `true`, and the command returns a partial report. The budget does not limit the whole run. The command reads the whole time coordinate and the state array first. It lists the chunk keys of each array.
+
+## Step 3: Fail On An Exceeded Budget
+
+If the command gates a CI job, pass `--on-timeout fail`. The default is `warn`. A budget that runs out then ends the command with a `TimeoutError` and exit 70.
+
+=== "CLI"
+
+    ```bash
+    firecube zarr validate \
+      --target "file://${PWD}/out/quickstart_plugin_out.zarr" \
+      --group default \
+      --max-chunks 1 \
+      --on-timeout fail
+    echo "exit code: $?"
+    ```
+
+    ```text
+    {"asctime":"2026-12-04T11:04:09Z","hostname":"worker-1","process":3772009,"thread":266680635729696,"name":"firecube.core.zarr.validation","filename":"validation.py","lineno":984,"level":"INFO","trace_id":"","span_id":"","message":"No explicit time dimension name provided; auto-detecting from stored Zarr metadata"}
+    Error: TimeoutError: validate_group_with_fs budget exceeded: 1 chunks processed (max_chunks=1, timeout_s=None)
+    Hint: rerun with --debug, or set FIRECUBE_DEBUG=1, to print the traceback.
+    exit code: 70
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.validate", "validate-gate") }}
+
+## Failure Recovery
+
+| Symptom | Meaning | Recovery |
 |---|---|---|
-| `product` | string | The last part of the product URI. |
-| `group` | string | The group path, without a leading or trailing slash. |
-| `shape` | list of integers | The shape of the scanned array. The list is empty when the scan covers more than one array. |
-| `chunk_shape` | list of integers | The chunk shape of the scanned array. The list is empty when the scan covers more than one array. |
-| `expected_chunks` | object | The number of chunks that the shape implies, for each dimension. |
-| `max_indices` | object | The highest chunk index found, for each dimension. The value is -1 when no chunk exists. |
-| `extra_chunks` | list of strings | The chunk keys with an index outside the expected grid or with the wrong number of indices. |
-| `budget_exceeded` | boolean | `true` when a budget ran out. The value is `false` when you pass no budget. |
-| `chunks_processed` | integer | The chunks counted. The value is 0 when you pass no budget. |
-| `arrays_checked` | list of strings | The paths of the arrays that have a time dimension and that the scan covers. |
-| `absent_chunk_indices` | object | For each array in `arrays_checked`, the chunk indices along the time axis that have no chunk. |
-| `info_notes` | list of strings | The notes about skipped steps. |
-| `validity_issues` | list of strings | The problems of the time coordinate, the state array and the array lengths. Each one makes the report not valid. |
-| `static_marker_failures` | list of objects | Each object has `array` and `reason`. The reason is `missing_or_false_static_marker`. |
-| `is_valid` | boolean | `true` when the scan covered an array or the command evaluated a static array, and both problem lists are empty. |
+| `Group '<group>' not found in Zarr product.` (exit 1) | The group path does not exist in the product. | Pass a path that exists, such as `default`. |
+| `Missing option '-g' / '--group'.` (exit 2) | The command has no group path. | Add `--group <path>`. |
+| `Explicit time dimension name '<name>' contradicts stored state dimension '<stored>'.` (exit 1) | `--time-dim` names another dimension than the state array. | Omit `--time-dim`, or pass the stored name. |
+| `no array of <group> was checked: no time dimension found` in `info_notes` (exit 1) | The product has no state array, and the command found no time dimension. | Add `--time-dim <name>`, for example `--time-dim time`. |
+| `time coordinate <path>: missing` in `validity_issues` (exit 1) | The group has no time coordinate array. | Restore the product from an archive, or ingest it again. |
+| `static_marker_failures` is not empty (exit 1) | A static array lacks the `firecube_static_written` marker. | After a parallel run, see [Write Static Arrays Once](../parallel-writes/write-static-arrays-once.md). |
+| `TimeoutError: validate_group_with_fs budget exceeded` (exit 70) | A budget ran out with `--on-timeout fail`. | Raise the budget, or use `--on-timeout warn`. |
 
-The state array holds the states 1, 2 and 3. The state 0 is not valid.
+## What's Next
 
-## Exit Codes
-
-| Exit | Meaning |
-|---|---|
-| 0 | The report is valid. |
-| 1 | The report is not valid, the group does not exist, or `--time-dim` contradicts the stored state array. |
-| 2 | An option is missing or wrong. |
-| 70 | A budget ran out with `--on-timeout fail`. |
-
-## Name The Time Dimension
-
-The command finds the time dimension of a group in this order:
-
-1. The `--time-dim` option, if you pass it.
-2. The first dimension of the `firecube_timestamp_state` array.
-3. The first dimension of a rank-1 array that carries the marker of a preallocated or coordinate-managed time coordinate.
-
-If you pass `--time-dim` and the stored `firecube_timestamp_state` array names another dimension, the command refuses. An array whose first dimension is the time dimension, or `firecube_timestamp_state`, never needs the marker. A DirectZarr cube has no `firecube_timestamp_state` array, so the command uses the marker of its time coordinate.
-
-A report that covers no array is not valid. The command exits 1 and the report carries a note that names `--time-dim`. Pass the time dimension of the plugin, for example `--time-dim time`.
-
-## Next Steps
-
-- **Next task:** [Compare Zarr Stores](compare.md) proves that two stores hold the same values.
-- **Task:** [Inspect And Validate](inspect-and-validate.md) lists the read-only commands.
-- **Task:** [Run Parallel Zarr Writes](../parallel-writes/run.md) plans and resumes slot-range ingestion.
-- **Task:** [Tune Performance](../tune-performance.md) finds the slow phase of a run.
+- **Next task:** [Compare Zarr Stores](compare.md) shows that two stores hold equivalent data.
+- **Task:** [Run Parallel Zarr Writes](../parallel-writes/run.md) runs several workers against one product.
+- **Concept:** [Slots](../../concepts/parallel-writes/slots.md) explains the static arrays of a parallel product.
+- **Reference:** [`ZarrValidation`][firecube.ZarrValidation] lists every field of the report.

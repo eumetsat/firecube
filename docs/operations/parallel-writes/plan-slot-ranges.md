@@ -1,76 +1,114 @@
 # Plan Slot Ranges
 
-Operators use `firecube zarr slots` to plan the ranges that the workers of a Zarr product write. After this page, you can read a plan, choose a slot size and find the static owner of each group.
+Operators use this task to plan the slot ranges that the workers of a Zarr product write. After it, you hold a plan that gives each worker one range.
 
-## Prerequisites
+## Before You Begin
 
-Preallocate the product first. See [Preallocate A Product](preallocate.md). The command writes nothing to the target.
+- Preallocate the product. See [Preallocate A Product](preallocate.md).
+- Know the stored unit of every array that the workers write. A range must cover whole units. See [Slots](../../concepts/parallel-writes/slots.md).
 
-## Read The Plan
+The command reads the product and leaves the store unchanged. The examples run in the directory of the learning path, `/tmp/firecube-docs`, or any directory built the same way. Use your own plugin instead of `my_plugin`, one that declares `index_spec()` with a time axis. The output comes from an example run. On S3, substitute your target URI.
 
-```bash
-firecube zarr slots <plugin> \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --slot-size 144 \
-  --format table
-```
+## Step 1: Read The Plan
 
-Each row holds a group and a half-open range such as `[0, 144)`. Omit `--format table` to receive the JSON plan that schedulers use.
+Print the plan as a table. Each row holds a group and a half-open range such as `[0, 100)`. The command gives each range one stored unit.
 
-## Choose The Slot Size
+=== "CLI"
 
-The slot size must cover whole stored chunks or shards of every worker-written time-indexed array. It must also cover the chunks or shards that the time coordinate declares. It must cover those stored in the target for every worker-written array.
+    ```bash
+    firecube zarr slots my_plugin \
+      --target "file://${PWD}/out/cube.zarr" \
+      --write-mode direct \
+      --format table
+    ```
 
-If an explicit `--slot-size` would split one, the command refuses it. The refusal names the multiple that the slot size needs.
+    ```text
+    group	slot_start	slot_end
+    data	0	100
+    data	100	200
+    data	200	300
+    data	300	400
+    data	400	500
+    data	500	600
+    data	600	700
+    data	700	800
+    data	800	900
+    data	900	1000
+    ```
 
-If a plugin declares neither chunks nor shards, and no worker-written array of the target requires larger ranges, the command plans one range per slot. Pass `--slot-size` to choose a larger range.
+=== "Python"
 
-## Plan A Large Product
+    {{ python_example("ProductZarr.slots", "plan") }}
 
-The command writes each range as it computes it. The number of ranges does not change its memory use. The remaining-coverage intervals and the resolved index stay in memory.
+Omit `--format table` to receive the JSON plan that schedulers read.
 
-A plan of more than 100,000 ranges prints one hint on stderr. A plan of more than 1,000,000 ranges is refused. The refusal names the range count, and the range count and slot size of each group. It also names the smallest `--slot-size` that gives an executable plan within the limit. If no such size exists, the refusal says so.
+## Step 2: Choose The Slot Size
 
-Use the size that the refusal names. To emit the plan anyway, add `--yes-i-really-mean-it`. The JSON costs about 390 bytes per range, so 44 million ranges are about 17 GB.
+Pass `--slot-size` to plan larger ranges. The size must be a multiple of the stored unit of every worker-written array. The plan below holds one range for each 200 slots.
 
-## Resume A Plan
+=== "CLI"
 
-Planning is resume-aware by default: completed ranges are excluded. Use `--no-resume` only when the scheduler must ignore the recorded coverage and emit the full range.
+    ```bash
+    firecube zarr slots my_plugin \
+      --target "file://${PWD}/out/cube.zarr" \
+      --write-mode direct \
+      --slot-size 200 \
+      --format table
+    ```
 
-## Read The Static Owner
+    ```text
+    group	slot_start	slot_end
+    data	0	200
+    data	200	400
+    data	400	600
+    data	600	800
+    data	800	1000
+    ```
 
-The JSON plan names one range per group as the static owner. Read it with:
+=== "Python"
 
-```bash
-firecube zarr slots <plugin> \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --slot-size 144 \
-  --format json | jq '.groups[0].static_owner'
-```
+    {{ python_example("ProductZarr.slots", "plan-size") }}
 
-```json
-{
-  "slot_start": 0,
-  "slot_end": 144
-}
-```
+## Step 3: Read The Static Owner
 
-Use this value in [Write Static Arrays Once](start-workers.md#write-static-arrays-once). Exactly one worker then writes static arrays such as latitude and longitude grids.
+The JSON plan names one range of each group as the static owner. Give this range to the one worker that writes the static arrays.
+
+=== "CLI"
+
+    ```bash
+    firecube zarr slots my_plugin \
+      --target "file://${PWD}/out/cube.zarr" \
+      --write-mode direct \
+      --format json | jq ".groups[0].static_owner"
+    ```
+
+    ```json
+    {
+      "slot_start": 0,
+      "slot_end": 100
+    }
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.slots", "static-owner") }}
 
 ## Failure Recovery
 
-If the command refuses a plan, find the message in [Fix A Refused Slot Range](fix-refused-slot-range.md#refusals-of-a-plan).
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `--slot-size=150 not valid: group 'data' needs multiple of 100` (exit 2) | The size splits a stored unit. | Pass the multiple that the message names. |
+| `cannot emit executable slots` | Recorded coverage leaves a range that no aligned range covers. | Follow the remediation in the message. Delete a span only when no worker is active. |
+| Coverage cannot be read. | The storage, the credentials or the control plane failed. | Fix the failure. Do not use `--no-resume` as a shortcut. |
+| `the plan has N ranges, more than the limit of 1000000` | The plan exceeds the range ceiling. | Pass the `--slot-size` that the message names. To emit the plan anyway, add `--yes-i-really-mean-it`. |
+| A hint on stderr names more than 100000 ranges. | The plan is large but within the ceiling. | Pass a larger `--slot-size`, or derive the ranges as in [Derive Slot Ranges From A Scheduler Index](derive-slot-ranges-from-a-scheduler-index.md). |
+| The plan omits a range that you want to run again. | The plan leaves out ranges that completed runs cover. | Add `--no-resume` to plan the full extent. |
+| `Plugin '...' does not support slot-range planning` | The plugin is not a [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor]. | Choose a plugin that subclasses it. |
 
-## Next Steps
+## What's Next
 
-- **Next task:** [Start And Verify Workers](start-workers.md) - start one worker for each planned range
-- **Task:** [Run Parallel Zarr Writes](run.md) - see the four steps in order
-- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action
+- **Next task:** [Start And Verify Workers](start-workers.md) starts one worker for each planned range.
+- **Task:** [Write Static Arrays Once](write-static-arrays-once.md) gives the static owner to one worker.
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) finds a refusal message and its action.
+- **Concept:** [Slots](../../concepts/parallel-writes/slots.md) defines a slot and a slot range.
+- **Reference:** [`firecube zarr slots`](../../reference/cli.md) lists every option.

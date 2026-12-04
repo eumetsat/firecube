@@ -1,133 +1,124 @@
 # Configure S3 Access
 
-This page is for operators whose product lives on S3. After it, you can configure credentials and run an installed plugin against an S3 or
-S3-compatible product target.
+Operators whose product lives on S3 use this task to ingest into an S3 bucket and to read the records back.
 
-## Prerequisites
+## Before You Begin
 
-- Firecube and a compatible plugin installed in the same environment.
-- The Firecube environment activated.
-- Source data accepted by the plugin.
-- An S3 bucket and credentials supplied by the storage provider.
+- Install Firecube and the `quickstart_plugin` in one environment, and activate it. See [Install The Example Plugin](../getting-started/learn/install-the-example-plugin.md).
+- Create the source files in `sample_data/`. See [Prepare Source Data](../getting-started/learn/prepare-source-data.md).
+- Create an S3 bucket. Get its endpoint, region and keys from the storage provider.
+- Choose a target that does not exist yet.
 
-## Configure The Current Shell
+A script that calls [`open_product`][firecube.open_product] reads no `FIRECUBE_*` variable and no `config.toml`. See [Settings In Python](../concepts/configuration.md#settings-in-python).
 
-Replace the values below. Omit the endpoint when the provider uses its standard
-S3 endpoint. Set the region only when the provider requires one.
+The examples run in the directory of the learning path, `/tmp/firecube-docs` or any directory built the same way. They use the bucket `firecube-docs` on an S3-compatible server at `http://127.0.0.1:5971`. Substitute your endpoint, region, keys and bucket.
+
+## Step 1: Set The Connection Settings
+
+Export the endpoint, the region and the two keys. Omit the endpoint when the provider uses the standard AWS endpoint.
 
 ```bash
-export FIRECUBE_ENDPOINT_URL="https://your-s3-endpoint.example.com"
-export FIRECUBE_REGION="your-region"
-export FIRECUBE_ACCESS_KEY="your-access-key"
-export FIRECUBE_SECRET_KEY="your-secret-key"
+export FIRECUBE_ENDPOINT_URL="http://127.0.0.1:5971"
+export FIRECUBE_REGION="us-east-1"
+export FIRECUBE_ACCESS_KEY="test"
+export FIRECUBE_SECRET_KEY="test"
 ```
 
-The CLI gives these variables higher precedence than `config.toml`. Explicit CLI
-values still win over them. The full order is in the
-[Configuration Reference](../reference/config.md#precedence).
+Print the two variables that hold no secret:
 
-## Store Persistent Settings
+```bash
+printenv FIRECUBE_ENDPOINT_URL FIRECUBE_REGION
+```
 
-Firecube reads `~/.config/firecube/config.toml` by default. Keep the file
-private when it contains credentials.
+```text
+http://127.0.0.1:5971
+us-east-1
+```
 
-```toml
+To keep the settings between shells, write them to a file. Keep the file private, because it holds the keys.
+
+```bash
+cat > "${PWD}/config.toml" <<'TOML'
 [storage]
-endpoint_url = "https://your-s3-endpoint.example.com"
-region = "your-region"
-access_key = "your-access-key"
-secret_key = "your-secret-key"
+endpoint_url = "http://127.0.0.1:5971"
+region = "us-east-1"
+access_key = "test"
+secret_key = "test"
+TOML
 ```
 
-## Use Anonymous Access For A Public Bucket
+Firecube reads `~/.config/firecube/config.toml` by default. Pass another file with the root option `--config-file`. A variable wins over the file. [Configuration Model](../concepts/configuration.md) states which source wins.
 
-If the bucket is public and you hold no keys, turn on anonymous access. Anonymous access is off by default. Firecube never infers it from missing keys.
+## Step 2: Ingest Into The Bucket
 
-Choose one of these inputs:
+Pass the `s3://` URI of the product as the target. Use `--write-mode staged`, which writes a workspace copy and then uploads it.
 
-- Pass `--storage-anonymous` to a command that takes the flag, for example `firecube ingest`.
-- Export `FIRECUBE_S3_ANONYMOUS=true`.
-- Set `anonymous = true` in the `[storage]` section of `config.toml`.
+=== "CLI"
 
-The flag overrides any credentials in the environment or the config file. Firecube then drops the credentials and logs a warning. A `chunks` command has no flag. Use the variable or the config key for it.
-
-## Do Not Rely On AWS Variables
-
-The CLI sets no `AWS_*` variable. Set every S3 setting that you need through the `FIRECUBE_*` variables or `config.toml`.
-
-If you leave out a setting, the `fsspec` driver can still take it from an `AWS_*` variable in your environment. If such a variable points at another server, unset it.
-
-A Python script does not read the `FIRECUBE_*` variables or `config.toml`. See [From Python](#from-python).
-
-## Run An S3 Ingestion
-
-Replace `PLUGIN_NAME`, the source path, bucket, and product name with values
-supported by the installed plugin:
-
-```bash
-firecube ingest PLUGIN_NAME \
-  --input-data file:///absolute/path/to/source-data \
-  --target s3://your-bucket/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type s3 \
-  --storage-driver fsspec \
-  --write-mode staged
-```
-
-The command prints a JSON summary. For an engine-managed run, the summary has
-a `stored_at` value of `s3://your-bucket/products/my_product.zarr`. If the
-plugin returns a result without a manifest, the summary has `output_path` and
-`output_format` and no `stored_at`.
-
-## Verify The Product
-
-A `chunks` command reads the storage settings only when `FIRECUBE_STORAGE_TYPE` is set or `config.toml` has a `[storage]` section. Export the storage type, then inspect the control-plane records of the product:
-
-```bash
-export FIRECUBE_STORAGE_TYPE=s3
-firecube chunks list \
-  --target s3://your-bucket/products/my_product.zarr
-```
-
-If the command prints `Unable to locate credentials`, one cause is a missing storage type. Without it, the command ignores the endpoint and the keys. To tell, see whether `FIRECUBE_STORAGE_TYPE` is set or `config.toml` has a `[storage]` section. If one of them is set, the keys are missing or wrong.
-
-See the [Configuration Reference](../reference/config.md#storageconfig) for all
-storage fields, the variables and the precedence rules. See the
-[Configuration Model](../concepts/configuration.md) for where each input belongs.
-
-## From Python
-
-Use this section when a script opens an S3 product with `firecube.open_product`. The Python door reads no `FIRECUBE_*` variable and no `config.toml`. See [Settings In Python](../concepts/configuration.md#settings-in-python).
-
-1. Build the storage settings with
-    [`StorageDriverConfig.from_options`](../reference/python-api.md#firecube.StorageDriverConfig.from_options).
-    Give the endpoint, the keys and the region of the store.
-
-2. Pass the result as `driver=` to `open_product`.
-
-    ```python
-    import firecube
-    from firecube import StorageDriverConfig
-
-    driver = StorageDriverConfig.from_options(
-        endpoint_url="https://s3.example.com",
-        access_key="MY_ACCESS_KEY",
-        secret_key="MY_SECRET_KEY",
-        region="eu-west-1",
-    )
-    with firecube.open_product("s3://my-bucket/MY_PRODUCT.zarr", format="zarr", driver=driver) as p:
-        ...
+    ```bash
+    firecube ingest quickstart_plugin \
+      --input-data "file://${PWD}/sample_data" \
+      --target s3://firecube-docs/products/quickstart_plugin_out.zarr \
+      --product-name quickstart_plugin \
+      --write-mode staged
     ```
 
-The function `from_options` selects the `fsspec` driver by default. Pass `driver="obstore"` to it to select the other driver. Pass `path_style=False` to turn path-style addressing off. Pass `anonymous=True` for a public bucket.
+    The command prints a JSON summary. The summary begins with these lines:
 
-Give every setting in `driver=`. The reasons are in [Settings In Python](../concepts/configuration.md#settings-in-python).
+    ```text
+    {
+      "plugin": "quickstart_plugin",
+      "output_format": "zarr",
+      "stored_at": "s3://firecube-docs/products/quickstart_plugin_out.zarr",
+      "files": 14,
+      "bytes": 4762,
+      "duration_s": 0.07879853248596191,
+      "schema_version": "v1",
+    ```
 
-## Next Steps
+=== "Python"
 
-- **Next task:** [Create An Intake Catalog](intake-catalog.md). Publish catalog entries for
-  an existing Zarr or Parquet product.
-- **Reference:** [Storage Drivers](../reference/storage-drivers.md). Compare supported S3
-  driver behavior.
-- **Task:** [Recover Runs And Claims](chunk-manager/recover.md). Recover after a
-  failed process once no writer is still active.
+    {{ python_example("Product.ingest", "s3-ingest") }}
+
+The value of `stored_at` is the S3 URI of the product.
+
+## Step 3: Read The Records Back
+
+A `chunks` command reads the storage settings only when you set `FIRECUBE_STORAGE_TYPE` or `config.toml` has a `[storage]` section. Export the storage type, then list the records.
+
+=== "CLI"
+
+    ```bash
+    export FIRECUBE_STORAGE_TYPE=s3
+    firecube chunks list --target s3://firecube-docs/products/quickstart_plugin_out.zarr
+    ```
+
+    ```text
+    Product           Key                                                          Type   Size (MB)  Date                Meta                                    
+    -------------------------------------------------------------------------------------------------------------------------------------------------------------
+    quickstart_plugin span_quickstart_plugin-host-9850a82470b74e089e20f86bac924... span   0.0        2026-12-04 10:56:13 {"plugin":"quickstart_plugin","run_id...
+
+    Summary: 1 chunks, 0.0 MB total
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductRecords.list_spans", "s3-list") }}
+
+The list holds one `span` record for the run of step 2.
+
+## Failure Recovery
+
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `Unable to locate credentials` (exit 4) | The command read no keys. `FIRECUBE_STORAGE_TYPE` is unset, or a key variable is empty. | Export `FIRECUBE_STORAGE_TYPE=s3`. Check that both key variables hold a value. |
+| `Could not connect to the endpoint URL` (exit 4) | The endpoint is wrong or unreachable. | Correct `FIRECUBE_ENDPOINT_URL`. Write the URL with its scheme. |
+| `--storage-type 'local' is incompatible with URI scheme 's3'` (exit 2) | The flag contradicts the scheme of `--target`. | Remove `--storage-type`. Firecube infers the type from the URI. |
+| A command reaches another server or account | With the `fsspec` driver, a setting that you leave out can come from an `AWS_*` variable. | Unset the variable, or set the value in a `FIRECUBE_*` variable. |
+
+## What's Next
+
+- **Next task:** [Access A Public Bucket Anonymously](access-a-public-bucket-anonymously.md) reads a public bucket without keys.
+- **Next task:** [Create An Intake Catalog](intake-catalog.md) publishes the product to analysts.
+- **Concept:** [Configuration Model](../concepts/configuration.md) explains the order of the sources.
+- **Reference:** [Configuration Reference](../reference/config.md) lists every storage variable and key.

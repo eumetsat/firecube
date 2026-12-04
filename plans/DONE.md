@@ -1,5 +1,21 @@
 # Done
 
+## 2026-12-04 — The documentation is restructured: one concept or one task per page, with figures and Python tabs
+
+**Decision.** The maintainer approved the restructure of `docs/` on the branch `132-zarr-layout-migration`. Concepts has one concept per page, each with a light and a dark SVG figure. Operations has one task per page, with the CLI and Python ways in tabs. Getting Started keeps its learning pages and groups its two notebooks. The commits are signed and not pushed when this entry is written.
+
+- Layout: `e529f607` moves the pages and adds redirects. `c0090a78` and `90f1df6c` rewrite the Concepts groups. `e1eef972` rewrites the Operations groups as 16 groups of task pages. `24d5e235` groups the notebooks and removes the download buttons. `8c34a1f1` collapses the navigation groups.
+- Tooling: `254fd72e` adds `mkdocs-redirects` and linked content tabs. `78c74c24` adds `python_example` for named docstring examples. `adc38f4b` previews API links on hover. `4aa02ac5` publishes `latest` as a redirect alias. `897443f5`, `a5ff36f3` and `39008a32` replace the homepage GIFs with SVGs and set the typography.
+- Policy and gate: `179146ad` and `e6d1dbf5` extend `.prompts/docs-policy.md` with the task, concept, figure, Python tab and cross-reference rules. `09bb7454` and `ae2f90ad` add the page-shape gate in `tests/sdk/test_docs_page_shape.py`. The maintainer set its budget at 390 lines.
+- Examples: `07c23bc5`, `7a482576` and `7b82e5d2` add named task examples to the public API docstrings. `5fc813c9` removes plan notation from the exempt-page text. 133 examples run and 110 are skipped, each with a stated reason (review `ops-s2-r2.md`). The examples ran under a checker that is not tracked.
+- Notebooks: `85d2d148` and `e1aa1e36` add the two learning-path notebooks. They pin `firecube==0.1.9`.
+- Code, outside the plan: `72014343` fixes Intake catalogs so that they resolve storage options from the environment at open time. `be97b84f` adds `dry_run` to `ProductChunkRuns.abandon` and `ProductChunkCompact.rebuild`. `1c7cd25e` names the moved page in the refusal of an interrupted upgrade.
+- Evidence: the review records (for example `plan-r4.md`, `f2-r2.md`, `batch1-w-r3.md`, `ops-w-r2.md` and `gs-nb2-r2.md`) and the strict build logs are not tracked. The final strict build and gate runs are in the report of the node z1. The final check z2 is not run when this entry is written.
+- Fixed in the same pass: `plans/DESIGN.md` no longer says that `--storage-driver` is required. `docs/reference/config.md` lists the five accepted sections. `docs/reference/cli-conventions.md` names the `zarr rechunk` exception to the label check. `docs/contributing/firecube-contributors.md` lists Tensogram as an archive format only.
+- Open items, the planned pages and the findings of the restructure are in `plans/TODO.md`, section "Open after the documentation restructure (2026-12-04)".
+
+---
+
 ## 2026-12-03 — Snapshots, Releases And Archives are one group of Concepts pages and one group of Operations pages
 
 **Decision.** The maintainer approved the mock of the group "Snapshots, Releases And Archives". The Concepts page Metadata Snapshot, which held four concepts, is replaced by seven pages in `docs/concepts/versioning/`. Each page has one subject. The work is not committed when this entry is written.
@@ -123,13 +139,13 @@
     - D2, `chunks delete --all-products` with a later plan that went stale: it exited 1 with no summary. It now prints the summary of the products already deleted, then the same error, and exits 1.
     - D3, `chunks runs abandon --reason ""`: it exited 0 and abandoned the run. It now exits 2 with `Error: The reason of an abandon must not be empty.` and writes nothing.
     - D4, `chunks runs abandon --all-stale --reason "" --yes-i-really-mean-it`: it exited 0 and abandoned the runs. It now gives the D3 result.
-- Gates (read, from an untracked record): the commit under test is `5dc7f9c0`. The commit of this entry is the next commit after the gated tip.
+- Gates (read, from an evidence record that is not tracked): the commit under test is `5dc7f9c0`. The commit of this entry is the next commit after the gated tip.
     - Guard compare (`report.json`): 349 cases at the baseline and 349 at the tip. Only D1 to D4 differ, and each equals its entry in `ruled.json`. No unallowed difference and no problem exist. All six store modes are equal between the CLI and `p.ingest`.
     - `ruff check`, `ruff format --check`, `pyright`, `mkdocs build --strict` and the budget test of `AGENTS.md` each exit 0 (`rcs.log`).
     - The five lanes each exit 0. The fast lane ran once, with no rerun.
     - Collected tests (calculated, `pytest --collect-only`, because the logs hold no summary line): fast 7,411, slow 71, `s3` 195, documentation 298, `tests/architecture` 161. The totals are in `lanes.json`, because the collect logs under `final/` keep only their last rows. These counts do not compare with the counts of the XML files in the entry of 2026-11-27.
     - Skips (read, from the lane logs): the fast lane has 1 skipped row and 1 expected failure. The slow lane has 12 skipped rows. The `s3` lane has 3 skipped rows.
-- Test budget (measured): the budget command of the plan file with `--base 403933ba` reports +676 test lines (`tdd budget <plan file> --base 403933ba`, plan file an untracked record, untracked). The plan froze the budget at 600 lines, and the tool exits 1 against 600. The ceiling was raised to 700 during the run, by the answer to the budget gate. The tool counts a replaced line as added.
+- Test budget (measured): the budget command of the plan file with `--base 403933ba` reports +676 test lines (`tdd budget <plan file> --base 403933ba`, plan file not tracked). The plan froze the budget at 600 lines, and the tool exits 1 against 600. The ceiling was raised to 700 during the run, by the answer to the budget gate. The tool counts a replaced line as added.
 - Cost of `chunks delete-span` (measured): the command makes 145 storage calls on `fsspec` on the seeded cube. A test pins the number. The command stays deferred, because `delete_span_plan` still lists every span. The earlier figure of 132 at `c12827b6` is a reported measurement. No stored receipt exists for it.
 - Open: `plans/TODO.md`, section "Open after the export set (2026-11-30)". It holds these items:
     - Three entries of `OPERATION_FUNCTIONS` (`clear_claim`, `write_checkpoint` and `delete_span`) still name a `ChunkManager` method.
@@ -174,13 +190,13 @@
 - Generation proxy: the rule accepts the write timestamp plus status and extent, and not the event id of each key. The event id needs a checkpoint format change and a layout bump. Three windows remain open, and `plans/TODO.md` names them. One is a successor that lands after the last check. One is a successor with an equal timestamp, status and extent. One is a `storage_only` deletion, which skips the record commit.
 - Cost row: the approved bound went from 3 to 4 traversals, then to 5 when the final code showed the commit-time lookup.
 - Test budget: the approved budget went from 700 to 850, to 1000 and to 1120 lines. The header of the plan stays at 700. The report of the plan names the final count.
-- Gates (read, from an untracked record): the commit under test is `403933ba`.
+- Gates (read, from an evidence record that is not tracked): the commit under test is `403933ba`.
     - The five lanes each exit 0: the fast lane, the slow lane, the `s3` lane, the documentation lane and `tests/architecture`. The fast lane had no rerun. The record is `lanes.json`.
     - The fast lane reports 1 skipped row and 1 expected failure, the strict `xfail` of the damaged-segment row. The slow lane reports 12 skipped rows. The `s3` lane reports 3 skipped rows. The skips need an external endpoint or a golden capture.
     - The logs hold no pass count, so this entry states none.
     - The comparison of the CLI against the baseline `c12827b6` ran 324 cases at the baseline and 331 at the tip. 5 cases differ, and the plan allowed all 5. 7 new cases are ruled. 0 cases differ without a ruling (`report.json`).
     - The folder holds no log of `ruff check`, `ruff format --check`, `pyright` or the test budget at the tip. The entry states no result for them.
-    - The log of `mkdocs build --strict` and the documentation lane in an untracked record ran before the last commit. The README of that folder names the tree `44d35e41` plus uncommitted work. It is no result for `403933ba`.
+    - The log of `mkdocs build --strict` and the documentation lane in an evidence folder that is not tracked ran before the last commit. The README of that folder names the tree `44d35e41` plus uncommitted work. It is no result for `403933ba`.
 - Open: `plans/TODO.md`, section "Open after the public Product surface (2026-11-29)".
 
 ---
@@ -226,13 +242,13 @@
 - Failed-run lookup: the behaviour and the exception to the flat-cost rule stay as ruled on 2026-11-25. `plans/TODO.md` now records why no exact bounded lookup exists and which decision would allow one.
 - Test row: the row `test_abandon_by_id_recovers_a_damaged_run_and_ingest_then_succeeds[segment_garbage_line]` is a strict `xfail`. A DirectZarr resume refuses a store with a damaged complete-run segment, and a test pins the refusal.
 - Version: the release files for 0.1.9 are still to be prepared.
-- Gates (read, from an untracked record): the commit under test is `229f64fe`. Every gate exits 0.
+- Gates (read, from an evidence record that is not tracked): the commit under test is `229f64fe`. Every gate exits 0.
     - `ruff check` reports "All checks passed!", `ruff format --check` reports 1283 files already formatted, and `pyright` reports 0 errors. The strict documentation build exits 0.
     - The fast lane ran twice, once as it is and once with `-W error::DeprecationWarning`. Each run counts 8,842 tests with 0 failures, 0 errors and 2 skipped. Neither run needed a rerun.
     - The documentation lane counts 312 tests, the slow lane 71 with 12 skipped, the `s3` lane 204 with 3 skipped and `tests/architecture` 168. Each has 0 failures.
     - The test budget reports "+1459 lines against budget 3000: within budget".
     - The four probes of the handoff exit 0 on the new surface.
-- Runs on real stores (read, from the receipts `z2` and `z3` in an untracked record):
+- Runs on real stores (read, from the receipts `z2` and `z3`, which are not tracked):
     - A run of 12 pods at `229f64fe` ended with 12 of 12 pods ok and exit 0. Its keys outside `.firecube/` equal those of the run at `211eca35`: 19,824 keys. The run records 0 replans.
     - Parity against v0.1.8: 19,824 objects, 0 differing, 0 only in one store. The comparison of v0.1.8 against the branch passed at 1 km and 2 km. The four comparisons against the golden store exit 1 on both sides with the same findings, because the golden store differs from v0.1.8 itself.
 - Timing (read, from `perf-ab/results.md`): three runs for each side on a machine whose load changed between runs. The median wall time is 112.45 s for v0.1.8 and 97.09 s at `229f64fe`. The median CPU time is 462.76 s and 484.21 s. The ratio of the medians is 0.863 for wall time and 1.046 for CPU time.
@@ -262,7 +278,7 @@
 - Test budget (measured, base `d5a97a8b`): +672 test lines against a budget of 800. The renames count as added lines.
 - Recovery of defect 2 (ran, 2026-11-26): the steps of the page were run by hand on a wedged store in a local directory. The store came from a v0.1.8 run that ended after an upgrade had died at its fence. The refusal named the run `r6` and the heading. The first write of this version after the steps exited 0. The runs, the ledger kinds and the span coverage equalled those of a control store that had no crash. No step of the page differed from what had to be done. Object stores were not tested.
 - Not rerun: the parity, twelve-pod, Ceph and request-count runs (nodes z5, z3, z1 and z2 of the ended plan). The maintainer ruled on 2026-11-26 that none is repeated, because no fix touches the payload write path or a storage driver. The changed source files are in `src/firecube/core/controlplane/`, `src/firecube/cli/chunks/` and `src/firecube/core/errors.py` (ran, `git diff --name-only d5a97a8b..HEAD -- src`). The earlier results stand: the entry below holds the Ceph, twelve-pod and request-count figures.
-- Parity result of the ended plan (read). The source is an untracked record, the second run at commit `6942fa8b` on the root `parity-v018-vs-ledger-2026-11-26b`. v0.1.8 against the branch passed at 1 km and 2 km. Every array was equal, and 19,824 objects matched by sha256, with 0 differing. The four comparisons against the golden store exit 1 on both sides with the same report, because the golden store differs from v0.1.8 itself. No gate depends on them.
+- Parity result of the ended plan (read). The source is an untracked results file, the second run at commit `6942fa8b` on the root `parity-v018-vs-ledger-2026-11-26b`. v0.1.8 against the branch passed at 1 km and 2 km. Every array was equal, and 19,824 objects matched by sha256, with 0 differing. The four comparisons against the golden store exit 1 on both sides with the same report, because the golden store differs from v0.1.8 itself. No gate depends on them.
 - Test budget of the ended plan (read): that plan added 13,153 test lines against a budget of 4,500, raised once to 8,000. The overrun was in no file of the repository before this entry.
 - Open: `plans/TODO.md`, section "Open after the closing of the ledger branch (2026-11-26)". The merge of the branch is a separate step that the maintainer authorises.
 
@@ -566,7 +582,7 @@
 - REJECT, then fixed without another review: n11, n30 and n32. The last review of n11 was a REJECT. A mechanical lint fix closed it, and the decisions ledger records that closure. The blocker of n30 was a `RecursionError` in the record hook for a codec configuration nested 1100 levels deep. The ruling of 2026-11-09 was that the fix needed no further review. The blocker of n32 was one false sentence on a fill value. The fix was checked by running the four orders of the example.
 - Node n31 (profile tests) is done at HEAD 11989003. Its last verdict is APPROVE WITH NOTES. Nodes n35 (records and docs) and n37 (final gates) are open at the time of writing. Node n36 holds the evidence runs below.
 
-**Evidence.** The runs below used HEAD b391dd7d on worker-1, with zarr 3.2.1 and a working tree that was not clean. The record of the runs is not a tracked file. Exit codes, counts, wall times and maximum resident sets are measured. The expected resident set, the memory budget and the worker count are plan figures.
+**Evidence.** The runs below used HEAD b391dd7d on one host, with zarr 3.2.1 and a working tree that was not clean. The record of the runs is not a tracked file. Exit codes, counts, wall times and maximum resident sets are measured. The expected resident set, the memory budget and the worker count are plan figures.
 
 - `zarr upgrade` on 122 copies of the E1 matrix stores (measured). `migrate adopt` exited 0 on 122 of 122. `zarr upgrade` exited 0 on 63, 2 on 52 and 1 on 7. The matrix took about 2 minutes 20 seconds for 244 CLI calls (calculated: 122 cases, each with one adopt and one upgrade call).
 - Admitted stores (measured). Of the 63 upgraded stores, chunk digests were unchanged on 63, no v2 document remained on 63, and xarray opened 63 with `decode_cf` false and true. The v3 values equal the v2 values bit for bit on 63.

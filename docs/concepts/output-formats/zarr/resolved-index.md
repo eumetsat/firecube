@@ -46,8 +46,8 @@ The file below belongs to a store that `firecube zarr preallocate` created. The 
 
 Three commands write the record:
 
-- `firecube ingest` writes it at startup, for a plugin that declares [`index_spec()`][firecube.plugin_sdk.DirectZarrIngestor.index_spec].
-- `firecube zarr preallocate` writes it before it creates the arrays.
+- `firecube ingest` writes it at startup, for a plugin that declares [`index_spec()`][firecube.plugin_sdk.DirectZarrIngestor.index_spec]. If the extent of a group is unknown, the command skips the full record and verifies each bounded group on its own.
+- `firecube zarr preallocate` writes it before it creates the arrays. If the plugin declares both bounded and unbounded groups, the command writes no record.
 - `firecube zarr index rebuild` writes it from the declaration of a plugin.
 
 `firecube adopt` writes no record. On an adopted store, `firecube zarr index show` exits 1 and prints `No index record found` until one of the three commands runs.

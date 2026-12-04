@@ -122,7 +122,7 @@ Firecube reads metric settings from the `[metrics]` table of
 
 The [Configuration Reference](config.md) shows the file in full. To switch the
 push on, see
-[Enable Observability](../operations/enable-observability.md#send-metrics-to-a-pushgateway).
+[Push Metrics To A Gateway](../operations/push-metrics-to-a-gateway.md).
 
 ## Pushgateway Grouping
 

@@ -364,6 +364,1281 @@ class Product:
                 result = product.ingest("my_plugin", sources="file:///data/incoming", write_mode="direct")
                 print(result.run_id, product.label)
             ```
+
+            Ingest the four sample files into a new store:
+
+            ```python
+            # Example: ingest
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "python_ingest.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="direct",
+                )
+                print(result.run_id)
+                print(product.label)
+            ```
+
+            ```text
+            quickstart_plugin-host-f1c00ccf7e9c479ca99b53e6db3a7f0d
+            quickstart_plugin
+            ```
+
+            Repeat the delivery with `resume_existing=True`. The run skips the time steps that the product holds:
+
+            ```python
+            # Example: resume
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "python_ingest.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="direct",
+                    resume_existing=True,
+                )
+                print(product.records.read_run(result.run_id).timestamps_skipped)
+            ```
+
+            ```text
+            4
+            ```
+
+            Ingest the assets of one STAC collection that a search selects. The output comes from an example catalog with four items:
+
+            ```python
+            # Example: stac
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "stac.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources="stac://stac.example.com/v1/collections/example-collection",
+                    write_mode="direct",
+                    stac_search={"datetime": "2024-07-01T00:00:00Z/2024-07-01T06:00:00Z"},
+                )
+                print(result.run_id)
+            ```
+
+            ```text
+            quickstart_plugin-host-f99180fe5402404088012b2bc0eaa9c8
+            ```
+
+            Keep only the assets whose file name matches a filter. The output comes from the same example catalog:
+
+            ```python
+            # Example: stac-filters
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "stac_filtered.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources="stac://stac.example.com/v1/collections/example-collection",
+                    write_mode="direct",
+                    input_filters=["sample0[34].nc"],
+                )
+                print(result.run_id)
+            ```
+
+            ```text
+            quickstart_plugin-host-1e5801f8fc7d485f9e77b692445e0b77
+            ```
+
+            Ingest into an S3 bucket. The driver carries the endpoint and the keys:
+
+            ```python
+            # Example: s3-ingest
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            source = (pathlib.Path.cwd() / "sample_data").as_uri()
+            with firecube.open_product(
+                "s3://firecube-docs/products/quickstart_plugin_out.zarr",
+                format="zarr",
+                driver=driver,
+                product_name="quickstart_plugin",
+                require_label=False,
+            ) as product:
+                result = product.ingest("quickstart_plugin", sources=source, write_mode="staged")
+                print(result.run_id)
+            ```
+
+            ```text
+            quickstart_plugin-host-9a25e31c271f4089b03cf78d4de2233d
+            ```
+
+            Preview a run. The plan lists the batches and what blocks the run, and the call writes nothing:
+
+            ```python
+            # Example: preview
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                    dry_run=True,
+                )
+                print(json.dumps(result.manifest["plan"], indent=2))
+            ```
+
+            ```text
+            {
+              "batches": [
+                {
+                  "batch_id": "quickstart_plugin_batch_0000",
+                  "files_count": 4,
+                  "size_bytes": 40936,
+                  "groups": [
+                    "default"
+                  ]
+                }
+              ],
+              "batches_total": 1,
+              "batches_truncated": false,
+              "groups": [
+                "default"
+              ],
+              "slot_range": null,
+              "resume_guard": {
+                "status": "pass",
+                "reason": null
+              },
+              "fresh_output": {
+                "status": "pass",
+                "required": false,
+                "reason": null
+              },
+              "maintenance": {
+                "status": "pass",
+                "reason": null
+              },
+              "index": {
+                "status": "none",
+                "reason": null
+              },
+              "blocked": []
+            }
+            ```
+
+            Run the plan and print the summary of the run:
+
+            ```python
+            # Example: run
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                )
+                print(json.dumps({key: result.manifest[key] for key in ["stored_at", "files", "run_id"]}, indent=2))
+            ```
+
+            ```text
+            {
+              "stored_at": "file:///tmp/firecube-docs/out/cube.zarr",
+              "files": 14,
+              "run_id": "quickstart_plugin-host-60c77b757eab4576847d553814287855"
+            }
+            ```
+
+            Preview the same delivery again. The plan blocks the run and names the way out:
+
+            ```python
+            # Example: preview-repeat
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                    dry_run=True,
+                )
+                print(json.dumps(result.manifest["plan"]["resume_guard"], indent=2))
+            ```
+
+            ```text
+            {
+              "status": "blocked",
+              "reason": "Existing entries for product 'quickstart_plugin' (plugin=quickstart_plugin) detected. Rerun with resume_existing=true to continue, or force_reingest=true to overwrite. Use validate_zarr=true to inspect storage (may be slow)."
+            }
+            ```
+
+            Name the workspace and remove it when the run ends:
+
+            ```python
+            # Example: cleanup-workspace
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                    workspace=str(root / "scratch"),
+                    cleanup_workspace=True,
+                )
+                print(result.manifest["stored_at"])
+            ```
+
+            ```text
+            file:///tmp/firecube-docs/out/cube.zarr
+            ```
+
+            Save the manifest of a run and print its pipeline timings:
+
+            ```python
+            # Example: measure
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                )
+                pathlib.Path("summary.json").write_text(json.dumps(result.manifest, indent=2))
+                pipeline = result.manifest["metrics"]["pipeline"]
+                keys = ["files_processed", "duration_total_s", "duration_pipeline_s", "duration_upload_s", "non_cpu_wait_s", "storage_client_errors", "batches_failed"]
+                print(json.dumps({key: pipeline[key] for key in keys}, indent=2))
+            ```
+
+            ```text
+            {
+              "files_processed": 300,
+              "duration_total_s": 3.054567337036133,
+              "duration_pipeline_s": 3.054567337036133,
+              "duration_upload_s": 0.0,
+              "non_cpu_wait_s": 0.0,
+              "storage_client_errors": 0,
+              "batches_failed": 0
+            }
+            ```
+
+            Ingest 300 files with the default batch size:
+
+            ```python
+            # Example: batch-default
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "batch-default.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                keys = ["workers", "batch_size", "batches_total", "duration_total_s", "cpu_utilization_estimate"]
+                print(json.dumps({key: pipeline[key] for key in keys}, indent=2))
+            ```
+
+            ```text
+            {
+              "workers": 1,
+              "batch_size": 10,
+              "batches_total": 30,
+              "duration_total_s": 3.060109853744507,
+              "cpu_utilization_estimate": 1.0
+            }
+            ```
+
+            Raise the batch size with `pipeline_batch_size`:
+
+            ```python
+            # Example: batch-larger
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "batch-larger.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={"pipeline_batch_size": 30},
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                keys = ["workers", "batch_size", "batches_total", "duration_total_s", "cpu_utilization_estimate"]
+                print(json.dumps({key: pipeline[key] for key in keys}, indent=2))
+            ```
+
+            ```text
+            {
+              "workers": 1,
+              "batch_size": 30,
+              "batches_total": 10,
+              "duration_total_s": 2.0281715393066406,
+              "cpu_utilization_estimate": 1.0
+            }
+            ```
+
+            Raise the worker count with `pipeline_workers`:
+
+            ```python
+            # Example: workers-raised
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "workers-raised.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={"pipeline_workers": 4, "pipeline_batch_size": 30},
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                keys = ["workers", "batch_size", "batches_total", "duration_total_s", "cpu_utilization_estimate"]
+                print(json.dumps({key: pipeline[key] for key in keys}, indent=2))
+            ```
+
+            ```text
+            {
+              "workers": 4,
+              "batch_size": 30,
+              "batches_total": 10,
+              "duration_total_s": 2.1183817386627197,
+              "cpu_utilization_estimate": 0.3134912718446578
+            }
+            ```
+
+            Use a batch size that does not divide the chunk size. Count the unaligned batches:
+
+            ```python
+            # Example: align-before
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "unaligned.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={"zarr_chunk_shape": {"timestamp": 10}, "pipeline_batch_size": 7},
+                )
+                zarr = result.manifest["metrics"]["zarr"]
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(json.dumps({"unaligned_batches": zarr["unaligned_batches"], "duration_total_s": pipeline["duration_total_s"]}, indent=2))
+            ```
+
+            ```text
+            {
+              "unaligned_batches": 42,
+              "duration_total_s": 5.121503829956055
+            }
+            ```
+
+            Use a batch size that equals the chunk size:
+
+            ```python
+            # Example: align-after
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "aligned.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={"zarr_chunk_shape": {"timestamp": 10}, "pipeline_batch_size": 10},
+                )
+                zarr = result.manifest["metrics"]["zarr"]
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(json.dumps({"unaligned_batches": zarr["unaligned_batches"], "duration_total_s": pipeline["duration_total_s"]}, indent=2))
+            ```
+
+            ```text
+            {
+              "unaligned_batches": 0,
+              "duration_total_s": 3.616703748703003
+            }
+            ```
+
+            Write small chunks:
+
+            ```python
+            # Example: chunks-small
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "small-chunks.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={"pipeline_batch_size": 10, "zarr_chunk_shape": {"timestamp": 2, "latitude": 50, "longitude": 75}},
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(json.dumps({"bytes": result.manifest["bytes"], "duration_total_s": pipeline["duration_total_s"]}, indent=2))
+            ```
+
+            ```text
+            {
+              "bytes": 276056722,
+              "duration_total_s": 9.226762056350708
+            }
+            ```
+
+            Group the small chunks into shards:
+
+            ```python
+            # Example: shard
+            import json
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "sharded.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={
+                        "pipeline_batch_size": 10,
+                        "zarr_chunk_shape": {"timestamp": 2, "latitude": 50, "longitude": 75},
+                        "zarr_sharding": True,
+                        "zarr_shard_shape": {"timestamp": 10, "latitude": 200, "longitude": 300},
+                    },
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(json.dumps({"bytes": result.manifest["bytes"], "duration_total_s": pipeline["duration_total_s"]}, indent=2))
+            ```
+
+            ```text
+            {
+              "bytes": 276137797,
+              "duration_total_s": 4.591265678405762
+            }
+            ```
+
+            Upload with one worker:
+
+            ```python
+            # Example: upload-1-worker
+            import json
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://my-bucket/products/upload-1.zarr"
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False, driver=driver) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    upload_workers=1,
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                keys = ["duration_pipeline_s", "duration_upload_s"]
+                print(json.dumps({key: pipeline[key] for key in keys}, indent=2))
+            ```
+
+            ```text
+            {
+              "duration_pipeline_s": 5.467483043670654,
+              "duration_upload_s": 4.798781394958496
+            }
+            ```
+
+            Upload with the default of four workers:
+
+            ```python
+            # Example: upload-default
+            import json
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://my-bucket/products/upload-4.zarr"
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False, driver=driver) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                keys = ["duration_pipeline_s", "duration_upload_s"]
+                print(json.dumps({key: pipeline[key] for key in keys}, indent=2))
+            ```
+
+            ```text
+            {
+              "duration_pipeline_s": 5.885899543762207,
+              "duration_upload_s": 2.2694690227508545
+            }
+            ```
+
+            Upload with 16 workers:
+
+            ```python
+            # Example: upload-16-workers
+            import json
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://my-bucket/products/upload-16.zarr"
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False, driver=driver) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    upload_workers=16,
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                keys = ["duration_pipeline_s", "duration_upload_s"]
+                print(json.dumps({key: pipeline[key] for key in keys}, indent=2))
+            ```
+
+            ```text
+            {
+              "duration_pipeline_s": 5.89229941368103,
+              "duration_upload_s": 2.2623403072357178
+            }
+            ```
+
+            Print the peak memory of a run with four workers and a batch size of 100:
+
+            ```python
+            # Example: peak-memory
+            import pathlib
+            import resource
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "memory-base.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={"pipeline_workers": 4, "pipeline_batch_size": 100},
+                )
+                print(f"Maximum resident set size (kbytes): {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}")
+            ```
+
+            ```text
+            Maximum resident set size (kbytes): 606912
+            ```
+
+            Print the peak memory with a batch size of 10:
+
+            ```python
+            # Example: peak-memory-batch
+            import pathlib
+            import resource
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "memory-batch.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={"pipeline_workers": 4, "pipeline_batch_size": 10},
+                )
+                print(f"Maximum resident set size (kbytes): {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}")
+            ```
+
+            ```text
+            Maximum resident set size (kbytes): 308576
+            ```
+
+            Print the peak memory with one worker and a batch size of 10:
+
+            ```python
+            # Example: peak-memory-workers
+            import pathlib
+            import resource
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "memory-workers.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "big_data").as_uri(),
+                    write_mode="staged",
+                    options={"pipeline_workers": 1, "pipeline_batch_size": 10},
+                )
+                print(f"Maximum resident set size (kbytes): {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}")
+            ```
+
+            ```text
+            Maximum resident set size (kbytes): 263988
+            ```
+
+            Run an ingest with the metrics push configured in the environment:
+
+            ```python
+            # Example: push-metrics
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="quickstart_plugin", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                )
+                print(result.manifest["stored_at"])
+            ```
+
+            ```text
+            file:///tmp/firecube-docs/out/cube.zarr
+            ```
+
+            Run the worker of the first slot range of a preallocated product, then print the files it processed and the batches that failed:
+
+            ```python
+            # Example: worker-first
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin", sources=(), write_mode="direct", slot_window=(0, 100), slot_group="data"
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
+
+            Run the worker of the second slot range. The ranges are disjoint, so a worker can run beside the first:
+
+            ```python
+            # Example: worker-second
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin", sources=(), write_mode="direct", slot_window=(100, 200), slot_group="data"
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
+
+            Run the worker whose range starts at the static owner. It writes the static arrays:
+
+            ```python
+            # Example: static-owner-worker
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "static.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin",
+                    sources=(),
+                    write_mode="direct",
+                    slot_window=(0, 100),
+                    slot_group="data",
+                    suppress_static_emission_for_non_owner=True,
+                    static_owner_slot_start=0,
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
+
+            Run another worker with the same owner value. It skips the static arrays:
+
+            ```python
+            # Example: static-other-worker
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "static.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin",
+                    sources=(),
+                    write_mode="direct",
+                    slot_window=(100, 200),
+                    slot_group="data",
+                    suppress_static_emission_for_non_owner=True,
+                    static_owner_slot_start=0,
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
+
+            Run one planned range of a preallocated product:
+
+            ```python
+            # Example: fix-worker
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "fix.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin",
+                    sources=(),
+                    write_mode="direct",
+                    slot_window=(0, 100),
+                    slot_group="data",
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
+
+            ```python
+            # Example: resume-after-crash
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "crash.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                    resume_existing=True,
+                )
+                print(result.run_id)
+            ```
+
+            ```text
+            quickstart_plugin-host-de0fa8e6d37048eda29679212f1654af
+            ```
+
+            ```python
+            # Example: resume-after-abandon
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "stuck.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                    resume_existing=True,
+                )
+                print(result.run_id)
+            ```
+
+            ```text
+            quickstart_plugin-host-85b3dab4f8904c4f91cd9df8b5b27598
+            ```
+
+            ```python
+            # Example: resume-after-failed-batch
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "failed.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "batches").as_uri(),
+                    write_mode="direct",
+                    options={"pipeline_batch_size": 2},
+                    resume_existing=True,
+                )
+                print(result.run_id)
+            ```
+
+            ```text
+            quickstart_plugin-host-895a398c214e4f54b87b29d9afdb815f
+            ```
+
+            ```python
+            # Example: resume-after-damaged-run
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "damaged.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                    resume_existing=True,
+                )
+                print(result.run_id)
+            ```
+
+            ```text
+            quickstart_plugin-host-b0ae0643f2694680ae13468c1be83f28
+            ```
+
+            Write the data of the range again over the stored time steps. The run records the status complete:
+
+            ```python
+            # Example: reingest
+            import pathlib
+
+            import firecube
+
+            cube = (pathlib.Path.cwd() / "out" / "scratch.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(pathlib.Path.cwd() / "sample_data").as_uri(),
+                    write_mode="direct",
+                    force_reingest=True,
+                )
+                print(product.records.read_run(result.run_id).status)
+            ```
+
+            ```text
+            complete
+            ```
+
+            Run a worker for a range that splits a stored chunk. The call raises [`ConfigurationError`][firecube.errors.ConfigurationError] before it writes:
+
+            ```python
+            # Example: ownership-refusal
+            import pathlib
+
+            import firecube
+            from firecube.errors import ConfigurationError
+
+            target = (pathlib.Path.cwd() / "out" / "demo.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                try:
+                    product.ingest(
+                        "my_plugin", sources=(), write_mode="direct", slot_window=(0, 150), slot_group="data"
+                    )
+                except ConfigurationError as error:
+                    print(error)
+            ```
+
+            ```text
+            Group 'data' chunk_shapes=[(100, 10)]; slot range [0, 150) misaligned. Suggested aligned range: [0, 200)
+            ```
+
+            Run the worker of the first planned range, then print the files it processed and the batches that failed:
+
+            ```python
+            # Example: ownership-run
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "demo.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin", sources=(), write_mode="direct", slot_window=(0, 100), slot_group="data"
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
+
+            Run the worker of the first range of the store, then print the files it processed and the batches that failed:
+
+            ```python
+            # Example: run-worker-first
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "parallel.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin", sources=(), write_mode="direct", slot_window=(0, 100), slot_group="data"
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
+
+            Run the worker of the second range. The ranges are disjoint, so this worker can run beside the first:
+
+            ```python
+            # Example: run-worker-second
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "parallel.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin", sources=(), write_mode="direct", slot_window=(100, 200), slot_group="data"
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
+
+            Ingest the first two source files into a new store, then print the number of files that the run processed:
+
+            ```python
+            # Example: backup-first-files
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "backup.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "backup_source").as_uri(),
+                    write_mode="direct",
+                )
+                print(result.manifest["metrics"]["pipeline"]["files_processed"])
+            ```
+
+            ```text
+            2
+            ```
+
+            Ingest the source directory again with `resume_existing=True`, then print the time steps that the run skipped:
+
+            ```python
+            # Example: backup-more-files
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "backup.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "backup_source").as_uri(),
+                    write_mode="direct",
+                    resume_existing=True,
+                )
+                print(product.records.read_run(result.run_id).timestamps_skipped)
+            ```
+
+            ```text
+            2
+            ```
+
+            Install the OpenTelemetry provider of the host before the call. Firecube adds no exporter to it and sends its spans there. The example prints the name of each span as it ends. Replace the console exporter with an `OTLPSpanExporter` to send the spans to a collector:
+
+            ```python
+            # Example: host-traces
+            import pathlib
+
+            import firecube
+            from opentelemetry import trace
+            from opentelemetry.sdk.resources import Resource
+            from opentelemetry.sdk.trace import TracerProvider
+            from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
+
+            provider = TracerProvider(resource=Resource.create({"service.name": "nightly-job"}))
+            provider.add_span_processor(
+                SimpleSpanProcessor(ConsoleSpanExporter(formatter=lambda span: f"{span.name}\\n"))
+            )
+            trace.set_tracer_provider(provider)
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "traced.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="direct",
+                )
+            print(result.run_id)
+            ```
+
+            ```text
+            firecube.batch.prepare
+            firecube.batch.zarr_write
+            firecube.batch
+            firecube.finalize
+            firecube.ingest
+            quickstart_plugin-host-2f458c24bd0f47a29e5e5dfe85724f7c
+            ```
+
+            Configure the standard `logging` module of the host. Firecube logs to the loggers under `firecube` and installs no handler. The example uses the plain layout of the CLI and prints the first 2 lines of the log:
+
+            ```python
+            # Example: log-plain
+            import logging
+            import pathlib
+
+            import firecube
+
+            logging.basicConfig(
+                filename="job.log",
+                level=logging.INFO,
+                format="[%(asctime)s] [%(levelname)s] [%(name)s:%(lineno)d] %(message)s",
+                datefmt="%H:%M:%S",
+            )
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "plain.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                )
+            print(result.manifest["stored_at"])
+            print(*pathlib.Path("job.log").read_text().splitlines()[:2], sep="\\n")
+            ```
+
+            ```text
+            file:///tmp/firecube-docs/out/plain.zarr
+            [12:49:46] [INFO] [firecube.ingestor.quickstart_plugin:150] resume-guard: duration=0.0003s runs_enumerated=0 spans_scanned=0 product=quickstart_plugin
+            [12:49:46] [INFO] [firecube.ingestor.quickstart_plugin:636] Found 4 files
+            ```
+
+            Pass `no_progress` in `options` to silence the progress lines of a run with 2 or more pipeline workers. The example counts the log lines of a run without and with the option:
+
+            ```python
+            # Example: log-no-progress
+            import logging
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            for name, extra in (("progress", {}), ("quiet", {"no_progress": True})):
+                log = pathlib.Path(f"job-{name}.log")
+                logging.basicConfig(filename=log, level=logging.INFO, force=True)
+                target = (root / "out" / f"{name}.zarr").as_uri()
+                with firecube.open_product(target, format="zarr", require_label=False) as product:
+                    product.ingest(
+                        "quickstart_plugin",
+                        sources=(root / "sample_data").as_uri(),
+                        write_mode="staged",
+                        options={"pipeline_workers": 2, "pipeline_batch_size": 2, **extra},
+                    )
+                print(name, len(log.read_text().splitlines()))
+            ```
+
+            ```text
+            progress 7
+            quiet 5
+            ```
+
+            Set `KFP_RUN_ID` in the environment of the process. The call reads it and tags every span of the run. The example collects the spans with the exporter of the host, then reads the run ID of Firecube from the span `firecube.ingest` and from the records:
+
+            ```python
+            # Example: run-identifier
+            import os
+            import pathlib
+
+            import firecube
+            from opentelemetry import trace
+            from opentelemetry.sdk.trace import TracerProvider
+            from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+            from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+            os.environ["KFP_RUN_ID"] = "nightly-0042"
+            exporter = InMemorySpanExporter()
+            provider = TracerProvider()
+            provider.add_span_processor(SimpleSpanProcessor(exporter))
+            trace.set_tracer_provider(provider)
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", require_label=False) as product:
+                result = product.ingest(
+                    "quickstart_plugin",
+                    sources=(root / "sample_data").as_uri(),
+                    write_mode="staged",
+                )
+                spans = exporter.get_finished_spans()
+                tagged = [s.name for s in spans if s.attributes.get("kfp_run_id") == "nightly-0042"]
+                print(len(tagged), "of", len(spans), "spans carry kfp_run_id")
+                ingest_span = next(s for s in spans if s.name == "firecube.ingest")
+                print(ingest_span.attributes["firecube.run_id"])
+                for run in product.records.list_runs():
+                    print(run.run_id, run.status, run.parts, run.events)
+            ```
+
+            ```text
+            5 of 5 spans carry kfp_run_id
+            quickstart_plugin-host-3647ac32a19d4e96a8d9d0bf7b91c577
+            quickstart_plugin-host-3647ac32a19d4e96a8d9d0bf7b91c577 complete 2 3
+            ```
+
+            Derive the range of a worker from the task index of the scheduler. The call reads no environment variable, so the example reads `JOB_COMPLETION_INDEX` itself. The default `1` lets the example run outside a scheduler:
+
+            ```python
+            # Example: scheduler-index
+            import os
+            import pathlib
+
+            import firecube
+
+            task_index = int(os.environ.get("JOB_COMPLETION_INDEX", "1"))
+            slot_size = 100
+            window = (task_index * slot_size, (task_index + 1) * slot_size)
+
+            target = (pathlib.Path.cwd() / "out" / "sched.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.ingest(
+                    "my_plugin",
+                    sources=(),
+                    write_mode="direct",
+                    slot_window=window,
+                    slot_group="data",
+                    slot_size=slot_size,
+                )
+                pipeline = result.manifest["metrics"]["pipeline"]
+                print(pipeline["files_processed"], pipeline["batches_failed"])
+            ```
+
+            ```text
+            100 0
+            ```
         """
         return run_ingest(
             self,
@@ -417,6 +1692,79 @@ class Product:
             with firecube.open_product(uri, format="zarr", product_name="MY_PRODUCT", require_label=False) as product:
                 result = product.adopt(dry_run=True)
                 print(result.outcome, result.label_recorded)
+            ```
+
+            Preview the adoption of a store that xarray wrote. The call writes nothing and prints what a real run records:
+
+            ```python
+            # Example: preview
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "foreign.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="foreign", require_label=False) as product:
+                product.adopt(dry_run=True, report=print, warn=print)
+            ```
+
+            ```text
+            would adopt the store as product foreign in one adopt run (Zarr format 3); nothing is written
+            product label foreign would be recorded
+            ```
+
+            Adopt the store. The call writes one `adopt` run and records the label:
+
+            ```python
+            # Example: adopt
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "foreign.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="foreign", require_label=False) as product:
+                product.adopt(report=print, warn=print)
+            ```
+
+            ```text
+            adopted the store as product foreign (run adopt-10c639ff-1bd6-41b4-a4fa-b84ce5391c7d, Zarr format 3)
+            ```
+
+            Adopt a Zarr v2 store under a new label:
+
+            ```python
+            # Example: adopt-v2-store
+            import pathlib
+
+            import firecube
+
+            legacy = (pathlib.Path.cwd() / "out" / "legacy.zarr").as_uri()
+            with firecube.open_product(legacy, format="zarr", product_name="legacy_product", require_label=False) as product:
+                result = product.adopt(report=print, warn=print)
+                print(result.outcome, result.run_id, result.zarr_format)
+            ```
+
+            ```text
+            adopted the store as product legacy_product (run adopt-a3e76af4-711e-4f53-8754-eeab98e34223, Zarr format 2)
+            Warning: the store of product legacy_product is Zarr format 2. Firecube cannot append to it, so ingest and preallocate do not support this store. Upgrade it to Zarr format 3 with upgrade_product before you ingest into it.
+            adopted adopt-a3e76af4-711e-4f53-8754-eeab98e34223 2
+            ```
+
+            Adopt a Zarr format 2 store that xarray wrote. The call records the label `my_product`:
+
+            ```python
+            # Example: adopted-adopt
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "adopted.zarr").as_uri()
+            with firecube.open_product(target, format="zarr", product_name="my_product", require_label=False) as product:
+                product.adopt(report=print, warn=print)
+            ```
+
+            ```text
+            adopted the store as product my_product (run adopt-9cd64078-b7ec-48e7-b60d-eb187a4b4e13, Zarr format 2)
+            Warning: the store of product my_product is Zarr format 2. Firecube cannot append to it, so ingest and preallocate do not support this store. Upgrade it to Zarr format 3 with upgrade_product before you ingest into it.
             ```
         """
         return adopt_product(

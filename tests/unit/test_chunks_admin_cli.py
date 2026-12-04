@@ -484,6 +484,104 @@ def test_dry_run_sweeps_write_nothing(product, tmp_path, monkeypatch):
         assert files() == before and held
 
 
+def _bytes_under(root):
+    return {f: f.read_bytes() for f in root.rglob("*") if f.is_file()}
+
+
+@pytest.mark.contract
+def test_abandon_dry_run_reports_the_run_and_writes_nothing(product, tmp_path):
+    domain = cp.WriteDomain(product=product.label, category="zarr_group", name="held")
+    with _manager(product) as m:
+        m.record_run_started(**_run_args(product, "live"))
+        m.acquire_claim(product=product.label, domain=domain, owner_id="live")
+        before = _bytes_under(tmp_path / "a")
+
+        result = product.chunks.runs.abandon("live", reason="gone", dry_run=True)
+
+        assert (result.run_id, result.status, result.abandoned) == ("live", "started", False)
+        assert result.released_claims == ()
+        assert result.dry_run is True
+        assert result.confirmation_required is False
+        assert result.damage is None
+        assert _bytes_under(tmp_path / "a") == before
+        assert product.records.read_run("live").status == "started"
+
+
+@pytest.mark.contract
+def test_abandon_dry_run_of_a_damaged_run_with_segments_reports_and_writes_nothing(
+    product, tmp_path
+):
+    run_dir = run_dir_of(tmp_path / "a", "old")
+    segments = len(list(run_dir.glob("events-*.jsonl")))
+    damage_run(run_dir, "run_json_missing_with_segments")
+    before = _bytes_under(tmp_path / "a")
+
+    result = product.chunks.runs.abandon("old", reason="r", dry_run=True)
+
+    assert result.run_id == "old" and result.abandoned is False
+    assert result.dry_run is True and result.confirmation_required is True
+    assert result.damage == "missing_run_meta" and result.event_segments == segments > 0
+    assert _bytes_under(tmp_path / "a") == before
+
+
+@pytest.mark.contract
+def test_abandon_dry_run_of_a_damaged_unfinished_run_reports_the_confirmation(product, tmp_path):
+    with _manager(product) as m:
+        m.record_run_started(**_run_args(product, "live"))
+    damage_run(run_dir_of(tmp_path / "a", "live"), "run_json_missing_with_segments")
+    before = _bytes_under(tmp_path / "a")
+
+    result = product.chunks.runs.abandon("live", reason="r", dry_run=True)
+
+    assert result.dry_run is True and result.confirmation_required is True
+    assert result.event_segments > 0
+    assert _bytes_under(tmp_path / "a") == before
+
+
+@pytest.mark.contract
+def test_abandon_without_dry_run_still_abandons_the_run(product):
+    with _manager(product) as m:
+        m.record_run_started(**_run_args(product, "live"))
+
+        result = product.chunks.runs.abandon("live", reason="gone", dry_run=False)
+
+        assert (result.status, result.abandoned) == ("abandoned", True)
+        assert product.records.read_run("live").status == "abandoned"
+
+
+@pytest.mark.contract
+def test_rebuild_dry_run_reports_the_head_and_writes_no_checkpoint(product, tmp_path):
+    before = _bytes_under(tmp_path / "a")
+
+    plan = product.chunks.compact.rebuild(dry_run=True)
+
+    assert plan.written is False and plan.head > 0
+    assert plan.dry_run is True and plan.checkpoint == 0 and plan.manifest is None
+    assert _bytes_under(tmp_path / "a") == before
+    assert product.chunks.compact.status().exists is False
+
+
+@pytest.mark.contract
+def test_rebuild_dry_run_reads_the_head_past_an_unreadable_checkpoint_hint(product, tmp_path):
+    head = product.chunks.compact.rebuild(dry_run=True).head
+    (tmp_path / "a/.firecube/checkpoint").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "a/.firecube/checkpoint/_hint.json").mkdir()
+    before = _bytes_under(tmp_path / "a")
+
+    plan = product.chunks.compact.rebuild(dry_run=True)
+
+    assert plan.head == head > 0 and plan.written is False
+    assert _bytes_under(tmp_path / "a") == before
+
+
+@pytest.mark.contract
+def test_rebuild_without_dry_run_still_writes_the_checkpoint(product):
+    result = product.chunks.compact.rebuild(dry_run=False)
+
+    assert result.written is True and result.checkpoint == result.head > 0
+    assert product.chunks.compact.status().exists is True
+
+
 @pytest.mark.contract
 def test_claims_clear_without_a_claim_reports_not_cleared(product):
     assert product.chunks.claims.clear("same:zarr_group:none").cleared is False

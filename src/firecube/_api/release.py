@@ -104,6 +104,281 @@ class ProductRelease:
                 result = product.release.create(version="2026.1", output=output, note="first release")
                 print(result.outcome, result.release.version)
             ```
+
+            ```python
+            # Example: rerun-after-kill
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "killed.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                output = firecube.StorageUri.parse((root / "releases" / "quickstart_plugin-1.0.0.zip").as_uri())
+                result = product.release.create(version="1.0.0", output=output, note="first release")
+                print(result.outcome, result.release.version)
+            ```
+
+            ```text
+            created 1.0.0
+            ```
+
+            Preview a copied release. The call writes nothing:
+
+            ```python
+            # Example: preview-copied-release
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            zip_file = (root / "releases" / "quickstart_plugin-1.0.0.zip").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                output = firecube.StorageUri.parse(zip_file)
+                plan = product.release.create(version="1.0.0", output=output, dry_run=True)
+                print(plan.version, plan.outcome, plan.kind)
+                for key in plan.writes:
+                    print(key)
+                print("Unmet:", len(plan.unmet))
+            ```
+
+            ```text
+            1.0.0 create copied
+            .firecube/metadata/
+            .firecube/releases/inventories/
+            file:///tmp/firecube-docs/releases/quickstart_plugin-1.0.0.zip
+            .firecube/releases/1.0.0.json
+            .firecube/releases/refs/current.json
+            Unmet: 0
+            ```
+
+            Create a copied release as one zip file:
+
+            ```python
+            # Example: create-copied-release
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            zip_file = (root / "releases" / "quickstart_plugin-1.0.0.zip").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                output = firecube.StorageUri.parse(zip_file)
+                result = product.release.create(version="1.0.0", output=output, note="first release")
+                print(result.outcome, result.release.version, result.release.kind)
+                print(result.release.artifact)
+            ```
+
+            ```text
+            created 1.0.0 copied
+            file:///tmp/firecube-docs/releases/quickstart_plugin-1.0.0.zip
+            ```
+
+            Repeat the call for a release that is current already. The call writes nothing:
+
+            ```python
+            # Example: repeat-copied-release
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            zip_file = (root / "releases" / "quickstart_plugin-1.0.0.zip").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                output = firecube.StorageUri.parse(zip_file)
+                result = product.release.create(version="1.0.0", output=output)
+                print(result.outcome, result.release.version)
+            ```
+
+            ```text
+            already-current 1.0.0
+            ```
+
+            Preview the resume of a release that is recorded and not current:
+
+            ```python
+            # Example: preview-resume-release
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            zip_file = (root / "releases" / "quickstart_plugin-1.0.0.zip").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                output = firecube.StorageUri.parse(zip_file)
+                plan = product.release.create(version="1.0.0", output=output, dry_run=True)
+                print(plan.version, plan.outcome)
+                for key in plan.writes:
+                    print(key)
+            ```
+
+            ```text
+            1.0.0 resume
+            .firecube/releases/refs/current.json
+            ```
+
+            Make a recorded release current:
+
+            ```python
+            # Example: resume-copied-release
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            zip_file = (root / "releases" / "quickstart_plugin-1.0.0.zip").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                output = firecube.StorageUri.parse(zip_file)
+                result = product.release.create(version="1.0.0", output=output)
+                print(result.outcome, result.release.version)
+            ```
+
+            ```text
+            resumed 1.0.0
+            ```
+
+            Preview a release whose version attribute is not written. The plan lists the unmet condition:
+
+            ```python
+            # Example: preview-unmet-version
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "my_plugin_out.zarr").as_uri()
+            zip_file = (root / "releases" / "my_plugin-2.0.0.zip").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                output = firecube.StorageUri.parse(zip_file)
+                plan = product.release.create(version="2.0.0", output=output, dry_run=True)
+                print("Version attribute:", plan.version_attribute)
+                for message in plan.unmet:
+                    print(message)
+            ```
+
+            ```text
+            Version attribute: dataset_version
+            The root group holds no attribute 'dataset_version', which records the dataset version '2.0.0'. Write it with apply_zarr_metadata_revision first.
+            ```
+
+            Preview the release after the version attribute is written:
+
+            ```python
+            # Example: preview-met-version
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "my_plugin_out.zarr").as_uri()
+            zip_file = (root / "releases" / "my_plugin-2.0.0.zip").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                output = firecube.StorageUri.parse(zip_file)
+                plan = product.release.create(version="2.0.0", output=output, dry_run=True)
+                print("Version attribute:", plan.version_attribute)
+                print("Unmet:", len(plan.unmet))
+            ```
+
+            ```text
+            Version attribute: dataset_version
+            Unmet: 0
+            ```
+
+            Preview a pinned release on a versioned S3 bucket:
+
+            ```python
+            # Example: preview-pinned-release
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                plan = product.release.create(version="3.0.0", retain_versions=True, dry_run=True)
+                print(plan.version, plan.outcome, plan.kind)
+                for key in plan.writes:
+                    print(key)
+                print("Unmet:", len(plan.unmet))
+            ```
+
+            ```text
+            3.0.0 create pinned
+            .firecube/metadata/
+            .firecube/releases/inventories/
+            .firecube/releases/3.0.0.json
+            .firecube/releases/refs/current.json
+            Unmet: 0
+            ```
+
+            Create a pinned release:
+
+            ```python
+            # Example: create-pinned-release
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                result = product.release.create(version="3.0.0", retain_versions=True, note="pinned")
+                print(result.outcome, result.release.version, result.release.kind)
+                print(result.release.artifact)
+            ```
+
+            ```text
+            created 3.0.0 pinned
+            None
+            ```
+
+            Create a new pinned release after the bytes of a lost version are written again:
+
+            ```python
+            # Example: create-replacement-release
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                result = product.release.create(version="3.1.0", retain_versions=True, note="replaces 3.0.0")
+                print(result.outcome, result.release.version, result.release.kind)
+            ```
+
+            ```text
+            created 3.1.0 pinned
+            ```
         """
         self._product._require_open()
         return create_release_for_product(
@@ -140,6 +415,52 @@ class ProductRelease:
             with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
                 diff = product.release.diff("2026.1")
                 print(diff.before, diff.after, diff.metadata)
+            ```
+
+            Compare a release with the live cube:
+
+            ```python
+            # Example: diff-live-cube
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                diff = product.release.diff("1.0.0")
+                print(diff.before, diff.after)
+                print(diff.metadata.changed)
+                print(diff.objects, diff.objects_not_compared)
+            ```
+
+            ```text
+            1.0.0 None
+            ('zarr.json',)
+            None the live cube has no inventory
+            ```
+
+            Compare two releases:
+
+            ```python
+            # Example: diff-two-releases
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                diff = product.release.diff("1.0.0", "1.1.0")
+                print(diff.before, diff.after)
+                print(diff.metadata.changed)
+                print(len(diff.objects.added), len(diff.objects.removed), len(diff.objects.changed))
+            ```
+
+            ```text
+            1.0.0 1.1.0
+            ('zarr.json',)
+            16 0 2
             ```
         """
         self._product._require_open()
@@ -180,6 +501,35 @@ class ProductRelease:
                 result = product.release.export("2026.1", output=output)
                 print(result.objects, result.bytes_copied)
             ```
+
+            Export a pinned release to a zip file:
+
+            ```python
+            # Example: export-pinned-release
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            zip_file = (root / "releases" / "quickstart_plugin-3.0.0.zip").as_uri()
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                output = firecube.StorageUri.parse(zip_file)
+                result = product.release.export("3.0.0", output=output)
+                print(result.version, result.objects, result.bytes_copied)
+            ```
+
+            ```text
+            3.0.0 33 16432
+            ```
         """
         self._product._require_open()
         return export_release_for_product(
@@ -217,6 +567,179 @@ class ProductRelease:
                 check = product.release.verify(version="2026.1")
                 print(check.version, check.holds)
             ```
+
+            Verify the zip file of a copied release:
+
+            ```python
+            # Example: verify-copied-release
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                check = product.release.verify(version="1.0.0")
+                print(check.version, check.holds, check.objects.archive)
+            ```
+
+            ```text
+            1.0.0 True present
+            ```
+
+            Verify a release whose zip file changed:
+
+            ```python
+            # Example: verify-changed-release
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            cube = (root / "out" / "quickstart_plugin_out.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                check = product.release.verify(version="1.1.0")
+                print(check.version, check.holds)
+                print(check.objects.archive, check.objects.changed_keys)
+            ```
+
+            ```text
+            1.1.0 False
+            changed ('default/temperature_c/c/0/0/0',)
+            ```
+
+            Verify a release that a second run created after a kill:
+
+            ```python
+            # Example: verify-rerun-release
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "killed.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                check = product.release.verify(version="1.0.0")
+                print(check.version, check.holds, check.objects.archive)
+            ```
+
+            ```text
+            1.0.0 True present
+            ```
+
+            Verify every version of a pinned release:
+
+            ```python
+            # Example: verify-pinned-release
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                check = product.release.verify(version="3.0.0")
+                print(check.version, check.holds)
+                print(check.objects.versioning, check.objects.lifecycle, check.objects.inventory)
+            ```
+
+            ```text
+            3.0.0 True
+            unchanged unchanged intact
+            ```
+
+            Verify a random sample of a pinned release:
+
+            ```python
+            # Example: verify-sample
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                check = product.release.verify(version="3.0.0", sample=10)
+                print(check.version, check.holds)
+                print(check.objects.checked, check.objects.checked_count)
+            ```
+
+            ```text
+            3.0.0 True
+            sample 10
+            ```
+
+            Verify a pinned release that lost a version:
+
+            ```python
+            # Example: verify-lost-version
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                check = product.release.verify(version="3.0.0")
+                print(check.version, check.holds)
+                print(check.objects.inventory, check.objects.lost, check.objects.lost_keys)
+            ```
+
+            ```text
+            3.0.0 False
+            lost 1 ('default/temperature_c/c/0/0/0',)
+            ```
+
+            Verify the replacement release:
+
+            ```python
+            # Example: verify-replacement-release
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                check = product.release.verify(version="3.1.0")
+                print(check.version, check.holds)
+            ```
+
+            ```text
+            3.1.0 True
+            ```
         """
         self._product._require_open()
         return verify_release_for_product(self._product, version=version, sample=sample)
@@ -244,6 +767,38 @@ class ProductRelease:
             with firecube.open_product("s3://my-bucket/MY_PRODUCT.zarr", format="zarr") as product:
                 # A read-only Zarr store; open it with zarr.open_group(store, mode="r").
                 store = product.release.open_store("2026.1")
+            ```
+
+            Read an array of a pinned release:
+
+            ```python
+            # Example: open-pinned-store
+            import os
+            import pathlib
+
+            import firecube
+            from firecube import StorageDriverConfig
+
+            root = pathlib.Path.cwd()
+            driver = StorageDriverConfig.from_options(
+                endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+                access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+                secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+                region=os.environ["FIRECUBE_REGION"],
+            )
+            target = "s3://firecube-docs/products/quickstart_plugin_out.zarr"
+            import zarr
+
+            with firecube.open_product(target, format="zarr", driver=driver) as product:
+                store = product.release.open_store("3.0.0")
+                group = zarr.open_group(store=store, mode="r", path="default")
+                print(sorted(group.array_keys()))
+                print(group["temperature_c"].shape)
+            ```
+
+            ```text
+            ['firecube_timestamp_state', 'humidity_pct', 'latitude', 'longitude', 'temperature_c', 'timestamp']
+            (4, 2, 3)
             ```
         """
         self._product._require_open()

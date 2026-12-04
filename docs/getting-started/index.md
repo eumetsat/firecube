@@ -32,11 +32,9 @@ the remaining commands.
 
 - **[Installation](install.md)**: create and activate the environment, install Firecube, and
   verify the Firecube CLI.
-- **[Try It In A Notebook](try-it-in-a-notebook.ipynb)**: run the three learning pages in
-  one notebook.
-  <a class="md-button notebook-download" href="try-it-in-a-notebook/try-it-in-a-notebook.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook (CLI)</a>
-- **[Try It From Python API](try-it-from-python-api.ipynb)**: run the same path from Python.
-  <a class="md-button notebook-download" href="try-it-from-python-api/try-it-from-python-api.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook (Python API)</a>
+- **Try It In A Notebook**: run the three learning pages in one notebook. Open the
+  [CLI](try-it-in-a-notebook.ipynb) notebook or the
+  [Python API](try-it-from-python-api.ipynb) notebook.
 - **[Run In Production](../operations/run-in-production.md)**
 - **[Plugin Registry](../plugin-registry/index.md)**
 - **[Plugin Development](../guides/plugins/index.md)**

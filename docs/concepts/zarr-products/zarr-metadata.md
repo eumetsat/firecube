@@ -80,6 +80,6 @@ A plugin that declares the key overwrites a value that you set, in every row whe
 
 - **Task:** [Refresh The Consolidated Metadata Of A Zarr Product](../../operations/zarr/consolidate-metadata.md) refreshes the image after an ingest.
 - **Task:** [Change Zarr Metadata](../../operations/zarr/change-metadata.md) changes one attribute of a finished product.
-- **Task:** [Apply A Zarr Metadata Revision](../../operations/zarr/apply-a-metadata-revision.md) applies a metadata revision that a plugin installs.
+- **Task:** [Apply A Plugin Metadata Revision](../../operations/zarr/apply-a-metadata-revision.md) applies a metadata revision that a plugin installs.
 - **Task:** [Write A Zarr Metadata Revision](../../guides/plugins/write-a-zarr-metadata-revision.md#know-what-an-ingest-does-to-changed-attributes) declares the value in the plugin.
 - **Next concept:** [Exclusive Maintenance](../maintenance-runs.md) explains how a refresh keeps other writers away.

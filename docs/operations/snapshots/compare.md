@@ -1,40 +1,63 @@
 # Compare Two Snapshots
 
-Operators use `firecube snapshot diff` to see which metadata documents and which node attributes differ between two snapshots of a product.
+Operators use this task to see which metadata documents and node attributes differ between two snapshots of a product. After it, you know what a change wrote or what a restore would put back.
 
-## Prerequisites
+## Before You Begin
 
-Meet the [shared prerequisites](index.md#prerequisites). The command reads only. It takes no claim and writes nothing.
+- Make sure that the store records a product label. If it records none, see [Adopt A Foreign Store](../zarr/adopt-a-foreign-store.md).
+- Take two snapshots. A metadata change takes a snapshot before it writes and none after. Take one after the change. See [Change Zarr Metadata](../zarr/change-metadata.md).
 
-## Compare Two Snapshots
+The command reads only. It takes no claim and leaves the store unchanged.
 
-```bash
-firecube snapshot diff <before-id> latest \
-  --target "file:///data/products/MY_PRODUCT.zarr"
-```
+The examples run in the directory of the learning path, `/tmp/firecube-docs` or any directory built the same way. The product is `out/cube.zarr`. It holds the snapshot from before the change and the snapshot from after it. On S3, substitute your target URI.
 
-Each of the two arguments is a full identifier or `latest`. Find an identifier with [List And Show Snapshots](list-and-show.md).
+## Step 1: Find The Identifiers
 
-A metadata revision takes a snapshot before it writes and none after. To compare the state before a metadata revision with the state after it, follow these steps:
+List the snapshots. Copy the identifier of the earlier snapshot.
 
-1. Run `snapshot take` after the metadata revision.
-2. Compare the before snapshot of the metadata revision with `latest`.
+=== "CLI"
 
-Expected output resembles:
+    ```bash
+    firecube snapshot list --target "file://${PWD}/out/cube.zarr"
+    ```
 
-```text
-Before:  0be50a13394310185f0d04a0ba6d500bb555f9ec74e3a358908962e3ac589645
-After:   7f47d0a046c01459ff7284e14bcb6f1da9658ce084082f884d1b642bac1e9d23
-~ zarr.json
-Nodes:
-  Node: (root)
-    attribute added: firecube_last_modifier = {"at": "2026-11-11T17:27:12.147200+00:00", "distribution": "firecube", "operation": "zarr_metadata_revision", "run_id...
-    attribute added: title = "Daily"
-```
+    ```text
+    f9df8604e90bbbe91fd88d2917d4a72dc5d60f9401be838979b761444be36dd1  2026-12-04T11:24:30+00:00  coherent  zarr-metadata-revision-before  run=zarr-metadata-revision-1d4b352a-0238-4620-b7f4-56dc46a62feb
+    96b87d59742d6731f78dda7ef6b8f94866b244441b04542459d0e84813f10e58  2026-12-04T11:24:31+00:00  observation  cli  run=-
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductRecords.list_snapshots", "list-after-a-change") }}
+
+## Step 2: Compare The Snapshots
+
+Pass the two identifiers. Each argument is a full identifier or `latest`. Replace `<before-id>` with the identifier from step 1.
+
+=== "CLI"
+
+    ```bash
+    firecube snapshot diff <before-id> latest \
+      --target "file://${PWD}/out/cube.zarr"
+    ```
+
+    ```text
+    Before:  f9df8604e90bbbe91fd88d2917d4a72dc5d60f9401be838979b761444be36dd1
+    After:   96b87d59742d6731f78dda7ef6b8f94866b244441b04542459d0e84813f10e58
+    ~ zarr.json
+    Nodes:
+      Node: (root)
+        attribute added: firecube_last_modifier = {"at": "2026-12-04T11:24:30.849890+00:00", "distribution": "firecube", "operation": "zarr_metadata_revision", "run_id...
+        attribute added: title = "Daily temperature"
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductSnapshot.diff", "diff-after-a-change") }}
 
 The first block lists the changed documents. `+` marks an added document, `-` a removed document and `~` a changed document.
 
-The `Nodes:` block lists the changes inside each node document. Firecube shortens a long value in this listing.
+The block `Nodes:` lists the changes inside each node document. The command shortens a long value.
 
 If the snapshots are equal, the command prints `No differences`. The command exits 0 whether or not the snapshots differ.
 
@@ -42,13 +65,13 @@ If the snapshots are equal, the command prints `No differences`. The command exi
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `is not a snapshot id: expected 64 lowercase hex digits` | The argument is a prefix or contains capital letters. | Copy the full identifier from `snapshot list`, or pass `latest`. |
-| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. The command wrote nothing. | Run `firecube adopt`. See [Product Label](../../concepts/product-label.md). |
-| Exit 1 from `diff` | An identifier names no snapshot of this product. | Run `snapshot list` and copy an identifier. |
+| `is not a snapshot id: expected 64 lowercase hex digits` (exit 1) | The argument is a prefix or holds a capital letter. | Copy the full identifier from `snapshot list`, or pass `latest`. |
+| `no metadata snapshot <id> under …` (exit 1) | The identifier names no snapshot of this product. | Run `snapshot list` and copy an identifier. |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. | Run `firecube adopt`. See [Adopt A Foreign Store](../zarr/adopt-a-foreign-store.md). |
 
-## Next Steps
+## What's Next
 
 - **Next task:** [Restore A Snapshot](restore.md) puts the documents of a snapshot back.
-- **Task:** [Change Zarr Metadata](../zarr/change-metadata.md) changes attributes and gives a coherent snapshot of the state before the change.
-- **Task:** [List And Show Snapshots](list-and-show.md) finds the identifier of a snapshot.
-- **Task:** [Snapshots](index.md) lists the actions.
+- **Task:** [List And Show Snapshots](list-and-show.md) reads the documents of one snapshot.
+- **Concept:** [Metadata Snapshots](../../concepts/versioning/metadata-snapshots.md) explains what a snapshot holds.
+- **Reference:** [`firecube snapshot diff`](../../reference/cli.md) lists every option.

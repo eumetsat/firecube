@@ -1658,6 +1658,10 @@ class ChunkManager:
         self._stamp_label(product)
         return self.repo.write_checkpoint(product)
 
+    def ledger_head(self, product: str) -> int:
+        """Return the head of the product's ledger; read only, 0 before the ledger layout."""
+        return self.repo.ledger_head(product)
+
     def compact_status(self, product: str) -> dict[str, Any]:
         """Report the checkpoint of the product: its number, the ledger head, the tail and age.
 

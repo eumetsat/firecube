@@ -1268,6 +1268,15 @@ class ManifestRepository:
             "repaired": list(result.repaired),
         }
 
+    def ledger_head(self, product: str) -> int:
+        """Return the head of the product's ledger from listings only; 0 before the ledger layout.
+
+        The checkpoint hint is not read, so a damaged hint does not fail the question.
+        """
+        if self._layout(product) is not LayoutMode.LEDGER:
+            return 0
+        return self.ledger(product).head_by_listing()
+
     def checkpoint_status(self, product: str) -> dict[str, Any]:
         """Report the checkpoint the hint names: its number, the head, the tail and its age.
 

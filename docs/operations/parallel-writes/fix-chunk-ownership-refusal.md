@@ -1,192 +1,189 @@
 # Fix A Chunk Ownership Refusal
 
-In this tutorial you cause a chunk ownership refusal on a local store and fix it. A worker refuses a slot range that splits a stored chunk or shard. You then plan ranges that fit and run them. For the reasons behind the refusal, see [Slots](../../concepts/parallel-writes/slots.md). For a refusal on your own product, use [Fix A Refused Slot Range](fix-refused-slot-range.md).
+Operators use this tutorial to cause a chunk ownership refusal on a scratch store and fix it. Firecube refuses a slot range that splits a stored chunk. [Slots](../../concepts/parallel-writes/slots.md) explains the rule. For a refusal on your own product, see [Fix A Refused Slot Range](fix-refused-slot-range.md).
 
-The example takes about 5 minutes. It writes 200 small slots under your working directory.
+## Before You Begin
 
-## Prerequisites
+- Use a plugin that subclasses [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor]. The examples call it `my_plugin`.
+- Install `jq`.
 
-The example uses a plugin from the Firecube test fixtures, not a plugin for real data. Work from a clone of the Firecube repository. Use bash. You need `jq`.
+The outputs come from an example plugin. It declares the group `data` with 1000 slots and stores 100 slots in each chunk. Your numbers differ.
 
-Install Firecube and activate the environment:
+The examples run in the directory of the learning path, `/tmp/firecube-docs`, or any directory built the same way. The tutorial writes the scratch store `out/demo.zarr`.
 
-```bash
-uv sync
-source .venv/bin/activate
-```
+## Step 1: Create A Store With Large Chunks
 
-Install the test fixture plugin:
+Preallocate the store. The command creates the arrays of the plugin schema.
 
-```bash
-uv pip install -e tests/fixtures/firecube_test_plugins
-```
+=== "CLI"
 
-Create an empty working directory and set two variables:
+    ```bash
+    firecube zarr preallocate my_plugin \
+      --target "file://${PWD}/out/demo.zarr" \
+      --write-mode direct
+    ```
 
-```bash
-mkdir chunk-demo && cd chunk-demo
-export TARGET="file://$PWD/demo.zarr"
-export FLAGS="--target $TARGET --product-name direct_zarr_capable_test_product --storage-type local --storage-driver fsspec --write-mode direct"
-```
+    ```text
+    resolved index: created
+    array data/data: created
+    array data/lat: created
+    array data/timestamp: created (regular coord materialization)
+    {
+      "status": "ok",
+      "plugin": "my_plugin",
+      "product": "my_product",
+      "target": "file:///tmp/firecube-docs/out/demo.zarr",
+      "groups": {
+        "data": 1000
+      }
+    }
+    ```
 
-The output below shows the path of the author's working directory. Your path is different.
+=== "Python"
 
-## 1. Create A Store With Large Chunks
+    {{ python_example("ProductZarr.preallocate", "ownership-preallocate") }}
 
-The plugin declares 1000 time slots. It stores 100 slots in each chunk. Create the empty store:
-
-```bash
-firecube zarr preallocate direct_zarr_capable_test_plugin $FLAGS
-```
-
-```text
-resolved index: created
-array data/data: created
-array data/lat: created
-array data/timestamp: created (regular coord materialization)
-{
-  "status": "ok",
-  "plugin": "direct_zarr_capable_test_plugin",
-  "product": "direct_zarr_capable_test_product",
-  "target": "file:///data/chunk-demo/demo.zarr",
-  "groups": {
-    "data": 1000
-  }
-}
-```
-
-Read the chunk shape of the `data` array:
+Read the chunk shape of the array `data`:
 
 ```bash
-jq -c '.chunk_grid.configuration.chunk_shape' demo.zarr/data/data/zarr.json
+jq -c '.chunk_grid.configuration.chunk_shape' out/demo.zarr/data/data/zarr.json
 ```
 
 ```text
 [100,10]
 ```
 
-The first number is the time chunk. One chunk holds slots 0 to 99, the next holds slots 100 to 199, and so on.
+The first number is the time chunk. One chunk holds 100 slots, such as slots 0 to 99.
 
-## 2. Plan Ranges That Fit
+## Step 2: Plan Ranges That Fit
 
-Ask Firecube for slot ranges that fit the chunks:
+Ask Firecube for the slot ranges of the store. Each range is half open. The range `0 100` holds slots 0 to 99.
+
+=== "CLI"
+
+    ```bash
+    firecube zarr slots my_plugin \
+      --target "file://${PWD}/out/demo.zarr" \
+      --write-mode direct \
+      --format table
+    ```
+
+    ```text
+    group	slot_start	slot_end
+    data	0	100
+    data	100	200
+    data	200	300
+    data	300	400
+    data	400	500
+    data	500	600
+    data	600	700
+    data	700	800
+    data	800	900
+    data	900	1000
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.slots", "ownership-plan") }}
+
+Each range covers exactly one chunk.
+
+## Step 3: Cause The Refusal
+
+Run a worker for slots 0 to 149. A second worker would take slots 150 to 199. Both workers would write the chunk of slots 100 to 199.
+
+Firecube refuses the range with a [`ConfigurationError`][firecube.errors.ConfigurationError]. The command exits with 2.
+
+=== "CLI"
+
+    ```bash
+    firecube ingest my_plugin \
+      --target "file://${PWD}/out/demo.zarr" \
+      --write-mode direct \
+      --slot-start 0 \
+      --slot-end 150 \
+      --slot-group data 2> refusal.log
+    echo $?
+    grep '^Error' refusal.log
+    ```
+
+    ```text
+    2
+    Error: Group 'data' chunk_shapes=[(100, 10)]; slot range [0, 150) misaligned. Suggested aligned range: [0, 200)
+    ```
+
+=== "Python"
+
+    {{ python_example("Product.ingest", "ownership-refusal") }}
+
+The refusal comes before the worker writes. Check that the array holds no chunk:
 
 ```bash
-firecube zarr slots direct_zarr_capable_test_plugin $FLAGS --slot-size 100 --format table
+find out/demo.zarr/data/data -type f | sort
 ```
 
 ```text
-group	slot_start	slot_end
-data	0	100
-data	100	200
-data	200	300
-data	300	400
-data	400	500
-data	500	600
-data	600	700
-data	700	800
-data	800	900
-data	900	1000
+out/demo.zarr/data/data/zarr.json
 ```
 
-Each range is half-open. The range `[0, 100)` holds slots 0 to 99. Each range covers exactly one chunk.
+Only the metadata of the array exists.
 
-## 3. Cause The Refusal With A Range That Splits A Chunk
+## Step 4: Run A Range That Fits
 
-Start a worker for slots 0 to 149. Another worker would take slots 150 to 199. Both workers would then write the chunk of slots 100 to 199.
+Run the first planned range. The worker writes the slots 0 to 99.
+
+=== "CLI"
+
+    ```bash
+    firecube ingest my_plugin \
+      --target "file://${PWD}/out/demo.zarr" \
+      --write-mode direct \
+      --slot-start 0 \
+      --slot-end 100 \
+      --slot-group data 2>/dev/null | jq -c '{files_processed: .metrics.pipeline.files_processed, batches_failed: .metrics.pipeline.batches_failed}'
+    ```
+
+    ```text
+    {"files_processed":100,"batches_failed":0}
+    ```
+
+=== "Python"
+
+    {{ python_example("Product.ingest", "ownership-run") }}
+
+Check the store again:
 
 ```bash
-firecube ingest direct_zarr_capable_test_plugin $FLAGS \
-  --option pipeline_workers=1 \
-  --slot-start 0 \
-  --slot-end 150 \
-  2> refusal.log
-echo $?
-grep '^Error' refusal.log
+find out/demo.zarr/data/data -type f | sort
 ```
 
 ```text
-2
-Error: Group 'data' chunk_shapes=[(100, 10)]; slot range [0, 150) misaligned. Suggested aligned range: [0, 200)
+out/demo.zarr/data/data/c/0/0
+out/demo.zarr/data/data/zarr.json
 ```
 
-Firecube refused the range with a configuration error and the command exited with 2. The refusal comes before the worker writes. The log file also holds a JSON warning with the same text.
+The worker wrote one chunk object. The range that fits writes a whole chunk.
 
-Check that the store holds no chunk:
+## Failure Recovery
+
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `Completed spans overlap new slot_range=…` (exit 1) | A completed run already covers the range. | Plan again with `firecube zarr slots`. Run a range that the plan lists. |
+| `Existing entries for product … detected` (exit 1) | The command has no slot range, and the store holds data. | Add `--slot-start`, `--slot-end` and `--slot-group`. |
+| `slot range […) misaligned` (exit 2) on your own product | The range splits a stored unit of your plugin. | Use the aligned range that the message names. See [Fix A Refused Slot Range](fix-refused-slot-range.md). |
+
+## What's Next
+
+- **Next task:** [Run Parallel Zarr Writes](run.md) runs the planned ranges against one store.
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) finds the action for each refusal message.
+- **Concept:** [Slots](../../concepts/parallel-writes/slots.md) explains why Firecube refuses a range that splits a chunk.
+- **Task:** [Configure Zarr Chunking](../../guides/plugins/configure-zarr-chunking.md) chooses the chunk layout of a plugin.
+- **Reference:** [`firecube zarr slots`](../../reference/cli.md) lists every option of the plan.
+
+## Clean Up
+
+Remove the scratch store and the log file:
 
 ```bash
-find demo.zarr/data/data -type f | sort
+rm -r out/demo.zarr refusal.log
 ```
-
-```text
-demo.zarr/data/data/zarr.json
-```
-
-Only the array metadata exists. No worker wrote data.
-
-## 4. Run The Ranges That Fit
-
-Run the first two planned ranges. Each command starts one worker:
-
-```bash
-firecube ingest direct_zarr_capable_test_plugin $FLAGS \
-  --option pipeline_workers=1 \
-  --slot-start 0 \
-  --slot-end 100 \
-  2> /dev/null | jq '{files_processed: .metrics.pipeline.files_processed, batches_failed: .metrics.pipeline.batches_failed}'
-```
-
-```text
-{
-  "files_processed": 100,
-  "batches_failed": 0
-}
-```
-
-```bash
-firecube ingest direct_zarr_capable_test_plugin $FLAGS \
-  --option pipeline_workers=1 \
-  --slot-start 100 \
-  --slot-end 200 \
-  2> /dev/null | jq '{files_processed: .metrics.pipeline.files_processed, batches_failed: .metrics.pipeline.batches_failed}'
-```
-
-```text
-{
-  "files_processed": 100,
-  "batches_failed": 0
-}
-```
-
-Both workers succeeded. Check the store:
-
-```bash
-find demo.zarr/data/data -type f | sort
-```
-
-```text
-demo.zarr/data/data/c/0/0
-demo.zarr/data/data/c/1/0
-demo.zarr/data/data/zarr.json
-```
-
-Each worker wrote its own chunk object. Ask for the plan again:
-
-```bash
-firecube zarr slots direct_zarr_capable_test_plugin $FLAGS --slot-size 100 --format table | head -3
-```
-
-```text
-group	slot_start	slot_end
-data	200	300
-data	300	400
-```
-
-The plan skips the ranges that completed.
-
-## Next Steps
-
-- **Concept:** [Slots](../../concepts/parallel-writes/slots.md) - understand why Firecube refuses these ranges
-- **Next task:** [Run Parallel Zarr Writes](run.md) - run workers against your own product
-- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find another refusal message and its action
-- **Task:** [Chunking](../../guides/plugins/configure-zarr-chunking.md) - choose a chunk layout for your plugin

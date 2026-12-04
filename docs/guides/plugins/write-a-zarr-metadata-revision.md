@@ -74,7 +74,7 @@ Give each value in `set` as plain JSON: a string, a number, a boolean, `None`, a
 list or a dict with string keys. Convert a numpy scalar or array with `.item()`
 or `.tolist()`. Firecube refuses a plan with a value that JSON cannot carry, such
 as a numpy array, a set or bytes. What the operator sees is in
-[Apply A Metadata Revision From A Plugin](../../operations/zarr/apply-a-metadata-revision.md#know-why-a-plan-is-refused).
+[Apply A Plugin Metadata Revision](../../operations/zarr/apply-a-metadata-revision.md#failure-recovery).
 
 If the store already holds the values that the metadata revision sets, the plan
 changes nothing. Firecube then writes only its own stamp. The run reports the
@@ -132,7 +132,7 @@ class NeedsNames:
 
 If the store has not applied a required metadata revision, the operator command
 exits 1 and writes nothing. The error text is in
-[Apply A Metadata Revision From A Plugin](../../operations/zarr/apply-a-metadata-revision.md#apply-a-required-metadata-revision-first).
+[Apply A Plugin Metadata Revision](../../operations/zarr/apply-a-metadata-revision.md#failure-recovery).
 
 ## Write The Dataset Version
 
@@ -210,7 +210,7 @@ my-plugin:0.1.0->0.2.0  my-plugin  0.2.0
 To check what the metadata revision plans, run a dry run against a copy of a
 store. Quote the id, because the shell reads `>`. The steps for a dry run, a real
 run and a rerun are in
-[Apply A Metadata Revision From A Plugin](../../operations/zarr/apply-a-metadata-revision.md).
+[Apply A Plugin Metadata Revision](../../operations/zarr/apply-a-metadata-revision.md).
 If the store records no label, run `firecube adopt` first. See
 [Product Label](../../concepts/product-label.md).
 The tutorial
@@ -234,6 +234,6 @@ runs the whole flow on a small store.
 ## Next Steps
 
 - **[`ZarrMetadataRevision`](../../reference/zarr-metadata-revision.md#firecube.plugin_sdk.ZarrMetadataRevision)**: the contract of a metadata revision
-- **[Apply A Zarr Metadata Revision](../../operations/zarr/apply-a-metadata-revision.md)**: apply, resume and inspect a metadata revision
-- **[Create A Release](../../operations/releases/create.md)**: name the state after a metadata revision
+- **[Apply A Plugin Metadata Revision](../../operations/zarr/apply-a-metadata-revision.md)**: apply, resume and inspect a metadata revision
+- **[Create A Copied Release](../../operations/releases/create-a-copied-release.md)**: name the state after a metadata revision
 - **[Choose The Groups Of A Store](multi-group-writes.md#write-the-cube-at-the-store-root)**: the root attributes that a plugin must not declare

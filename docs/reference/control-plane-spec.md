@@ -185,7 +185,7 @@ In the ledger layout, the heartbeat of the attempt marker decides whether a
 run is stale. See [Attempt markers](#attempt-markers). A run record written
 before the ledger is stale when `updated_at` is older than
 `run_stale_threshold_s`. See
-[Recover Runs And Claims](../operations/chunk-manager/recover.md).
+[Recover After A Crash](../operations/recover/recover-after-a-crash.md).
 
 ### Run states
 
@@ -1547,11 +1547,11 @@ each documented file names its version explicitly. The compatibility rule:
 
 ## See Also
 
-- [Inspect ChunkManager State](../operations/chunk-manager/inspect.md): read these
+- [List Records](../operations/chunk-manager/list-records.md): read these
   records with the CLI instead of by hand
-- [Recover Runs And Claims](../operations/chunk-manager/recover.md): stale runs and
+- [Recover After A Crash](../operations/recover/recover-after-a-crash.md): stale runs and
   claims
-- [Adopt And Index](../operations/zarr/adopt-and-index.md): `show`,
+- [Show The Resolved Index](../operations/zarr/resolved-index/show.md): `show`,
   `verify`, and `rebuild`
 - [Product Storage](../concepts/storage.md): staged and direct writes
 - [Storage & ChunkManager](../concepts/control-plane.md): where the product root

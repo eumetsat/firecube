@@ -134,6 +134,213 @@ class ProductArchive:
                 result = product.archive.create("file:///data/archives/MY_PRODUCT.zip")
                 print(result.archive_format, result.file_size_bytes, result.run_id)
             ```
+
+            Preview the zip archive of a product. The preview writes nothing:
+
+            ```python
+            # Example: preview-full
+            import pathlib
+
+            import firecube
+
+            cwd = pathlib.Path.cwd()
+            target = (cwd / "out" / "quickstart_plugin_out.zarr").as_uri()
+            archive = (cwd / "archives" / "quickstart_plugin.zip").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                plan = product.archive.create(archive, dry_run=True)
+                print(plan.archive_path)
+                print(plan.since, plan.compression)
+            ```
+
+            ```text
+            /tmp/firecube-docs/archives/quickstart_plugin.zip
+            None zstd
+            ```
+
+            Write a full zip archive of a product:
+
+            ```python
+            # Example: create-full
+            import pathlib
+
+            import firecube
+
+            cwd = pathlib.Path.cwd()
+            target = (cwd / "out" / "quickstart_plugin_out.zarr").as_uri()
+            archive = (cwd / "archives" / "quickstart_plugin.zip").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.archive.create(archive)
+                print(result.target)
+                print(result.snapshot)
+                print(result.file_size_bytes)
+            ```
+
+            ```text
+            /tmp/firecube-docs/archives/quickstart_plugin.zip
+            2cfaeda2d8a93e22f52d984a7bef921cdbe5906d3dcae126f048900fd2b28066
+            45833
+            ```
+
+            Write a Tensogram archive of the product. The archive has the format `tensogram` and a path that ends in `.tgm`:
+
+            ```python
+            # Example: create-tensogram
+            import pathlib
+
+            import firecube
+
+            cwd = pathlib.Path.cwd()
+            target = (cwd / "out" / "quickstart_plugin_out.zarr").as_uri()
+            archive = (cwd / "archives" / "quickstart_plugin.tgm").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.archive.create(archive, format="tensogram")
+                print(result.target)
+                print(result.tgm_summary["groups"])
+                print(result.tgm_summary["variables"])
+            ```
+
+            ```text
+            /tmp/firecube-docs/archives/quickstart_plugin.tgm
+            ['default']
+            ['firecube_timestamp_state', 'humidity_pct', 'temperature_c']
+            ```
+
+            Preview an incremental zip archive. `since` names a copied release or a snapshot id, and the plan names the predecessor:
+
+            ```python
+            # Example: preview-since
+            import pathlib
+
+            import firecube
+
+            cwd = pathlib.Path.cwd()
+            target = (cwd / "out" / "quickstart_plugin_out.zarr").as_uri()
+            archive = (cwd / "archives" / "quickstart_plugin-since-1.0.0.zip").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                plan = product.archive.create(archive, since="1.0.0", dry_run=True)
+                print(plan.archive_path)
+                print(plan.since)
+                print(plan.predecessor)
+            ```
+
+            ```text
+            /tmp/firecube-docs/archives/quickstart_plugin-since-1.0.0.zip
+            1.0.0
+            file:///tmp/firecube-docs/releases/quickstart_plugin-1.0.0.zip
+            ```
+
+            Write the incremental zip archive of the changes since the copied release `1.0.0`:
+
+            ```python
+            # Example: create-since
+            import pathlib
+
+            import firecube
+
+            cwd = pathlib.Path.cwd()
+            target = (cwd / "out" / "quickstart_plugin_out.zarr").as_uri()
+            archive = (cwd / "archives" / "quickstart_plugin-since-1.0.0.zip").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.archive.create(archive, since="1.0.0")
+                print(result.target)
+                print(result.predecessor)
+                print(result.snapshot)
+                print(result.file_size_bytes)
+            ```
+
+            ```text
+            /tmp/firecube-docs/archives/quickstart_plugin-since-1.0.0.zip
+            file:///tmp/firecube-docs/releases/quickstart_plugin-1.0.0.zip
+            71d44ff8a25fbb8d7e90043fa58a95945d3763450da40926311da917f29fa9ba
+            65506
+            ```
+
+            Preview the replacement of an existing archive file:
+
+            ```python
+            # Example: preview-overwrite-archive
+            import pathlib
+
+            import firecube
+
+            cwd = pathlib.Path.cwd()
+            target = (cwd / "out" / "quickstart_plugin_out.zarr").as_uri()
+            archive = (cwd / "archives" / "quickstart_plugin.zip").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                plan = product.archive.create(archive, overwrite=True, dry_run=True)
+                print(plan.archive_path, plan.overwrite)
+            ```
+
+            ```text
+            /tmp/firecube-docs/archives/quickstart_plugin.zip True
+            ```
+
+            Replace an existing archive file with a new full archive:
+
+            ```python
+            # Example: overwrite-archive
+            import pathlib
+
+            import firecube
+
+            cwd = pathlib.Path.cwd()
+            target = (cwd / "out" / "quickstart_plugin_out.zarr").as_uri()
+            archive = (cwd / "archives" / "quickstart_plugin.zip").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.archive.create(archive, overwrite=True)
+                print(result.target)
+                print(result.snapshot)
+                print(result.file_size_bytes)
+            ```
+
+            ```text
+            /tmp/firecube-docs/archives/quickstart_plugin.zip
+            274ce7f9729554c5e6820b525dad24f1ac70f199d48a302614175fc200a64f52
+            101979
+            ```
+
+            Write a full zip archive, then print the id of its snapshot and its size in bytes:
+
+            ```python
+            # Example: backup-full
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "backup.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.archive.create((root / "archives" / "backup-full.zip").as_uri())
+                print(result.snapshot)
+                print(result.file_size_bytes)
+            ```
+
+            ```text
+            c70283bbbe134706cc5b3d6f3b8db440ace96fa8a180e087835e94e81af4ed27
+            22305
+            ```
+
+            Write an incremental zip archive against the newest snapshot, then print the archive it chains to and its size in bytes:
+
+            ```python
+            # Example: backup-incremental
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "backup.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                base = product.records.list_snapshots()[-1].snapshot_id
+                result = product.archive.create((root / "archives" / "backup-2.zip").as_uri(), since=base)
+                print(result.predecessor)
+                print(result.file_size_bytes)
+            ```
+
+            ```text
+            file:///tmp/firecube-docs/archives/backup-full.zip
+            32415
+            ```
         """
         self._product._require_open()
         archive_format = resolve_archive_format(archive, format)
@@ -211,6 +418,201 @@ def restore_archive(
             "file:///data/archives/MY_PRODUCT.zip", "file:///data/products/RESTORED.zarr"
         )
         print(result.run_id, result.summary)
+        ```
+
+        Preview the restore of a zip archive. The preview writes nothing:
+
+        ```python
+        # Example: preview-restore
+        import pathlib
+
+        import firecube
+
+        cwd = pathlib.Path.cwd()
+        archive = (cwd / "archives" / "quickstart_plugin.zip").as_uri()
+        target = (cwd / "restored" / "quickstart_plugin.zarr").as_uri()
+        plan = firecube.restore_archive(archive, target, dry_run=True)
+        print(plan.source.archive_path)
+        print(plan.target)
+        print(plan.label, plan.overwrite)
+        ```
+
+        ```text
+        /tmp/firecube-docs/archives/quickstart_plugin.zip
+        file:///tmp/firecube-docs/restored/quickstart_plugin.zarr
+        quickstart_plugin False
+        ```
+
+        Restore a zip archive into a new store:
+
+        ```python
+        # Example: restore
+        import pathlib
+
+        import firecube
+
+        cwd = pathlib.Path.cwd()
+        archive = (cwd / "archives" / "quickstart_plugin.zip").as_uri()
+        target = (cwd / "restored" / "quickstart_plugin.zarr").as_uri()
+        result = firecube.restore_archive(archive, target)
+        print(result.run_id)
+        print(result.summary["variables"])
+        print(result.summary["controlplane_restored"])
+        ```
+
+        ```text
+        archive-restore-d0475b1f-1f70-4871-ad62-adda5dd106cd
+        ['default/firecube_timestamp_state', 'default/humidity_pct', 'default/temperature_c']
+        True
+        ```
+
+        Restore a Tensogram archive. `report` receives one line for each restored group:
+
+        ```python
+        # Example: restore-tensogram
+        import pathlib
+
+        import firecube
+
+        cwd = pathlib.Path.cwd()
+        archive = (cwd / "archives" / "quickstart_plugin.tgm").as_uri()
+        target = (cwd / "restored" / "quickstart_plugin-tgm.zarr").as_uri()
+        result = firecube.restore_archive(archive, target, report=print)
+        print(result.summary["groups"])
+        print(result.summary["variables"])
+        ```
+
+        ```text
+        restored group: default
+        ['default']
+        ['firecube_timestamp_state', 'humidity_pct', 'temperature_c']
+        ```
+
+        Preview the restore of an incremental archive. The preview tests the whole chain:
+
+        ```python
+        # Example: preview-restore-chain
+        import pathlib
+
+        import firecube
+
+        cwd = pathlib.Path.cwd()
+        archive = (cwd / "archives" / "quickstart_plugin-since-1.0.0.zip").as_uri()
+        target = (cwd / "restored" / "quickstart_plugin-chain.zarr").as_uri()
+        plan = firecube.restore_archive(archive, target, dry_run=True)
+        print(plan.source.archive_path)
+        print(plan.target)
+        print(plan.label, plan.overwrite)
+        ```
+
+        ```text
+        /tmp/firecube-docs/archives/quickstart_plugin-since-1.0.0.zip
+        file:///tmp/firecube-docs/restored/quickstart_plugin-chain.zarr
+        quickstart_plugin False
+        ```
+
+        Restore the newest archive of a chain. The call follows the markers down to the full archive:
+
+        ```python
+        # Example: restore-chain
+        import pathlib
+
+        import firecube
+
+        cwd = pathlib.Path.cwd()
+        archive = (cwd / "archives" / "quickstart_plugin-since-1.0.0.zip").as_uri()
+        target = (cwd / "restored" / "quickstart_plugin-chain.zarr").as_uri()
+        result = firecube.restore_archive(archive, target)
+        print(result.run_id)
+        print(result.summary["variables"])
+        print(result.summary["controlplane_restored"])
+        ```
+
+        ```text
+        archive-restore-d2c267d3-d4e9-4dcd-8cab-6e015b98b479
+        ['default/firecube_timestamp_state', 'default/humidity_pct', 'default/temperature_c']
+        True
+        ```
+
+        Preview the replacement of an existing store:
+
+        ```python
+        # Example: preview-overwrite-target
+        import pathlib
+
+        import firecube
+
+        cwd = pathlib.Path.cwd()
+        archive = (cwd / "archives" / "quickstart_plugin.zip").as_uri()
+        target = (cwd / "restored" / "quickstart_plugin.zarr").as_uri()
+        plan = firecube.restore_archive(archive, target, overwrite=True, dry_run=True)
+        print(plan.target, plan.overwrite)
+        ```
+
+        ```text
+        file:///tmp/firecube-docs/restored/quickstart_plugin.zarr True
+        ```
+
+        Replace an existing store with the content of an archive:
+
+        ```python
+        # Example: overwrite-target
+        import pathlib
+
+        import firecube
+
+        cwd = pathlib.Path.cwd()
+        archive = (cwd / "archives" / "quickstart_plugin.zip").as_uri()
+        target = (cwd / "restored" / "quickstart_plugin.zarr").as_uri()
+        result = firecube.restore_archive(archive, target, overwrite=True)
+        print(result.run_id)
+        print(result.summary["variables"])
+        ```
+
+        ```text
+        archive-restore-a0c1934c-40da-4c85-980c-9bf2b9b632bc
+        ['default/firecube_timestamp_state', 'default/humidity_pct', 'default/temperature_c']
+        ```
+
+        Restore again over the target that a killed restore left, after the stale run is abandoned:
+
+        ```python
+        # Example: restore-again
+        import pathlib
+
+        import firecube
+
+        root = pathlib.Path.cwd()
+        archive = (root / "archives" / "quickstart_plugin.zip").as_uri()
+        target = (root / "restored" / "interrupted.zarr").as_uri()
+        result = firecube.restore_archive(archive, target, overwrite=True)
+        print(result.run_id)
+        print(result.summary["variables"])
+        ```
+
+        ```text
+        archive-restore-a6f6bb2d-a33d-433d-b74d-c4f4b3c07139
+        ['default/firecube_timestamp_state', 'default/humidity_pct', 'default/temperature_c']
+        ```
+
+        Restore the newest incremental archive into a new product, then print the variables that the restore wrote:
+
+        ```python
+        # Example: backup-restore
+        import pathlib
+
+        import firecube
+
+        root = pathlib.Path.cwd()
+        result = firecube.restore_archive(
+            (root / "archives" / "backup-2.zip").as_uri(),
+            (root / "out" / "restored.zarr").as_uri(),
+        )
+        print(result.summary["variables"])
+        ```
+
+        ```text
+        ['default/firecube_timestamp_state', 'default/humidity_pct', 'default/temperature_c']
         ```
     """
     from firecube._api.product import open_product

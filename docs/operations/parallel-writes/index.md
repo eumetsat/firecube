@@ -1,40 +1,41 @@
 # Parallel Zarr Writes
 
-This group is for operators who write one Zarr product with several `firecube ingest` workers. After you read this page, you know which page covers your task.
+Operators use this group to write one Zarr product with several `firecube ingest` workers. After this page, you know which page covers your task.
 
-A parallel write splits the time axis of a `DirectZarrIngestor` product into slot ranges. One worker writes each range. Firecube refuses a range that lets two workers write one stored chunk.
+A parallel write splits the time axis of a [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor] product into slot ranges. One worker writes each range. Firecube refuses a range that lets two workers write one stored unit.
+
+## Task Order
+
+1. [Preallocate A Product](preallocate.md) creates the shared schema before any worker starts.
+2. [Plan Slot Ranges](plan-slot-ranges.md) gives each worker one range.
+3. [Start And Verify Workers](start-workers.md) writes the ranges and verifies the runs.
 
 ## Choose A Page
 
-| Task | Page |
+| Page | Use it to |
 |---|---|
-| See the four steps of a parallel write in order. | [Run Parallel Zarr Writes](run.md) |
-| Create or validate the shared schema before any worker starts. | [Preallocate A Product](preallocate.md) |
-| Plan the slot ranges, choose the slot size and read the static owner. | [Plan Slot Ranges](plan-slot-ranges.md) |
-| Start one worker for each range and verify the runs. | [Start And Verify Workers](start-workers.md) |
-| Find the message of a refused range or a blocked plan and apply its action. | [Fix A Refused Slot Range](fix-refused-slot-range.md) |
-| Cause a refusal on a local store and fix it. | [Fix A Chunk Ownership Refusal](fix-chunk-ownership-refusal.md) |
+| [Write Static Arrays Once](write-static-arrays-once.md) | Make one worker write static arrays such as latitude and longitude grids. |
+| [Derive Slot Ranges From A Scheduler Index](derive-slot-ranges-from-a-scheduler-index.md) | Let each task of an indexed scheduler derive its own range. |
+| [Fix A Refused Slot Range](fix-refused-slot-range.md) | Find the message of a refused range or plan and apply its action. |
+| [Fix A Chunk Ownership Refusal](fix-chunk-ownership-refusal.md) | Cause a refusal on a local store and fix it. |
+| [Run Parallel Zarr Writes](run.md) | Run all four steps on a scratch product. |
 
-The pages run in this order: preallocate, plan, start. The tutorial needs a clone of the Firecube repository. The other pages work on your own product.
+## Plugin Requirements
 
-## Check The Plugin First
-
-A parallel write needs a plugin that subclasses `DirectZarrIngestor` and declares a regular time axis. The plugin guide lists the full contract. See [Declare The Schema And Index](../../guides/plugins/direct-zarr.md).
+A parallel write needs a plugin that subclasses [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor] and declares a regular time axis. The plugin guide lists the full contract. See [Declare The Schema And Index](../../guides/plugins/direct-zarr.md#implement-the-plugin).
 
 Choose the chunk or shard shape of each array before the first run. A written array keeps its layout. See [Configure Zarr Chunking](../../guides/plugins/configure-zarr-chunking.md).
 
-## Understand The Model
+## Rules For Parallel Jobs
 
-- [How Parallel Zarr Writes Stay Safe](../../concepts/parallel-writes/index.md) explains why disjoint slot ranges are safe.
-- [Slots](../../concepts/parallel-writes/slots.md) explains why Firecube refuses a range that splits a stored chunk.
-- [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) explains which runs Firecube admits side by side.
+- Run each job of a [`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] against its own product. Appends to one Zarr group run in sequence.
+- Pass slot flags only to a plugin that subclasses [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor].
+- Measure the bottleneck before you raise a worker count. See [Measure A Slow Run](../tune-performance/measure-a-slow-run.md).
+- Verify that no writer is active before you clear a run or a claim. See [Recover After A Crash](../recover/recover-after-a-crash.md).
 
-## Recover A Run
+## What's Next
 
-A killed worker can leave a run or a claim behind. Use [Recover Runs And Claims](../chunk-manager/recover.md) to clear them.
-
-## Next Steps
-
-- **Task:** [Run Parallel Zarr Writes](run.md) - start with the four steps
-- **Next task:** [Preallocate A Product](preallocate.md) - run the first step
-- **Task:** [Slot-Based Parallelism: MTG FCI L1C](../../showcase/mtg-fci-l1c-benchmarks.ipynb) - reproduce the setup with a public plugin
+- **Next task:** [Preallocate A Product](preallocate.md) runs the first step.
+- **Concept:** [How Parallel Writes Stay Safe](../../concepts/parallel-writes/index.md) explains why disjoint slot ranges are safe.
+- **Concept:** [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) states which runs Firecube admits side by side.
+- **Reference:** [CLI Reference](../../reference/cli.md) lists every slot and ingest flag.

@@ -1,176 +1,142 @@
-# Delete Records And Data
+# Delete Span Records
 
-Use this page to delete the tracked records of a product, and the storage objects that they name, with `firecube chunks delete`. It is for operators who clean up one product or all products under a storage base. To delete the data that a span wrote, see [Delete Spans And Reingest A Range](delete.md).
+Operators use this task to delete the span records of a product. After it, `firecube chunks list` shows none of the deleted records. The command keeps the data that the records describe. To delete that data, see [Delete The Data Of A Span](delete-the-data-of-a-span.md).
 
-```bash
-PRODUCT_NAME="MY_PRODUCT"
-```
+## Before You Begin
 
-## Preflight
+- Stop every writer of the product. The command refuses while a run holds an attempt marker. See [Attempt Markers](../../concepts/runs-and-claims.md#attempt-markers).
+- Keep the `.firecube/` directory with the product. Removing it discards the run history and the claim state.
+- If the product is on S3, make the storage credentials available to the command.
 
-Check the scope, the storage setup and the writers before you delete.
-
-### Choose The Scope
-
-Pass exactly one of `--target` and `--all-products`. A run with neither flag exits 2. A run with both flags exits 2 too. Both runs print `Provide exactly one of --target or --all-products.`
-
-### Storage Setup For `--target`
-
-The full URI locates the product and its storage objects. If you pass it to `--target`, `chunks delete` needs no storage type, no storage driver and no `[storage]` section. This holds for a dry run and a real run. A `[storage]` target path does not change where such a run deletes.
-
-The URI does not supply S3 access. For an `s3://` product, make working credentials available through the normal credential chain of the default driver. Anonymous access is off. If you use a custom endpoint, set it in the storage configuration.
-
-### Storage Setup For `--all-products`
-
-`--all-products` scans the base location of the `[storage]` configuration. The run needs a storage type and a base. It needs no storage driver.
-
-For local storage, set both values in the `[storage]` section of the configuration file:
-
-```toml
-[storage]
-type = "local"
-target_path = "/data/products"
-```
-
-The environment variables are an alternative:
+The examples run in the directory of the learning path. The product is `out/scratch.zarr`, a scratch copy. This command writes it:
 
 ```bash
-export FIRECUBE_STORAGE_TYPE=local
-export FIRECUBE_TARGET_PATH=/data/products
+firecube ingest quickstart_plugin \
+  --input-data "file://${PWD}/sample_data" \
+  --target "file://${PWD}/out/scratch.zarr" \
+  --product-name quickstart_plugin \
+  --write-mode direct
 ```
 
-For S3 storage, set `type = "s3"` and `bucket` in the `[storage]` section.
+## Step 1: Preview The Deletion
 
-If no base is set, the run exits 2 before it deletes or previews any record:
+Pass exactly one of `--target` and `--all-products`. A dry run reads only. It leaves the store unchanged and asks no confirmation.
+
+=== "CLI"
+
+    ```bash
+    firecube chunks delete \
+      --target "file://${PWD}/out/scratch.zarr" \
+      --dry-run
+    ```
+
+    ```text
+
+    DRY RUN - Would delete:
+      Chunks: 1
+      Products: quickstart_plugin
+    Records without storage objects: 1 (their data stays in storage; use firecube chunks delete-span to delete span data)
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductChunks.delete_plan", "preview") }}
+
+Add a filter to narrow the deletion. Run the preview again to see its effect.
+
+| Option | Selects |
+|---|---|
+| `--pattern <glob>` | Records whose key matches the glob. Repeat the option for more globs. |
+| `--range <start>,<end>` | Records written between two dates, as `YYYY-MM-DD`. |
+| `--start-date`, `--end-date` | Records written after or before one date. |
+| `--time-range <start>:<end>` | Spans whose data time overlaps the range, in ISO 8601. |
+| `--type <type>` | Records of the type `chunk` or `meta`. |
+| `--meta <key>=<value>` | Records whose metadata holds the value. |
+
+Two options change what the command deletes from each match. Current writers record no storage objects in span records, so the storage part deletes nothing. `--storage-only` and the storage part of `chunks delete` act on span records that name storage objects.
+
+| Option | Deletes |
+|---|---|
+| `--manifest-only` | The records. The storage objects stay. |
+| `--storage-only` | The storage objects. The records stay. |
+
+To act on every product under the storage base, pass `--all-products` instead of `--target`. Set `type` and a base in the `[storage]` section of `config.toml`. Then the preview lists each product with its URI.
+
+## Step 2: Delete The Records
+
+!!! warning "A deleted record cannot return"
+    Read the counts of step 1 before this step.
+
+Run the command again without `--dry-run`. Add `--yes-i-really-mean-it` to skip the question. Off a terminal, the command reads the answer from standard input. It exits 130 when the input is empty.
+
+=== "CLI"
+
+    ```bash
+    firecube chunks delete \
+      --target "file://${PWD}/out/scratch.zarr" \
+      --yes-i-really-mean-it
+    ```
+
+    ```text
+
+    Deleted 1 chunks
+    Records without storage objects: 1 (their data stays in storage; use firecube chunks delete-span to delete span data)
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductChunks.delete", "run") }}
+
+## Step 3: Verify The Result
+
+List the records of the product. The deleted records are gone.
+
+=== "CLI"
+
+    ```bash
+    firecube chunks list --target "file://${PWD}/out/scratch.zarr"
+    ```
+
+    ```text
+    No chunks found matching criteria.
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductRecords.list_spans", "list-deleted") }}
+
+List the arrays of the group. The data of the deleted span stays in the store.
+
+```bash
+ls out/scratch.zarr/default
+```
 
 ```text
---all-products scans the base URI of the [storage] configuration, and none is set. Define [storage] in config.toml, or pass --target.
+firecube_timestamp_state
+humidity_pct
+latitude
+longitude
+temperature_c
+timestamp
 ```
-
-A base without a storage type exits 2 too. The same holds for a storage type without a base.
-
-The run prints the base on stderr and skips each product that records no label. In a shell with no terminal, a real run needs `--yes-i-really-mean-it`. Without the flag it exits 2.
-
-### Stop The Writers
-
-`chunks delete` refuses while any attempt marker exists under `.firecube/attempts/`. This includes the marker of an abandoned run. The marker of an ended run stays until the stale sweep clears it. See [A Marker Blocks The Deletion](delete.md#a-marker-blocks-the-deletion).
-
-Check that no writer uses the product. Then inspect the tracked records:
-
-```bash
-firecube chunks list --target "file:///data/products/MY_PRODUCT.zarr" --include-span
-```
-
-## Delete Tracked Records And Storage
-
-Preview first:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --dry-run
-```
-
-Expected output:
-
-```text
-DRY RUN - Would delete:
-  Chunks: 2
-  Products: MY_PRODUCT
-Records without storage objects: 2 (their data stays in storage; use firecube chunks delete-span to delete span data)
-```
-
-Span, run and schema records have no storage objects of their own. `chunks delete` deletes these records and leaves the data they describe in place. To delete span data, use [`delete-span`](delete.md#delete-storage-chunks-from-spans).
-
-If the dry run matches your intent, delete:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --yes-i-really-mean-it
-```
-
-Expected output:
-
-```text
-Deleted 2 chunks
-Records without storage objects: 2 (their data stays in storage; use firecube chunks delete-span to delete span data)
-```
-
-Check the result:
-
-```bash
-firecube chunks list --target "file:///data/products/MY_PRODUCT.zarr"
-```
-
-Expected output:
-
-```text
-No chunks found matching criteria.
-```
-
-## Delete Records Only
-
-Use `--manifest-only` when the storage data must stay and Firecube must forget the tracked records:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --manifest-only \
-  --yes-i-really-mean-it
-```
-
-Expected output:
-
-```text
-Deleted 2 chunks
-```
-
-## Delete By Date Range
-
-Preview a date range:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --range 2024-03-01,2024-03-02 \
-  --dry-run
-```
-
-Delete it:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --range 2024-03-01,2024-03-02 \
-  --yes-i-really-mean-it
-```
-
-`--start-date`, `--end-date` and `--range` filter by the timestamp of the record. To check the coverage of a span first, run `chunks list --include-span`.
-
-To filter by the data time that each span covers, use `--time-range`:
-
-```bash
-firecube chunks delete \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --time-range 2024-03-01:2024-03-02 \
-  --dry-run
-```
-
-`--time-range` selects spans whose data-time window overlaps the range. Use it when you know the data timestamps but not the timestamps of the records.
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `--all-products scans the base URI of the [storage] configuration, and none is set.` (exit 2) | The run has `--all-products` and the configuration names no base. | Set a storage type and a base. See [Storage Setup For `--all-products`](#storage-setup-for-all-products). Or pass `--target <product URI>`. |
-| `Provide exactly one of --target or --all-products.` (exit 2) | The run has neither flag, or both. | Pass `--target <product URI>` or `--all-products`. |
-| `Confirmation required: --all-products deletes across all products.` (exit 2) | The shell has no terminal and the run lacks `--yes-i-really-mean-it`. | Run a dry run first. Then add `--yes-i-really-mean-it`. |
-| Access denied or no credentials for an `s3://` product | The URI does not supply S3 credentials. | Make credentials available to the default driver. Set the endpoint in the storage configuration if you use one. |
-| `Cannot run ... for product ...` names a claim or a run | A writer owns a write domain, or an attempt marker exists. | Follow [A Marker Blocks The Deletion](delete.md#a-marker-blocks-the-deletion). Use [Recover Runs And Claims](recover.md) for a claim. |
+| `Provide exactly one of --target or --all-products.` (exit 2) | The command has neither option, or both. | Pass `--target <product URI>` or `--all-products`. |
+| `--all-products scans the base URI of the [storage] configuration, and none is set.` (exit 2) | The configuration names no storage base. | Define `[storage]` in `config.toml`, or pass `--target`. |
+| `Confirmation required: --all-products deletes across all products.` (exit 2) | The shell has no terminal and the command lacks the flag. | Preview with `--dry-run`. Then add `--yes-i-really-mean-it`. |
+| `Aborted!` (exit 130) | The question had no answer. | Add `--yes-i-really-mean-it`. |
+| `Cannot specify both --manifest-only and --storage-only` (exit 1) | The two options exclude each other. | Pass one of them. |
+| `No chunks found matching the given criteria.` | No record matches the filters. The note names the time axis that the option filters. | Use `--range` for the time of the record. Use `--time-range` for the data time. |
+| `Cannot run delete_chunks for product …: run(s) hold an attempt marker` (exit 1) | A run that has not ended holds a marker. | Run the command that the message prints, after you stop the writer. See [Recover After A Crash](../recover/recover-after-a-crash.md). |
+| Access denied on an `s3://` product | The URI carries no credentials. | Make the credentials available to the command. |
 
-## Next Steps
+## What's Next
 
-- **Task:** [Delete Spans And Reingest A Range](delete.md). Delete the data that a span wrote, or replace a range.
-- **Task:** [Inspect ChunkManager State](inspect.md). Find records before deletion.
-- **Next task:** [Checkpoint](compact.md). Write the checkpoint at once after cleanup.
+- **Next task:** [Delete The Data Of A Span](delete-the-data-of-a-span.md) deletes the data that a span wrote.
+- **Task:** [List Records](list-records.md) finds the records before a deletion.
+- **Task:** [Rebuild The Checkpoint](../recover/rebuild-the-checkpoint.md) writes the checkpoint at once after a cleanup.
+- **Concept:** [Control Plane](../../concepts/control-plane.md) explains the kinds of record.
+- **Reference:** [CLI Reference](../../reference/cli.md) lists every option of `chunks delete`.

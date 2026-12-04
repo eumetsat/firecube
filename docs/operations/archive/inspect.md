@@ -1,118 +1,139 @@
-# Inspect And Validate Archives
+# Inspect An Archive
 
-This page is for the operator who holds an archive file. After it, you can read the metadata of the archive, list its contents and validate its integrity before a transfer or a restore.
+Operators use this task to read an archive file before they move it or restore it. After it, you know what the archive holds and whether the file is intact.
 
-The examples use a zip archive. The commands take a `.tgm` file with the same flags. The `.tgm` output is in [Work With Tensogram Archives](tensogram.md#inspect-a-tensogram-archive).
+## Before You Begin
+
+- Hold the archive as a local file. The three commands take no storage options and refuse a remote URI.
+- To read a Tensogram archive, install the extra with `uv pip install 'firecube[tensogram]'`.
+
+The examples run in the directory of the learning path, `/tmp/firecube-docs` or any directory built the same way. The archive is `archives/quickstart_plugin.zip`, and the Tensogram archive is `archives/quickstart_plugin.tgm`. [Create A Full Archive](create-a-full-archive.md) writes both.
+
+## Step 1: Read The Metadata
+
+Print the format, the size, the marker and the variables of each group. The line `Mode` reads `full` for a full archive.
 
 ```bash
-ARCHIVE_URI="file:///data/archives/MY_PRODUCT.zip"
+firecube archive info \
+  --archive "file://${PWD}/archives/quickstart_plugin.zip"
 ```
-
-The archive must be a local file. The three commands take no storage flags.
-
-## Show Metadata
-
-```bash
-firecube archive info --archive "$ARCHIVE_URI"
-```
-
-Expected output resembles:
 
 ```text
-Path:           /data/archives/MY_PRODUCT.zip
+Path:           /tmp/firecube-docs/archives/quickstart_plugin.zip
 Format:         zip
-Size:           0.01 MB
-Entries:        18
-Groups:         (root), data
+Size:           0.04 MB
+Entries:        50
+Mode:           full
+Version:        archive-create-27ec0321-4805-4015-a26b-6e7b64ed9121
+Previous release: -
+Previous backup URI: -
+Deleted keys:   0
+Groups:         (root), default
 Control-plane:  present
 
-Group: data
+Group: default
   Variables:
-    temperature: shape=[4, 2, 3] dtype=float64 chunks=[4, 2, 3] codec=zstd
+    firecube_timestamp_state: shape=[4] dtype=uint8 chunks=[3] codec=zstd
+    humidity_pct: shape=[4, 2, 3] dtype=float64 chunks=[3, 2, 3] codec=zstd
+    latitude: shape=[2] dtype=float64 chunks=[2] codec=zstd
+    longitude: shape=[3] dtype=float64 chunks=[3] codec=zstd
+    temperature_c: shape=[4, 2, 3] dtype=float64 chunks=[3, 2, 3] codec=zstd
+    timestamp: shape=[4] dtype=int64 chunks=[3] codec=zstd
 ```
 
-For an archive that has a marker, the output adds the lines `Mode:`, `Version:`, `Previous release:`, `Previous backup URI:` and `Deleted keys:`. See [Inspect And Validate A Backup](incremental-backups.md#inspect-and-validate-a-backup).
+An incremental archive prints the same lines with `Mode: incremental`. See [Create An Incremental Archive](create-an-incremental-archive.md#step-3-read-the-marker). Add `--format json` for scripts. The JSON object has the keys `path`, `format`, `size_bytes`, `entries`, `groups`, `has_controlplane`, `marker` and `group_details`.
 
-Use JSON for scripts:
+## Step 2: List The Contents
+
+Print each group as an xarray dataset. Add `-f json` to print every variable of each group as JSON.
 
 ```bash
-firecube archive info --archive "$ARCHIVE_URI" --format json
+firecube archive list \
+  --archive "file://${PWD}/archives/quickstart_plugin.zip"
 ```
-
-`archive info` offers the formats `table` and `json`. The JSON object has the keys `path`, `format`, `size_bytes`, `entries`, `groups`, `has_controlplane`, `marker` and `group_details`.
-
-## List Contents
-
-```bash
-firecube archive list --archive "$ARCHIVE_URI"
-```
-
-The command prints each group as an xarray dataset. Expected output resembles:
 
 ```text
 Groups: 1
 
-Group: (root)
-<xarray.Dataset> Size: 192B
-Dimensions:      (time: 4, y: 2, x: 3)
-Dimensions without coordinates: time, y, x
+Group: default
+<xarray.Dataset> Size: 460B
+Dimensions:                   (timestamp: 4, latitude: 2, longitude: 3)
+Coordinates:
+  * timestamp                 (timestamp) datetime64[ns] 32B 2024-07-01 ... 2...
+  * latitude                  (latitude) float64 16B 50.0 51.0
+  * longitude                 (longitude) float64 24B 7.0 8.0 9.0
 Data variables:
-    temperature  (time, y, x) float64 192B dask.array<chunksize=(4, 2, 3), meta=np.ndarray>
+    firecube_timestamp_state  (timestamp) uint8 4B dask.array<chunksize=(3,), meta=np.ndarray>
+    humidity_pct              (timestamp, latitude, longitude) float64 192B dask.array<chunksize=(3, 2, 3), meta=np.ndarray>
+    temperature_c             (timestamp, latitude, longitude) float64 192B dask.array<chunksize=(3, 2, 3), meta=np.ndarray>
+Attributes:
+    title:    Sample Data for Quickstart Plugin
 ```
 
-Add `-f json` to print every variable of each group as JSON. The output starts with the keys `format` and `groups`.
+## Step 3: Validate The Archive
 
-## Root Group Label
-
-If the archive holds the root group of the source product, the commands label that group `(root)`. `archive info` and `archive list` print `Group: (root)`. `archive info` prints `(root)` in the `Groups:` line. `archive create` prints it in its own `Groups:` line.
-
-## Validate Integrity
+Validate the file. The command tests the CRC of every entry and that the archive opens as Zarr. The option `--quick` skips the CRC test.
 
 ```bash
-firecube archive validate --archive "$ARCHIVE_URI"
+firecube archive validate \
+  --archive "file://${PWD}/archives/quickstart_plugin.zip"
 ```
-
-Expected output:
 
 ```text
-VALID: /data/archives/MY_PRODUCT.zip (no issues)
+VALID: /tmp/firecube-docs/archives/quickstart_plugin.zip (no issues)
 ```
 
-The command validates the CRC of every entry. It also validates that the archive opens as Zarr. Use `--quick` to skip the CRC step:
+The command exits 1 and prints `INVALID` when it finds an issue. Add `-f json` to print the result as JSON.
+
+## Step 4: Inspect A Tensogram Archive
+
+The three commands take a `.tgm` file with the same options. Skip this step for a zip archive.
 
 ```bash
-firecube archive validate --archive "$ARCHIVE_URI" --quick
+firecube archive info \
+  --archive "file://${PWD}/archives/quickstart_plugin.tgm"
 ```
-
-Add `-f json` to print the result as JSON:
-
-```json
-{
-  "path": "/data/archives/MY_PRODUCT.zip",
-  "valid": true,
-  "issues": []
-}
-```
-
-A file that is not a zip archive is invalid. The command exits with code 1:
 
 ```text
-INVALID: /data/archives/BAD.zip (1 issue(s))
-  not a zip file: File is not a zip file
+Path:           /tmp/firecube-docs/archives/quickstart_plugin.tgm
+Format:         v1 (multi-group)
+Size:           0.01 MB
+Groups:         default
+Control-plane:  present
+
+Group: default
+  Source:    file:///tmp/firecube-docs/out/quickstart_plugin_out.zarr
+  Archived:  2026-12-04T11:32:41.227082+00:00
+  Codec:     zstd
+  Variables:
+    firecube_timestamp_state: shape=[4] dtype=uint8 chunks=[3]
+    humidity_pct: shape=[4, 2, 3] dtype=float64 chunks=[3, 2, 3]
+    temperature_c: shape=[4, 2, 3] dtype=float64 chunks=[3, 2, 3]
 ```
 
-`archive validate` tests one file. A restore of a backup chain tests the whole chain. See [Back Up A Product With Incremental Backups](incremental-backups.md).
+```bash
+firecube archive validate \
+  --archive "file://${PWD}/archives/quickstart_plugin.tgm"
+```
+
+```text
+VALID: /tmp/firecube-docs/archives/quickstart_plugin.tgm (2 message(s), no issues)
+```
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `Archive not found: …` (exit 1) | The archive path is wrong, or the create failed. | Correct `ARCHIVE_URI`, or run `archive create` again. |
-| `Remote .zip artifacts not yet supported` (exit 1) | The `--archive` value is a remote URI. | Copy the file to local disk. |
+| `Archive not found: …` (exit 1) | The path is wrong, or the create failed. | Correct the path, or run `archive create` again. |
+| `Remote .zip artifacts not yet supported` (exit 1) | `--archive` names a remote URI. | Copy the file to local disk. |
 | `INVALID: …` (exit 1) | The archive is incomplete or corrupt. | Create the archive again from the source product. |
-| `requires the tensogram extras` | The archive is a `.tgm` file, and the tensogram extra is not installed. | See [Work With Tensogram Archives](tensogram.md#prerequisites). |
+| `Archive contains no messages.` | The `.tgm` file holds no message. | Create the archive again from the source product. |
+| `requires the tensogram extras` | The archive is a `.tgm` file, and the extra is missing. | Install `firecube[tensogram]`. |
 
-## Next Steps
+## What's Next
 
-- **Task:** [Create Archives](create.md). Rebuild or replace an archive.
-- **Next task:** [Restore Archives](restore.md). Restore a validated archive to a Zarr product.
+- **Next task:** [Restore An Archive](restore-an-archive.md) writes a validated archive back to a Zarr store.
+- **Task:** [Create A Full Archive](create-a-full-archive.md) writes the archive again.
+- **Task:** [Read An Archive With Xarray](read-a-release-with-xarray.md) opens the data without a restore.
+- **Concept:** [Archives](../../concepts/versioning/archives.md) explains the marker that `archive info` prints.
+- **Reference:** [CLI Reference](../../reference/cli.md) lists every option of `archive info`, `archive list` and `archive validate`.

@@ -1,89 +1,75 @@
 # Verify The Resolved Index
 
-This page is for operators who must verify that the resolved-index record of a Zarr product is sound. After it, you can run `firecube zarr index verify`, read each verdict and compare the record with a plugin.
+Operators use this task to verify that the resolved-index record of a Zarr product is sound. After it, they can read each verdict of `firecube zarr index verify` and compare the record with a plugin.
 
-## Prerequisites
+## Before You Begin
 
-- Install Firecube and activate its virtual environment.
 - Make sure that the store records a product label. See [Adopt A Foreign Store](../adopt-a-foreign-store.md).
-- Know the plugin that owns the product, if you want to compare the record with its declaration.
+- Know the plugin that owns the product, to compare the record with its declaration in step 2.
 
-## Verify The Record
+The examples run in the directory of the learning path, `/tmp/firecube-docs`, or in any directory built the same way. They verify `out/indexed.zarr`, a product that `firecube zarr preallocate` created. On S3, substitute your target URI.
 
-```bash
-firecube zarr index verify \
-  --target file:///data/products/my_product.zarr
-```
+The name `my_plugin` stands for your own plugin that declares [`index_spec()`][firecube.plugin_sdk.DirectZarrIngestor.index_spec]. The outputs come from an example run.
 
-Expected output resembles:
+## Step 1: Verify The Record
 
-```text
-VERIFIED resolved index e005a8267701c3fe
-```
+The command verifies that the record can be read, is not in the legacy format and matches the root attributes of the product. It leaves the store unchanged and takes no claim.
 
-The command verifies that the record can be read, is not in the legacy format and matches the root attributes of the product. It writes nothing and takes no claim. See [The Record](../../../concepts/output-formats/zarr/resolved-index.md#the-record).
+=== "CLI"
 
-If the root attributes hold no hash, the command prints one line before the verdict and exits 0:
+    ```bash
+    firecube zarr index verify --target "file://${PWD}/out/indexed.zarr"
+    ```
 
-```text
-root attr will be re-mirrored on next `ensure` — this is the expected repair path when only the on-disk record exists, not drift
-VERIFIED resolved index e005a8267701c3fe
-```
+    ```text
+    VERIFIED resolved index e005a8267701c3fe
+    ```
 
-The line is not an error. `zarr index rebuild` writes the mirror again. See [Rebuild The Resolved Index](rebuild.md).
+=== "Python"
 
-## Compare The Record With A Plugin
+    {{ python_example("ProductZarrIndex.verify", "verify") }}
 
-Pass `--plugin` to name the plugin that owns the product:
+## Step 2: Compare The Record With A Plugin
 
-```bash
-firecube zarr index verify \
-  --target file:///data/products/my_product.zarr \
-  --plugin my_plugin
-```
+Pass `--plugin` to name the plugin that owns the product. The command compares the hash that the plugin declares with the hash of the record. If the plugin needs an option to declare its index, add `--option <name>=<value>`. The option `--option` needs `--plugin`.
 
-The command compares the hash that the plugin declares with the record. A difference is index drift, and the command exits 1:
+=== "CLI"
 
-```text
-index drift — plugin resolved-index identity hash fdcce8bb differs from on-disk record e005a826
-```
+    ```bash
+    firecube zarr index verify \
+      --target "file://${PWD}/out/indexed.zarr" \
+      --plugin my_plugin
+    ```
 
-If the plugin needs an option to declare its index, pass each option once with `--option KEY=VALUE`. `--option` needs `--plugin`. Without the option, a plugin such as `mtg_fci_l1c` refuses:
+    ```text
+    VERIFIED resolved index e005a8267701c3fe
+    ```
 
-```text
-Error: Plugin 'mtg_fci_l1c' failed to resolve index_spec: product_type is required. Pass --option product_type=FDHSI or --option product_type=HRFI.
-```
+=== "Python"
 
-```bash
-firecube zarr index verify \
-  --target file:///data/products/my_product.zarr \
-  --plugin mtg_fci_l1c \
-  --option product_type=FDHSI \
-  --option time_epoch=2024-01-01 \
-  --option time_slots=3
-```
+    {{ python_example("ProductZarrIndex.verify", "verify-plugin") }}
 
-[`firecube zarr index verify`](../../../reference/cli.md#firecube-zarr-index-verify) lists every option.
+## Failure Recovery
 
-## Read The Verdict
+Each row names a verdict of the command.
 
-| Output | Exit | Meaning | Recovery |
-|---|---|---|---|
-| `VERIFIED resolved index <hash>` | 0 | The record is sound. | None. |
-| `No index record found` | 1 | The store holds no record and no root attribute hash. | Run `zarr index rebuild`. See [Rebuild The Resolved Index](rebuild.md). |
-| `resolved-index record is not valid JSON` | 1 | The file `.firecube/index/current.json` is corrupt. | See [Recover The Resolved Index](recover.md#recover-a-corrupted-record). |
-| `Legacy index record detected at …` | 1 | Only the legacy slot-index record exists. | See [Migrate A Legacy Record](rebuild.md#migrate-a-legacy-record). |
-| `attrs drift — root attr has resolved-index identity hash but no on-disk record` | 1 | The root attribute holds a hash and the record is gone. | See [Recover The Resolved Index](recover.md#recover-a-missing-record-with-a-root-hash). |
-| `attrs drift — root attr diverges from on-disk record` | 1 | The root attribute differs from the record. | See [Recover The Resolved Index](recover.md#recover-from-attrs-drift). |
-| `index drift — plugin resolved-index identity hash … differs from on-disk record …` | 1 | The plugin declares another index than the record holds. | Use the plugin that wrote the product, with its original options. |
-| `Plugin '…' failed to resolve index_spec` | 2 | The plugin declares no index or fails to resolve it. | Review the plugin and its `--option` values. |
-| `Unknown plugin '…'` | 1 | No plugin has that name. | Run `firecube plugins list`. |
-| `--option requires --plugin` | 2 | The command received `--option` without `--plugin`. | Add `--plugin`. |
-| `records no product label` | 2 | The store records no label. | Run `firecube adopt`. |
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `No index record found` (exit 1) | The store holds no record and no root attribute hash. | See [Rebuild The Resolved Index](rebuild.md). |
+| `resolved-index record is not valid JSON` (exit 1) | The file `.firecube/index/current.json` is corrupt. | See [Recover A Corrupted Record](recover-a-corrupted-record.md). |
+| `Legacy index record detected at …` (exit 1) | Only the legacy slot-index record exists. | See [Migrate A Legacy Resolved Index](migrate-a-legacy-resolved-index.md). |
+| `attrs drift — root attr has resolved-index identity hash but no on-disk record` (exit 1) | The root attribute holds a hash and the record is gone. | See [Recover A Missing Record With A Root Hash](recover-a-missing-record-with-a-root-hash.md). |
+| `attrs drift — root attr diverges from on-disk record` (exit 1) | The root attribute differs from the record. | See [Recover From Attrs Drift](recover-from-attrs-drift.md). |
+| `index drift — plugin resolved-index identity hash fdcce8bb differs from on-disk record e005a826` (exit 1) | The plugin declares another index than the record holds. | Use the plugin that wrote the product, with its original options. |
+| `root attr will be re-mirrored on next `ensure` …` (exit 0) | The record is sound and the root attributes hold no hash. | Run `firecube zarr index rebuild` to write the mirror. See [Rebuild The Resolved Index](rebuild.md). |
+| `Plugin '…' does not opt into parallel ingestion (index_spec() returned None). Nothing to verify.` (exit 2) | The plugin declares no index. | Name the plugin that wrote the product. |
+| `Unknown plugin '…'.` (exit 1) | No plugin has that name. | Run `firecube plugins list`. |
+| `--option requires --plugin` (exit 2) | The command received `--option` without `--plugin`. | Add `--plugin`. |
+| `records no product label` (exit 2) | The store records no label. | Run `firecube adopt`. See [Adopt A Foreign Store](../adopt-a-foreign-store.md). |
 
-## Next Steps
+## What's Next
 
-- **Next task:** [Rebuild The Resolved Index](rebuild.md) — write a missing record or migrate a legacy one
-- **Task:** [Recover The Resolved Index](recover.md) — recover from attrs drift or a corrupt record
-- **Task:** [Show The Resolved Index](show.md) — read the record
-- **Task:** [Adopt And Index](../adopt-and-index.md) — choose the next command
+- **Next task:** [Rebuild The Resolved Index](rebuild.md) writes a record that the store lacks.
+- **Task:** [Show The Resolved Index](show.md) prints the record.
+- **Concept:** [The Resolved Index](../../../concepts/output-formats/zarr/resolved-index.md) explains why a run refuses a changed declaration.
+- **Reference:** [`ProductZarrIndex.verify`][firecube.ProductZarrIndex.verify] lists the verdicts of [`IndexVerification`][firecube.IndexVerification].

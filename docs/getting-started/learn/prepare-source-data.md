@@ -41,7 +41,3 @@ URI of their parent directory to the plugin.
 
 - **[Run Ingestion](run-an-ingest.md)**: convert the four NetCDF files into one
   local Zarr product and inspect it.
-
-Run the three learning pages in a notebook:
-<a class="md-button notebook-download" href="../../try-it-in-a-notebook/try-it-in-a-notebook.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook (CLI)</a>
-<a class="md-button notebook-download" href="../../try-it-from-python-api/try-it-from-python-api.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook (Python API)</a>

@@ -1,73 +1,110 @@
 # Preallocate A Product
 
-Operators use `firecube zarr preallocate` to create or validate the shared schema of a Zarr product before workers start. After this page, you can preallocate a product, materialize an observed time axis and preview the resolved index.
+Operators use this task to create the shared schema of a Zarr product before any worker starts. After it, the product holds every declared array and a recorded resolved index.
 
-## Prerequisites
+## Before You Begin
 
-Meet the [shared prerequisites](run.md#before-you-start). Run this step once, before any worker starts.
+- Use a plugin that subclasses [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor]. Its time axis must have a fixed number of slots. See [Declare The Schema And Index](../../guides/plugins/direct-zarr.md#implement-the-plugin).
+- Choose the chunk or shard shape of every array first. A written array keeps its layout. See [Configure Zarr Chunking](../../guides/plugins/configure-zarr-chunking.md).
+- Stop every maintenance command of the product. The command refuses to run while one holds the exclusive claim.
 
-## Preallocate The Product
+The examples run in the directory of the learning path, `/tmp/firecube-docs`, or any directory built the same way. Use your own plugin instead of `my_plugin`, one that declares `index_spec()` with a time axis. The output comes from an example run. On S3, substitute your target URI.
 
-```bash
-firecube zarr preallocate <plugin> \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct
-```
+## Step 1: Preview The Preallocation
 
-The command is idempotent when the existing arrays match the declared schema. It fails when their shape, data type or chunk layout differs.
+!!! warning "A dry run ignores the maintenance claim"
+    Stop every maintenance command of the product before step 2.
 
-## Materialize An Observed Time Axis
+Add `--dry-run` to preview the arrays. The first line is the resolved index. Each group line names its window and its coordinate policy. The preview leaves the store unchanged.
 
-If the plugin declares a `TimeAxis.observed` axis, the coordinate values come from the source data. The declaration does not hold them. Materialize them before you start workers. Pass `--input-data` and the slot window to the same command:
+=== "CLI"
 
-```bash
-firecube zarr preallocate <plugin> \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --input-data file:///data/source \
-  --slot-start 0 \
-  --slot-end 432
-```
+    ```bash
+    firecube zarr preallocate my_plugin \
+      --target "file://${PWD}/out/cube.zarr" \
+      --product-name my_product \
+      --write-mode direct \
+      --dry-run
+    ```
 
-A worker refuses to write into a slot whose coordinate is unmaterialized. A skipped window therefore gives a loud error for each slot. It never misplaces data silently.
+    ```text
+    {"identity_hash":"7a98a1f62a8088fd97b034e737020fc53963107d1ad40c2f1a4c5ddd13dee485","index":{"groups":{"data":{"kind":"regular_time","params":{"cadence_s":1,"epoch":"2024-01-01T00:00:00Z","mode":"exact"},"size":1000}},"name":"my_plugin_index_v1","schema_version":"v1"},"recorded_at":"dry-run","recorded_by_run_id":"dry-run","schema_version":"v1"}
+    group data: window [0, 1000); policy=grid; items_in_window=1000; first=2024-01-01T00:00:00; last=2024-01-01T00:16:39; would write nominal grid values and stamp firecube_preallocated
+    ```
 
-`TimeAxis.grid` and `TimeAxis.explicit` axes are filled from the declaration alone. Skip this section for them.
+=== "Python"
 
-## Preallocate A Plugin With Engine-Owned Arrays
+    {{ python_example("ProductZarr.preallocate", "preview") }}
 
-If the plugin has engine-owned arrays, run the command with `--input-data` for the whole product. Omit the slot flags. Finish the preallocation before you start workers.
+## Step 2: Preallocate The Product
 
-- If the preallocation stops, run it again before ingest.
-- If new source slots arrive, preallocate them before ingest.
+Run the command without `--dry-run`. The command records the product label from `--product-name`. It is idempotent when the existing arrays match the declared schema.
 
-## Preview The Resolved Index
+If the plugin declares engine-owned arrays or an observed time axis, add `--input-data <source URI>`. See [Declare Engine-Owned Arrays](../../guides/plugins/declare-engine-owned-arrays.md) and [`TimeAxis.observed`][firecube.plugin_sdk.TimeAxis.observed]. A plugin with an observed time axis also takes the window of slots with `--slot-start` and `--slot-end`.
 
-Add `--dry-run` to inspect the resolved index. The command writes no file and no control-plane record.
+=== "CLI"
 
-```bash
-firecube zarr preallocate <plugin> \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --dry-run
-```
+    ```bash
+    firecube zarr preallocate my_plugin \
+      --target "file://${PWD}/out/cube.zarr" \
+      --product-name my_product \
+      --write-mode direct
+    ```
 
-The output is the JSON format of `firecube zarr index show -f json`. The command creates no Zarr array, no claim file and no index record.
+    ```text
+    resolved index: created
+    array data/data: created
+    array data/lat: created
+    array data/timestamp: created (regular coord materialization)
+    {
+      "status": "ok",
+      "plugin": "my_plugin",
+      "product": "my_product",
+      "target": "file:///tmp/firecube-docs/out/cube.zarr",
+      "groups": {
+        "data": 1000
+      }
+    }
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.preallocate", "run") }}
+
+## Step 3: Verify The Run
+
+List the runs of the product. The run `preallocate:<id>` must have the status `complete`.
+
+=== "CLI"
+
+    ```bash
+    firecube chunks runs list --target "file://${PWD}/out/cube.zarr"
+    ```
+
+    ```text
+    Run ID                               Status     State    Parts Events
+    --------------------------------------------------------------------------------
+    preallocate:b786bbaafc674de9         complete   active   2     3     
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductRecords.list_runs", "list-preallocate-runs") }}
 
 ## Failure Recovery
 
-For the messages `engine-owned arrays [...] are not materialized` and a schema mismatch, see [Fix A Refused Slot Range](fix-refused-slot-range.md#refusals-of-a-worker).
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `engine-owned arrays [...] take their values from inspect_item on every source item; pass --input-data` (exit 2) | The plugin declares engine-owned arrays, and the command has no source. | Add `--input-data <source URI>`. |
+| `engine-owned arrays [...] are not materialized in the target` (from a worker) | The preallocation did not write the arrays, or it stopped early. | Run the command again with `--input-data <source URI>` before you start workers. |
+| `Product label '...' is refused: the product at ... records the label '...'` (exit 2) | The target records another label than the one you gave. | Give the recorded label, or choose another target. |
+| `plugin declares incompatible resolved index` (exit 1) | The stored index differs from the index of the plugin. The message lists each field that differs. | Use the plugin that created the product, or choose another target. |
+| `Plugin '...' does not support slot-range parallelism` | The plugin is not a [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor]. | Choose a plugin that subclasses it. |
+| The command exits 1 and names the owner of the exclusive maintenance claim. | A maintenance command holds the claim. | Wait for the command to end. Then run step 2 again. |
 
-## Next Steps
+## What's Next
 
-- **Next task:** [Plan Slot Ranges](plan-slot-ranges.md) - plan the ranges of the preallocated product
-- **Task:** [Run Parallel Zarr Writes](run.md) - see the four steps in order
-- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action
+- **Next task:** [Plan Slot Ranges](plan-slot-ranges.md) gives each worker one range of the preallocated product.
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) finds a refusal message and its action.
+- **Concept:** [How Parallel Writes Stay Safe](../../concepts/parallel-writes/index.md) explains why disjoint ranges are safe.
+- **Reference:** [`firecube zarr preallocate`](../../reference/cli.md) lists every option.

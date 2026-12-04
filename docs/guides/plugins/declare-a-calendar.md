@@ -264,7 +264,7 @@ A `GenericZarrIngestor` plugin declares no calendar. The steps for that class ar
 | Running `firecube ingest` into a target that is not preallocated | Run `firecube zarr preallocate` first. |
 | Declaring `TimeAxis.observed` with a calendar | Use `TimeAxis.grid` with dates on the grid. |
 | Preallocating again after you change the epoch, `units` or calendar | Firecube refuses and writes no data. Keep the declaration, or preallocate a new target. |
-| Archiving a calendar cube with `--archive-format tensogram` | Use the default zip format. Tensogram carries no CF time encoding, so Firecube refuses a cube with a non-Gregorian time coordinate. See [Work With Tensogram Archives](../../operations/archive/tensogram.md). |
+| Archiving a calendar cube with `--archive-format tensogram` | Use the default zip format. Tensogram carries no CF time encoding, so Firecube refuses a cube with a non-Gregorian time coordinate. See [Create A Full Archive](../../operations/archive/create-a-full-archive.md). |
 | Filtering a `360_day` store with `firecube chunks list --time-range` or `firecube chunks delete --time-range` | Firecube reads the recorded span bounds as Gregorian dates. If a bound is not a Gregorian date, such as 30 February, the command exits with an error that names the span. `delete` removes nothing. |
 
 ## Next Steps

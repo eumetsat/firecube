@@ -26,7 +26,7 @@ yields. See [Records](python-api.md#firecube.ProductRecords).
 
 **ChunkManager record** — A control-plane record about a run, a span or a claim.
 It is not a Zarr chunk. See
-[Record Kinds](../concepts/control-plane.md#record-kinds).
+[Runs, Spans And Records](../concepts/control-plane.md#runs-spans-and-records).
 
 **Claim** — A record that gives one owner the right to write one write domain.
 See [Runs, Claims And Staleness](../concepts/runs-and-claims.md#claims).

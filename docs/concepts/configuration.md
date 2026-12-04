@@ -30,7 +30,7 @@ The product label has a third order. [Product Label](product-label.md) owns it.
 
 ## Settings In Python
 
-[`open_product`][firecube.open_product] takes its storage settings from `driver=`, which [`StorageDriverConfig.from_options`][firecube.StorageDriverConfig.from_options] builds.
+[`open_product`][firecube.open_product] takes its storage settings from `driver=`, which [`StorageDriverConfig.from_options`][firecube.StorageDriverConfig.from_options] builds. [`open_product`][firecube.open_product] reads no `FIRECUBE_*` variable and no config file. With the `fsspec` driver, a setting that `driver=` leaves out can come from the `AWS_*` environment.
 
 ```python
 import os
@@ -95,7 +95,7 @@ label_allowlist = ["frp_variant", "custom_label"]        # metadata keys that be
 A `[plugins.<name>]` section applies only when the CLI environment has that plugin. A value under `[storage]` can hold `${VAR}`. Firecube replaces it with the environment variable when it loads the file.
 
 !!! note "Limits"
-    The CLI rejects a file that `--config-file` names when the file holds an unknown section. The CLI accepts other sections in the default file. [Configuration Reference](../reference/config.md) lists the accepted sections.
+    `firecube ingest`, `firecube zarr preallocate` and `firecube zarr slots` reject a file that `--config-file` names when the file holds an unknown section. [Configuration Reference](../reference/config.md) lists the accepted sections.
 
 ## What's Next
 

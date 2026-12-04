@@ -38,7 +38,7 @@ reads a `StoreView` and returns a `ZarrMetadataPlan`. To write one, follow
 ## See Also
 
 - [Write A Zarr Metadata Revision](../guides/plugins/write-a-zarr-metadata-revision.md)
-- [Apply A Zarr Metadata Revision](../operations/zarr/apply-a-metadata-revision.md):
+- [Apply A Plugin Metadata Revision](../operations/zarr/apply-a-metadata-revision.md):
   apply a Zarr metadata revision
 - [Control-Plane Spec](control-plane-spec.md): the journal that a run of a
   Zarr metadata revision writes

@@ -1,77 +1,73 @@
 # List And Show Releases
 
-Operators use `firecube release list` and `firecube release show` to find the releases of a product and to read one record.
+Operators use this task to find the releases of a product and to read one release record. After it, you know the current release and the artifact of each release.
 
-## Prerequisites
+## Before You Begin
 
-- Make sure that the store records a product label. If it records none, the
-  command exits 2. See the row `records no product label` of
-  [Failure Recovery](create.md#failure-recovery).
+- Make sure that the store records a product label. The cube of [Run Ingestion](../../getting-started/learn/run-an-ingest.md) does.
 
-Both commands read only. They take no claim and write nothing.
+The commands read the release records and leave the product unchanged. The examples run in the directory of the learning path, `/tmp/firecube-docs` or any directory built the same way. The cube is `out/quickstart_plugin_out.zarr`. It holds the releases `1.0.0` and `1.1.0`. On S3, substitute your target URI.
 
-## List The Releases
+## Step 1: List The Releases
 
-```bash
-firecube release list \
-  --target "file:///data/products/MY_PRODUCT.zarr"
-```
+The command prints one line for each release, oldest first. The `*` mark names the current release. A product with no release prints `No releases` and exits 0.
 
-The command prints one line per release, oldest first. A `*` marks the current
-release:
+=== "CLI"
 
-```text
-* 2.0.0  2026-11-11T16:23:36+00:00  kind=copied  snapshot=6071b204800edd1a…
-```
+    ```bash
+    firecube release list --target "file://${PWD}/out/quickstart_plugin_out.zarr"
+    ```
 
-A product with no release prints `No releases` and exits 0.
+    ```text
+      1.0.0  2026-12-04T11:26:53+00:00  kind=copied  snapshot=ed14fad6dde9795abc43d8007cfd0f7ecfcb12e9829bb0213b4660b215d8c132
+    * 1.1.0  2026-12-04T11:26:53+00:00  kind=copied  snapshot=95dfb455d367bcf65e5a1f121fcca43064d578a9394291ee2e2356221fc7cfa9
+    ```
 
-With `-f json`, the keys are `current` and `releases`. The value of `current` is
-the current version, or `null`. Each entry of `releases` holds `version`,
-`created_at`, `created_at_iso`, `kind`, `snapshot`, `inventory`, `artifact`,
-`metadata_revisions`, `note` and `created_by_run`. For a product with no
-release, `current` is `null` and `releases` is empty.
+=== "Python"
 
-## Show One Release
+    {{ python_example("ProductRecords.list_releases", "list-two-releases") }}
 
-Show one release with its note and its metadata revisions:
+## Step 2: Show One Release
 
-```bash
-firecube release show 2.0.0 \
-  --target "file:///data/products/MY_PRODUCT.zarr"
-```
+Name the version to read its record. Without a version, the command shows the current release.
 
-Expected output:
+=== "CLI"
 
-```text
-Release:      2.0.0
-Created:      2026-11-11T16:23:36+00:00
-Kind:         copied
-Snapshot:     6071b204800edd1a…
-Inventory:    32ffcef45cf65a7c…
-Artifact:     file:///data/releases/MY_PRODUCT-2.0.0.zip
-Run:          release-b07646db-…
-Note:         units fixed
-Metadata revisions: 0
-```
+    ```bash
+    firecube release show 1.0.0 --target "file://${PWD}/out/quickstart_plugin_out.zarr"
+    ```
 
-Without a version, the command shows the current release. It exits 1 when the
-release does not exist. With `-f json`, the command prints the fields of one
-entry of the list above.
+    ```text
+    Release:      1.0.0
+    Created:      2026-12-04T11:26:53+00:00
+    Kind:         copied
+    Snapshot:     ed14fad6dde9795abc43d8007cfd0f7ecfcb12e9829bb0213b4660b215d8c132
+    Inventory:    5030e04003635bc1852b3555822f3fbb5afd459b767743ee7e02f43f6fbb5c96
+    Artifact:     file:///tmp/firecube-docs/releases/quickstart_plugin-1.0.0.zip
+    Run:          release-56002815-d95b-4189-ad1a-6d5f26280627
+    Note:         first release
+    Metadata revisions: 0
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductRecords.read_release", "show-first-release") }}
+
+The field `Artifact` names the zip file of a copied release. A pinned release shows `-`. The field `Metadata revisions` counts the Zarr metadata revisions that the product applied before the release.
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `product … has no release '…'` (exit 1) | The version does not exist. | Run `firecube release list`. Name a version from its output. |
-| `product … has no current release` (exit 1) | The product has no release, or no release is current. | Run `firecube release list`. Create a release, or name a version. |
+| `product … has no release '…'` (exit 1) | The version does not exist. | Run step 1. Name a version from its output. |
+| `product … has no current release` (exit 1) | The product has no release, or no release is current. | Run step 1. Create a release, or name a version. |
+| `records no product label` (exit 2) | The store records no label. | Run `firecube adopt`. See [Adopt A Foreign Store](../zarr/adopt-a-foreign-store.md). |
 
-The rows hold for `release show`, `release verify`, `release diff` and
-`release export`.
+The first two rows hold for `release show`, `release verify`, `release diff` and `release export`.
 
-## Next Steps
+## What's Next
 
-- **Next task:** [Create A Release](create.md) builds a release.
-- **Next task:** [Verify A Release](verify.md) verifies a release against its inventory.
+- **Next task:** [Verify A Release](verify-a-release.md) verifies the artifact of a release.
 - **Next task:** [Compare Releases](compare.md) shows what differs between releases.
-- **Task:** [Releases](index.md) lists the actions.
+- **Task:** [Create A Copied Release](create-a-copied-release.md) writes a release.
+- **Concept:** [Releases](../../concepts/versioning/releases.md) explains what a release names.

@@ -74,9 +74,9 @@ Preallocate the cube once and give each worker its own window of slots. The work
 
 A snapshot freezes the metadata of the cube. A release gives a version name to an inventory of every object, and you can verify it later. An archive packs the whole cube into one zip file.
 
-[Releases](operations/releases/index.md){ .md-button .md-button--primary }
-[Snapshots](operations/snapshots/index.md){ .md-button }
-[Archives](operations/archive/index.md){ .md-button }
+[Releases](operations/index.md#releases){ .md-button .md-button--primary }
+[Snapshots](operations/index.md#snapshots){ .md-button }
+[Archives](operations/index.md#archives){ .md-button }
 
 </div>
 
@@ -143,7 +143,7 @@ Every plugin in the registry is its own Python package. If your dataset is not l
 
     Change the chunk layout of a finished cube. Firecube copies the cube into a new one with the layout you choose. It compares the copy with the source bit for bit and leaves the source as it is.
 
-    [Rechunk a cube](operations/zarr/rechunk/index.md){ .md-button .md-button--primary }
+    [Rechunk a cube](operations/zarr/rechunk/plan-and-run.md){ .md-button .md-button--primary }
     [What a rechunk costs](concepts/zarr-products/rechunk.md){ .md-button }
 
     ![A cube is copied with a new chunk layout and the copy is compared with the source.](assets/images/home-rechunk-light.svg#only-light){ loading=lazy }

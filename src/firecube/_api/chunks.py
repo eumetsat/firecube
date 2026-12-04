@@ -279,10 +279,18 @@ class RunAbandonResult:
 
     Attributes:
         run_id: The run.
-        status: The status the run records after the call.
-        abandoned: `False` when the run was terminal already and kept its status.
-        released_claims: The claim domains deleted, sorted.
-        skipped_claims: The claim domains left because their owner is ambiguous or changed, sorted.
+        status: The status the run records after the call; with `dry_run`, the status it records now.
+        abandoned: `False` when the run was terminal already and kept its status, and always
+            `False` when `dry_run` is `True`, because nothing was abandoned.
+        released_claims: The claim domains deleted, sorted; empty when `dry_run` is `True`.
+        skipped_claims: The claim domains left because their owner is ambiguous or changed,
+            sorted; empty when `dry_run` is `True`.
+        dry_run: `True` when the call only previewed the abandon and wrote nothing.
+        damage: The reason the run's record is damaged, or `None`; set only when `dry_run` is `True`.
+        event_segments: The event segments the run holds; set only when `dry_run` is `True`.
+        confirmation_required: `True` when the run is damaged and holds event segments, so its
+            spans leave the records and the abandon needs `yes_i_really_mean_it`; set only when
+            `dry_run` is `True`.
     """
 
     run_id: str
@@ -290,6 +298,10 @@ class RunAbandonResult:
     abandoned: bool
     released_claims: tuple[str, ...]
     skipped_claims: tuple[str, ...]
+    dry_run: bool = False
+    damage: str | None = None
+    event_segments: int = 0
+    confirmation_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -347,15 +359,19 @@ class StaleClaimSweep:
 
 @dataclass(frozen=True)
 class CheckpointResult:
-    """The checkpoint `ProductChunkCompact.rebuild` wrote.
+    """The checkpoint `ProductChunkCompact.rebuild` wrote, or the plan of a dry run.
 
     Attributes:
         product: The product label.
-        checkpoint: The ledger number of the checkpoint; 0 when the ledger holds no entry.
-        head: The ledger head.
+        checkpoint: The ledger number of the checkpoint; 0 when the ledger holds no entry, and
+            0 when `dry_run` is `True`, because a dry run reads no checkpoint.
+        head: The ledger head; a dry run reads it from the ledger listing.
         written: Whether the call wrote the checkpoint; an unchanged one is not rewritten.
+            `False` when `dry_run` is `True`.
         manifest: The URI of the checkpoint manifest, or `None` for checkpoint 0.
-        repaired: The block keys rewritten because they were damaged or missing.
+        repaired: The block keys rewritten because they were damaged or missing; empty when
+            `dry_run` is `True`.
+        dry_run: `True` when the call only previewed the rebuild and wrote nothing.
     """
 
     product: str
@@ -364,6 +380,7 @@ class CheckpointResult:
     written: bool
     manifest: str | None
     repaired: tuple[str, ...]
+    dry_run: bool = False
 
 
 @dataclass(frozen=True)
@@ -588,6 +605,24 @@ class ProductChunks:
                 plan = product.chunks.delete_plan(pattern=["F024/FWI/*"], chunk_type="chunk")
                 print(plan.count, plan.total_size)
             ```
+
+            List the records that a deletion would act on, and count the ones that name no storage object. The call writes nothing:
+
+            ```python
+            # Example: preview
+            import pathlib
+
+            import firecube
+
+            cube = (pathlib.Path.cwd() / "out" / "scratch.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                plan = product.chunks.delete_plan()
+                print(plan.count, plan.records_without_storage)
+            ```
+
+            ```text
+            1 1
+            ```
         """
         self._product._require_open()
         if isinstance(pattern, str):
@@ -672,6 +707,25 @@ class ProductChunks:
                 if plan.count:
                     result = product.chunks.delete(plan, manifest_only=True)
                     print(result.deleted_chunks, result.manifest_errors)
+            ```
+
+            Delete every record of the product. The call plans the deletion, then deletes exactly the planned records:
+
+            ```python
+            # Example: run
+            import pathlib
+
+            import firecube
+
+            cube = (pathlib.Path.cwd() / "out" / "scratch.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                plan = product.chunks.delete_plan()
+                result = product.chunks.delete(plan)
+                print(result.deleted_chunks, result.records_without_storage)
+            ```
+
+            ```text
+            1 1
             ```
         """
         self._product._require_open()
@@ -807,6 +861,44 @@ class ProductChunks:
                 result = product.chunks.delete_span(plan, dry_run=True)
                 print(result.deleted_keys, result.deleted_spans, result.errors)
             ```
+
+            Count what the deletion of the data of one batch would do. A dry run changes no record, no chunk and no state array:
+
+            ```python
+            # Example: preview
+            import pathlib
+
+            import firecube
+
+            cube = (pathlib.Path.cwd() / "out" / "scratch.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                plan = product.chunks.delete_span_plan(batch_id="quickstart_plugin_batch_0000")
+                result = product.chunks.delete_span(plan, dry_run=True)
+                print(result.region_filled_spans, result.deleted_keys)
+            ```
+
+            ```text
+            1 0
+            ```
+
+            Delete the data of the batch. The call fills the time steps of the span with NaN and marks them deleted:
+
+            ```python
+            # Example: run
+            import pathlib
+
+            import firecube
+
+            cube = (pathlib.Path.cwd() / "out" / "scratch.zarr").as_uri()
+            with firecube.open_product(cube, format="zarr") as product:
+                plan = product.chunks.delete_span_plan(batch_id="quickstart_plugin_batch_0000")
+                result = product.chunks.delete_span(plan)
+                print(result.region_filled_spans, result.deleted_keys)
+            ```
+
+            ```text
+            1 0
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -854,7 +946,12 @@ class ProductChunkRuns:
         self._product = product
 
     def abandon(
-        self, run_id: str, *, reason: str, yes_i_really_mean_it: bool = False
+        self,
+        run_id: str,
+        *,
+        reason: str,
+        yes_i_really_mean_it: bool = False,
+        dry_run: bool = False,
     ) -> RunAbandonResult:
         """Record a run abandoned and release the write claims it alone owns; data stays.
 
@@ -865,13 +962,16 @@ class ProductChunkRuns:
             run_id: The run to abandon.
             reason: Why the run is abandoned; recorded with the abandon. It must not be blank.
             yes_i_really_mean_it: Allow the abandon of a damaged run that has event segments.
+            dry_run: Read the run and write nothing. The real run checks claims and the damaged-run
+                confirmation; the dry run reports the plan only.
 
         Returns:
-            The run's status and the claims released and left.
+            The run's status and the claims released and left. With `dry_run`, the result
+            carries the damage reason, the event-segment count and `confirmation_required`.
 
         Raises:
             ConfigurationError: `reason` is empty or blank, or the run is damaged, has event
-                segments and `yes_i_really_mean_it` is not set; nothing is written.
+                segments and neither `yes_i_really_mean_it` nor `dry_run` is set; nothing is written.
             ManifestError: The run is not recorded, or the claims cannot be listed after
                 the abandon is recorded; abandon it again to release them.
             RunAlreadyTerminalError: The run's attempt completed before the abandon.
@@ -884,14 +984,112 @@ class ProductChunkRuns:
                 result = product.chunks.runs.abandon("RUN_ID", reason="the node was lost")
                 print(result.status, result.released_claims)
             ```
+
+            ```python
+            # Example: abandon-stuck-run
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "stuck.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                run = product.records.list_runs(status="started")[0]
+                result = product.chunks.runs.abandon(run.run_id, reason="process is gone")
+                print(result.run_id, result.status)
+                for domain in result.released_claims:
+                    print("released", domain)
+            ```
+
+            ```text
+            quickstart_plugin-host-808bdac37c824e96954a9aa6f7dd5931 abandoned
+            released quickstart_plugin:zarr_append:default
+            ```
+
+            ```python
+            # Example: abandon-damaged-run
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "damaged.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                run = product.records.list_runs(status="damaged")[0]
+                result = product.chunks.runs.abandon(
+                    run.run_id, reason="damaged record", yes_i_really_mean_it=True
+                )
+                print(result.run_id, result.status)
+            ```
+
+            ```text
+            quickstart_plugin-host-6eb99aed1267420696af7e6a2c67f5df abandoned
+            ```
+
+            ```python
+            # Example: preview-stuck-abandon
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "stuck.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                run = product.records.list_runs(status="started")[0]
+                result = product.chunks.runs.abandon(run.run_id, reason="process is gone", dry_run=True)
+                print(result.run_id, result.status)
+                print("dry run:", result.dry_run, "abandoned:", result.abandoned)
+            ```
+
+            ```text
+            quickstart_plugin-host-819ea1c52e164a158319baa2f18c4340 started
+            dry run: True abandoned: False
+            ```
+
+            ```python
+            # Example: preview-damaged-abandon
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "damaged.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                run = product.records.list_runs(status="damaged")[0]
+                result = product.chunks.runs.abandon(run.run_id, reason="damaged record", dry_run=True)
+                print(result.run_id, result.status)
+                print("damage:", result.damage)
+                print("event segments:", result.event_segments)
+                print("confirmation required:", result.confirmation_required)
+            ```
+
+            ```text
+            quickstart_plugin-host-fd0915bd0e20439aa1fa0a044ef3ff44 damaged
+            damage: unreadable_run_meta
+            event segments: 1
+            confirmation required: True
+            ```
         """
         self._product._require_open()
         product = self._product
         _require_reason(reason)
-        if not yes_i_really_mean_it:
+        if dry_run or not yes_i_really_mean_it:
             run = product.manager.read_run(product=product.label, run_id=run_id)
             # A ledger store reads a run with a damaged run.json as terminal, and keeps the reason.
-            if (run.is_damaged or run.error in _DAMAGE_TEXT) and run.parts:
+            damaged = bool(run.is_damaged or run.error in _DAMAGE_TEXT)
+            if dry_run:
+                return RunAbandonResult(
+                    run_id=run_id,
+                    status=run.status,
+                    abandoned=False,
+                    released_claims=(),
+                    skipped_claims=(),
+                    dry_run=True,
+                    damage=run.error if damaged else None,
+                    event_segments=run.parts,
+                    confirmation_required=damaged and bool(run.parts),
+                )
+            if damaged and run.parts:
                 raise ConfigurationError(
                     f"Run '{run_id}' is damaged ({run.error}). It has {run.parts} event "
                     "segment(s). Abandoning it makes its spans leave the records. "
@@ -931,6 +1129,252 @@ class ProductChunkRuns:
             with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
                 sweep = product.chunks.runs.abandon_stale(reason="stale after a crash", dry_run=True)
                 print(sweep.previewed, sweep.skipped_fresh)
+            ```
+
+            Preview the sweep of a metadata revision that a killed run left started:
+
+            ```python
+            # Example: preview-metadata-sweep
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="killed zarr metadata set", dry_run=True)
+                print(sweep.previewed)
+                print(sweep.released_claims)
+            ```
+
+            ```text
+            ('zarr-metadata-revision-60c7352a-85f1-46a0-96a9-576e55b5e5e7',)
+            ('quickstart_plugin:maintenance:exclusive',)
+            ```
+
+            Run the sweep:
+
+            ```python
+            # Example: run-metadata-sweep
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "cube.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="killed zarr metadata set")
+                print(sweep.abandoned)
+                print(sweep.released_claims)
+            ```
+
+            ```text
+            ('zarr-metadata-revision-2711a886-1582-4837-be0d-9629274196d2',)
+            ('quickstart_plugin:maintenance:exclusive',)
+            ```
+
+            ```python
+            # Example: preview-crash-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "crash.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="cluster-crash", dry_run=True)
+                for run_id in sweep.previewed:
+                    print("would abandon", run_id)
+                for domain in sweep.released_claims:
+                    print("would release", domain)
+                for domain in sweep.skipped_claims:
+                    print("would leave", domain)
+            ```
+
+            ```text
+            would abandon quickstart_plugin-host-33fca75e104f41c983ffb8bbff25cadd
+            would release quickstart_plugin:zarr_append:default
+            ```
+
+            ```python
+            # Example: run-crash-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "crash.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="cluster-crash")
+                for run_id in sweep.abandoned:
+                    print("abandoned", run_id)
+                for domain in sweep.released_claims:
+                    print("released", domain)
+                for domain in sweep.skipped_claims:
+                    print("left", domain)
+            ```
+
+            ```text
+            abandoned quickstart_plugin-host-33fca75e104f41c983ffb8bbff25cadd
+            released quickstart_plugin:zarr_append:default
+            ```
+
+            ```python
+            # Example: preview-killed-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "killed.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="killed release create", dry_run=True)
+                for run_id in sweep.previewed:
+                    print("would abandon", run_id)
+                for domain in sweep.released_claims:
+                    print("would release", domain)
+            ```
+
+            ```text
+            would abandon release-8b855209-519f-4410-adc3-7f2f98c31c7d
+            would release quickstart_plugin:maintenance:exclusive
+            ```
+
+            ```python
+            # Example: run-killed-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "killed.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="killed release create")
+                for run_id in sweep.abandoned:
+                    print("abandoned", run_id)
+                for domain in sweep.released_claims:
+                    print("released", domain)
+            ```
+
+            ```text
+            abandoned release-8b855209-519f-4410-adc3-7f2f98c31c7d
+            released quickstart_plugin:maintenance:exclusive
+            ```
+
+            ```python
+            # Example: sweep-abandoned-marker
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "stuck.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="interrupted ingest")
+                for run_id in sweep.skipped_already_terminal:
+                    print("removed marker of", run_id)
+            ```
+
+            ```text
+            removed marker of quickstart_plugin-host-808bdac37c824e96954a9aa6f7dd5931
+            ```
+
+            ```python
+            # Example: sweep-damaged-marker
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "damaged.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="damaged record")
+                for run_id in sweep.skipped_already_terminal:
+                    print("removed marker of", run_id)
+            ```
+
+            ```text
+            removed marker of quickstart_plugin-host-6eb99aed1267420696af7e6a2c67f5df
+            ```
+
+            ```python
+            # Example: preview-marker-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "stuck.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="interrupted ingest", dry_run=True)
+                for run_id in sweep.previewed:
+                    print("would remove marker of", run_id)
+            ```
+
+            ```text
+            would remove marker of quickstart_plugin-host-808bdac37c824e96954a9aa6f7dd5931
+            ```
+
+            ```python
+            # Example: preview-damaged-marker-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "damaged.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="damaged record", dry_run=True)
+                for run_id in sweep.previewed:
+                    print("would remove marker of", run_id)
+            ```
+
+            ```text
+            would remove marker of quickstart_plugin-host-6eb99aed1267420696af7e6a2c67f5df
+            ```
+
+            Preview the sweep of the run that a killed restore left:
+
+            ```python
+            # Example: preview-interrupted-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "restored" / "interrupted.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="killed archive restore", dry_run=True)
+                for run_id in sweep.previewed:
+                    print("would abandon", run_id)
+                for domain in sweep.released_claims:
+                    print("would release", domain)
+            ```
+
+            ```text
+            would abandon archive-restore-dc79d150-30f8-48cf-8691-2dabe7a5850b
+            would release quickstart_plugin:maintenance:exclusive
+            ```
+
+            Abandon the stale run that a killed restore left:
+
+            ```python
+            # Example: run-interrupted-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "restored" / "interrupted.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.runs.abandon_stale(reason="killed archive restore")
+                for run_id in sweep.abandoned:
+                    print("abandoned", run_id)
+                for domain in sweep.released_claims:
+                    print("released", domain)
+            ```
+
+            ```text
+            abandoned archive-restore-dc79d150-30f8-48cf-8691-2dabe7a5850b
+            released quickstart_plugin:maintenance:exclusive
             ```
         """
         self._product._require_open()
@@ -990,6 +1434,23 @@ class ProductChunkClaims:
                 for claim in product.records.stale_claims():
                     print(claim.domain, product.chunks.claims.clear(claim.domain).cleared)
             ```
+
+            ```python
+            # Example: clear-blocking-claim
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "blocked.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.chunks.claims.clear("quickstart_plugin:maintenance:archive_create")
+                print(result.domain, result.cleared)
+            ```
+
+            ```text
+            quickstart_plugin:maintenance:archive_create True
+            ```
         """
         self._product._require_open()
         product = self._product
@@ -1015,6 +1476,64 @@ class ProductChunkClaims:
             with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
                 sweep = product.chunks.claims.clear_stale(dry_run=True)
                 print(sweep.previewed, sweep.skipped_fresh)
+            ```
+
+            Release the stale claims of the source and of the output after a killed rechunk:
+
+            ```python
+            # Example: clear-stale-after-rechunk-kill
+            import pathlib
+
+            import firecube
+
+            out = pathlib.Path.cwd() / "out"
+            for name in ("quickstart_plugin_out.zarr", "series.zarr"):
+                with firecube.open_product((out / name).as_uri(), format="zarr") as product:
+                    sweep = product.chunks.claims.clear_stale()
+                    print(name, "cleared", len(sweep.cleared), "claims")
+            ```
+
+            ```text
+            quickstart_plugin_out.zarr cleared 1 claims
+            series.zarr cleared 1 claims
+            ```
+
+            Release the stale claim after a killed upgrade:
+
+            ```python
+            # Example: clear-stale-after-upgrade-kill
+            import pathlib
+
+            import firecube
+
+            legacy = (pathlib.Path.cwd() / "out" / "legacy.zarr").as_uri()
+            with firecube.open_product(legacy, format="zarr") as product:
+                sweep = product.chunks.claims.clear_stale()
+                print("cleared", len(sweep.cleared), "claims")
+            ```
+
+            ```text
+            cleared 1 claims
+            ```
+
+            ```python
+            # Example: preview-claim-sweep
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "blocked.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                sweep = product.chunks.claims.clear_stale(dry_run=True)
+                for domain in sweep.previewed:
+                    print("would clear", domain)
+                print("skipped fresh:", len(sweep.skipped_fresh))
+            ```
+
+            ```text
+            would clear quickstart_plugin:maintenance:archive_create
+            skipped fresh: 0
             ```
         """
         self._product._require_open()
@@ -1045,11 +1564,16 @@ class ProductChunkCompact:
         """
         self._product = product
 
-    def rebuild(self) -> CheckpointResult:
+    def rebuild(self, *, dry_run: bool = False) -> CheckpointResult:
         """Write the checkpoint at the ledger head, rebuilding a damaged or missing block.
 
+        Args:
+            dry_run: Read the ledger head from its listing and write nothing. The real run checks
+                claims and unfinished runs; the dry run reports the plan only.
+
         Returns:
-            The checkpoint, the head and the repaired blocks.
+            The checkpoint, the head and the repaired blocks. With `dry_run`, `dry_run` is set,
+            `written` is `False` and `checkpoint` is 0.
 
         Raises:
             ProductLabelMismatchError: The store records another label; nothing is written.
@@ -1064,9 +1588,87 @@ class ProductChunkCompact:
                 result = product.chunks.compact.rebuild()
                 print(result.checkpoint, result.head, result.written)
             ```
+
+            ```python
+            # Example: rebuild-damaged-checkpoint
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "checkpoint.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.chunks.compact.rebuild()
+                print(result.checkpoint, result.head, result.written, len(result.repaired))
+            ```
+
+            ```text
+            1 1 True 1
+            ```
+
+            ```python
+            # Example: upgrade-old-layout
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "old.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.chunks.compact.rebuild()
+                print(result.checkpoint, result.head, result.written, len(result.repaired))
+            ```
+
+            ```text
+            2 2 False 0
+            ```
+
+            ```python
+            # Example: preview-damaged-rebuild
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "checkpoint.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.chunks.compact.rebuild(dry_run=True)
+                print("dry run:", result.dry_run, "head:", result.head, "written:", result.written)
+            ```
+
+            ```text
+            dry run: True head: 1 written: False
+            ```
+
+            ```python
+            # Example: rebuild-interrupted-upgrade
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "interrupted.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                result = product.chunks.compact.rebuild()
+                print(result.checkpoint, result.head, result.written)
+            ```
+
+            ```text
+            3 3 False
+            ```
         """
         self._product._require_open()
         product = self._product
+        if dry_run:
+            return CheckpointResult(
+                product=product.label,
+                checkpoint=0,
+                head=product.manager.ledger_head(product.label),
+                written=False,
+                manifest=None,
+                repaired=(),
+                dry_run=True,
+            )
         found = product.manager.write_checkpoint(product.label)
         return CheckpointResult(
             product=str(found["product"]),
@@ -1093,6 +1695,109 @@ class ProductChunkCompact:
             with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
                 status = product.chunks.compact.status()
                 print(status.exists, status.tail, status.age_human)
+            ```
+
+            Read the checkpoint of the cube after [`ProductChunkCompact.rebuild`][firecube.ProductChunkCompact.rebuild]. The values are `exists`, `checkpoint`, `head` and `tail`:
+
+            ```python
+            # Example: show-status
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "quickstart_plugin_out.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                status = product.chunks.compact.status()
+                print(status.exists, status.checkpoint, status.head, status.tail)
+            ```
+
+            ```text
+            True 2 2 0
+            ```
+
+            Print every field of the checkpoint status as JSON:
+
+            ```python
+            # Example: show-status-json
+            import dataclasses
+            import json
+            import pathlib
+
+            import firecube
+
+            target = (pathlib.Path.cwd() / "out" / "quickstart_plugin_out.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                status = product.chunks.compact.status()
+                print(json.dumps(dataclasses.asdict(status), indent=2))
+            ```
+
+            ```text
+            {
+              "exists": true,
+              "checkpoint": 2,
+              "head": 2,
+              "tail": 0,
+              "manifest": "file:///tmp/firecube-docs/out/quickstart_plugin_out.zarr/.firecube/checkpoint/manifests/00000000/00000000000000000002.json",
+              "blocks": 4,
+              "active_spans": 2,
+              "written_at": "2026-12-04T11:12:33.632380+00:00",
+              "age_seconds": 1.690011739730835,
+              "age_human": "2s"
+            }
+            ```
+
+            ```python
+            # Example: status-damaged-checkpoint
+            import pathlib
+
+            import firecube
+            from firecube.errors import ManifestError
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "checkpoint.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                try:
+                    product.chunks.compact.status()
+                except ManifestError as error:
+                    print(error)
+            ```
+
+            ```text
+            The checkpoint hint file:///tmp/firecube-docs/out/checkpoint.zarr/.firecube/checkpoint/_hint.json is damaged: b'{\\n'. Rebuild the checkpoint.
+            ```
+
+            ```python
+            # Example: status-rebuilt-checkpoint
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "checkpoint.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                status = product.chunks.compact.status()
+                print(status.exists, status.checkpoint, status.head, status.tail)
+            ```
+
+            ```text
+            True 1 1 0
+            ```
+
+            ```python
+            # Example: status-upgraded-store
+            import pathlib
+
+            import firecube
+
+            root = pathlib.Path.cwd()
+            target = (root / "out" / "old.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                status = product.chunks.compact.status()
+                print(status.exists, status.checkpoint, status.head, status.tail)
+            ```
+
+            ```text
+            True 2 2 0
             ```
         """
         self._product._require_open()

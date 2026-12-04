@@ -1,5 +1,5 @@
 # Component information
-name: firecube-performance-bottlenecks.svg
+name: firecube-performance-bottlenecks-dark.svg
 description: Firecube project asset (bespoke, EUMETSAT-owned); header comments are not supported for this file type.
 copyright: Copyright 2025-2026 EUMETSAT
 license_spdx: Apache-2.0
@@ -8,4 +8,4 @@ date: 2026-06-29
 # Package IPR documentation
 license_text_file: /LICENSE
 # File(s) associated to this component
-about_resource: firecube-performance-bottlenecks.svg
+about_resource: firecube-performance-bottlenecks-dark.svg

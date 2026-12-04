@@ -75,11 +75,11 @@ def rebuild_cmd(
     product = target_product(ctx, target)
     product_name = product.label
 
+    result = product.chunks.compact.rebuild(dry_run=dry_run)
+
     if dry_run:
         click.echo(f"[dry-run] Would rebuild checkpoint for product '{product_name}'")
         return
-
-    result = product.chunks.compact.rebuild()
 
     if output_format == "json":
         payload = {

@@ -50,7 +50,7 @@ REQUIRED_GROUPS = {  # from the approved mock navs; planned pages stay out
     "Zarr Layout;Compare And Validate;Inspect A Product;Recover A Product;"
     "Delete Data And Records;Snapshots;Releases;Archives;Tutorials",
 }
-# Pages exempt from the concept and task shape (P6); they stay under the list rules.
+# Pages exempt from the concept and task shape; they stay under the list rules.
 EXEMPT_FROM_SHAPE = {
     path: reason
     for reason, paths in {

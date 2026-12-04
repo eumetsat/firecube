@@ -39,6 +39,9 @@ pipeline_batch_size = 40
 resume_existing = true
 ```
 
+The file has five top-level sections: `storage`, `database`, `plugins`, `archive` and `metrics`.
+`firecube ingest`, `firecube zarr preallocate` and `firecube zarr slots` refuse a file that `--config-file` names when the file holds any other section.
+
 For a command that takes a product URI, the storage type comes from the URI
 scheme. The command refuses an explicit `--storage-type` that disagrees with the
 scheme.

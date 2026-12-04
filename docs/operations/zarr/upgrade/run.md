@@ -1,187 +1,190 @@
-# Run The Upgrade
+# Run The Zarr v2 To v3 Upgrade
 
-Operators use this page to convert a Zarr v2 store to Zarr v3 in place with `firecube zarr upgrade`. After it, the store is a Zarr v3 product that the Firecube data writers accept.
+Operators use this task to convert a Zarr v2 store to Zarr v3 in place. After it, the store is a Zarr v3 product that the Firecube data writers accept.
 
-The example uses a small v2 store that holds one array, `temperature`. The array has 4 chunks and a consolidated `.zmetadata`.
+## Before You Begin
 
-## Prerequisites
-
-- Install Firecube and activate its virtual environment.
+- Stop every writer of the store. The exclusive maintenance claim does not stop a process that already writes. See [Before You Run A Maintenance Command](../../maintenance/index.md).
 - Make sure that you can write to the store.
-- Stop every writer of the store. The exclusive maintenance claim does not stop a process that already writes. See [Maintenance Operations](../../maintenance/index.md#prerequisites).
-- For an `s3://` store, configure credentials as in [Configure S3 Access](../../s3-access.md).
-- Make sure that the store records a product label. A store that Firecube did not write records none. See [Product Label](../../../concepts/product-label.md).
+- If the store is on S3, configure the credentials. See [Configure S3 Access](../../s3-access.md). An anonymous or read-only bucket cannot be upgraded.
 
-## Adopt The Store
+The command writes metadata documents only. It never moves or rewrites a chunk. To change the layout, see [Plan And Run A Rechunk](../rechunk/plan-and-run.md).
 
-Adopt the store. The command gives the store a control plane and records the label:
+The examples run in the directory of the learning path. They use a sample Zarr v2 store, `out/legacy.zarr`, with 5 arrays and a consolidated `.zmetadata`. Create it:
 
 ```bash
-firecube adopt \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --product-name MY_PRODUCT \
-  --yes-i-really-mean-it
+python - <<"PY"
+import xarray as xr
+
+parts = [xr.open_dataset(f"sample_data/sample0{i}.nc") for i in range(1, 5)]
+xr.concat(parts, dim="timestamp").to_zarr("out/legacy.zarr", zarr_format=2, consolidated=True)
+PY
 ```
 
-For a Zarr v2 store, the command prints a warning that names this upgrade. See [Adopt A Foreign Store](../adopt-a-foreign-store.md) for the output and the options of `adopt`.
+## Step 1: Adopt The Store
 
-## Preview The Upgrade
+The upgrade needs a product label. A store that Firecube did not write records none. Adopt the store. The command gives it a control plane and records the label:
 
-A dry run writes nothing and takes no claim:
+=== "CLI"
+
+    ```bash
+    firecube adopt \
+      --target "file://${PWD}/out/legacy.zarr" \
+      --product-name legacy_product \
+      --yes-i-really-mean-it
+    ```
+
+    ```text
+    adopted the store as product legacy_product (run adopt-89837a30-cad5-444d-b38f-c8932e2c3d92, Zarr format 2)
+    Warning: the store of product legacy_product is Zarr format 2. Firecube cannot append to it, so ingest and preallocate do not support this store. Upgrade it to Zarr format 3 with firecube zarr upgrade before you ingest into it.
+    ```
+
+=== "Python"
+
+    {{ python_example("Product.adopt", "adopt-v2-store") }}
+
+The warning names this upgrade. See [Adopt A Foreign Store](../adopt-a-foreign-store.md) for the options of `adopt`.
+
+## Step 2: Preview The Upgrade
+
+A dry run leaves the store unchanged and takes no claim. It checks the metadata, the presence of the chunks and the admission of the exclusive maintenance claim. It does not compare the views. A real run can still refuse a store that the preview accepts.
+
+=== "CLI"
+
+    ```bash
+    firecube zarr upgrade \
+      --target "file://${PWD}/out/legacy.zarr" \
+      --dry-run
+    ```
+
+    ```text
+    Error: The product at file:///tmp/firecube-docs/out/legacy.zarr records no product label. Record one with firecube adopt --target file:///tmp/firecube-docs/out/legacy.zarr --product-name <label>.
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.upgrade", "preview") }}
+
+## Step 3: Run The Upgrade
+
+In a terminal, the command asks for confirmation. Off a terminal, the command exits 2 until you add `--yes-i-really-mean-it`. The comparison reads the values of every array through both views. Plan the run time by the size of the store. The run id and the snapshot identifier vary.
+
+=== "CLI"
+
+    ```bash
+    firecube zarr upgrade \
+      --target "file://${PWD}/out/legacy.zarr" \
+      --yes-i-really-mean-it
+    ```
+
+    ```text
+    before snapshot 78966b374b0bc37eaed8b3619df1666950e00ce3047fa2f90a8062124892646c
+    write humidity_pct/zarr.json
+    write latitude/zarr.json
+    write longitude/zarr.json
+    write temperature_c/zarr.json
+    write timestamp/zarr.json
+    write zarr.json
+    delete humidity_pct/.zattrs
+    delete humidity_pct/.zarray
+    delete latitude/.zattrs
+    delete latitude/.zarray
+    delete longitude/.zattrs
+    delete longitude/.zarray
+    delete temperature_c/.zattrs
+    delete temperature_c/.zarray
+    delete timestamp/.zattrs
+    delete timestamp/.zarray
+    delete .zmetadata
+    delete .zattrs
+    delete .zgroup
+    wrote 6 of 6 v3 documents
+    verified: the v2 and v3 views are equal on 5 arrays
+    deleted 13 of 13 v2 documents
+    upgraded product legacy_product to Zarr v3 in run upgrade-a38b0347-fe96-4f29-89b8-f876a9daa04f
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.upgrade", "run") }}
+
+If the command stops before it prints the last line, see [Resume An Interrupted Upgrade](resume.md). Every upgrade run id begins with `upgrade-`.
+
+## Step 4: Check The Result
+
+List the files of the store. Only `zarr.json` documents remain, and the chunks are unchanged:
 
 ```bash
-firecube zarr upgrade \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --dry-run
+find out/legacy.zarr -type f -not -path "*/.firecube/*" | sort
 ```
-
-Expected output:
 
 ```text
-write temperature/zarr.json
-write zarr.json
-delete temperature/.zattrs
-delete temperature/.zarray
-delete .zmetadata
-delete .zattrs
-delete .zgroup
-would write 2 v3 documents, compare the v2 and v3 views, then delete 5 v2 documents; nothing is written
+out/legacy.zarr/humidity_pct/0.0.0
+out/legacy.zarr/humidity_pct/zarr.json
+out/legacy.zarr/latitude/0
+out/legacy.zarr/latitude/zarr.json
+out/legacy.zarr/longitude/0
+out/legacy.zarr/longitude/zarr.json
+out/legacy.zarr/temperature_c/0.0.0
+out/legacy.zarr/temperature_c/zarr.json
+out/legacy.zarr/timestamp/0
+out/legacy.zarr/timestamp/zarr.json
+out/legacy.zarr/zarr.json
 ```
 
-The preview checks the metadata and the presence of the chunks. It also checks the admission of the exclusive maintenance claim, as the real run does. If another claim, an unfinished run or a damaged run blocks the upgrade, the preview refuses and exits 1. The refusal names the claim or the run.
+The root `zarr.json` now holds the consolidated image. The run keeps one snapshot, `upgrade-before`, which it takes before the first write. To see what changed, see [Compare Two Snapshots](../../snapshots/compare.md).
 
-The preview does not run the comparison. A real run can therefore still refuse a store that the preview accepts. See [Failure Recovery](#failure-recovery).
+## Step 5: Run The Command Again
 
-## Run The Upgrade
+Check that nothing is left to do. The command exits 0 and leaves the store unchanged. Add `--format json` to read the result in a script. The progress lines go to `stderr`.
 
-```bash
-firecube zarr upgrade \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --yes-i-really-mean-it
-```
+=== "CLI"
 
-In a terminal, the command asks for confirmation. Off a terminal, the command exits 2 until you add `--yes-i-really-mean-it`.
+    ```bash
+    firecube zarr upgrade \
+      --target "file://${PWD}/out/legacy.zarr" \
+      --yes-i-really-mean-it \
+      --format json
+    ```
 
-The comparison reads the values of every array through both views. The search for missing chunks lists the objects of an array. It runs only for an array with a null fill. Plan the run time by the size of the store, not by the number of documents.
+    ```text
+    product legacy_product holds Zarr v3 metadata only; nothing to upgrade
+    {
+      "before_snapshot": null,
+      "created": [],
+      "deleted": [],
+      "outcome": "already-v3",
+      "resumed_from": null,
+      "run_id": null
+    }
+    ```
 
-Example output. The run id and the snapshot identifier vary:
+=== "Python"
 
-```text
-before snapshot bc592d5f538ed026ec12afcf030f447f411fd4722439bb93692281c945dff7b9
-write temperature/zarr.json
-write zarr.json
-delete temperature/.zattrs
-delete temperature/.zarray
-delete .zmetadata
-delete .zattrs
-delete .zgroup
-wrote 2 of 2 v3 documents
-verified: the v2 and v3 views are equal on 1 arrays
-deleted 5 of 5 v2 documents
-upgraded product MY_PRODUCT to Zarr v3 in run upgrade-ce949d23-cc2a-4a21-829f-bb7c617c4778
-```
+    {{ python_example("ProductZarr.upgrade", "run-again") }}
 
-Every upgrade run id starts with `upgrade-`. Find the runs with `firecube chunks runs list`. If the command stops before it prints the last line, see [Resume An Interrupted Upgrade](resume.md).
-
-## Check The Result
-
-List the documents of the store. Only `zarr.json` documents remain, and the chunks are unchanged:
-
-```text
-MY_PRODUCT.zarr/zarr.json
-MY_PRODUCT.zarr/temperature/zarr.json
-MY_PRODUCT.zarr/temperature/0.0
-MY_PRODUCT.zarr/temperature/0.1
-MY_PRODUCT.zarr/temperature/1.0
-MY_PRODUCT.zarr/temperature/1.1
-```
-
-The root `zarr.json` now holds the consolidated image. The run keeps one snapshot, `upgrade-before`, which it takes before the first write. To see what changed, take a snapshot of the result and compare it with `upgrade-before`. See [Compare Two Snapshots](../../snapshots/compare.md).
-
-Run the command again. Check that nothing is left to do. The command exits 0 and writes nothing:
-
-```text
-product MY_PRODUCT holds Zarr v3 metadata only; nothing to upgrade
-```
-
-## After The Upgrade
-
-If the store had a root `.zmetadata`, refresh the consolidated metadata after each later ingest that appends data. See [Refresh The Consolidated Metadata Of A Zarr Product](../consolidate-metadata.md#after-an-upgrade).
-
-## Read The Result As JSON
-
-[`firecube zarr upgrade`](../../../reference/cli.md#firecube-zarr-upgrade) lists every option with its default. The command requires `--target`. It takes no `--write-mode`.
-
-With `--format json`, the command prints one JSON object on stdout and sends the progress lines to stderr. The object has the keys `outcome`, `run_id`, `resumed_from`, `before_snapshot`, `created` and `deleted`. The value of `outcome` is `upgraded`, `already-v3` or `dry-run`. Example for the store above:
-
-```json
-{
-  "before_snapshot": "bfbc040469063d9f97bf76117015647feea75f5b2394aa37af389db48d10c32d",
-  "created": [
-    "temperature/zarr.json",
-    "zarr.json"
-  ],
-  "deleted": [
-    "temperature/.zattrs",
-    "temperature/.zarray",
-    ".zmetadata",
-    ".zattrs",
-    ".zgroup"
-  ],
-  "outcome": "upgraded",
-  "resumed_from": null,
-  "run_id": "upgrade-1fcc71a5-eab6-4c83-989b-600fadef6a5f"
-}
-```
-
-## S3 Limits
-
-- The comparison reads the store through the same endpoint, credentials and driver as the command.
-- The upgrade publishes separate documents. It is not one atomic change of the whole store.
-- The general-purpose bucket operations that Firecube uses have no atomic rename. The resume rule covers an interrupt between two document writes. See [Resume An Interrupted Upgrade](resume.md).
-- On a bucket with versioning, a deleted v2 document stays as a noncurrent version. Firecube does not delete it.
-- A read-only or anonymous bucket cannot be upgraded.
+The value of `outcome` is `upgraded`, `already-v3` or `dry-run`. After a run that carried on an earlier plan, `resumed_from` names the earlier run.
 
 ## Failure Recovery
 
 Every refusal before the first write leaves the store as it was.
 
-| Symptom | Exit | Meaning | Recovery |
-|---|---|---|---|
-| `records no product label. Record one with firecube adopt` | 2 | The store records no label. See [Product Label](../../../concepts/product-label.md). | Run `firecube adopt`. Run the upgrade again. |
-| `cannot cross v2_to_v3` | 2 | A node has no v3 form. The message lists every such node of the store. | Change each listed array outside Firecube, or rechunk it into a new store. Run the upgrade again. |
-| `holds both v3 and v2 metadata` | 1 | The store holds both formats, and no unfinished upgrade run of this store planned them. | Delete the documents of one format. Keep the format you want. Run the upgrade again. |
-| `has a null v2 fill_value and lacks N of M chunks` | 1 | An integer array has a null fill and a missing chunk. A v3 reader would read the missing chunk as a fill value. The message names the array and the first missing chunk key. | Write every chunk of the array. Run the upgrade again. |
-| `holds its own consolidated image` | 1 | An array holds its own `.zmetadata`. No v3 document carries it. | Delete the `.zmetadata` of that array. Run the upgrade again. |
-| `found the v3 view unequal to the v2 view` | 1 | The comparison found a difference. The command deleted the v3 documents it wrote. | Read the listed differences. Fix the v2 store. Run the upgrade again. |
-| `non-terminal or unreadable run(s) exist` or `active write claim(s) exist` | 1 | A claim, an unfinished run or a damaged run blocks the upgrade. The preview refuses the same way. | Run the command that the message prints. Run the upgrade again. |
-| `anonymous storage access is not supported` | 2 | The command writes under `.firecube/` and needs write access. | Leave out `--storage-anonymous`. Give the command credentials that can write. |
-| `nothing to upgrade` | 0 | The store holds Zarr v3 documents only. | No action. |
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. | Run `firecube adopt`. Run the upgrade again. |
+| `cannot cross v2_to_v3` (exit 2) | A node has no v3 form. Examples are an array with the memory order `F`, a string dtype and a codec outside `bytes`, `zstd`, `blosc` and `crc32c`. The message lists every such node. | Change each listed array outside Firecube, or rechunk it into a new store. Run the upgrade again. |
+| `holds both v3 and v2 metadata` (exit 1) | The store holds both formats, and no unfinished upgrade planned them. | Delete the documents of one format. Run the upgrade again. |
+| `has a null v2 fill_value and lacks … chunks` (exit 1) | An array with a null fill lacks a chunk. A v3 reader would read the chunk as a fill value. | Write every chunk of the array. Run the upgrade again. |
+| `holds its own consolidated image` (exit 1) | An array holds its own `.zmetadata`. No v3 document carries it. | Delete the `.zmetadata` of that array. Run the upgrade again. |
+| `found the v3 view unequal to the v2 view` (exit 1) | The comparison found a difference. The command deleted the v3 documents it wrote. | Read the listed differences. Fix the v2 store. Run the upgrade again. |
+| `non-terminal or unreadable run(s) exist` or `active write claim(s) exist` (exit 1) | A claim, an unfinished run or a damaged run blocks the upgrade. The preview refuses the same way. | Run the command that the message prints. Run the upgrade again. |
 
 For a killed run, a storage error or a hand edit of a document, see [Resume An Interrupted Upgrade](resume.md#failure-recovery).
 
-A refusal for a node with no v3 form arises for these causes, among others:
+## What's Next
 
-- an array with the memory order `F`
-- a string dtype
-- a codec outside `bytes`, `zstd`, `blosc` and `crc32c`
+- **Next task:** [Refresh The Consolidated Metadata](../consolidate-metadata.md) after each later ingest that appends data.
+- **Task:** [Resume An Interrupted Upgrade](resume.md) finishes a run that stopped.
+- **Task:** [Change Zarr Metadata](../change-metadata.md) changes an attribute of the upgraded product.
+- **Concept:** [Zarr v2 To v3 Migration](../../../concepts/zarr-products/v2-to-v3.md) explains the reasons behind the rules.
 
-Example of a refusal that lists two arrays:
-
-```text
-Error: Zarr array 'a' cannot cross v2_to_v3: order 'F' needs a transpose codec; only C crosses. Zarr array 'b' cannot cross v2_to_v3: codec {"id": "gzip", "level": 1} is not zstd, blosc, or crc32c with its checksum at the end.
-```
-
-Example of a null fill refusal:
-
-```text
-Error: The Zarr array 'a' has a null v2 fill_value and lacks 1 of 2 chunks, the first '1'. A v3 reader would read them as the v3 fill, so write every chunk of the array before the upgrade.
-```
-
-## Next Steps
-
-- **Task:** [Resume An Interrupted Upgrade](resume.md): finish a run that stopped before it ended
-- **Next task:** [Refresh The Consolidated Metadata Of A Zarr Product](../consolidate-metadata.md#after-an-upgrade): refresh the image after a later ingest
-- **Next task:** [Change Zarr Metadata](../change-metadata.md): change an attribute of the upgraded product
-- **Task:** [Compare Zarr Stores](../compare.md): compare the upgraded store with another store
-- **Concept:** [Zarr v2 To v3 Migration](../../../concepts/zarr-products/v2-to-v3.md): the reasons behind the rules

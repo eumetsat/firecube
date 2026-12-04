@@ -1,214 +1,132 @@
-# Read A Release With Xarray
+# Read An Archive With Xarray
 
-This page is for the analyst who must read the data of an earlier release or backup. After it, you can open the data of a copied release, a full backup or an incremental backup with xarray.
+Analysts use this task to read the data of a copied release or an incremental archive with xarray. After it, you hold an xarray dataset of the state that the archive holds.
 
-The page covers a release that you copied to a zip file with `firecube release create --output <file>.zip`. It also covers the incremental archives that `firecube archive create --since` writes after it. The archive files must be on the machine where you read them.
+## Before You Begin
 
-## Prerequisites
+- Activate an environment that has Firecube, xarray and zarr. The steps ran with xarray 2026.7.0 and zarr 3.2.1.
+- Hold the archive as a local file. A copied release writes a full zip archive. See [Create A Copied Release](../releases/create-a-copied-release.md).
+- Know where the arrays sit. The line `Groups` of `archive info` lists the groups.
 
-- Activate an environment that has Firecube, `xarray` and `zarr`:
+!!! warning "An incremental archive reads as `nan` in place"
+    Do not open an incremental archive in place. A chunk that the archive does not hold reads as the fill value. Restore the chain, then open the restored store.
 
-  ```bash
-  source .venv/bin/activate
-  ```
+The examples run in the directory of the learning path, `/tmp/firecube-docs` or any directory built the same way. The copied release is `releases/quickstart_plugin-1.0.0.zip`. The incremental archive is `archives/quickstart_plugin-since-1.0.0.zip`. [Create An Incremental Archive](create-an-incremental-archive.md) writes it.
 
-  The steps were run with xarray 2026.7.0 and zarr 3.2.1. Use `firecube` and
-  `python` directly after you activate it.
-- The archive files are local files. A remote archive is not covered.
+## Step 1: Read The Mode Of The Archive
 
-## Find The Archive And Its Mode
+Read the marker of the release archive. The line `Mode` reads `full`. The line `Groups` names the group `default`.
 
-1. Show the release. The `Artifact:` line names the zip file of a release copy:
-
-   ```bash
-   firecube release show 1.0.0 \
-     --target "file:///data/products/MY_PRODUCT.zarr"
-   ```
-
-   Expected output resembles:
-
-   ```text
-   Release:      1.0.0
-   Kind:         copied
-   Artifact:     file:///data/releases/MY_PRODUCT-1.0.0.zip
-   ```
-
-   A release copy is always a full backup. An archive that `archive create --since`
-   wrote has no release. Use the path of that archive in the next step.
-
-2. Read the mode from the archive file itself:
-
-   ```bash
-   firecube archive info --archive "file:///data/archives/MY_PRODUCT-since-1.0.0.zip"
-   ```
-
-   Expected output resembles:
-
-   ```text
-   Path:           /data/archives/MY_PRODUCT-since-1.0.0.zip
-   Format:         zip
-   Size:           0.02 MB
-   Entries:        20
-   Mode:           incremental
-   Version:        archive-create-4b1df5d8-3a09-4533-8f55-17518aa91ddc
-   Previous release: 1.0.0
-   Previous backup URI: file:///data/releases/MY_PRODUCT-1.0.0.zip
-   Deleted keys:   0
-   Groups:         (root)
-   Control-plane:  present
-
-   Group: (root)
-     Variables:
-       t: shape=[2] dtype=int64 chunks=[2] codec=zstd
-       v: shape=[2, 4] dtype=float64 chunks=[1, 4] codec=zstd
-       x: shape=[4] dtype=int64 chunks=[4] codec=zstd
-   ```
-
-3. If `Mode` is `full`, continue with [Read A Full Backup](#read-a-full-backup). If `Mode` is `incremental`, continue with [Read An Incremental Backup](#read-an-incremental-backup).
-
-## Read A Full Backup
-
-A full backup holds every object of the release. This example assumes that the
-arrays sit in the root group. The `Groups:` line of `archive info` lists the
-groups. If it names a group such as `data`, the open below returns an empty
-dataset, `Frozen({})`, without an error. In that case, restore the archive as in
-[Read An Incremental Backup](#read-an-incremental-backup). Then open the restored directory with `group="data"` and
-`consolidated=False`. A full backup restores the same way as an incremental backup.
-
-For a root group, open the archive in place:
-
-```python
-import warnings
-
-import xarray as xr
-
-warnings.filterwarnings("ignore", message="Object at")
-
-ds = xr.open_dataset(
-    "zip::/data/releases/MY_PRODUCT-1.0.0.zip",
-    engine="zarr",
-    group="/",
-    consolidated=False,
-    zarr_format=3,
-)
-print(ds.sizes)
+```bash
+firecube archive info \
+  --archive "file://${PWD}/releases/quickstart_plugin-1.0.0.zip"
 ```
-
-Use an absolute path after `zip::`. Expected output resembles:
 
 ```text
-Frozen({'t': 2, 'x': 4})
+Path:           /tmp/firecube-docs/releases/quickstart_plugin-1.0.0.zip
+Format:         zip
+Size:           0.03 MB
+Entries:        33
+Mode:           full
+Version:        1.0.0
+Previous release: -
+Previous backup URI: -
+Deleted keys:   0
+Groups:         (root), default
+Control-plane:  present
+
+Group: default
+  Variables:
+    firecube_timestamp_state: shape=[3] dtype=uint8 chunks=[3] codec=zstd
+    humidity_pct: shape=[3, 2, 3] dtype=float64 chunks=[3, 2, 3] codec=zstd
+    latitude: shape=[2] dtype=float64 chunks=[2] codec=zstd
+    longitude: shape=[3] dtype=float64 chunks=[3] codec=zstd
+    temperature_c: shape=[3, 2, 3] dtype=float64 chunks=[3, 2, 3] codec=zstd
+    timestamp: shape=[3] dtype=int64 chunks=[3] codec=zstd
 ```
 
-The `warnings.filterwarnings` line is optional. Without it, the open prints two
-`ZarrUserWarning` lines. They say that `.firecube` and `firecube-archive.json` are
-not Zarr nodes. The warnings are harmless. The two entries hold the control plane
-and the archive marker.
+An archive that `archive create --since` wrote reads `Mode: incremental`. Go to step 3 for it.
 
-## Read An Incremental Backup
+## Step 2: Open A Full Archive In Place
 
-An incremental backup holds only the changed objects and the metadata. Every archive
-that `archive create --since` writes is an incremental backup. Do not open an
-incremental backup in place. Restore the backup chain first, then open the restored
-copy.
+Open the zip file with `zarr.storage.ZipStore`. Pass the group and `consolidated=False`. The sizes show the state of the release.
 
-1. Restore the backup. Name the incremental backup. The command finds the earlier
-   backups of the backup chain itself:
+```bash
+python - <<'PY'
+import xarray as xr
+import zarr
 
-   ```bash
-   firecube archive restore \
-     --archive "file:///data/archives/MY_PRODUCT-since-1.0.0.zip" \
-     --target "file:///data/restored/MY_PRODUCT.zarr"
-   ```
+store = zarr.storage.ZipStore("releases/quickstart_plugin-1.0.0.zip", mode="r")
+ds = xr.open_dataset(store, engine="zarr", group="default", consolidated=False)
+print(ds.sizes)
+PY
+```
 
-   Expected output resembles:
+```text
+Frozen({'timestamp': 3, 'latitude': 2, 'longitude': 3})
+```
 
-   ```text
-   Zarr restored: /data/restored/MY_PRODUCT.zarr
-     Variables: v
-     Coordinates: t, x
-     Control-plane: restored
-   ```
+## Step 3: Restore An Incremental Archive
 
-2. Open the restored directory:
+Name the incremental archive. The command follows the chain down to the full archive and writes the newest state.
 
-   ```python
-   import warnings
+=== "CLI"
 
-   import xarray as xr
+    ```bash
+    firecube archive restore \
+      --archive "file://${PWD}/archives/quickstart_plugin-since-1.0.0.zip" \
+      --target "file://${PWD}/restored/quickstart_plugin-chain.zarr"
+    ```
 
-   warnings.filterwarnings("ignore", message="Object at")
+    ```text
+    Zarr restored: /tmp/firecube-docs/restored/quickstart_plugin-chain.zarr
+      Groups: default
+      Variables: default/firecube_timestamp_state, default/humidity_pct, default/temperature_c
+      Coordinates: default/latitude, default/longitude, default/timestamp
+      Control-plane: restored
+    ```
 
-   ds = xr.open_dataset(
-       "/data/restored/MY_PRODUCT.zarr",
-       engine="zarr",
-       consolidated=False,
-   )
-   print(ds.sizes)
-   ```
+=== "Python"
 
-   Expected output resembles:
+    {{ python_example("restore_archive", "restore-chain") }}
 
-   ```text
-   Frozen({'t': 2, 'x': 4})
-   ```
+For the rules of a chain, see [Restore A Chain Of Archives](restore-a-chain-of-archives.md).
 
-The restore rules for a backup chain, a target and a broken backup are in
-[Restore From The Newest Backup](incremental-backups.md#restore-from-the-newest-backup).
+## Step 4: Open The Restored Store
 
-## Compare The Result
+Open the restored directory with the group. The sizes show the state of the product when Firecube wrote the incremental archive. The product holds one more timestamp than the release.
 
-1. Compare the sizes that `ds.sizes` prints with the `shape=` values that
-   `archive info` printed in [Find The Archive And Its Mode](#find-the-archive-and-its-mode). For the example above, `v` has the shape
-   `[2, 4]`, and `ds.sizes` shows `t: 2` and `x: 4`.
-2. Read one value that you know from the state that the archive holds:
+```bash
+python - <<'PY'
+import xarray as xr
 
-   ```python
-   print(ds["v"].values)
-   ```
+ds = xr.open_dataset(
+    "restored/quickstart_plugin-chain.zarr",
+    engine="zarr",
+    group="default",
+    consolidated=False,
+)
+print(ds.sizes)
+PY
+```
 
-Each artifact holds one state:
-
-- The copied release, the full zip that `release create --output` writes, holds
-  the state of the release. A write after the release does not appear in it.
-- An incremental archive, restored with `archive restore`, gives the state of the
-  product when Firecube wrote that archive. It includes the writes made after the
-  release.
-
-To read the state of the release, open the release zip as in [Read A Full Backup](#read-a-full-backup). Do not
-restore an incremental archive for this.
-
-## Why The Common Spelling Fails
-
-Many xarray guides open a zipped Zarr store with `consolidated=True` and no `zarr_format`. That call raises `zarr.errors.GroupNotFoundError` for every Firecube archive, because the open finds no group. Add `zarr_format=3` to every call.
-
-With `zarr_format=3`, `consolidated=True` works only if the product had consolidated metadata when you made the release. Otherwise the call raises `ValueError`. Pass `consolidated=False` and `zarr_format=3`. That spelling works for every full archive of a root-group product, so this page uses it. [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md) explains what the image is and when a product has one.
+```text
+Frozen({'timestamp': 4, 'latitude': 2, 'longitude': 3})
+```
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `zarr.errors.GroupNotFoundError: No group found in store` | The call has no `zarr_format=3`. | Add `zarr_format=3` and `consolidated=False`. |
-| `ValueError: Consolidated metadata requested with 'use_consolidated=True' but not found` | The call has `consolidated=True`, and the product had no consolidated metadata when you made the release. | Pass `consolidated=False`. |
-| `KeyError: "There is no item named 't/c/0' in the archive"` | The archive is an incremental backup. It does not hold that chunk. | Restore the archive, then open the restored directory. See [Read An Incremental Backup](#read-an-incremental-backup). |
-| `RuntimeWarning: Failed to open Zarr store with consolidated metadata` | The call has no `consolidated=` argument, and the archive holds no consolidated metadata. xarray tried the consolidated read first. | Pass `consolidated=False`. |
-| `ZarrUserWarning: Object at … is not recognized as a component of a Zarr hierarchy` | The ZIP archive holds `.firecube` and `firecube-archive.json`. A restored product holds `.firecube`. | Ignore the warning, or add the `warnings.filterwarnings` line. |
-| `Error: Target Zarr already exists` | The restore target exists. | Choose a new target, or follow the overwrite rules in [Restore Archives](restore.md#overwrite-an-existing-restore-target). |
-| `Cannot restore the backup chain of …` | An earlier backup of the chain is missing or changed. | See the recovery rows in [Back Up A Product With Incremental Backups](incremental-backups.md#failure-recovery). |
+| `Frozen({})` and two `ZarrUserWarning` lines about `.firecube` and `firecube-archive.json` | The call has no `group=`, and the arrays sit in a group. | Add `group="<name>"`. |
+| `RuntimeWarning: Failed to open Zarr store with consolidated metadata` | The call has no `consolidated=`, and the archive holds no consolidated metadata. | Pass `consolidated=False`. |
+| Values read as `nan` | The archive is incremental, and the open misses its unchanged chunks. | Restore the chain. See step 3. |
+| `Target Zarr already exists: …` | The restore target exists. | Choose a new target, or see [Overwrite An Existing Archive Or Restore Target](overwrite-an-existing-archive-or-restore-target.md). |
+| `Cannot restore the backup chain of …` | An earlier archive of the chain is missing or changed. | See [Restore A Chain Of Archives](restore-a-chain-of-archives.md#failure-recovery). |
 
-## Limits
+## What's Next
 
-The archive must be a local file. The examples read on the machine that holds the
-archives. This page does not cover archives on a remote object store.
-
-A copied release has no historical-read API. You cannot open release 1.0.0 of the live
-product. `product.release.open_store(version)` raises `ReleaseNotPinnedError` for a copied release. Open the archive file, or a copy that you restored from it.
-To read a pinned release, see [Read A Pinned Release](../releases/read-a-pinned-release.md).
-
-A release made with `--retain-versions` or with a `--output` that is not a zip file has no zip archive for this procedure. See [Create A Release](../releases/create.md).
-
-## Next Steps
-
-- **Task:** [Inspect And Validate Archives](inspect.md). Read the metadata of an archive before you open it.
-- **Task:** [Restore Archives](restore.md). Restore options, target rules and recovery.
-- **Task:** [Verify A Release](../releases/verify.md). Find a lost or changed archive of a release.
+- **Task:** [Inspect An Archive](inspect.md) reads the metadata of an archive before you open it.
+- **Task:** [Restore An Archive](restore-an-archive.md) writes a full archive back to a Zarr store.
+- **Task:** [Read A Pinned Release From Python](../releases/read-a-pinned-release.md) opens a release that copies no bytes.
+- **Concept:** [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md) explains the consolidated metadata of a product.

@@ -1,104 +1,197 @@
 # Run Parallel Zarr Writes
 
-This page is for operators who run several `DirectZarrIngestor` workers against one Zarr product. After it, you know the four steps. You can run them in order: preallocate, plan, start the workers and verify the runs.
+Operators use this tutorial to preallocate a Zarr store, plan its slot ranges and run two workers against it. Each step has its own task page. This tutorial chains the steps on one scratch store and shows every output.
 
-Each worker receives a disjoint, chunk-aligned range of indexes in one group. Firecube plans the ranges and rejects a range that is not aligned. Your scheduler starts one `firecube ingest` process for each range.
+## Before You Begin
 
-<figure markdown="span">
-  ![Declare the time axis, preallocate the store, plan slot ranges, then fan out ingest workers that write disjoint ranges of one Zarr product.](../../assets/images/firecube-direct-zarr-golden-path.svg){ width="900" }
-  <figcaption markdown="span">The workflow at a glance: one declaration, one preallocate, one plan, N workers.</figcaption>
-</figure>
+- Use a plugin that subclasses [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor]. The examples call it `my_plugin`.
+- Read [How Parallel Writes Stay Safe](../../concepts/parallel-writes/index.md) once.
 
-## Before You Start
+The outputs come from an example plugin. It declares the group `data` with 1000 slots and stores 100 slots in each chunk. Your numbers differ.
 
-The plugin must:
+The examples run in the directory of the learning path, `/tmp/firecube-docs`, or any directory built the same way. The tutorial writes the scratch store `out/parallel.zarr`.
 
-- subclass `DirectZarrIngestor`.
-- declare `index_spec(ctx)` with a regular time axis.
-- implement `inspect_item(item, ctx)` to return `ItemInfo(coordinate=...)`,
-  with `values=` when the schema has engine-owned arrays.
-- declare the complete Zarr schema.
-- map source values to deterministic indexes through the resolved index.
+## Step 1: Preallocate The Product
 
-See the [DirectZarrIngestor guide](../../guides/plugins/direct-zarr.md#implement-the-plugin)
-for the plugin contract. Use [How Parallel Writes Stay Safe](../../concepts/parallel-writes/index.md) first if
-you have not yet chosen a write model.
+Create the shared schema before a worker runs. [Preallocate A Product](preallocate.md) covers the options.
 
-## 1. Preallocate The Product
+=== "CLI"
 
-Create or validate the shared schema before you start workers. The command is idempotent when the existing arrays match the declared schema.
+    ```bash
+    firecube zarr preallocate my_plugin \
+      --target "file://${PWD}/out/parallel.zarr" \
+      --write-mode direct
+    ```
+
+    ```text
+    resolved index: created
+    array data/data: created
+    array data/lat: created
+    array data/timestamp: created (regular coord materialization)
+    {
+      "status": "ok",
+      "plugin": "my_plugin",
+      "product": "my_product",
+      "target": "file:///tmp/firecube-docs/out/parallel.zarr",
+      "groups": {
+        "data": 1000
+      }
+    }
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.preallocate", "run-preallocate") }}
+
+## Step 2: Plan The Slot Ranges
+
+Print the plan before you run a worker. Each row holds a group and a half-open range. [Plan Slot Ranges](plan-slot-ranges.md) covers the slot size.
+
+=== "CLI"
+
+    ```bash
+    firecube zarr slots my_plugin \
+      --target "file://${PWD}/out/parallel.zarr" \
+      --write-mode direct \
+      --format table
+    ```
+
+    ```text
+    group	slot_start	slot_end
+    data	0	100
+    data	100	200
+    data	200	300
+    data	300	400
+    data	400	500
+    data	500	600
+    data	600	700
+    data	700	800
+    data	800	900
+    data	900	1000
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.slots", "run-plan") }}
+
+## Step 3: Run The First Worker
+
+Pass one range to the worker. The worker owns the slots from `--slot-start` up to, but not including, `--slot-end`. The summary shows the files that the worker processed.
+
+=== "CLI"
+
+    ```bash
+    firecube ingest my_plugin \
+      --target "file://${PWD}/out/parallel.zarr" \
+      --write-mode direct \
+      --slot-start 0 \
+      --slot-end 100 \
+      --slot-group data 2>/dev/null | jq -c '{files_processed: .metrics.pipeline.files_processed, batches_failed: .metrics.pipeline.batches_failed}'
+    ```
+
+    ```text
+    {"files_processed":100,"batches_failed":0}
+    ```
+
+=== "Python"
+
+    {{ python_example("Product.ingest", "run-worker-first") }}
+
+## Step 4: Run The Second Worker
+
+Run one more process for the next range. The ranges never overlap, so the workers can run at the same time. A scheduler runs one process for each range. [Start And Verify Workers](start-workers.md) covers the worker options.
+
+=== "CLI"
+
+    ```bash
+    firecube ingest my_plugin \
+      --target "file://${PWD}/out/parallel.zarr" \
+      --write-mode direct \
+      --slot-start 100 \
+      --slot-end 200 \
+      --slot-group data 2>/dev/null | jq -c '{files_processed: .metrics.pipeline.files_processed, batches_failed: .metrics.pipeline.batches_failed}'
+    ```
+
+    ```text
+    {"files_processed":100,"batches_failed":0}
+    ```
+
+=== "Python"
+
+    {{ python_example("Product.ingest", "run-worker-second") }}
+
+## Step 5: Verify The Runs
+
+List the runs after the workers end. Each range has one run with the status `complete`.
+
+=== "CLI"
+
+    ```bash
+    firecube chunks runs list --target "file://${PWD}/out/parallel.zarr"
+    ```
+
+    ```text
+    Run ID                               Status     State    Parts Events
+    --------------------------------------------------------------------------------
+    my_plugin-host-a228207a3da24865bf7d73ffd400e1fa__group=data__slot=0-100 complete   active   2     14    
+    my_plugin-host-2b4bc97e7aec48ccae8fa8db7adbc186__group=data__slot=100-200 complete   active   2     14    
+    preallocate:db43b073ead24090         complete   active   2     3     
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductRecords.list_runs", "run-list-runs") }}
+
+## Step 6: Plan The Remaining Ranges
+
+Plan again. The plan leaves out the ranges that completed runs cover. Run one worker for each row that remains.
+
+=== "CLI"
+
+    ```bash
+    firecube zarr slots my_plugin \
+      --target "file://${PWD}/out/parallel.zarr" \
+      --write-mode direct \
+      --format table
+    ```
+
+    ```text
+    group	slot_start	slot_end
+    data	200	300
+    data	300	400
+    data	400	500
+    data	500	600
+    data	600	700
+    data	700	800
+    data	800	900
+    data	900	1000
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.slots", "run-plan-remaining") }}
+
+## Failure Recovery
+
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `Completed spans overlap new slot_range=…` (exit 1) | A completed run already covers the range. | Run only the ranges of the plan from step 6. |
+| `Existing entries for product … detected` (exit 1) | The command has no slot range, and the store holds data. | Add `--slot-start`, `--slot-end` and `--slot-group`. |
+| `slot range […) misaligned` (exit 2) | The range splits a stored unit. | Use the aligned range that the message names. See [Fix A Chunk Ownership Refusal](fix-chunk-ownership-refusal.md). |
+| A killed worker leaves a run that has not ended. | The control plane still records the run. | See [Recover After A Crash](../recover/recover-after-a-crash.md). |
+
+## What's Next
+
+- **Next task:** [Write Static Arrays Once](write-static-arrays-once.md) restricts the static arrays to one worker.
+- **Next task:** [Derive Slot Ranges From A Scheduler Index](derive-slot-ranges-from-a-scheduler-index.md) lets a scheduler assign the ranges.
+- **Task:** [Fix A Chunk Ownership Refusal](fix-chunk-ownership-refusal.md) causes a refusal on a scratch store and fixes it.
+- **Concept:** [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) states which runs Firecube admits side by side.
+- **Reference:** [`firecube ingest`](../../reference/cli.md) lists every slot and ingest option.
+
+## Clean Up
+
+Remove the scratch store:
 
 ```bash
-firecube zarr preallocate <plugin> \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct
+rm -r out/parallel.zarr
 ```
-
-[Preallocate A Product](preallocate.md) covers an observed time axis, engine-owned arrays and `--dry-run`.
-
-## 2. Plan Slot Ranges
-
-Inspect a human-readable plan before you start workers. Each row holds a group and a half-open range such as `[0, 144)`.
-
-```bash
-firecube zarr slots <plugin> \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --slot-size 144 \
-  --format table
-```
-
-[Plan Slot Ranges](plan-slot-ranges.md) covers the slot size, the limits of a large plan, resume and the static owner.
-
-## 3. Start One Worker Per Range
-
-Pass one planned range to each ingestion process. A worker assigned `[0, 144)` owns indexes `0` through `143`.
-
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --option pipeline_workers=1 \
-  --slot-start 0 \
-  --slot-end 144 \
-  --slot-group <group>
-```
-
-[Start And Verify Workers](start-workers.md) covers static arrays and the derivation of ranges from a scheduler index.
-
-## 4. Verify Worker Runs
-
-Inspect the runs after the workers finish. Expect a completed run for every planned range.
-
-```bash
-firecube chunks runs list \
-  --target file:///data/products/my_product.zarr
-```
-
-See [Verify The Worker Runs](start-workers.md#verify-the-worker-runs) for a blocked retry.
-
-## Chunk Ownership Refusals
-
-Firecube refuses a slot range that splits a stored chunk or shard of an array the workers write. It raises `ConfigurationError` before the worker writes. Plan the ranges with `firecube zarr slots`, as in step 2. The page [Fix A Refused Slot Range](fix-refused-slot-range.md) lists each refusal and its action.
-
-## Recover A Blocked Plan
-
-If a plan or a worker refuses, find its message on [Fix A Refused Slot Range](fix-refused-slot-range.md). Use [ChunkManager Operations](../chunk-manager/index.md) for run, claim and span recovery commands.
-
-## Next Steps
-
-- **Task:** [Start And Verify Workers](start-workers.md) - write the ranges and verify the runs
-- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action
-- **Concept:** [How Parallel Zarr Writes Stay Safe](../../concepts/parallel-writes/index.md) - understand the slot safety model
-- **Concept:** [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) - learn which runs Firecube admits side by side
-- **Reference:** [CLI Reference](../../reference/cli.md) - look up all slot and ingest flags

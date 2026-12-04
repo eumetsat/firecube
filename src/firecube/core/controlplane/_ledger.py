@@ -675,6 +675,13 @@ class Ledger:
                 self.hint.n,
             )
             self.hint = None
+        return self.head_by_listing()
+
+    def head_by_listing(self) -> int:
+        """Return the head from the shard listing alone; the checkpoint hint is not read.
+
+        The newest shard that lists a name is listed. It reads nothing and writes nothing.
+        """
         for shard in reversed(self._shards()):
             numbers = self._numbers(shard)
             if numbers:

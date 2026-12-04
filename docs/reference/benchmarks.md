@@ -4,8 +4,8 @@ Use these workload profiles to understand what Firecube measurements look like.
 Treat the numbers as examples, not promises. Storage hardware, network
 bandwidth, source format, compression, and plugin code all change runtime.
 
-Use [Tune Performance](../operations/tune-performance.md) to choose tuning knobs and
-[Write Domains](../concepts/parallel-writes/write-domains.md) to choose a safe concurrency model. To benchmark your own product, follow [Benchmark Your Own Product](../operations/tune-performance.md#benchmark-your-own-product).
+Use [Measure A Slow Run](../operations/tune-performance/measure-a-slow-run.md) to find the phase to tune and
+[Write Domains](../concepts/parallel-writes/write-domains.md) to choose a safe concurrency model. To benchmark your own product, follow the same task.
 
 ## How To Read Benchmarks
 
@@ -90,7 +90,7 @@ performance guarantee, and it does not extend beyond 12 processes.
 
 This workload measured the option `zarr_unit_write_buffer`, explained in
 [The Unit Write Buffer](../concepts/output-formats/zarr/unit-write-buffer.md) and
-described in [Tune Performance](../operations/tune-performance.md#if-zarr-writes-are-slow). An MTG FCI L1C
+described in [Speed Up Zarr Writes](../operations/tune-performance/speed-up-zarr-writes.md). An MTG FCI L1C
 product of two hours of FCI observations from 1 July 2025 used the default
 sharded layout. The
 run used 12 processes with one slot each, to a remote S3 object store.
@@ -141,6 +141,6 @@ notebook [Unit Write Buffer](../showcase/unit-write-buffer.ipynb).
 
 ## Next Steps
 
-- **[Tune Performance](../operations/tune-performance.md#benchmark-your-own-product)** — benchmark your own product and choose tuning knobs by bottleneck
+- **[Measure A Slow Run](../operations/tune-performance/measure-a-slow-run.md)** — benchmark your own product and choose tuning knobs by bottleneck
 - **[Write Domains](../concepts/parallel-writes/write-domains.md)** — choose a safe concurrency model
 - **[Metrics](../concepts/observability/metrics.md)** — inspect timing and throughput signals

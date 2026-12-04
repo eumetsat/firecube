@@ -42,8 +42,8 @@ When changing the engine, identify the runtime area first:
   registration;
 - batching and pipeline execution: source batches, workers, result aggregation,
   and finalization;
-- write strategies: append Zarr, direct Zarr, Parquet, and Tensogram
-  packaging;
+- write strategies: append Zarr, direct Zarr, and Parquet;
+- archive formats: Zip and Tensogram, which are archive formats only;
 - storage and filesystem drivers: local/S3 behavior, fsspec, obstore, and URI
   handling;
 - ChunkManager: run records, the ledger and its checkpoint, spans, claims, recovery, and cleanup

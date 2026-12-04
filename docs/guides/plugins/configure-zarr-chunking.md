@@ -138,7 +138,7 @@ chunks for it, or chunks of 1.
 
 These rules apply to a new array only. Firecube never changes the layout of an
 existing array. To change the layout of a product, rechunk it into a new
-product. See [Rechunk A Zarr Product](../../operations/zarr/rechunk/index.md).
+product. See [Plan And Run A Rechunk](../../operations/zarr/rechunk/plan-and-run.md).
 
 ## Verify
 
@@ -168,4 +168,4 @@ print(array.chunks)
 - **[Stored Units](../../concepts/parallel-writes/stored-units.md)** — why slot ranges must cover whole stored chunks
 - **[Configure Zarr Sharding](configure-zarr-sharding.md)** — many chunks in one file
 - **[Configure Zarr Compression](configure-zarr-compression.md)** — codecs and levels
-- **[Tune Performance](../../operations/tune-performance.md)** — choosing chunk sizes for the reads you expect
+- **[Speed Up Zarr Writes](../../operations/tune-performance/speed-up-zarr-writes.md)** — choosing chunk sizes for the reads you expect

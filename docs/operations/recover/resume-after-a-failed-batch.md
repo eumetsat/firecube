@@ -1,105 +1,108 @@
 # Resume After A Failed Batch
 
-Use this page to run ingestion again after a run recorded `failed`. It is for operators who have read the error and fixed its cause. After this page you can keep the finished batches, replace written timestamps, and check the result.
+Operators use this task to run an ingest again after a run recorded `failed`. After it, the batches that succeeded stay in the product, and the new run writes the rest. The examples show a run whose second batch failed on a damaged source file.
 
-```bash
-PRODUCT_NAME="MY_PRODUCT"
-```
+## Before You Begin
 
-## Before You Start
+- Read the error of the failed run. Fix its cause, such as the damaged source file.
+- Keep the options of the first run, including `--write-mode`.
+- Supply all the inputs that the run needs to finish.
+- Pass the product URI to every command with `--target`.
+- If the product is on S3, configure the storage credentials.
 
-A run recorded as `failed` has stopped. You do not abandon it. Read the ingestion error and fix its cause before you retry.
+The examples run in the directory of the learning path, `/tmp/firecube-docs` or any directory built the same way. On S3, substitute your target URI.
 
-If the run is `started` and its process is gone, follow [Recover Runs And Claims](../chunk-manager/recover.md) first. Clear every claim that remains.
+A run with the status `failed` ended. Do not abandon it. If the run has the status `started`, see [Abandon A Stuck Run](abandon-a-stuck-run.md). To replace timestamps that earlier runs wrote, or to retry a staged run, see [Re-Running A Product](../../concepts/output-formats/zarr/rerun.md).
 
-## Choose How To Retry
+## Step 1: Find The Failed Run
 
-| Situation | Option |
-|---|---|
-| A Zarr append run with `--write-mode direct` failed. Keep the written timestamps. | `--option resume_existing=true`. See [Resume Ingestion](#resume-ingestion). |
-| Written timestamps also need replacement. | `--option force_reingest=true`. See [Replace Written Timestamps](#replace-written-timestamps). |
-| A run with `--write-mode staged` failed. | `--option force_reingest=true` with all inputs. See [Retry A Staged Run](#retry-a-staged-run). |
-| The old values must not be read while you prepare the replacement. | Delete the spans, then reingest. See [Reingest A Range](../chunk-manager/delete.md#reingest-a-range). |
+List the runs with the status `failed`.
 
-## Resume Ingestion
+=== "CLI"
 
-Rerun the command with `--option resume_existing=true`. Keep the original plugin settings. Supply all the inputs that the run needs to finish. Firecube keeps the batches that succeeded:
+    ```bash
+    firecube chunks runs list \
+      --target "file://${PWD}/out/failed.zarr" \
+      --status failed
+    ```
 
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --product-name "$PRODUCT_NAME" \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --option resume_existing=true
-```
+    ```text
+    Run ID                               Status     State    Parts Events
+    --------------------------------------------------------------------------------
+    quickstart_plugin-host-9fc63f20805d41ff87ae556f64856104 failed     active   2     4     
+    ```
 
-Keep the `--write-mode` of the first run. Firecube keeps successfully written timestamps, refills slots marked as failed, and appends new timestamps. For what a resume keeps and writes, see [Re-Running A Product](../../concepts/output-formats/zarr/rerun.md).
+=== "Python"
 
-## Replace Written Timestamps
+    {{ python_example("ProductRecords.list_runs", "list-failed-run") }}
 
-Use `--option force_reingest=true` instead of `resume_existing` when previously written timestamps also need replacement. Supply the new inputs for those timestamps. Firecube overwrites them in place.
+## Step 2: Resume The Ingest
 
-## Retry A Staged Run
+Run the original command with `--option resume_existing=true`. Firecube keeps the timestamps that the failed run wrote and writes the others.
 
-If a batch failed with `--write-mode staged`, rerun the original staged command with `--option force_reingest=true` and all required inputs. The failed run did not publish its staged data. Every batch must be written again.
+=== "CLI"
 
-## Check The Retry
+    ```bash
+    firecube ingest quickstart_plugin \
+      --input-data "file://${PWD}/batches" \
+      --target "file://${PWD}/out/failed.zarr" \
+      --product-name quickstart_plugin \
+      --write-mode direct \
+      --option pipeline_batch_size=2 \
+      --option resume_existing=true
+    ```
 
-List the runs:
+    The command prints a JSON summary. The summary begins with these lines:
 
-```bash
-firecube chunks runs list \
-  --target "file:///data/products/MY_PRODUCT.zarr"
-```
+    ```text
+    {
+      "plugin": "quickstart_plugin",
+      "output_format": "zarr",
+      "stored_at": "/tmp/firecube-docs/out/failed.zarr",
+      "files": null,
+      "bytes": null,
+      "duration_s": null,
+      "schema_version": "v1",
+      "metrics": {
+    ```
 
-The new run must show `complete`. The earlier run remains `failed` in the history.
+=== "Python"
 
-Run `zarr validate` on each affected Zarr group. Replace `data` with its group path:
+    {{ python_example("Product.ingest", "resume-after-failed-batch") }}
 
-```bash
-firecube zarr validate \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --group data
-```
+## Step 3: Verify The New Run
 
-Check that the JSON report has `is_valid: true` and the command exits 0. If it
-exits 1, resolve the reported validation issues before using the product.
+List the runs. The new run has the status `complete`. The column `Skipped` counts the timestamps that the new run kept. The earlier run stays `failed` in the history.
 
-If the group is a time-indexed group, check that `arrays_checked` lists its
-arrays. A report for such a group that checked no array is not valid. The
-command exits 1 and `info_notes` holds this note:
+=== "CLI"
 
-```text
-no array of data was checked: no time dimension found; pass --time-dim to name it
-```
+    ```bash
+    firecube chunks runs list \
+      --target "file://${PWD}/out/failed.zarr"
+    ```
 
-If you see the note, pass the time dimension of the plugin:
+    ```text
+    Run ID                               Status     State    Parts Events Skipped
+    ---------------------------------------------------------------------------------------
+    quickstart_plugin-host-0cc4a625286146448e5897f4ff333bc7 complete   active   2     4      2      
+    quickstart_plugin-host-9fc63f20805d41ff87ae556f64856104 failed     active   2     4      0      
+    ```
 
-```bash
-firecube zarr validate \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --group data \
-  --time-dim time
-```
+=== "Python"
 
-Without `--time-dim`, the command finds the time dimension from the
-`firecube_timestamp_state` array. A DirectZarr cube has no such array, so the
-command then uses the marker of its time coordinate.
+    {{ python_example("ProductRecords.list_runs", "list-resumed-runs") }}
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| Run ends with `status=failed` and "later batch(es) were not attempted" | Append ingestion stopped before processing all inputs. | Fix the reported error. Then retry as in [Choose How To Retry](#choose-how-to-retry). |
-| Rerun refused: "spans from a failed run exist" | The retry needs an explicit choice about keeping earlier work. | Choose `resume_existing` or `force_reingest` for the original write mode. See [Choose How To Retry](#choose-how-to-retry). |
-| Run records `failed` with `ClaimLostError` | Another writer replaced a claim of the run. | Find the other writer and wait until it stops. Inspect the group. Then retry. |
-| Append refuses an insertion | An incoming timestamp is absent from the target but earlier than its latest timestamp. | Rebuild a new target from all required inputs in chronological order. Resume, force-reingest, and span deletion cannot enable insertion into the existing time coordinate. |
+| The ingest refuses with `A plain re-run is refused while spans from a failed run exist.` (exit 1) | The command has neither `resume_existing` nor `force_reingest`. | Add `--option resume_existing=true`. |
+| The new run ends `failed` again | A source file still holds the error, or a new error occurred. | Read the error. Fix the cause. Run step 2 again. |
+| The ingest refuses with `Non-terminal run(s) … exist for product` | A `started` or `damaged` run blocks the product. | See [Abandon A Stuck Run](abandon-a-stuck-run.md) or [Abandon A Damaged Run](abandon-a-damaged-run.md). |
 
-## Next Steps
+## What's Next
 
-- **Task:** [Recover Runs And Claims](../chunk-manager/recover.md). Free a product after a kill.
-- **Task:** [Delete Spans And Reingest A Range](../chunk-manager/delete.md). Clear a range before you reingest it.
-- **Next task:** [Inspect ChunkManager State](../chunk-manager/inspect.md). Check the runs after the retry.
+- **Next task:** [Recover After A Crash](recover-after-a-crash.md) frees a product after a crash.
+- **Task:** [Abandon A Stuck Run](abandon-a-stuck-run.md) ends a run that has the status `started`.
+- **Concept:** [Re-Running A Product](../../concepts/output-formats/zarr/rerun.md) explains the options of a repeated run.
+- **Concept:** [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) explains why an unfinished run blocks a new run.

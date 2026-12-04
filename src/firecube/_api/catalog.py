@@ -89,6 +89,30 @@ class ProductCatalog:
                 catalog = product.catalog.intake("my_plugin", collection_id="my-collection")
                 print(sorted(catalog))
             ```
+
+            Write the catalog of a local product to a YAML file:
+
+            ```python
+            # Example: write-catalog
+            import pathlib
+
+            import firecube
+            import yaml
+
+            target = (pathlib.Path.cwd() / "out" / "quickstart_plugin_out.zarr").as_uri()
+            output = pathlib.Path.cwd() / "catalogs" / "quickstart_plugin.yaml"
+            with firecube.open_product(target, format="zarr", require_label=False) as product:
+                catalog = product.catalog.intake(
+                    "quickstart_plugin", collection_id="quickstart_plugin", include_storage_options=False
+                )
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(yaml.safe_dump(catalog, sort_keys=False), encoding="utf-8")
+            print(output)
+            ```
+
+            ```text
+            /tmp/firecube-docs/catalogs/quickstart_plugin.yaml
+            ```
         """
         self._product._require_open()
         product = self._product

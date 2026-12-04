@@ -1,93 +1,139 @@
 # Start And Verify Workers
 
-Operators use `firecube ingest` to write the ranges of a plan, one worker for each range. After this page, you can start workers, write static arrays once, derive ranges from an index and verify the runs.
+Operators use this task to write the planned ranges of a Zarr product, one worker for each range. After it, every range has a completed run.
 
-## Prerequisites
+## Before You Begin
 
-Preallocate the product and plan the ranges first. See [Preallocate A Product](preallocate.md) and [Plan Slot Ranges](plan-slot-ranges.md).
+- Preallocate the product. See [Preallocate A Product](preallocate.md).
+- Plan the ranges. See [Plan Slot Ranges](plan-slot-ranges.md).
+- Give each worker one range of the plan. Start the workers as separate processes, on one host or on several.
 
-## Start One Worker For Each Range
+The examples run in the directory of the learning path, `/tmp/firecube-docs`, or any directory built the same way. Use your own plugin instead of `my_plugin`, one that declares `index_spec()` with a time axis. The output comes from an example run. On S3, substitute your target URI.
 
-Scale this workflow by starting more slot-assigned processes. Each process owns one range, whatever its `pipeline_workers` value. Firecube does not require `pipeline_workers=1`. The default is 1, and the commands on this page set it explicitly. The batches of one process share the schema claim of its run. To raise the value, see [Tune Performance](../tune-performance.md).
+## Step 1: Start The Worker Of The First Range
 
-Pass one planned range to each ingestion process:
+Pass the range, the group and the write mode to the worker. The worker owns the slots from `--slot-start` up to, but not including, `--slot-end`. The summary lines show the files that the worker processed.
 
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --option pipeline_workers=1 \
-  --slot-start 0 \
-  --slot-end 144 \
-  --slot-group <group>
-```
+=== "CLI"
 
-A worker assigned `[0, 144)` owns indexes `0` through `143`. For a single-group plugin, you can omit `--slot-group`.
+    ```bash
+    firecube ingest my_plugin \
+      --target "file://${PWD}/out/cube.zarr" \
+      --write-mode direct \
+      --slot-start 0 \
+      --slot-end 100 \
+      --slot-group data 2>/dev/null | jq -c "{files_processed: .metrics.pipeline.files_processed, batches_failed: .metrics.pipeline.batches_failed}"
+    ```
 
-## Write Static Arrays Once
+    ```text
+    {"files_processed":100,"batches_failed":0}
+    ```
 
-Static arrays do not move with the time axis, so by default every worker rewrites them. To restrict them to one worker, add two flags to every worker command. Use the `static_owner` value from the plan. See [Read The Static Owner](plan-slot-ranges.md#read-the-static-owner).
+=== "Python"
 
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --option pipeline_workers=1 \
-  --slot-start 144 \
-  --slot-end 288 \
-  --suppress-static-emission-for-non-owner \
-  --static-owner-slot-start 0
-```
+    {{ python_example("Product.ingest", "worker-first") }}
 
-The worker whose `--slot-start` equals `--static-owner-slot-start` writes the static arrays and stamps their markers. Every other worker skips them and logs one warning per skipped write. `static_owner` holds one value per group. If the owners differ between groups, give each worker run a single `--slot-group`.
+For a plugin with one group, you can omit `--slot-group`.
 
-## Derive Ranges From A Scheduler Index
+## Step 2: Start The Worker Of The Next Range
 
-An indexed scheduler can assign ranges without constructing the slot flags. Set the task index and the slot size for each process:
+Start one more process for each range. The ranges never overlap, so the workers can run at the same time.
 
-```bash
-export JOB_COMPLETION_INDEX="0"
-export FIRECUBE_SLOT_SIZE="144"
+=== "CLI"
 
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target file:///data/products/my_product.zarr \
-  --product-name my_product \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode direct \
-  --option pipeline_workers=1 \
-  --slot-group <group>
-```
+    ```bash
+    firecube ingest my_plugin \
+      --target "file://${PWD}/out/cube.zarr" \
+      --write-mode direct \
+      --slot-start 100 \
+      --slot-end 200 \
+      --slot-group data 2>/dev/null | jq -c "{files_processed: .metrics.pipeline.files_processed, batches_failed: .metrics.pipeline.batches_failed}"
+    ```
 
-Task index `0` owns `[0, 144)`, index `1` owns `[144, 288)`, and so on. Explicit `--slot-start` and `--slot-end` values take precedence over `FIRECUBE_SLOT_START` and `FIRECUBE_SLOT_END`. Those variables take precedence over `JOB_COMPLETION_INDEX` with `FIRECUBE_SLOT_SIZE` or `--slot-size`.
+    ```text
+    {"files_processed":100,"batches_failed":0}
+    ```
 
-## Verify The Worker Runs
+=== "Python"
 
-Inspect the runs after the workers finish:
+    {{ python_example("Product.ingest", "worker-second") }}
 
-```bash
-firecube chunks runs list \
-  --target file:///data/products/my_product.zarr
-```
+Each process takes its engine options with `--option`. The table lists the three worker options.
 
-Expect a completed run for every planned range. If a retry remains blocked, use [ChunkManager Operations](../chunk-manager/index.md) to inspect the claims of the product.
+| Option | What it runs | Default |
+|---|---|---|
+| `pipeline_workers` | Threads that prepare whole batches. A value of 2 or more runs batches in parallel. | 1 |
+| `extract_workers` | Workers that unpack the source archives of one batch. | 4 |
+| `upload_workers` | Workers that upload the staged output after the pipeline ends. | 4 |
+
+The options `pipeline_workers` and `extract_workers` multiply when both exceed 1. See [`EngineConfig`][firecube.plugin_sdk.EngineConfig]. To measure the effect of a value, see [Measure A Slow Run](../tune-performance/measure-a-slow-run.md).
+
+## Step 3: Verify The Runs
+
+List the runs after the workers end. Each range has one run with the status `complete`.
+
+=== "CLI"
+
+    ```bash
+    firecube chunks runs list --target "file://${PWD}/out/cube.zarr"
+    ```
+
+    ```text
+    Run ID                               Status     State    Parts Events
+    --------------------------------------------------------------------------------
+    my_plugin-host-786324fb551240a68896160d37ab2527__group=data__slot=100-200 complete   active   2     14    
+    preallocate:b786bbaafc674de9         complete   active   2     3     
+    my_plugin-host-7293f33e5ab74ee5929fb327cc556627__group=data__slot=0-100 complete   active   2     14    
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductRecords.list_runs", "list-worker-runs") }}
+
+## Step 4: Plan The Remaining Ranges
+
+Plan again. The plan leaves out the ranges that completed runs cover. The plan is empty when completed runs cover every range.
+
+=== "CLI"
+
+    ```bash
+    firecube zarr slots my_plugin \
+      --target "file://${PWD}/out/cube.zarr" \
+      --write-mode direct \
+      --format table
+    ```
+
+    ```text
+    group	slot_start	slot_end
+    data	200	300
+    data	300	400
+    data	400	500
+    data	500	600
+    data	600	700
+    data	700	800
+    data	800	900
+    data	900	1000
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.slots", "plan-remaining") }}
 
 ## Failure Recovery
 
-If a worker refuses a range, find its message in [Fix A Refused Slot Range](fix-refused-slot-range.md#refusals-of-a-worker). If a killed worker leaves a run or a claim behind, see [Recover Runs And Claims](../chunk-manager/recover.md).
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `slot range [...) misaligned` (exit 2) | The range does not fit the stored units. | Use the aligned range that the message names. See [Fix A Refused Slot Range](fix-refused-slot-range.md). |
+| `Non-terminal run(s) [...] exist for product` | An earlier run has not ended, and this run has no slot range. | Give the worker a slot range. If the process of the earlier run is gone, see [Recover After A Crash](../recover/recover-after-a-crash.md). |
+| `Existing entries for product '...' detected` | The run has no slot range, and the product holds data. | Give the worker `--slot-start` and `--slot-end`. |
+| A warning `JOB_COMPLETION_INDEX detected but no slot size` | The run has no slot size, so Firecube derives no slot range. | Set `FIRECUBE_SLOT_SIZE`. See [Derive Slot Ranges From A Scheduler Index](derive-slot-ranges-from-a-scheduler-index.md). |
+| `Slot ranges are only supported for DirectZarrIngestor plugins` | The plugin is a [`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] or a [`GenericParquetIngestor`][firecube.plugin_sdk.GenericParquetIngestor]. | Remove the slot flags, or choose a [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor] plugin. |
+| A killed worker leaves a run or a claim behind. | The control plane still records the run. | See [Recover After A Crash](../recover/recover-after-a-crash.md). |
 
-## Next Steps
+## What's Next
 
-- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action
-- **Task:** [Run Parallel Zarr Writes](run.md) - see the four steps in order
-- **Concept:** [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) - learn which runs Firecube admits side by side
-- **Reference:** [CLI Reference](../../reference/cli.md) - look up all slot and ingest flags
+- **Next task:** [Write Static Arrays Once](write-static-arrays-once.md) restricts the static arrays to one worker.
+- **Next task:** [Derive Slot Ranges From A Scheduler Index](derive-slot-ranges-from-a-scheduler-index.md) lets a scheduler assign the ranges.
+- **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) finds a refusal message and its action.
+- **Concept:** [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) states which runs Firecube admits side by side.
+- **Reference:** [`firecube ingest`](../../reference/cli.md) lists every slot and ingest option.

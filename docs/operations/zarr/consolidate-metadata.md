@@ -1,137 +1,142 @@
-# Refresh The Consolidated Metadata Of A Zarr Product
+# Refresh The Consolidated Metadata
 
-Operators whose readers see an old array shape after an ingest use this page to refresh the consolidated metadata image of a product with `firecube zarr metadata consolidate`. A reader that opens the product with consolidated metadata then sees the current shapes of the arrays.
+Operators use this task when readers see an old array shape after an ingest. After it, the consolidated image of the product holds the current shapes. The command writes metadata documents only and moves no chunk.
 
-The command writes metadata documents only. It never writes or moves a chunk. This page assumes a product on `file://` or `s3://` storage that records a product label. To learn what the image is and why it goes stale, read [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md).
+## Before You Begin
 
-## When To Run The Command
+- Meet the prerequisites of [Change Zarr Metadata](change-metadata.md#before-you-begin).
+- If the product is on S3, configure the storage credentials. See [Configure S3 Access](../s3-access.md).
+- Make sure that the product has an image. A product without an image gives nothing to refresh.
 
-Run the command after any event that grew an array beside an existing image. See [Why A Reader Sees An Old Shape](../../concepts/zarr-products/zarr-metadata.md#why-a-reader-sees-an-old-shape) for the reason. Two events are common:
+The examples run in the directory of the learning path, `/tmp/firecube-docs` or any directory built the same way. On S3, substitute your target URI.
 
-- An ingest that appends data, or adds an array, to a product that has an image.
-- A `firecube zarr upgrade` of a v2 store that had a `.zmetadata`, followed by an ingest. See [After An Upgrade](#after-an-upgrade).
+To build the cube of the examples, ingest two files, write an image with zarr-python and ingest two more files:
 
-After such an ingest, Firecube logs one warning for the run:
+```bash
+mkdir part1 part2
+cp sample_data/sample0[12].nc part1
+cp sample_data/sample0[34].nc part2
+firecube ingest quickstart_plugin \
+  --input-data "file://${PWD}/part1" \
+  --target "file://${PWD}/out/cube.zarr" \
+  --product-name quickstart_plugin \
+  --write-mode direct
+python -c "import zarr; zarr.consolidate_metadata('out/cube.zarr')"
+firecube ingest quickstart_plugin \
+  --input-data "file://${PWD}/part2" \
+  --target "file://${PWD}/out/cube.zarr" \
+  --product-name quickstart_plugin \
+  --write-mode direct \
+  --option resume_existing=true
+```
+
+The second ingest logs one warning. It names the command of this page.
+
+## Step 1: Read The Old Shape
+
+Save this script as `shapes.py`. It prints the shape of the array `temperature_c` twice. The first read trusts the image. The second read uses the live documents.
+
+```python
+import warnings
+
+import xarray as xr
+
+warnings.simplefilter("ignore")
+path = "out/cube.zarr"
+print(xr.open_zarr(path, group="default")["temperature_c"].shape)
+print(xr.open_zarr(path, group="default", consolidated=False)["temperature_c"].shape)
+```
+
+```bash
+python shapes.py
+```
 
 ```text
-This run grew arrays, but the consolidated metadata image in the root zarr.json still describes the old shapes. Refresh it with: firecube zarr metadata consolidate --target file:///data/products/MY_PRODUCT.zarr
+(2, 2, 3)
+(4, 2, 3)
 ```
 
-The warning covers the image of the root `zarr.json`. A stale image in a child group gives no warning. If a product has child images, run the command after every ingest that grows an array. If a product has no image, the command writes nothing.
+The lines differ, so the image is stale. The first line is the shape that a default reader sees.
 
-## Prerequisites
+## Step 2: Preview The Refresh
 
-- Install Firecube and activate its virtual environment.
-- Stop every writer of the product. The exclusive maintenance claim does not stop a process that already writes. See [Maintenance Operations](../maintenance/index.md#prerequisites).
-- For an `s3://` product, configure credentials as in [Configure S3 Access](../s3-access.md).
-- Make sure that the product records a label. If it records none, adopt it. See [Product Label](../../concepts/product-label.md).
-- Make sure that the product has a control plane. A store with a label but no control plane passes the dry run. The real run refuses it.
+Add `--dry-run` to list the documents that the refresh writes. A dry run takes no claim and leaves the store unchanged. It exits 1 if a claim, an unfinished run or a damaged run exists.
 
-## Procedure
+=== "CLI"
 
-The example refreshes a product, `MY_PRODUCT`, after an append grew the array `temperature` from 4 to 6 rows.
+    ```bash
+    firecube zarr metadata consolidate \
+      --target "file://${PWD}/out/cube.zarr" \
+      --dry-run
+    ```
 
-1. Preview the run. A dry run writes nothing, takes no claim and records no run. It goes through the same admission as the real run:
+    ```text
+    would write zarr.json
+    ```
 
-   ```bash
-   firecube zarr metadata consolidate \
-     --target "file:///data/products/MY_PRODUCT.zarr" \
-     --dry-run
-   ```
+=== "Python"
 
-   Expected output:
+    {{ python_example("ProductZarrMetadata.consolidate", "preview") }}
 
-   ```text
-   would write zarr.json
-   ```
+The dry run lists one path for each image that differs from its rebuilt bytes.
 
-   The dry run lists one path for each image that differs from its rebuilt bytes.
+## Step 3: Refresh The Image
 
-2. Run the refresh:
+!!! warning "A writer outside Firecube ignores the maintenance claim"
+    Stop every writer of the product before this step.
 
-   ```bash
-   firecube zarr metadata consolidate \
-     --target "file:///data/products/MY_PRODUCT.zarr"
-   ```
+Run the command without `--dry-run`. The command asks no confirmation.
 
-   Example output. The run id varies:
+=== "CLI"
 
-   ```text
-   wrote zarr.json in run zarr-metadata-consolidate-e6310081-73ab-49e5-a900-bed73af7c8d3
-   ```
+    ```bash
+    firecube zarr metadata consolidate --target "file://${PWD}/out/cube.zarr"
+    ```
 
-3. Check the result. Open the product with the default reader. The reader now returns the current shape:
+    ```text
+    wrote zarr.json in run zarr-metadata-consolidate-57ceb575-fc9f-44c6-8419-876ebce705c6
+    ```
 
-   ```python
-   import zarr
+=== "Python"
 
-   print(zarr.open_group("/data/products/MY_PRODUCT.zarr", mode="r")["temperature"].shape)
-   ```
+    {{ python_example("ProductZarrMetadata.consolidate", "run") }}
 
-   ```text
-   (6, 3)
-   ```
+The run rebuilds each image from the live documents. It writes the child images before the root image. It records the run as `zarr_metadata_consolidate`, takes no snapshot and writes no journal.
 
-4. Run the command again. Check that nothing remains to do. The command exits 0 and writes nothing:
+## Step 4: Verify The Result
 
-   ```text
-   every consolidated metadata image of product MY_PRODUCT is current; nothing is written
-   ```
+Read the shapes again:
 
-A product without an image gives this output and exit code 0:
+```bash
+python shapes.py
+```
 
 ```text
-product MY_PRODUCT carries no consolidated metadata image; nothing is written
+(4, 2, 3)
+(4, 2, 3)
 ```
 
-## Run Record
-
-The command takes the exclusive maintenance claim and plans again under the claim. It records the run as the maintenance operation `zarr_metadata_consolidate`. The run id starts with `zarr-metadata-consolidate-`. It takes no snapshot and writes no journal.
-
-If another claim, an unfinished run or a damaged run exists, the command refuses. The refusal exits 1 and names the claim owner or the run. A dry run refuses alike. The command reports `no-image` or `current` only after this check.
-
-## Options
-
-[`firecube zarr metadata consolidate`](../../reference/cli.md#firecube-zarr-metadata-consolidate) lists every option with its default. The command requires `--target`. It takes no `--write-mode` and no `--yes-i-really-mean-it`.
-
-Do not pass `--storage-anonymous`. The command writes under `.firecube/`. With this flag, it exits 2, a dry run included.
-
-With `--format json`, the command prints one JSON object on stdout and sends the progress lines to stderr. The object has the keys `outcome`, `run_id` and `documents`. `outcome` is `consolidated`, `current`, `no-image` or `dry-run`. `documents` lists the paths written, or the paths a dry run would write. `run_id` is `null` when the command records no run. Example for a product that is current:
-
-```json
-{
-  "documents": [],
-  "outcome": "current",
-  "run_id": null
-}
-```
+Both lines match, so a default reader sees the current shape.
 
 ## Failure Recovery
 
-Every refusal in the table below comes before the first write. It leaves the product as it was.
+Every refusal comes before the first write and leaves the product as it was. A failure during the write can leave some images refreshed. Fix the cause and run the command again. The rerun plans again from the live documents and skips every image that is current.
 
-A failure during publication can leave some refreshed images in place. Examples are a lost claim and an unplanned document that changes during the run. The command does not roll back. Fix the cause and run the command again. The rerun plans again from the live documents, skips every image that is current and converges.
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `every consolidated metadata image of product … is current; nothing is written` (exit 0) | Every image matches the live documents. | None. The command wrote nothing. |
+| `product … carries no consolidated metadata image; nothing is written` (exit 0) | The product has no image. The command creates none. | None. Add an image with `zarr.consolidate_metadata` if a reader needs one. |
+| `records no product label. Record one with firecube adopt` (exit 2) | The store records no label. | Run `firecube adopt`. See [Adopt A Foreign Store](adopt-a-foreign-store.md). |
+| `holds both Zarr v3 and v2 metadata` (exit 1) | An upgrade stopped part way. | Finish the upgrade. See [Resume An Interrupted Upgrade](upgrade/resume.md). Run the command again. |
+| `Cannot run zarr_metadata_consolidate for product …: active write claim(s) exist` (exit 1) | A run holds the claim, or a kill left it. A dry run refuses alike. | See [Recover After A Killed Maintenance Command](../recover/recover-after-a-killed-maintenance-command.md). |
+| `has no control plane` (exit 1) | The store has a label but no control plane. A dry run reports this and leaves the store unchanged. | Run `firecube adopt` with the recorded label as `--product-name`. Run the command again. |
+| `anonymous storage access is not supported` (exit 2) | The call has `--storage-anonymous`. The command writes under `.firecube/`. | Remove the option. Configure credentials. |
 
-[Interrupt And Kill](../../concepts/maintenance-runs.md#interrupt-and-kill) states what Ctrl-C and a kill leave behind. After Ctrl-C, the rerun needs no recovery. After a kill, follow [Recover Runs And Claims](../chunk-manager/recover.md) first.
-
-| Symptom | Exit | Meaning | Recovery |
-|---|---|---|---|
-| `records no product label. Record one with firecube adopt` | 2 | The product records no label. See [Product Label](../../concepts/product-label.md). | Run `firecube adopt`. Run the command again. |
-| `holds both Zarr v3 and v2 metadata` | 1 | The product holds both formats. | Finish the interrupted upgrade. See [Resume An Interrupted Upgrade](upgrade/resume.md). Run the command again. |
-| `Cannot run zarr_metadata_consolidate for product …: active write claim(s) exist` | 1 | Another run holds the exclusive maintenance claim, or a kill left it. A dry run refuses alike. | Follow [Recover Runs And Claims](../chunk-manager/recover.md). |
-| `has no control plane` | 1 | The product records a label but has no control plane. A dry run reports this and writes nothing. | Run `firecube adopt` with the recorded label as `--product-name`. Run the command again. |
-| `anonymous storage access is not supported` | 2 | The command received `--storage-anonymous`. | Remove the flag and configure credentials. |
-
-If a run of a Zarr metadata revision failed on the same product, run that metadata revision again before you run this command. A refresh that changes an image the metadata revision planned can make the resume refuse the documents. Nothing is lost, and the tree stays as it is. Run the metadata revision again first, then refresh the image.
-
-## After An Upgrade
-
-If the v2 root held a `.zmetadata`, the upgrade builds an image. Run the command after each later ingest that appends data. Use the procedure above. [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md#the-consolidated-image) explains why the image exists and goes stale. The upgrade steps are in [Run The Upgrade](upgrade/run.md).
-
-## Next Steps
+## What's Next
 
 - **Next task:** [Change Zarr Metadata](change-metadata.md) changes an attribute of a finished product.
-- **Task:** [Metadata And Snapshots](metadata-and-snapshots.md) helps you choose the command that changes or captures metadata.
-- **Task:** [Recover Runs And Claims](../chunk-manager/recover.md) clears a claim that a kill left behind.
+- **Task:** [Run The Zarr v2 To v3 Upgrade](upgrade/run.md) builds an image from the `.zmetadata` of a v2 store.
+- **Task:** [Compare Two Zarr Stores Bit For Bit](compare-strict.md) reports a stale image as a `consolidated_image` difference.
 - **Concept:** [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md) explains why an image goes stale.
-- **Reference:** [Python API](../../reference/python-api.md) documents the same operation for a script.
+- **Reference:** [Python API](../../reference/python-api.md#metadata) documents the same operation for a script.
+

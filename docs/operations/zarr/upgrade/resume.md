@@ -1,59 +1,131 @@
 # Resume An Interrupted Upgrade
 
-Operators use this page to finish a `firecube zarr upgrade` that stopped before it ended. After it, the store is a Zarr v3 product again, or you know which refusal blocks the run.
+Operators use this task to finish a `firecube zarr upgrade` that stopped before it ended. After it, the store is a Zarr v3 product again, or you know which refusal blocks the run.
 
-## Prerequisites
+## Before You Begin
 
+- Make sure that no process of the command still runs.
 - Stop every writer of the store until the upgrade ends.
 - Make sure that you can write to the store.
+- If the command stopped with an error or with Ctrl-C (exit 130), it released its claims and recorded the run `failed`. Go to step 3. See [Interrupt And Kill](../../../concepts/maintenance-runs.md#interrupt-and-kill).
 
-## Resume After An Interrupt
+While a run is unfinished, the store can hold both formats. Every data writer refuses such a store. The journal of the first run holds the plan. The rerun writes the v3 documents that are missing and deletes the v2 documents that remain. If the run stopped before it wrote its journal, the rerun plans the upgrade again.
 
-If the command stops before it finishes, run the same command again:
+A kill is a SIGKILL or a pod eviction. The examples resume an upgrade that a SIGKILL stopped after the v3 documents and before the deletion of the v2 documents. They use the sample store `out/legacy.zarr` of [Run The Zarr v2 To v3 Upgrade](run.md). On S3, substitute your target URI.
+
+## Step 1: Find The Stopped Run
+
+List the runs of the store. A run that a kill stopped has the status `started`. The column `State` reads `stale` 120 seconds after the last heartbeat of the killed process:
+
+=== "CLI"
+
+    ```bash
+    firecube chunks runs list --target "file://${PWD}/out/legacy.zarr"
+    ```
+
+    ```text
+    Run ID                               Status     State    Parts Events
+    --------------------------------------------------------------------------------
+    adopt-7a5a1409-50da-4fc4-a9ca-2a853371925e complete   active   2     2     
+    upgrade-2f39a8a3-1081-431a-9e63-19c6e4986eb5 started    stale    1     1     
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductRecords.list_runs", "list-stopped-upgrade-runs") }}
+
+## Step 2: Release The Stale Claim
+
+Release the claim of the killed run. The command releases a claim only when it is stale. For the sweep that abandons the run instead, see [Recover After A Killed Maintenance Command](../../recover/recover-after-a-killed-maintenance-command.md).
+
+=== "CLI"
+
+    ```bash
+    firecube chunks claims clear \
+      --all-stale \
+      --yes-i-really-mean-it \
+      --target "file://${PWD}/out/legacy.zarr"
+    ```
+
+    ```text
+    Previewed stale claims:
+      - legacy_product:maintenance:exclusive
+    Cleared stale claims:
+      - legacy_product:maintenance:exclusive
+    Skipped fresh claims: 0
+    Skipped missing claims: 0
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductChunkClaims.clear_stale", "clear-stale-after-upgrade-kill") }}
+
+## Step 3: Run The Same Command Again
+
+Run the same command again, with the same options:
+
+=== "CLI"
+
+    ```bash
+    firecube zarr upgrade \
+      --target "file://${PWD}/out/legacy.zarr" \
+      --yes-i-really-mean-it
+    ```
+
+    ```text
+    resuming the plan of upgrade run upgrade-2f39a8a3-1081-431a-9e63-19c6e4986eb5
+    wrote 0 of 6 v3 documents
+    verified: the v2 and v3 views are equal on 5 arrays
+    deleted 13 of 13 v2 documents
+    upgraded product legacy_product to Zarr v3 in run upgrade-2f39a8a3-1081-431a-9e63-19c6e4986eb5
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductZarr.upgrade", "resume") }}
+
+After a clear, the rerun resumes the run under the same run id. A run that carries on the plan of a `failed` or abandoned run records that run in `resumed_from`. The line `wrote 0 of 6 v3 documents` means that the killed run wrote them all.
+
+## Step 4: Check The Result
+
+List the files of the store. Only `zarr.json` documents remain, and the chunks are unchanged:
 
 ```bash
-firecube zarr upgrade \
-  --target "file:///data/products/MY_PRODUCT.zarr" \
-  --yes-i-really-mean-it
+find out/legacy.zarr -type f -not -path "*/.firecube/*" | sort
 ```
-
-The journal of the first run holds the plan. The rerun writes the v3 documents that are missing and deletes the v2 documents that remain. It does not plan again. If the run stopped before it wrote its journal, the rerun plans the upgrade again.
-
-While the run is unfinished, the store can hold both formats. This is the only state in which a store holds both. Every data writer refuses such a store. Do not start a writer outside Firecube until the rerun completes.
-
-Example of the refusal of `firecube ingest` on a store that holds both formats:
 
 ```text
-Error: The Zarr store file:///data/products/MY_PRODUCT.zarr holds both Zarr v3 and v2 metadata, for example zarr.json and .zgroup, and this command writes Zarr v3 stores only. Finish or re-run the interrupted firecube zarr upgrade; a store that no upgrade wrote keeps one format only, so remove the documents of the other first.
+out/legacy.zarr/humidity_pct/0.0.0
+out/legacy.zarr/humidity_pct/zarr.json
+out/legacy.zarr/latitude/0
+out/legacy.zarr/latitude/zarr.json
+out/legacy.zarr/longitude/0
+out/legacy.zarr/longitude/zarr.json
+out/legacy.zarr/temperature_c/0.0.0
+out/legacy.zarr/temperature_c/zarr.json
+out/legacy.zarr/timestamp/0
+out/legacy.zarr/timestamp/zarr.json
+out/legacy.zarr/zarr.json
 ```
 
-## Recover After A Kill
-
-A kill leaves the exclusive maintenance claim and a `started` run. Follow the row of `zarr upgrade` in [Recover After A Killed Maintenance Run](../../chunk-manager/recover.md#recover-after-a-killed-maintenance-run). Then run the same command again.
-
-The table row also states how the rerun continues after a clear and after a sweep. A new run carries on the plan of a `failed` run in the same way.
-
-## Restore A Document That You Edited
-
-If you edit a v3 document of an unfinished run by hand, the rerun refuses. It names the documents whose bytes match neither the planned state before the run nor the planned state after it. Restore the bytes of each named document, then rerun the command.
-
-## Check The Result
-
-When the rerun ends, the command exits 0. Run the command once more. The command exits 0 and prints the line `product MY_PRODUCT holds Zarr v3 metadata only; nothing to upgrade`. A new run can carry on the plan of a `failed` or abandoned run. Then the field `resumed_from` of the JSON output names that run. See [Run The Upgrade](run.md#check-the-result).
+Run the command once more. It prints `nothing to upgrade`. See [Run The Zarr v2 To v3 Upgrade](run.md#step-5-run-the-command-again).
 
 ## Failure Recovery
 
-| Symptom | Exit | Meaning | Recovery |
-|---|---|---|---|
-| `hold bytes that are neither its before nor its after state` | 1 | A document of an unfinished run changed after the plan. | Restore the named documents. Rerun the command. |
-| A storage error, such as a full disk or a read-only store | 4 | The store failed a read or a write. The command records a started run as `failed`. | Fix the storage. Run the upgrade again. |
-| `Aborted!` | 130 | You interrupted the command. See [Interrupt And Kill](../../../concepts/maintenance-runs.md#interrupt-and-kill) for what it records. | Read the status with `chunks runs list` and the claims with `chunks claims list`. If the run is `failed`, run the upgrade again. |
-| `non-terminal or unreadable run(s) exist` or `active write claim(s) exist` | 1 | A claim, an unfinished run or a damaged run blocks the rerun. | Run the command that the message prints. Run the upgrade again. |
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `hold bytes that are neither its before nor its after state` (exit 1) | A document of an unfinished run changed after the plan. The message names the documents. | Restore the bytes of each named document. Run the command again. |
+| `active write claim(s) exist` (exit 1) | A running process holds the claim, or the claim of the killed run is not stale yet. The dry run refuses the same way. | Wait until the claim is `stale`. Then follow step 2. The message names the command that frees the claim. |
+| `non-terminal or unreadable run(s) exist` (exit 1) | A run with the status `started`, or a damaged run, blocks the rerun. | Run the command that the message prints. Run the upgrade again. |
+| A storage error such as a full disk (exit 4) | The store failed a read or a write. The run is `failed`. | Fix the storage. Run the upgrade again. |
+| `Aborted!` (exit 130) | You interrupted the command. | Read the status with `chunks runs list`. If the run is `failed`, run the upgrade again. |
+| `holds both v3 and v2 metadata` in the refusal of a data writer (exit 2) | The upgrade is unfinished. | Run the upgrade again. |
 
-For the refusals before the first write, see [Run The Upgrade](run.md#failure-recovery).
+For the refusals before the first write, see [Run The Zarr v2 To v3 Upgrade](run.md#failure-recovery).
 
-## Next Steps
+## What's Next
 
-- **Task:** [Run The Upgrade](run.md): preview, run and check the upgrade
-- **Task:** [Recover Runs And Claims](../../chunk-manager/recover.md): read the runs and clear the claims of a killed command
-- **Task:** [Upgrade A Zarr v2 Store To v3](index.md): what the command does and which writers it unblocks
+- **Task:** [Run The Zarr v2 To v3 Upgrade](run.md) previews, runs and checks an upgrade.
+- **Task:** [Recover After A Killed Maintenance Command](../../recover/recover-after-a-killed-maintenance-command.md) reads the runs and clears the claims of a killed command.
+- **Concept:** [Zarr v2 To v3 Migration](../../../concepts/zarr-products/v2-to-v3.md) explains the reasons behind the rules.
+
