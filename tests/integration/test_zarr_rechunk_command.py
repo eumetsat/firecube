@@ -1098,7 +1098,7 @@ def test_rechunk_with_one_chunks_map_carries_a_scalar_grid_mapping(tmp_path):
     stored = zarr.open_array(dst / "counts", mode="r")
     assert (stored.chunks, stored.shards) == ((2, 3), (4, 6))
     scalar = zarr.open_array(dst / "spatial_ref", mode="r")
-    assert (scalar.shape, scalar.shards, int(scalar[()])) == ((), None, 7)
+    assert (scalar.shape, scalar.shards, int(np.asarray(scalar[()]))) == ((), None, 7)
     assert dict(scalar.attrs) == attrs
 
 
