@@ -1102,6 +1102,19 @@ def test_rechunk_with_one_chunks_map_carries_a_scalar_grid_mapping(tmp_path):
     assert dict(scalar.attrs) == attrs
 
 
+def test_rechunk_of_a_cube_with_a_scalar_fixed_width_string_exits_0(tmp_path):
+    """A 0-d |S6 array holding a value shorter than its width rechunks and verifies."""
+    src = tmp_path / "src.zarr"
+    root = zarr.open_group(src, mode="w", zarr_format=3)
+    root.create_array("x", shape=(4,), dtype="f4", chunks=(2,), dimension_names=["x"])[...] = 1
+    root.create_array("label", shape=(), dtype="|S6", fill_value=b"")[...] = np.array(b"ab")
+    zarr.consolidate_metadata(root.store)
+    _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
+    _pin(src)
+
+    _rechunk(src, tmp_path / "dst.zarr", "--chunks x=4")
+
+
 def test_v2_export_of_a_string_array_names_its_zarr_type(tmp_path):
     """A v2 export of a string array is refused with the zarr data type name, not a numpy width name."""
     src = _string_cube(tmp_path, {"names": np.full((6, 6), "ab", dtype="<U6")})

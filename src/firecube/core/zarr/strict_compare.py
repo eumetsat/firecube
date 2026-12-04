@@ -856,7 +856,11 @@ def _slabs(
 
 def _canonical(values: Any, dtype: np.dtype[Any]) -> np.ndarray[Any, Any]:
     """The values as a C-contiguous little-endian array of the same shape, a scalar included."""
-    array = np.asarray(values).astype(dtype, casting="equiv", copy=False)
+    if dtype.kind in "SU" and np.ndim(values) == 0:
+        # Zarr infers a scalar string's width from its value, so pad it to the declared width.
+        array = np.asarray(values, dtype=dtype)
+    else:
+        array = np.asarray(values).astype(dtype, casting="equiv", copy=False)
     # np.ascontiguousarray would turn a 0-d array into shape (1,).
     return array if array.flags.c_contiguous else array.copy(order="C")
 

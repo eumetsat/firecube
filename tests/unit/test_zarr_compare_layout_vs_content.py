@@ -209,6 +209,30 @@ def test_strict_fixed_width_strings_compare_equal_and_a_changed_string_is_a_valu
     assert [(d.kind, d.count, d.index) for d in differ.differences] == [(_Kind.VALUE, 1, (1, 1))]
 
 
+@_FORMATS
+@pytest.mark.parametrize(
+    ("dtype", "fill", "word", "other_word"),
+    [
+        pytest.param("<U6", "", "é😀", "z", id="utf32"),
+        pytest.param("|S6", b"", b"ab", b"z", id="bytes"),
+    ],
+)
+def test_strict_zero_dimensional_string_shorter_than_its_width_compares_equal_or_one_value_difference(
+    tmp_path: Path, fmt: ZarrFmt, dtype: str, fill: Any, word: Any, other_word: Any
+) -> None:
+    """A shape () fixed-width string array holding a value shorter than its width compares by bits."""
+    stores = [
+        _zarr_store(
+            tmp_path / name, fmt, values=np.array(w, dtype=dtype), fill=fill, chunks=(), dims=()
+        )
+        for name, w in (("a", word), ("b", word), ("c", other_word))
+    ]
+
+    assert _strict(stores[0], stores[1]).equal
+    differ = _strict(stores[0], stores[2])
+    assert [(d.kind, d.count, d.index) for d in differ.differences] == [(_Kind.VALUE, 1, ())]
+
+
 def test_strict_variable_length_strings_stay_unsupported(tmp_path: Path) -> None:
     """A variable-length string array has no fixed byte width, so strict compare refuses it."""
     values = np.array(["a", "bc", "dddd"], dtype=object)
