@@ -472,12 +472,17 @@ def _catalog_entry_driver(spec: CatalogSourceSpec) -> str:
     return "zarr"
 
 
-def _default_storage_options(store_uri: str, *, anonymous: bool = False) -> dict[str, Any]:
+def _default_storage_options(
+    store_uri: str, *, anonymous: bool = False, custom_endpoint: bool = False
+) -> dict[str, Any]:
     """Build a generic storage_options block for Intake.
 
     To keep the catalog portable and avoid embedding secrets, this helper
-    uses environment placeholders. Users are expected to export the matching
-    FIRECUBE_* variables in their environment when opening the catalog.
+    writes Intake ``{{ env("NAME") }}`` templates. Intake resolves them from the
+    environment when it opens the catalog, so export the matching FIRECUBE_*
+    variables first. Intake does not expand ``${NAME}``. The endpoint template
+    is written only when ``custom_endpoint`` is true, so a catalog for AWS S3
+    carries no empty endpoint.
 
     Canonical variables (mirrors `export_storage_config_to_env`):
       - FIRECUBE_ENDPOINT_URL
@@ -489,18 +494,16 @@ def _default_storage_options(store_uri: str, *, anonymous: bool = False) -> dict
         # Local/other backends rely on fsspec/xarray defaults and env.
         return {}
 
-    options: dict[str, Any] = {
-        "client_kwargs": {
-            "endpoint_url": "${FIRECUBE_ENDPOINT_URL}",
-        },
-    }
+    options: dict[str, Any] = {}
+    if custom_endpoint:
+        options["client_kwargs"] = {"endpoint_url": '{{ env("FIRECUBE_ENDPOINT_URL") }}'}
     if anonymous:
         options["anon"] = True
     else:
         options["anon"] = False
-        options["key"] = "${FIRECUBE_ACCESS_KEY}"
+        options["key"] = '{{ env("FIRECUBE_ACCESS_KEY") }}'
         # env-var template placeholder rendered downstream, not a credential value
-        options["secret"] = "${FIRECUBE_SECRET_KEY}"  # nosec B105
+        options["secret"] = '{{ env("FIRECUBE_SECRET_KEY") }}'  # nosec B105
     return options
 
 
@@ -513,6 +516,7 @@ def build_intake_catalog(
     sources: list[CatalogSourceSpec],
     include_storage_options: bool = True,
     anonymous: bool = False,
+    custom_endpoint: bool = False,
 ) -> dict[str, Any]:
     """Construct an Intake catalog dictionary for the given product store.
 
@@ -524,6 +528,9 @@ def build_intake_catalog(
         sources: List of CatalogSourceSpec entries describing which groups to expose.
         include_storage_options: When True, attach a generic ``storage_options``
             block for S3 stores based on FIRECUBE_* environment placeholders.
+        anonymous: Write ``anon: true`` and no keys.
+        custom_endpoint: Add the endpoint placeholder. Set it when the product's
+            storage configuration names an endpoint.
     """
     catalog: dict[str, Any] = {
         "metadata": {
@@ -536,7 +543,9 @@ def build_intake_catalog(
     }
 
     storage_opts = (
-        _default_storage_options(store_uri, anonymous=anonymous) if include_storage_options else {}
+        _default_storage_options(store_uri, anonymous=anonymous, custom_endpoint=custom_endpoint)
+        if include_storage_options
+        else {}
     )
 
     for spec in sources:

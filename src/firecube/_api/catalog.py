@@ -119,4 +119,5 @@ class ProductCatalog:
             sources=source_specs,
             include_storage_options=include_storage_options,
             anonymous=session.binding.driver.anonymous,
+            custom_endpoint=session.binding.driver.endpoint_url is not None,
         )

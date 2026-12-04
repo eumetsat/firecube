@@ -18,6 +18,7 @@ import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any, cast
 
 import boto3
 import numpy as np
@@ -27,7 +28,9 @@ import yaml
 from click.testing import CliRunner
 from moto.server import ThreadedMotoServer
 
+import firecube
 from firecube.cli.main import cli
+from firecube.core.storage.driver_config import StorageDriverConfig
 
 
 @pytest.fixture(scope="module")
@@ -157,5 +160,74 @@ def test_catalog_intake_storage_anonymous_controls_yaml_storage_options(
         assert "key" not in storage_options
         assert "secret" not in storage_options
     else:
-        assert storage_options["key"] == "${FIRECUBE_ACCESS_KEY}"
-        assert storage_options["secret"] == "${FIRECUBE_SECRET_KEY}"
+        assert storage_options["key"] == '{{ env("FIRECUBE_ACCESS_KEY") }}'
+        assert storage_options["secret"] == '{{ env("FIRECUBE_SECRET_KEY") }}'
+
+
+@pytest.mark.s3
+@pytest.mark.integration
+def test_default_catalog_resolves_endpoint_and_keys_from_the_environment_at_open_time(
+    moto_zarr_product: tuple[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import intake
+    from intake.catalog import Catalog
+
+    endpoint, product_uri = moto_zarr_product
+    output_path = tmp_path / "catalog-default.yaml"
+    env = _catalog_env(endpoint)
+    env["FIRECUBE_ACCESS_KEY"] = "generation-time-key"
+    env["FIRECUBE_SECRET_KEY"] = "generation-time-secret"
+    args = ["catalog", "intake", "cli_test_plugin", "--target", product_uri]
+    args += ["--output", output_path.as_uri(), "--collection-id", "test-coll"]
+    args += ["--storage-driver", "fsspec"]
+    result = CliRunner().invoke(cli, args, env=env, catch_exceptions=True)
+    assert result.exit_code == 0, result.output
+    yaml_text = output_path.read_text(encoding="utf-8")
+    assert "generation-time-key" not in yaml_text
+    assert "generation-time-secret" not in yaml_text
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("FIRECUBE_ACCESS_KEY", "open-time-key")
+    monkeypatch.setenv("FIRECUBE_SECRET_KEY", "open-time-secret")
+    catalog = cast(Catalog, intake.open_catalog(str(output_path)))
+    source = catalog["cli_test_plugin_g1"]
+
+    options = source.reader.data.storage_options
+    assert options is not None
+    assert options["client_kwargs"]["endpoint_url"] == endpoint
+    assert (options["key"], options["secret"]) == ("open-time-key", "open-time-secret")
+    assert "temperature" in source.to_dask().data_vars
+
+
+@pytest.mark.integration
+def test_catalog_without_custom_endpoint_carries_no_endpoint_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import intake
+    from intake.catalog import Catalog
+
+    from firecube.core.intake import CatalogSourceSpec
+
+    spec = CatalogSourceSpec(name="demo_g1", description="g1", group="g1")
+    monkeypatch.setattr("firecube._api.catalog.discover_catalog_groups", lambda *a, **k: ["g1"])
+    monkeypatch.setattr("firecube._api.catalog.build_catalog_source_specs", lambda *a, **k: [spec])
+    monkeypatch.setattr("firecube.core.product.open._recorded_label", lambda *a, **k: None)
+    monkeypatch.delenv("FIRECUBE_ENDPOINT_URL", raising=False)
+    demo: Any = type("Demo", (), {"name": "demo"})
+
+    uri = "s3://some-bucket/product.zarr"
+    driver = StorageDriverConfig(anonymous=True)
+    with firecube.open_product(uri, format="zarr", driver=driver, require_label=False) as p:
+        doc = p.catalog.intake(demo, collection_id="test-coll")
+    catalog_path = tmp_path / "catalog-aws.yaml"
+    catalog_path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+
+    yaml_text = catalog_path.read_text(encoding="utf-8")
+    assert "endpoint_url" not in yaml_text
+    assert "None" not in yaml_text
+    source = cast(Catalog, intake.open_catalog(str(catalog_path)))["demo_g1"]
+    options = source.reader.data.storage_options or {}
+    assert "endpoint_url" not in options.get("client_kwargs", {})

@@ -52,6 +52,9 @@ test = [
     # (tests/sdk/test_api_docs_coverage.py). Also ships with the docs group.
     "griffelib>=2.0",
     "pystac-client>=0.9.0,<0.10",
+    # Opens the generated catalog (tests/integration/test_catalog_intake_anonymous.py).
+    "intake>=2.0.9,<3",
+    "intake-xarray",
 ]
 
 [project.urls]
