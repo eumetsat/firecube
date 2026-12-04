@@ -201,6 +201,8 @@ _NO_ENDIAN = DtypeCodecs("*", ({"name": "bytes", "configuration": {"endian": Non
 _REFUSALS: list[tuple[str, ArrayLayout, dict[str, Any], dict[str, Any], str]] = [
     ("named shard", ArrayLayout({"x": 4}, {"x": 6}), {}, {}, "x: shard=6, chunk=4"),
     ("unnamed shard", ArrayLayout(STORED, STORED), {"dimension_names": None, "shape": (7,), "chunks": (3,), "shards": (5,)}, {}, "axis 0: shard=5, chunk=3"),
+    ("unnamed array (guard)", ArrayLayout({"x": 2}), {"dimension_names": None}, {}, "has no dimension names"),
+    ("sharded scalar (guard)", ArrayLayout(STORED, STORED), {"dimension_names": None, "shape": (), "chunks": (), "shards": ()}, {}, "is a scalar; it takes no shards"),
     ("hours undescribed", ArrayLayout({"x": Hours(1)}), {}, {}, "need a regular, described time axis"),
     ("hours irregular", ArrayLayout({"x": Hours(1)}), {}, {"time_steps": {"y": 3600}}, "need a regular, described time axis"),
     ("hours fraction", ArrayLayout({"x": Hours(1)}), {}, {"time_steps": {"x": 7200}}, "not a whole number of 7200 s steps"),
@@ -236,6 +238,16 @@ def test_fixed_width_strings_resolve_to_a_dtype_numpy_reads_back(dtype: str) -> 
     layout = ArrayLayout({"x": 4}, codecs=(DtypeCodecs("*", (BYTES,)),))
     resolved = _resolve(layout, _array(dtype=dtype)).arrays[0]
     assert np.dtype(resolved.dtype) == np.dtype(dtype)
+
+
+def test_a_scalar_takes_no_sizes_from_a_chunks_map_or_a_shards_map() -> None:
+    """A shape () array resolves to chunks () and no shards under a chunks map and a shards map."""
+    scalar = _array(path="spatial_ref", shape=(), dimension_names=None, chunks=())
+    resolved = _resolve(ArrayLayout({"x": 4}, {"x": 8}), _array(shape=(16,)), scalar).arrays
+    assert [(r.path, r.chunks, r.shards) for r in resolved] == [
+        ("a", (4,), (8,)),
+        ("spatial_ref", (), None),
+    ]
 
 
 def test_bytes_without_endian_resolves_for_a_single_byte_dtype() -> None:

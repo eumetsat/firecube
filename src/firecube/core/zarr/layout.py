@@ -1236,11 +1236,14 @@ def _resolve_array(
 
     if isinstance(layout.chunks, Stored):
         chunks: tuple[int, ...] | None = array.chunks
+    elif not array.shape:
+        # A scalar has no axis for a declared map to size.
+        chunks = ()
     else:
         chunks = _resolve_sizes(array, layout.chunks, "chunks", time_steps, refusals)
     if isinstance(layout.shards, Stored):
         shards: tuple[int, ...] | None = array.shards
-    elif layout.shards is None:
+    elif layout.shards is None or not array.shape:
         shards = None
     else:
         shards = _resolve_sizes(array, layout.shards, "shards", time_steps, refusals)

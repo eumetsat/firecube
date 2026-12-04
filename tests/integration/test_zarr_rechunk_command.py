@@ -1071,6 +1071,37 @@ def test_rechunk_keeps_fixed_width_strings_byte_for_byte(tmp_path, subtests):
             assert np.asarray(stored[...]).tobytes() == data.tobytes()
 
 
+def test_rechunk_with_one_chunks_map_carries_a_scalar_grid_mapping(tmp_path):
+    """A --chunks map and a --shards map leave a 0-d grid mapping unsized, with its value and attributes."""
+    counts = np.arange(24, dtype="f4").reshape(4, 6)
+    channel = np.arange(6, dtype="i4")
+    attrs = {"grid_mapping_name": "geostationary", "semi_major_axis": 6378137.0}
+    src = tmp_path / "src.zarr"
+    root = zarr.open_group(src, mode="w", zarr_format=3)
+    root.create_array(
+        "counts", shape=(4, 6), dtype="f4", chunks=(1, 3), fill_value=0.0,
+        dimension_names=["time", "channel"],
+    )[...] = counts  # fmt: skip
+    root.create_array(
+        "channel", shape=(6,), dtype="i4", chunks=(6,), fill_value=0, dimension_names=["channel"]
+    )[...] = channel  # fmt: skip
+    root.create_array("spatial_ref", shape=(), dtype="i4", fill_value=0, attributes=attrs)[...] = 7
+    zarr.consolidate_metadata(root.store)
+    _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
+    _pin(src)
+
+    dst = tmp_path / "dst.zarr"
+    _rechunk(src, dst, "--chunks time=2,channel=3 --shards time=4,channel=6")
+
+    kinds = {"storage_type": "local", "storage_driver": "fsspec", "a_format": 3, "b_format": 3}
+    assert strict_compare_zarr_stores(src.as_uri(), dst.as_uri(), **kinds).equal
+    stored = zarr.open_array(dst / "counts", mode="r")
+    assert (stored.chunks, stored.shards) == ((2, 3), (4, 6))
+    scalar = zarr.open_array(dst / "spatial_ref", mode="r")
+    assert (scalar.shape, scalar.shards, int(scalar[()])) == ((), None, 7)
+    assert dict(scalar.attrs) == attrs
+
+
 def test_v2_export_of_a_string_array_names_its_zarr_type(tmp_path):
     """A v2 export of a string array is refused with the zarr data type name, not a numpy width name."""
     src = _string_cube(tmp_path, {"names": np.full((6, 6), "ab", dtype="<U6")})
