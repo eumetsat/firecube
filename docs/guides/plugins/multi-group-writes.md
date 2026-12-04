@@ -84,7 +84,7 @@ def zarr_schema(self, ctx: PluginContext) -> list[ZarrGroupSpec]:
 
 The root group can carry attributes. Firecube refuses six reserved names, because the root document also holds the index mirror and the maintenance stamp. The [Reserved root attributes](../../reference/control-plane-spec.md#reserved-root-attributes) section lists them.
 
-A DirectZarr ingest can replace the root attributes that an operator changed. The explanation [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md) states what each write path does. To keep a changed value, declare it in `ZarrGroupSpec.attrs`.
+A DirectZarr ingest can replace the root attributes that an operator changed. The explanation [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md#attributes-after-a-metadata-change) states what each write path does. To keep a changed value, declare it in `ZarrGroupSpec.attrs`.
 
 To verify the layout, open the root and leave out the `group=` argument:
 

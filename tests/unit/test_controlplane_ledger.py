@@ -1998,7 +1998,9 @@ def test_wedged_upgrade_message_names_the_run_that_ended_and_the_recovery_headin
 
     text = str(raised.value)
     assert "run-started" in text
-    assert "docs/operations/chunk-manager/recover-interrupted-upgrade.md" in text
+    page = "docs/operations/recover/recover-interrupted-upgrade.md"
+    assert page in text
+    assert (REPO / page).is_file()
     assert "recover.md" not in text
     assert "An upgrade interrupted while an older writer ran" not in text
     assert "run the command again" not in text

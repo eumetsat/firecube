@@ -2,56 +2,53 @@
 
 Operators who hold `.tgm` archives read this page to learn what a Tensogram file holds and what its restore keeps.
 
-Firecube uses [Tensogram](https://github.com/ecmwf/tensogram) to write Zarr data as a single `.tgm` file. `archive create --archive-format tensogram` writes it from an existing Zarr product. The file suits a chunked product that must be transferred, downloaded or kept in cold storage.
+Firecube uses [Tensogram](https://github.com/ecmwf/tensogram) to write Zarr data as a single `.tgm` file. `archive create --archive-format tensogram` writes it from an existing Zarr product. The file suits a chunked product that must be transferred, downloaded or kept in cold storage. [Archives](archives.md) compares the Tensogram format with the zip format.
 
-Zarr remains the layout for ingestion and analysis. [Archives](archives.md) compares the Tensogram format with the zip format.
+The figure follows a Zarr product into a `.tgm` file and back to Zarr. The last message of the file holds the control-plane records.
 
 <figure markdown="span">
-  ![A Zarr product is packaged into Tensogram data messages plus a final ChunkManager message, then restored back to Zarr.](../../assets/images/firecube-tensogram-flow.svg){ width="820" }
-  <figcaption markdown="span">Firecube packages selected Zarr data into `.tgm` messages and stores ChunkManager records as the final message. A restore recreates the spans and the runs that own them.</figcaption>
+  ![Firecube packs a Zarr product into Tensogram data messages and one final message of control-plane records. A restore writes Zarr again.](../../assets/images/firecube-tensogram-flow-light.svg#only-light){ width="820" }
+  ![Firecube packs a Zarr product into Tensogram data messages and one final message of control-plane records. A restore writes Zarr again.](../../assets/images/firecube-tensogram-flow-dark.svg#only-dark){ width="820" }
+  <figcaption markdown="span">Firecube packs selected Zarr data into `.tgm` messages and stores the control-plane records as the final message. A restore recreates the spans and the runs that own them.</figcaption>
 </figure>
 
 ## Tensogram And Zarr
 
 Zarr is the layout for incremental writes and partial reads. Tensogram packs selected Zarr data into messages inside one file. A restore of the file recreates a Zarr product.
 
-A Tensogram archive stores the arrays in its own encoding. A restored store therefore carries other array attributes than its source. It can also differ in the names of the coordinates and in the dtype of time.
+A Tensogram archive stores the arrays in its own encoding. A restored store therefore carries other array attributes than its source. The dtype of the time coordinate can differ too.
 
 ### Example: Compare A Restored Store With Its Source
 
-The example restored a `.tgm` archive of a small product with `archive restore`. The command compares the source with the restored store:
+The example restores a `.tgm` archive of the product of the learning path with `archive restore`. The command compares the source with the restored store. The output starts with these lines:
 
 ```bash
-firecube zarr compare file:///tmp/vr/MY_PRODUCT.zarr file:///tmp/vr/tgm/restored.zarr
+firecube zarr compare \
+  "file://${PWD}/out/cube.zarr" \
+  "file://${PWD}/tgm/restored.zarr"
 ```
 
-The command exits with status 1. The restored arrays carry four extra attributes: `name`, `zarr_chunks`, `zarr_compressor` and `zarr_fill_value`:
+The command exits with status 1. The restored arrays gain the attributes `name`, `zarr_chunks`, `zarr_compressor` and `zarr_fill_value`. They lose attributes such as `firecube_meaning`:
 
 ```text
-array temperature: attrs[name] <missing> != 'temperature'
-array temperature: attrs[zarr_chunks] <missing> != [4, 2]
-array temperature: attrs[zarr_compressor] <missing> != {'name': 'zstd', 'configuration': {'level': 0, 'checksum': False}}
-array temperature: attrs[zarr_fill_value] <missing> != nan
-array time: attrs[name] <missing> != 'time'
-array time: attrs[zarr_chunks] <missing> != [4]
-array time: attrs[zarr_compressor] <missing> != {'name': 'zstd', 'configuration': {'level': 0, 'checksum': False}}
-array time: attrs[zarr_fill_value] <missing> != 0
-array x: attrs[name] <missing> != 'x'
-array x: attrs[zarr_chunks] <missing> != [2]
-array x: attrs[zarr_compressor] <missing> != {'name': 'zstd', 'configuration': {'level': 0, 'checksum': False}}
-array x: attrs[zarr_fill_value] <missing> != 0
+array default/firecube_timestamp_state: attrs[firecube_meaning] {'0': 'unknown', '1': 'present', '2': 'deleted_by_firecube', '3': 'failed_batch'} != <missing>
+array default/firecube_timestamp_state: attrs[name] <missing> != 'firecube_timestamp_state'
+array default/firecube_timestamp_state: attrs[zarr_chunks] <missing> != [4]
+array default/firecube_timestamp_state: attrs[zarr_compressor] <missing> != {'name': 'zstd', 'configuration': {'level': 0, 'checksum': False}}
+array default/firecube_timestamp_state: attrs[zarr_fill_value] <missing> != 0
 ```
+
+The full output also reports the time coordinate. Its dtype changes from `int64` to `float64`, and it loses the attributes `units` and `calendar`.
 
 ## The Restore Of A Tensogram Archive
 
-A Tensogram archive of a Firecube product also holds the spans, the runs and the claims of the product. A restore replays the spans and the runs that own them. The restored product keeps the history of its writes.
-
-A restore does not bring back the metadata snapshots, the inventories or the release records. A restored product lists no snapshot and no release.
+A Tensogram archive of a Firecube product also holds the spans, the runs and the held claims of the product. A restore replays the spans and the runs that own them. The restored product keeps the history of its writes.
 
 The figure compares what a zip restore and a Tensogram restore bring back.
 
 <figure markdown="span">
-  ![A zip restore returns the arrays byte for byte plus snapshots, inventories, release records and runs. A Tensogram restore returns re-encoded arrays and runs.](../../assets/images/firecube-versions-formats.svg){ width="820" }
+  ![A zip restore returns exact arrays, snapshots, inventories, release records and runs. A Tensogram restore returns re-encoded arrays and runs.](../../assets/images/firecube-versions-formats-light.svg#only-light){ width="820" }
+  ![A zip restore returns exact arrays, snapshots, inventories, release records and runs. A Tensogram restore returns re-encoded arrays and runs.](../../assets/images/firecube-versions-formats-dark.svg#only-dark){ width="820" }
   <figcaption markdown="span">What a zip restore and a Tensogram restore bring back.</figcaption>
 </figure>
 
@@ -59,7 +56,7 @@ The figure compares what a zip restore and a Tensogram restore bring back.
 
 Only the Tensogram format takes `--group`, `--start-date`, `--end-date` and `--variables`. They select a part of the product. A zip archive holds the whole product. The command exits 2 when you pass one of these options with a zip archive.
 
-A Tensogram archive is never incremental. `archive create --since` with `--archive-format tensogram` exits 2.
+A Tensogram archive is always full. `archive create --since` with `--archive-format tensogram` exits 2.
 
 ## The Fit Of Each Format
 
@@ -69,18 +66,17 @@ Choose zip when you need the Zarr payload and metadata byte for byte. Choose zip
 
 ## Open With Xarray
 
-A consumer with `tensogram-xarray` installed can open a `.tgm` file with the xarray engine `tensogram`. Firecube does not need that package. The `.tgm` workflows of Firecube are in [Work With Tensogram Archives](../../operations/archive/tensogram.md).
+A consumer with `tensogram-xarray` installed can open a `.tgm` file with the xarray engine `tensogram`.
 
 !!! note "Limits"
-    A Tensogram restore returns no metadata snapshot, no inventory and no release record.
-
-    A Tensogram archive is never incremental.
+    A Tensogram restore returns the arrays and the runs. A restored product lists zero snapshots and zero releases.
 
     A command that reads or writes a `.tgm` file needs the `tensogram` extra.
 
-## Next Steps
+## What's Next
 
-- **Task:** [Work With Tensogram Archives](../../operations/archive/tensogram.md) shows how to create, inspect or restore `.tgm` files.
-- **Task:** [Archive Operations](../../operations/archive/index.md) lists the archive commands.
+- **Task:** [Create A Full Archive](../../operations/archive/create-a-full-archive.md) writes a full archive of a Zarr product.
+- **Task:** [Restore An Archive](../../operations/archive/restore-an-archive.md) writes an archive back to a Zarr store.
 - **Next concept:** [Archives](archives.md) compares the zip format and the Tensogram format.
 - **Next concept:** [Zarr](../output-formats/zarr/index.md) explains the normal chunked product layout.
+- **Reference:** [CLI Reference](../../reference/cli.md) lists `archive create` and `archive restore`.

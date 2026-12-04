@@ -6,7 +6,7 @@ This page is for developers who start ingestion from a Python script. After it, 
 
 Use this page when a script or a pipeline starts the ingestion. The call does what
 `firecube ingest` does. It returns the result to your code. For the command line, see
-[Run Ingestion](../quickstart/ingestion.md).
+[Run Ingestion](../getting-started/learn/run-an-ingest.md).
 
 ## Prerequisites
 

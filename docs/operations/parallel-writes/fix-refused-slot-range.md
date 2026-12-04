@@ -2,7 +2,7 @@
 
 This page is for operators whose `firecube zarr slots` or `firecube ingest` refuses a slot range or blocks a plan. After it, you can fix the range and run it again. Find the message in the tables, apply the action and run the range again. The page assumes that you already run parallel writes as in [Run Parallel Zarr Writes](run.md).
 
-For the reasons behind a refusal, read [Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md). To see a refusal on a local store, follow [Fix A Chunk Ownership Refusal](fix-chunk-ownership-refusal.md).
+For the reasons behind a refusal, read [Slots](../../concepts/parallel-writes/slots.md). To see a refusal on a local store, follow [Fix A Chunk Ownership Refusal](fix-chunk-ownership-refusal.md).
 
 ## Plan Ranges That Fit
 
@@ -49,7 +49,7 @@ Do not abandon a run while its process still runs.
 
 Three refusals come before the first write of a worker and leave the product unchanged. They are the `misaligned` range, the `engine-owned arrays` message and the `puts slots` message.
 
-The refusal `WriteIntentRangeError` can come in any batch of a direct write. A refusal in a later batch leaves the earlier batches of the same worker written. If a later batch refuses, follow [Resume After A Failed Batch](../chunk-manager/recover-failed-batch.md).
+The refusal `WriteIntentRangeError` can come in any batch of a direct write. A refusal in a later batch leaves the earlier batches of the same worker written. If a later batch refuses, follow [Resume After A Failed Batch](../recover/resume-after-a-failed-batch.md).
 
 | Message or symptom | Cause | Action |
 |---|---|---|
@@ -61,7 +61,7 @@ The refusal `WriteIntentRangeError` can come in any batch of a direct write. A r
 
 ## Refusals Of A Staged Run
 
-A staged run promotes whole stored units. Firecube merges a unit that the run wrote in part when the merge is safe. It refuses the unit when the merge is not safe. A staged slot window never merges. See [Staged Runs](../../concepts/output-formats/zarr/chunk-ownership.md#staged-runs).
+A staged run promotes whole stored units. Firecube merges a unit that the run wrote in part when the merge is safe. It refuses the unit when the merge is not safe. A staged slot window never merges. See [Staged Runs](../../concepts/parallel-writes/stored-units.md#staged-runs).
 
 | Message | Cause | Action |
 |---|---|---|
@@ -77,6 +77,6 @@ The first message adds `without an array document` when the target object has no
 
 ## Next Steps
 
-- **Concept:** [Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md) - understand why Firecube refuses these ranges
+- **Concept:** [Slots](../../concepts/parallel-writes/slots.md) - understand why Firecube refuses these ranges
 - **Task:** [Run Parallel Zarr Writes](run.md) - plan ranges and start workers
 - **Task:** [Recover Runs And Claims](../chunk-manager/recover.md) - clear a claim that a kill left behind

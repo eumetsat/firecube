@@ -1,28 +1,24 @@
 site_name: Firecube
 site_description: A plugin-driven batch ingestion engine for building and maintaining operational analysis-ready data cubes.
 not_in_nav: |
-  concepts/chunkmanager.md
-  concepts/chunk-management.md
-  concepts/orchestration/write-safety.md
-  concepts/orchestration/execution-shapes.md
-  concepts/plugins/index.md
-  quickstart/catalogs.md
   operations/maintenance/create-a-release.md
   operations/maintenance/verify-a-release.md
   reference/product.md
-  quickstart/configuration.md
   guides/plugins/customize-source-discovery.md
-  operations/parallel-zarr-writes.md
-  operations/fix-chunk-ownership-refusal.md
-  operations/zarr-compare.md
-  operations/firecube-index.md
-  concepts/production-guide.md
   concepts/performance.md
   operations/chunk-manager/snapshots.md
   reference/parallelism.md
-  concepts/output-formats/archive.md
-  operations/archive/read-a-release-with-xarray.md
-  concepts/best-practices.md
+  operations/chunk-manager/index.md
+  operations/archive/index.md
+  operations/releases/index.md
+  operations/snapshots/index.md
+  operations/storage-and-data-access.md
+  operations/zarr/index.md
+  operations/zarr/adopt-and-index.md
+  operations/zarr/metadata-and-snapshots.md
+  operations/zarr/inspect-and-validate.md
+  operations/zarr/rechunk/index.md
+  operations/zarr/upgrade/index.md
 site_url: https://eumetsat.github.io/firecube/
 repo_url: https://github.com/eumetsat/firecube
 repo_name: eumetsat/firecube
@@ -62,11 +58,11 @@ theme:
         name: Switch to light mode
   features:
     - navigation.tabs
-    - navigation.sections
-    - navigation.expand
     - navigation.top
     - content.code.copy
     - content.code.annotate
+    - content.tabs.link
+    - navigation.instant.preview
     - search.suggest
     - search.highlight
   icon:
@@ -75,6 +71,7 @@ theme:
 extra_css:
   - assets/stylesheets/palette.css
   - assets/stylesheets/showcase.css
+  - assets/stylesheets/typography.css
   - assets/stylesheets/home.css
 
 markdown_extensions:
@@ -99,7 +96,7 @@ markdown_extensions:
 plugins:
   - search
   - mkdocs-jupyter:
-      include: ["showcase/*.ipynb"]
+      include: ["showcase/*.ipynb", "getting-started/*.ipynb"]
       execute: false
       include_source: true
       no_prompt: true
@@ -132,15 +129,54 @@ plugins:
             signature_crossrefs: true
   - macros:
       module_name: docs/_macros
+  - redirects:
+      redirect_maps:
+        concepts/glossary.md: reference/glossary.md
+        concepts/benchmarks.md: reference/benchmarks.md
+        concepts/output-formats/zarr/parallel-writes.md: concepts/parallel-writes/index.md
+        concepts/parallelism.md: concepts/parallel-writes/write-domains.md
+        concepts/output-formats/zarr/chunk-ownership.md: concepts/parallel-writes/slots.md
+        concepts/orchestration/write-safety.md: concepts/parallel-writes/concurrent-runs.md
+        concepts/best-practices.md: concepts/index.md
+        concepts/chunk-management.md: concepts/control-plane.md
+        concepts/chunkmanager.md: concepts/control-plane.md
+        concepts/zarr-products/consolidated-metadata.md: concepts/zarr-products/zarr-metadata.md
+        concepts/zarr-products/attributes-after-metadata-revision.md: concepts/zarr-products/zarr-metadata.md#attributes-after-a-metadata-change
+        concepts/orchestration.md: concepts/orchestration/external-orchestrator.md
+        concepts/orchestration/execution-shapes.md: concepts/orchestration/external-orchestrator.md#execution-shapes
+        concepts/output-formats/archive.md: concepts/versioning/tensogram.md
+        concepts/versioning/digest-inventories.md: concepts/versioning/inventories.md
+        concepts/production-guide.md: operations/run-in-production.md
+        concepts/plugins/index.md: guides/plugins/index.md
+        operations/releases/read-a-release-with-xarray.md: operations/archive/read-a-release-with-xarray.md
+        operations/chunk-manager/abandon-damaged-run.md: operations/recover/abandon-a-damaged-run.md
+        operations/chunk-manager/recover-failed-batch.md: operations/recover/resume-after-a-failed-batch.md
+        operations/chunk-manager/recover-interrupted-upgrade.md: operations/recover/recover-interrupted-upgrade.md
+        operations/firecube-index.md: operations/index.md#adopt-and-index
+        operations/fix-chunk-ownership-refusal.md: operations/parallel-writes/fix-chunk-ownership-refusal.md
+        operations/parallel-zarr-writes.md: operations/parallel-writes/run.md
+        operations/zarr-compare.md: operations/zarr/compare.md
+        quickstart/index.md: getting-started/index.md
+        quickstart/installation.md: getting-started/install.md
+        quickstart/plugins.md: getting-started/learn/install-the-example-plugin.md
+        quickstart/source-data.md: getting-started/learn/prepare-source-data.md
+        quickstart/ingestion.md: getting-started/learn/run-an-ingest.md
+        quickstart/catalogs.md: operations/intake-catalog.md
+        quickstart/configuration.md: operations/s3-access.md
+        showcase/netcdf-to-zarr.md: getting-started/try-it-in-a-notebook.ipynb
+        showcase/ingest-from-python.md: getting-started/try-it-from-python-api.ipynb
 
 nav:
   - Home: index.md
-  - Quickstart:
-    - Overview: quickstart/index.md
-    - Installation: quickstart/installation.md
-    - Install The Example Plugin: quickstart/plugins.md
-    - Prepare Source Data: quickstart/source-data.md
-    - Run Ingestion: quickstart/ingestion.md
+  - Getting Started:
+    - Overview: getting-started/index.md
+    - Install Firecube: getting-started/install.md
+    - Learning Environment:
+      - Install The Example Plugin: getting-started/learn/install-the-example-plugin.md
+      - Prepare Source Data: getting-started/learn/prepare-source-data.md
+      - Run An Ingest And Open The Cube: getting-started/learn/run-an-ingest.md
+    - "Try It In A Notebook": getting-started/try-it-in-a-notebook.ipynb
+    - "Try It From Python API": getting-started/try-it-from-python-api.ipynb
   - Plugin Development:
     - Overview: guides/plugins/index.md
     - Create A Plugin: guides/plugins/create-a-plugin.md
@@ -177,157 +213,139 @@ nav:
       - Plugin Registry: plugin-registry/index.md
   - Concepts:
     - Overview: concepts/index.md
-    - Glossary: concepts/glossary.md
     - Plugins:
       - How A Plugin Runs: concepts/plugin-model.md
-    - Storage & ChunkManager:
+    - Configuration And Storage:
       - Configuration Model: concepts/configuration.md
       - Product Storage: concepts/storage.md
-      - Control Plane (ChunkManager): concepts/control-plane.md
+    - The Product And Its Records:
+      - Control Plane: concepts/control-plane.md
+      - Product Label: concepts/product-label.md
+      - Runs And Claims: concepts/runs-and-claims.md
+      - Staleness: concepts/staleness.md
+      - Ledger And Checkpoint: concepts/ledger-and-checkpoint.md
+      - Exclusive Maintenance: concepts/maintenance-runs.md
+      - The Resolved Index: concepts/output-formats/zarr/resolved-index.md
     - Output Formats:
       - Overview: concepts/output-formats/index.md
-      - Zarr:
-        - Overview: concepts/output-formats/zarr/index.md
-        - GenericZarrIngestor (Append): concepts/output-formats/zarr/generic-append.md
-        - DirectZarrIngestor (Region): concepts/output-formats/zarr/direct-region.md
-        - Time Axes: concepts/output-formats/zarr/time-axes.md
-        - Re-Running A Product: concepts/output-formats/zarr/rerun.md
-      - Parallel Writes:
-        - How Parallel Writes Stay Safe: concepts/output-formats/zarr/parallel-writes.md
-        - Chunk Ownership: concepts/output-formats/zarr/chunk-ownership.md
-        - The Unit Write Buffer: concepts/output-formats/zarr/unit-write-buffer.md
-        - The Resolved Index: concepts/output-formats/zarr/resolved-index.md
       - Parquet: concepts/output-formats/parquet.md
-    - Zarr Products:
-      - Consolidated Metadata: concepts/zarr-products/consolidated-metadata.md
+      - Zarr Overview: concepts/output-formats/zarr/index.md
+      - Appending With GenericZarrIngestor: concepts/output-formats/zarr/generic-append.md
+      - Writing Regions With DirectZarrIngestor: concepts/output-formats/zarr/direct-region.md
+      - Time Axes: concepts/output-formats/zarr/time-axes.md
+      - Re-Running A Product: concepts/output-formats/zarr/rerun.md
+    - Parallel Writes:
+      - How Parallel Writes Stay Safe: concepts/parallel-writes/index.md
+      - Write Domains: concepts/parallel-writes/write-domains.md
+      - Concurrent Runs: concepts/parallel-writes/concurrent-runs.md
+      - Slots: concepts/parallel-writes/slots.md
+      - Stored Units: concepts/parallel-writes/stored-units.md
+      - The Unit Write Buffer: concepts/output-formats/zarr/unit-write-buffer.md
+    - Maintaining A Zarr Product:
+      - Zarr Metadata: concepts/zarr-products/zarr-metadata.md
       - Multiresolution Layers: concepts/zarr-products/multiresolution-layers.md
       - Rechunking: concepts/zarr-products/rechunk.md
       - Rechunk Gates: concepts/zarr-products/rechunk-gates.md
-      - Zarr v2 To v3 Migration: concepts/zarr-products/v2-to-v3.md
-      - Attributes After A Metadata Revision: concepts/zarr-products/attributes-after-metadata-revision.md
+      - Zarr v2 To v3: concepts/zarr-products/v2-to-v3.md
+      - Reproducibility: concepts/reproducibility.md
     - Snapshots, Releases And Archives:
       - Overview: concepts/versioning/index.md
       - Metadata Snapshots: concepts/versioning/metadata-snapshots.md
-      - Digest Inventories: concepts/versioning/digest-inventories.md
+      - Inventories: concepts/versioning/inventories.md
       - Releases: concepts/versioning/releases.md
       - Archives: concepts/versioning/archives.md
       - Pinned Releases: concepts/versioning/pinned-releases.md
       - Tensogram: concepts/versioning/tensogram.md
-    - Product State:
-      - Product Label: concepts/product-label.md
-      - Runs, Claims And Staleness: concepts/runs-and-claims.md
-      - Ledger And Checkpoint: concepts/ledger-and-checkpoint.md
-      - Exclusive Maintenance: concepts/maintenance-runs.md
     - Running And Scheduling:
-      - Overview: concepts/orchestration.md
       - Orchestrator Contract: concepts/orchestration/external-orchestrator.md
-      - Parallelism And Concurrent Runs: concepts/parallelism.md
-      - Retries And Recovery: concepts/orchestration/retries.md
+      - Retries: concepts/orchestration/retries.md
     - Observability:
       - Overview: concepts/observability/index.md
       - Metrics: concepts/observability/metrics.md
       - Logs: concepts/observability/logs.md
       - Traces: concepts/observability/traces.md
-    - Measured Behaviour:
-      - Benchmarks: concepts/benchmarks.md
-      - Reproducibility: concepts/reproducibility.md
   - Operations:
     - Overview: operations/index.md
-    - Storage And Data Access:
-      - Overview: operations/storage-and-data-access.md
-      - Configure S3 Access: operations/s3-access.md
+    - Before You Run A Maintenance Command: operations/maintenance/index.md
+    - Ingest Data:
       - Ingest From Python: operations/ingest-from-python.md
       - Ingest From A STAC API: operations/ingest-from-a-stac-api.md
+    - Storage And Catalogs:
+      - Configure S3 Access: operations/s3-access.md
       - Create An Intake Catalog: operations/intake-catalog.md
-    - Production Runs:
+    - Run In Production:
       - Run In Production: operations/run-in-production.md
       - Tune Performance: operations/tune-performance.md
       - Enable Observability: operations/enable-observability.md
     - Parallel Zarr Writes:
       - Overview: operations/parallel-writes/index.md
-      - Run Parallel Zarr Writes: operations/parallel-writes/run.md
       - Preallocate A Product: operations/parallel-writes/preallocate.md
       - Plan Slot Ranges: operations/parallel-writes/plan-slot-ranges.md
       - Start And Verify Workers: operations/parallel-writes/start-workers.md
       - Fix A Refused Slot Range: operations/parallel-writes/fix-refused-slot-range.md
-      - "Tutorial: Fix A Chunk Ownership Refusal": operations/parallel-writes/fix-chunk-ownership-refusal.md
-    - Zarr Products:
-      - Overview: operations/zarr/index.md
-      - Adopt And Index:
-        - Overview: operations/zarr/adopt-and-index.md
-        - Adopt A Foreign Store: operations/zarr/adopt-a-foreign-store.md
-        - Show The Resolved Index: operations/zarr/resolved-index/show.md
-        - Verify The Resolved Index: operations/zarr/resolved-index/verify.md
-        - Rebuild The Resolved Index: operations/zarr/resolved-index/rebuild.md
-        - Recover The Resolved Index: operations/zarr/resolved-index/recover.md
-        - "Tutorial: Change Metadata Of An Adopted Store": operations/zarr/change-metadata-of-an-adopted-store.md
-      - Rechunk:
-        - Rechunk A Zarr Product: operations/zarr/rechunk/index.md
-        - Prepare A Source For A Rechunk: operations/zarr/rechunk/prepare-a-source.md
-        - Choose The Layout Of A Rechunk: operations/zarr/rechunk/choose-a-layout.md
-        - Plan And Run A Rechunk: operations/zarr/rechunk/plan-and-run.md
-        - Verify A Rechunked Product: operations/zarr/rechunk/verify.md
-        - Resume A Rechunk: operations/zarr/rechunk/resume.md
-        - Export A Zarr v2 Store: operations/zarr/export-zarr-v2.md
-      - Upgrade:
-        - Upgrade A Zarr v2 Store To v3: operations/zarr/upgrade/index.md
-        - Run The Upgrade: operations/zarr/upgrade/run.md
-        - Resume An Interrupted Upgrade: operations/zarr/upgrade/resume.md
-      - Metadata And Snapshots:
-        - Overview: operations/zarr/metadata-and-snapshots.md
-        - Change Zarr Metadata: operations/zarr/change-metadata.md
-        - Apply A Zarr Metadata Revision: operations/zarr/apply-a-metadata-revision.md
-        - Refresh The Consolidated Metadata Of A Zarr Product: operations/zarr/consolidate-metadata.md
-      - Other Layout Commands:
-        - Build Multiresolution Layers: operations/zarr/multires.md
-        - Consolidate The Time Coordinate Of A Zarr Product: operations/zarr/consolidate-time-coord.md
-      - Inspect And Validate:
-        - Inspect And Validate: operations/zarr/inspect-and-validate.md
-        - Compare Zarr Stores: operations/zarr/compare.md
-        - Compare Two Zarr Stores Bit For Bit: operations/zarr/compare-strict.md
-        - Validate A Zarr Group: operations/zarr/validate.md
-    - ChunkManager:
-      - Overview: operations/chunk-manager/index.md
-      - Inspect: operations/chunk-manager/inspect.md
-      - Recover:
-        - Recover Runs And Claims: operations/chunk-manager/recover.md
-        - Resume After A Failed Batch: operations/chunk-manager/recover-failed-batch.md
-        - Finish An Interrupted Upgrade: operations/chunk-manager/recover-interrupted-upgrade.md
-        - Post-Crash Recovery: operations/chunk-manager/post-crash-recovery.md
-        - Abandon A Damaged Run: operations/chunk-manager/abandon-damaged-run.md
-      - Delete:
-        - Delete Records And Data: operations/chunk-manager/delete-data-and-records.md
-        - Delete Spans And Reingest A Range: operations/chunk-manager/delete.md
-      - Checkpoint: operations/chunk-manager/compact.md
-    - Snapshots, Releases And Archives:
-      - Snapshots:
-        - Snapshots: operations/snapshots/index.md
-        - Take A Snapshot: operations/snapshots/take.md
-        - List And Show Snapshots: operations/snapshots/list-and-show.md
-        - Compare Two Snapshots: operations/snapshots/compare.md
-        - Restore A Snapshot: operations/snapshots/restore.md
-      - Releases:
-        - Overview: operations/releases/index.md
-        - Create: operations/releases/create.md
-        - List And Show: operations/releases/list-and-show.md
-        - Verify: operations/releases/verify.md
-        - Compare: operations/releases/compare.md
-        - Export A Pinned Release: operations/releases/export.md
-        - Read A Pinned Release From Python: operations/releases/read-a-pinned-release.md
-        - Read A Release With Xarray: operations/releases/read-a-release-with-xarray.md
-      - Archives:
-        - Overview: operations/archive/index.md
-        - Create: operations/archive/create.md
-        - Inspect And Validate: operations/archive/inspect.md
-        - Restore: operations/archive/restore.md
-        - Archive And Restore From Python: operations/archive/archive-from-python.md
-        - Incremental Backups: operations/archive/incremental-backups.md
-        - Work With Tensogram Archives: operations/archive/tensogram.md
-    - Maintenance: operations/maintenance/index.md
+    - Adopt A Store:
+      - Adopt A Foreign Store: operations/zarr/adopt-a-foreign-store.md
+      - Show The Resolved Index: operations/zarr/resolved-index/show.md
+      - Verify The Resolved Index: operations/zarr/resolved-index/verify.md
+      - Rebuild The Resolved Index: operations/zarr/resolved-index/rebuild.md
+      - Recover The Resolved Index: operations/zarr/resolved-index/recover.md
+    - Zarr Metadata:
+      - Change Zarr Metadata: operations/zarr/change-metadata.md
+      - Apply A Plugin Metadata Revision: operations/zarr/apply-a-metadata-revision.md
+      - Refresh The Consolidated Metadata: operations/zarr/consolidate-metadata.md
+    - Zarr Layout:
+      - Prepare A Source For A Rechunk: operations/zarr/rechunk/prepare-a-source.md
+      - Choose The Layout Of A Rechunk: operations/zarr/rechunk/choose-a-layout.md
+      - Plan And Run A Rechunk: operations/zarr/rechunk/plan-and-run.md
+      - Verify A Rechunked Product: operations/zarr/rechunk/verify.md
+      - Resume A Rechunk: operations/zarr/rechunk/resume.md
+      - Run The Zarr v2 To v3 Upgrade: operations/zarr/upgrade/run.md
+      - Resume An Interrupted Upgrade: operations/zarr/upgrade/resume.md
+      - Export A Zarr v2 Store: operations/zarr/export-zarr-v2.md
+      - Build Multiresolution Layers: operations/zarr/multires.md
+      - Consolidate The Time Coordinate: operations/zarr/consolidate-time-coord.md
+    - Compare And Validate:
+      - Compare Zarr Stores: operations/zarr/compare.md
+      - Compare Two Zarr Stores Bit For Bit: operations/zarr/compare-strict.md
+      - Validate A Zarr Group: operations/zarr/validate.md
+    - Inspect A Product:
+      - Inspect A Product: operations/chunk-manager/inspect.md
+    - Recover A Product:
+      - Post-Crash Recovery: operations/chunk-manager/post-crash-recovery.md
+      - Recover Runs And Claims: operations/chunk-manager/recover.md
+      - Abandon A Damaged Run: operations/recover/abandon-a-damaged-run.md
+      - Resume After A Failed Batch: operations/recover/resume-after-a-failed-batch.md
+      - Finish An Interrupted Control-Plane Upgrade: operations/recover/recover-interrupted-upgrade.md
+      - Rebuild The Checkpoint: operations/chunk-manager/compact.md
+    - Delete Data And Records:
+      - Delete Records And Storage: operations/chunk-manager/delete-data-and-records.md
+      - Delete Spans And Reingest A Range: operations/chunk-manager/delete.md
+    - Snapshots:
+      - Take A Snapshot: operations/snapshots/take.md
+      - List And Show Snapshots: operations/snapshots/list-and-show.md
+      - Compare Two Snapshots: operations/snapshots/compare.md
+      - Restore A Snapshot: operations/snapshots/restore.md
+    - Releases:
+      - Create: operations/releases/create.md
+      - List And Show Releases: operations/releases/list-and-show.md
+      - Verify: operations/releases/verify.md
+      - Compare Releases: operations/releases/compare.md
+      - Export A Pinned Release: operations/releases/export.md
+      - Read A Pinned Release From Python: operations/releases/read-a-pinned-release.md
+    - Archives:
+      - Create: operations/archive/create.md
+      - Inspect An Archive: operations/archive/inspect.md
+      - Restore: operations/archive/restore.md
+      - Read An Archive With Xarray: operations/archive/read-a-release-with-xarray.md
+      - Archive And Restore From Python: operations/archive/archive-from-python.md
+      - Work With Tensogram Archives: operations/archive/tensogram.md
+    - Tutorials:
+      - Fix A Chunk Ownership Refusal: operations/parallel-writes/fix-chunk-ownership-refusal.md
+      - Run Parallel Zarr Writes: operations/parallel-writes/run.md
+      - Change The Metadata Of An Adopted Store: operations/zarr/change-metadata-of-an-adopted-store.md
+      - Back Up A Product With Incremental Backups: operations/archive/incremental-backups.md
   - Showcase:
     - Overview: showcase/index.md
-    - "Firecube 101: NetCDF To Zarr": showcase/netcdf-to-zarr.ipynb
-    - "Ingest From Python": showcase/ingest-from-python.ipynb
     - "Upgrade A Zarr v2 Store To v3": showcase/zarr-v2-to-v3.ipynb
     - "Rechunk A Zarr Cube": showcase/zarr-rechunk.ipynb
     - Sentinel-3 SLSTR FRP: showcase/sentinel3-fire-detections.ipynb
@@ -357,4 +375,6 @@ nav:
       - CLI Conventions: reference/cli-conventions.md
       - Storage Drivers: reference/storage-drivers.md
     - Observability: reference/observability.md
+    - Glossary: reference/glossary.md
+    - Benchmarks: reference/benchmarks.md
     - Control-Plane Spec: reference/control-plane-spec.md

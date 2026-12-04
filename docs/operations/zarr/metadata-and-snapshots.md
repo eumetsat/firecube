@@ -8,7 +8,7 @@ A metadata change sets an attribute in a metadata document. `firecube zarr metad
 
 A snapshot captures the metadata documents as they are. `firecube snapshot take` makes one. `firecube snapshot restore` puts one back.
 
-A refresh rebuilds the consolidated metadata image from the live documents. `firecube zarr metadata consolidate` does this. See [Consolidated Metadata](../../concepts/zarr-products/consolidated-metadata.md).
+A refresh rebuilds the consolidated metadata image from the live documents. `firecube zarr metadata consolidate` does this. See [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md).
 
 ## Actions
 

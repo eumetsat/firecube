@@ -1,6 +1,6 @@
 # Fix A Chunk Ownership Refusal
 
-In this tutorial you cause a chunk ownership refusal on a local store and fix it. A worker refuses a slot range that splits a stored chunk or shard. You then plan ranges that fit and run them. For the reasons behind the refusal, see [Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md). For a refusal on your own product, use [Fix A Refused Slot Range](fix-refused-slot-range.md).
+In this tutorial you cause a chunk ownership refusal on a local store and fix it. A worker refuses a slot range that splits a stored chunk or shard. You then plan ranges that fit and run them. For the reasons behind the refusal, see [Slots](../../concepts/parallel-writes/slots.md). For a refusal on your own product, use [Fix A Refused Slot Range](fix-refused-slot-range.md).
 
 The example takes about 5 minutes. It writes 200 small slots under your working directory.
 
@@ -186,7 +186,7 @@ The plan skips the ranges that completed.
 
 ## Next Steps
 
-- **Concept:** [Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md) - understand why Firecube refuses these ranges
+- **Concept:** [Slots](../../concepts/parallel-writes/slots.md) - understand why Firecube refuses these ranges
 - **Next task:** [Run Parallel Zarr Writes](run.md) - run workers against your own product
 - **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find another refusal message and its action
 - **Task:** [Chunking](../../guides/plugins/configure-zarr-chunking.md) - choose a chunk layout for your plugin

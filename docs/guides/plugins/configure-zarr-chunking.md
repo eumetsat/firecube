@@ -165,7 +165,7 @@ print(array.chunks)
 
 ## Next Steps
 
-- **[Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md)** — why slot ranges must cover whole stored chunks
+- **[Stored Units](../../concepts/parallel-writes/stored-units.md)** — why slot ranges must cover whole stored chunks
 - **[Configure Zarr Sharding](configure-zarr-sharding.md)** — many chunks in one file
 - **[Configure Zarr Compression](configure-zarr-compression.md)** — codecs and levels
 - **[Tune Performance](../../operations/tune-performance.md)** — choosing chunk sizes for the reads you expect

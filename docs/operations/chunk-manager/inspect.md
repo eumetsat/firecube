@@ -131,7 +131,7 @@ direct_zarr_capable_test_plugin-host-01ad6e032387414aba42a352d9672c30 complete  
 
 The `Status` column shows one of five values: `started`, `complete`, `failed`, `abandoned` or `damaged`. The `State` column shows `stale` for an old `started` run and `-` for a damaged run. It shows `active` for every other run. See [Runs, Claims And Staleness](../../concepts/runs-and-claims.md) for the meaning.
 
-A `damaged` run has a record that Firecube cannot read. The line below its row names the reason. See [Abandon A Damaged Run](abandon-damaged-run.md).
+A `damaged` run has a record that Firecube cannot read. The line below its row names the reason. See [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md).
 
 Filter by status:
 
@@ -191,7 +191,7 @@ Run `firecube chunks compact status --target <uri>` to read the checkpoint, the 
 ## Next Steps
 
 - **Next task:** [Recover Runs And Claims](recover.md). Recover when a run or claim blocks ingestion.
-- **Next task:** [Abandon A Damaged Run](abandon-damaged-run.md). Abandon a run with the status `damaged`.
+- **Next task:** [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md). Abandon a run with the status `damaged`.
 - **Next task:** [Delete Records And Data](delete-data-and-records.md). Delete records identified by inspection output.
 - **Task:** [Delete Spans And Reingest A Range](delete.md). Delete the data of a span.
 - **Task:** [Checkpoint](compact.md). Write a missing or damaged checkpoint again.

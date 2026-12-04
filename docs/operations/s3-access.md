@@ -97,7 +97,7 @@ storage fields, the variables and the precedence rules. See the
 
 ## From Python
 
-Use this section when a script opens an S3 product with `firecube.open_product`. The Python door reads no `FIRECUBE_*` variable and no `config.toml`. See [The Python Door Reads No Environment](../concepts/configuration.md#the-python-door-reads-no-environment).
+Use this section when a script opens an S3 product with `firecube.open_product`. The Python door reads no `FIRECUBE_*` variable and no `config.toml`. See [Settings In Python](../concepts/configuration.md#settings-in-python).
 
 1. Build the storage settings with
     [`StorageDriverConfig.from_options`](../reference/python-api.md#firecube.StorageDriverConfig.from_options).
@@ -121,7 +121,7 @@ Use this section when a script opens an S3 product with `firecube.open_product`.
 
 The function `from_options` selects the `fsspec` driver by default. Pass `driver="obstore"` to it to select the other driver. Pass `path_style=False` to turn path-style addressing off. Pass `anonymous=True` for a public bucket.
 
-Give every setting in `driver=`. The reasons are in [The Python Door Reads No Environment](../concepts/configuration.md#the-python-door-reads-no-environment).
+Give every setting in `driver=`. The reasons are in [Settings In Python](../concepts/configuration.md#settings-in-python).
 
 ## Next Steps
 

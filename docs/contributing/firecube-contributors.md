@@ -67,7 +67,7 @@ Check these boundaries when changing worker code:
 - Parquet workers must write distinct output file paths;
 - ChunkManager claims must be cleared only through supported operations.
 
-For user-facing parallel models, see [Parallelism](../concepts/parallelism.md).
+For user-facing parallel models, see [How Parallel Writes Stay Safe](../concepts/parallel-writes/index.md).
 
 ## Observability Boundary
 

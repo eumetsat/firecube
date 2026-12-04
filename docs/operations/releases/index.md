@@ -20,7 +20,7 @@ The table lists the actions in the order that a reader meets them.
 | Compare releases | `firecube release diff` | [Compare Releases](compare.md) |
 | Export a pinned release | `firecube release export` | [Export A Pinned Release](export.md) |
 | Read a pinned release from Python | `product.release.open_store(version)` | [Read A Pinned Release From Python](read-a-pinned-release.md) |
-| Read a copied release or a backup with xarray | `firecube archive info`, `firecube archive restore` | [Read A Release With Xarray](read-a-release-with-xarray.md) |
+| Read a copied release or a backup with xarray | `firecube archive info`, `firecube archive restore` | [Read A Release With Xarray](../archive/read-a-release-with-xarray.md) |
 
 Only `release create` changes the store of the cube. `release export` writes a new artifact and nothing else. The other `firecube release` subcommands read only and take no claim.
 

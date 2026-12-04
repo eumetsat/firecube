@@ -15,7 +15,7 @@ title: Firecube
 
 Firecube handles the operational work of building and maintaining cubes, so you can focus on the data.
 
-[Quickstart](quickstart/index.md){ .md-button .md-button--primary }
+[Quickstart](getting-started/index.md){ .md-button .md-button--primary }
 [Plugin registry](plugin-registry/index.md){ .md-button }
 
 </div>
@@ -37,8 +37,8 @@ Firecube writes **native Zarr** and **Parquet**, so native readers such as xarra
 
 <div class="fc-figure" markdown>
 
-![Run 1 writes and records batches 1 to 4, then fails at batch 5. Run 2 reads the records, skips batches 1 to 4 and writes batches 5 and 6. No batch is written twice.](assets/images/home-resume-light.gif#only-light){ loading=lazy }
-![Run 1 writes and records batches 1 to 4, then fails at batch 5. Run 2 reads the records, skips batches 1 to 4 and writes batches 5 and 6. No batch is written twice.](assets/images/home-resume-dark.gif#only-dark){ loading=lazy }
+![Run 1 writes and records batches 1 to 4, then fails at batch 5. Run 2 reads the records, skips batches 1 to 4 and writes batches 5 and 6. No batch is written twice.](assets/images/home-resume-light.svg#only-light){ loading=lazy }
+![Run 1 writes and records batches 1 to 4, then fails at batch 5. Run 2 reads the records, skips batches 1 to 4 and writes batches 5 and 6. No batch is written twice.](assets/images/home-resume-dark.svg#only-dark){ loading=lazy }
 
 </div>
 
@@ -53,14 +53,14 @@ Firecube writes **native Zarr** and **Parquet**, so native readers such as xarra
 Preallocate the cube once and give each worker its own window of slots. The workers write at the same time, and Firecube records each claim and refuses any worker whose window overlaps another.
 
 [Run parallel Zarr writes](operations/parallel-writes/run.md){ .md-button .md-button--primary }
-[Parallelism](concepts/parallelism.md){ .md-button }
+[How Parallel Writes Stay Safe](concepts/parallel-writes/index.md){ .md-button }
 
 </div>
 
 <div class="fc-figure" markdown>
 
-![A cube with 12 time slots is preallocated. Three workers each own a window of 4 slots and write at the same time. A fourth worker whose window overlaps two others is refused.](assets/images/home-slots-light.gif#only-light){ loading=lazy }
-![A cube with 12 time slots is preallocated. Three workers each own a window of 4 slots and write at the same time. A fourth worker whose window overlaps two others is refused.](assets/images/home-slots-dark.gif#only-dark){ loading=lazy }
+![A cube with 12 time slots is preallocated. Three workers each own a window of 4 slots and write at the same time. A fourth worker whose window overlaps two others is refused.](assets/images/home-slots-light.svg#only-light){ loading=lazy }
+![A cube with 12 time slots is preallocated. Three workers each own a window of 4 slots and write at the same time. A fourth worker whose window overlaps two others is refused.](assets/images/home-slots-dark.svg#only-dark){ loading=lazy }
 
 </div>
 
@@ -82,8 +82,8 @@ A snapshot freezes the metadata of the cube. A release gives a version name to a
 
 <div class="fc-figure" markdown>
 
-![A finished cube gets a snapshot, a release with an object inventory, a later verification and a zip archive.](assets/images/home-releases-light.gif#only-light){ loading=lazy }
-![A finished cube gets a snapshot, a release with an object inventory, a later verification and a zip archive.](assets/images/home-releases-dark.gif#only-dark){ loading=lazy }
+![A finished cube gets a snapshot, a release with an object inventory, a later verification and a zip archive.](assets/images/home-releases-light.svg#only-light){ loading=lazy }
+![A finished cube gets a snapshot, a release with an object inventory, a later verification and a zip archive.](assets/images/home-releases-dark.svg#only-dark){ loading=lazy }
 
 </div>
 
@@ -103,8 +103,8 @@ Your plugin knows what the data means. It finds and reads the files and applies 
 
 <div class="fc-figure" markdown>
 
-![Source files go to your plugin, which finds and reads them, applies your logic and returns a dataset. Firecube then batches, writes and records the data and builds the cube.](assets/images/home-plugin-flow-light.gif#only-light){ loading=lazy }
-![Source files go to your plugin, which finds and reads them, applies your logic and returns a dataset. Firecube then batches, writes and records the data and builds the cube.](assets/images/home-plugin-flow-dark.gif#only-dark){ loading=lazy }
+![Source files go to your plugin, which finds and reads them, applies your logic and returns a dataset. Firecube then batches, writes and records the data and builds the cube.](assets/images/home-plugin-flow-light.svg#only-light){ loading=lazy }
+![Source files go to your plugin, which finds and reads them, applies your logic and returns a dataset. Firecube then batches, writes and records the data and builds the cube.](assets/images/home-plugin-flow-dark.svg#only-dark){ loading=lazy }
 
 </div>
 
@@ -146,8 +146,8 @@ Every plugin in the registry is its own Python package. If your dataset is not l
     [Rechunk a cube](operations/zarr/rechunk/index.md){ .md-button .md-button--primary }
     [What a rechunk costs](concepts/zarr-products/rechunk.md){ .md-button }
 
-    ![A cube is copied with a new chunk layout and the copy is compared with the source.](assets/images/home-rechunk-light.gif#only-light){ loading=lazy }
-    ![A cube is copied with a new chunk layout and the copy is compared with the source.](assets/images/home-rechunk-dark.gif#only-dark){ loading=lazy }
+    ![A cube is copied with a new chunk layout and the copy is compared with the source.](assets/images/home-rechunk-light.svg#only-light){ loading=lazy }
+    ![A cube is copied with a new chunk layout and the copy is compared with the source.](assets/images/home-rechunk-dark.svg#only-dark){ loading=lazy }
 
 === "Observability"
 
@@ -156,8 +156,8 @@ Every plugin in the registry is its own Python package. If your dataset is not l
     [Observability](concepts/observability/index.md){ .md-button .md-button--primary }
     [Enable observability](operations/enable-observability.md){ .md-button }
 
-    ![One ingest command emits logs, traces and metrics.](assets/images/home-observability-light.gif#only-light){ loading=lazy }
-    ![One ingest command emits logs, traces and metrics.](assets/images/home-observability-dark.gif#only-dark){ loading=lazy }
+    ![One ingest command emits logs, traces and metrics.](assets/images/home-observability-light.svg#only-light){ loading=lazy }
+    ![One ingest command emits logs, traces and metrics.](assets/images/home-observability-dark.svg#only-dark){ loading=lazy }
 
 === "More tools"
 
@@ -167,7 +167,7 @@ Every plugin in the registry is its own Python package. If your dataset is not l
     [Operations](operations/index.md){ .md-button }
     [Reference](reference/index.md){ .md-button }
 
-    ![Eight more topics from the documentation appear one by one.](assets/images/home-more-tools-light.gif#only-light){ loading=lazy }
-    ![Eight more topics from the documentation appear one by one.](assets/images/home-more-tools-dark.gif#only-dark){ loading=lazy }
+    ![Eight more topics from the documentation appear one by one.](assets/images/home-more-tools-light.svg#only-light){ loading=lazy }
+    ![Eight more topics from the documentation appear one by one.](assets/images/home-more-tools-dark.svg#only-dark){ loading=lazy }
 
 </div>

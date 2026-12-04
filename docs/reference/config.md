@@ -71,7 +71,7 @@ The CLI resolves each storage setting from the first source in this list that se
 3. `config.toml`
 4. Built-in defaults
 
-The Python door `firecube.open_product` reads none of these sources. See [The Python Door Reads No Environment](../concepts/configuration.md#the-python-door-reads-no-environment).
+The Python door `firecube.open_product` reads none of these sources. See [Settings In Python](../concepts/configuration.md#settings-in-python).
 
 ### Storage Environment Variables
 

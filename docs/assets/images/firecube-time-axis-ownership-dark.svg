@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 566" role="img" aria-labelledby="title desc">
+  <title id="title">Time coordinate ownership</title>
+  <desc id="desc">Preallocate is the single writer of the time coordinate array. Ingest workers write data arrays and only verify coordinate values. A strip shows what the coordinate array stores in each of the four axis regimes.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah" d="M0 0 L10 5 L0 10 Z"/>
+    </marker>
+    <style>
+      text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#e6e8eb}
+      .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace}
+      .lg{font-size:19px;font-weight:700}
+      .sm{font-size:16px}
+      .tag{font-size:14px}
+      .hint{font-size:14px;fill:#d3d8de}
+      .bg{fill:#1b1e25}
+      .engine{fill:#14432b;stroke:#4cc58a;stroke-width:2}
+      .worker{fill:#1e3a5f;stroke:#6aa5ec;stroke-width:2}
+      .coord{fill:#5a2c17;stroke:#ff8a5c;stroke-width:2}
+      .store{fill:#262a33;stroke:#9aa3ad;stroke-width:2}
+      .note{fill:#4a3d12;stroke:#f0a030;stroke-width:1.5}
+      .bar{fill:#2a2f3a;stroke:#7d8693;stroke-width:1.5}
+      .pill{fill:#2a2f3a;stroke:#7d8693;stroke-width:1}
+      .wire{fill:none;stroke:#9aa3ad;stroke-width:2.4;marker-end:url(#arrow)}
+      .verify{fill:none;stroke:#9aa3ad;stroke-width:2.4;stroke-dasharray:7 5;marker-end:url(#arrow)}
+      .ah{fill:#9aa3ad}
+    </style>
+  </defs>
+  <rect class="bg" width="960" height="566"/>
+
+  <rect x="30" y="40" width="230" height="60" rx="8" class="engine"/>
+  <text x="145" y="66" text-anchor="middle" class="tag m">firecube zarr preallocate</text>
+  <text x="145" y="87" text-anchor="middle" class="hint">the one coordinate writer</text>
+
+  <path class="wire" d="M260 70 H380"/>
+  <rect x="274" y="58" width="92" height="24" rx="12" class="pill"/>
+  <text x="320" y="75" text-anchor="middle" class="tag">writes once</text>
+
+  <rect x="380" y="40" width="550" height="60" rx="8" class="coord"/>
+  <text x="655" y="66" text-anchor="middle" class="sm">time coordinate array</text>
+  <text x="655" y="87" text-anchor="middle" class="hint">dense chunks, many slots per chunk file</text>
+
+  <rect x="30" y="158" width="330" height="72" rx="8" class="note"/>
+  <text x="195" y="188" text-anchor="middle" class="hint">verify only: a mismatched timestamp</text>
+  <text x="195" y="209" text-anchor="middle" class="hint">refuses, never overwrites</text>
+
+  <rect x="420" y="170" width="200" height="48" rx="8" class="worker"/>
+  <rect x="720" y="170" width="200" height="48" rx="8" class="worker"/>
+  <text x="520" y="200" text-anchor="middle" class="sm">ingest worker 0</text>
+  <text x="820" y="200" text-anchor="middle" class="sm">ingest worker 1</text>
+
+  <path class="verify" d="M520 170 V102"/>
+  <path class="verify" d="M820 170 V102"/>
+  <rect x="474" y="124" width="92" height="24" rx="12" class="pill"/>
+  <text x="520" y="141" text-anchor="middle" class="tag">verify only</text>
+  <rect x="774" y="124" width="92" height="24" rx="12" class="pill"/>
+  <text x="820" y="141" text-anchor="middle" class="tag">verify only</text>
+
+  <path class="wire" d="M520 218 V298"/>
+  <path class="wire" d="M820 218 V298"/>
+  <rect x="474" y="246" width="92" height="24" rx="12" class="pill"/>
+  <text x="520" y="263" text-anchor="middle" class="tag">write slots</text>
+  <rect x="774" y="246" width="92" height="24" rx="12" class="pill"/>
+  <text x="820" y="263" text-anchor="middle" class="tag">write slots</text>
+
+  <rect x="380" y="300" width="550" height="72" rx="10" class="store"/>
+  <text x="655" y="327" text-anchor="middle" class="sm">data arrays</text>
+  <text x="655" y="350" text-anchor="middle" class="hint">each worker writes its own disjoint slot range</text>
+
+
+  <rect x="30" y="402" width="906" height="34" rx="6" class="bar"/>
+  <text x="46" y="425" class="lg">What the coordinate array stores per regime</text>
+
+  <g transform="translate(30 450)">
+    <rect x="0" y="0" width="210" height="26" rx="4" class="bar"/>
+    <text x="105" y="18" text-anchor="middle" class="tag m">TimeAxis.grid</text>
+    <rect x="0" y="32" width="70" height="38" class="coord"/>
+    <text x="35" y="56" text-anchor="middle" class="tag">00:00</text>
+    <rect x="70" y="32" width="70" height="38" class="coord"/>
+    <text x="105" y="56" text-anchor="middle" class="tag">00:10</text>
+    <rect x="140" y="32" width="70" height="38" class="coord"/>
+    <text x="175" y="56" text-anchor="middle" class="tag">00:20</text>
+    <rect x="0" y="76" width="210" height="28" rx="4" class="bar"/>
+    <text x="105" y="95" text-anchor="middle" class="hint">nominal grid, sealed</text>
+  </g>
+  <g transform="translate(262 450)">
+    <rect x="0" y="0" width="210" height="26" rx="4" class="bar"/>
+    <text x="105" y="18" text-anchor="middle" class="tag m">TimeAxis.observed</text>
+    <rect x="0" y="32" width="70" height="38" class="coord"/>
+    <text x="35" y="56" text-anchor="middle" class="tag">00:00:02</text>
+    <rect x="70" y="32" width="70" height="38" class="coord"/>
+    <text x="105" y="56" text-anchor="middle" class="tag">00:10:07</text>
+    <rect x="140" y="32" width="70" height="38" class="coord"/>
+    <text x="175" y="56" text-anchor="middle" class="tag">00:20:04</text>
+    <rect x="0" y="76" width="210" height="28" rx="4" class="bar"/>
+    <text x="105" y="95" text-anchor="middle" class="hint" style="font-size:12px">real times, one window at a time</text>
+  </g>
+  <g transform="translate(494 450)">
+    <rect x="0" y="0" width="210" height="26" rx="4" class="bar"/>
+    <text x="105" y="18" text-anchor="middle" class="tag m">TimeAxis.explicit</text>
+    <rect x="0" y="32" width="70" height="38" class="coord"/>
+    <text x="35" y="56" text-anchor="middle" class="tag">t0</text>
+    <rect x="70" y="32" width="70" height="38" class="coord"/>
+    <text x="105" y="56" text-anchor="middle" class="tag">t1</text>
+    <rect x="140" y="32" width="70" height="38" class="coord"/>
+    <text x="175" y="56" text-anchor="middle" class="tag">t2</text>
+    <rect x="0" y="76" width="210" height="28" rx="4" class="bar"/>
+    <text x="105" y="95" text-anchor="middle" class="hint">declared list, sealed</text>
+  </g>
+  <g transform="translate(726 450)">
+    <rect x="0" y="0" width="210" height="26" rx="4" class="bar"/>
+    <text x="105" y="18" text-anchor="middle" class="tag m">TimeAxis.discovered</text>
+    <rect x="0" y="32" width="70" height="38" class="coord"/>
+    <text x="35" y="56" text-anchor="middle" class="tag">t0</text>
+    <rect x="70" y="32" width="70" height="38" class="coord"/>
+    <text x="105" y="56" text-anchor="middle" class="tag">t1</text>
+    <rect x="140" y="32" width="70" height="38" class="coord"/>
+    <text x="175" y="56" text-anchor="middle" class="tag">t2</text>
+    <rect x="0" y="76" width="210" height="28" rx="4" class="bar"/>
+    <text x="105" y="95" text-anchor="middle" class="hint">sorted from inspect_item</text>
+  </g>
+</svg>

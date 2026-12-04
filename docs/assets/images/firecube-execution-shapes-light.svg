@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 400" width="1000" height="400" role="img" aria-labelledby="t d"><title id="t">Five shapes start one command</title><desc id="d">Five shapes start the same firecube ingest command. They run from a shell, a job, a CI step, a container or a workflow.</desc><style>
+text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328;font-size:15px}
+.m{font-family:"DejaVu Sans Mono",ui-monospace,monospace;font-size:14px}
+.c{text-anchor:middle}.b{font-weight:700}.h{font-size:17px;font-weight:700}
+.n{fill:#5b6470;font-size:14px}
+.bg{fill:#ffffff}
+.col{fill:#f6f7f9;stroke:#c9ced4;stroke-width:1.5}
+.item{fill:#ffffff;stroke:#c9ced4;stroke-width:1.4}
+.eng{fill:#ffe8d6;stroke:#ff7043;stroke-width:2}
+.tgt{fill:#e8f1fb;stroke:#4f8bd6;stroke-width:2}
+.ok{fill:#e3f4ea;stroke:#2f9d65;stroke-width:2}
+.no{fill:#fdeaea;stroke:#d62f2f;stroke-width:2}
+.grp{fill:none;stroke:#5b6470;stroke-width:1.3;stroke-dasharray:6 4}
+.wire{fill:none;stroke:#5b6470;stroke-width:2}.ah{fill:#5b6470}
+.halo{paint-order:stroke;stroke:#ffffff;stroke-width:4px;stroke-linejoin:round}
+</style><defs><marker id="ah" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs><rect class="bg" width="1000" height="400"/>
+<rect class="eng" x="420" y="140" width="230" height="136" rx="8"/><text class="m b c" x="535" y="214">firecube ingest ...</text><text class="n c" x="535" y="306">same command shape</text><rect class="item" x="20" y="40" width="220" height="48" rx="8"/><text class="c" x="130" y="69">Shell command</text><path class="wire" d="M240 64C330 64 330 156 418 156" marker-end="url(#ah)"/><rect class="item" x="20" y="112" width="220" height="48" rx="8"/><text class="c" x="130" y="141">Scheduled job</text><path class="wire" d="M240 136C330 136 330 182 418 182" marker-end="url(#ah)"/><rect class="item" x="20" y="184" width="220" height="48" rx="8"/><text class="c" x="130" y="213">CI step</text><path class="wire" d="M240 208C330 208 330 208 418 208" marker-end="url(#ah)"/><rect class="item" x="20" y="256" width="220" height="48" rx="8"/><text class="c" x="130" y="285">Container step</text><path class="wire" d="M240 280C330 280 330 234 418 234" marker-end="url(#ah)"/><rect class="item" x="20" y="328" width="220" height="48" rx="8"/><text class="c" x="130" y="357">Workflow fan-out</text><path class="wire" d="M240 352C330 352 330 260 418 260" marker-end="url(#ah)"/><path class="wire" d="M652 208H758" marker-end="url(#ah)"/><rect class="tgt" x="760" y="168" width="220" height="80" rx="8"/><text class="b c" x="870" y="203">Product target</text><text class="m c" x="870" y="228">file:// or s3://</text></svg>

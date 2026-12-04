@@ -19,7 +19,7 @@ firecube zarr index rebuild \
   --product-name my_product
 ```
 
-The command loads the plugin, calls `index_spec()` and resolves the declaration. It writes the record to `.firecube/index/current.json` and mirrors the hash on the root attributes. It records one `rebuild` run. See [Rebuild Behaviour](../../../concepts/output-formats/zarr/resolved-index.md#rebuild-behaviour).
+The command loads the plugin, calls `index_spec()` and resolves the declaration. It writes the record to `.firecube/index/current.json` and mirrors the hash on the root attributes. It records one `rebuild` run. See [Which Commands Write The Record](../../../concepts/output-formats/zarr/resolved-index.md#which-commands-write-the-record).
 
 Expected output when the store held no record:
 

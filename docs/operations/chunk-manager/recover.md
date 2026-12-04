@@ -2,7 +2,7 @@
 
 Use this page when a kill stopped a command or a writer left a blocking claim behind. It is for operators who must free a product before they run a command again.
 
-If a run recorded `failed`, use [Resume After A Failed Batch](recover-failed-batch.md). If a crash left many stale runs, use [Post-Crash Recovery](post-crash-recovery.md). If a run has the status `damaged`, use [Abandon A Damaged Run](abandon-damaged-run.md).
+If a run recorded `failed`, use [Resume After A Failed Batch](../recover/resume-after-a-failed-batch.md). If a crash left many stale runs, use [Post-Crash Recovery](post-crash-recovery.md). If a run has the status `damaged`, use [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md).
 
 ## Inspect Runs
 
@@ -64,7 +64,7 @@ abandon leaves the attempt marker of the run. Every maintenance command
 except `snapshot take` refuses the next run until the sweep removes the marker. The refusal names the
 sweep. An ingest refuses too. See [After An Interrupted Ingest](#after-an-interrupted-ingest).
 
-If a refusal names a run with the status `damaged`, the sweep skips that run. Abandon it by its id. See [Abandon A Damaged Run](abandon-damaged-run.md).
+If a refusal names a run with the status `damaged`, the sweep skips that run. Abandon it by its id. See [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md).
 
 ## Abandon A Stuck Run
 
@@ -246,33 +246,33 @@ No claims found.
 
 ## Resume Ingestion
 
-After you abandon the stuck run, sweep its marker and clear every claim that remains, rerun ingestion with `--option resume_existing=true`. The command is in [Resume Ingestion](recover-failed-batch.md#resume-ingestion).
+After you abandon the stuck run, sweep its marker and clear every claim that remains, rerun ingestion with `--option resume_existing=true`. The command is in [Resume Ingestion](../recover/resume-after-a-failed-batch.md#resume-ingestion).
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| Refusal: "The upgrade of MY_PRODUCT was interrupted after its fence" | The upgrade stopped, and a run of v0.1.8 ended after it. The store still names the old layout. | Do not repeat the command. Follow [Finish An Interrupted Upgrade](recover-interrupted-upgrade.md). |
+| Refusal: "The upgrade of MY_PRODUCT was interrupted after its fence" | The upgrade stopped, and a run of v0.1.8 ended after it. The store still names the old layout. | Do not repeat the command. Follow [Finish An Interrupted Upgrade](../recover/recover-interrupted-upgrade.md). |
 | `started` run blocks resume | Firecube cannot prove the old process is dead. | Verify the process is gone, then use `chunks runs abandon`. It also releases the claims that only this run owns. The marker stays: follow [After An Interrupted Ingest](#after-an-interrupted-ingest). |
-| `chunks runs list --status damaged` shows a run | Firecube cannot read the record of the run. The sweep skips it. | Follow [Abandon A Damaged Run](abandon-damaged-run.md). |
+| `chunks runs list --status damaged` shows a run | Firecube cannot read the record of the run. The sweep skips it. | Follow [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md). |
 | Many runs and claims are stale after a crash | A cluster failure stopped many writers. | Follow [Post-Crash Recovery](post-crash-recovery.md). |
 | A maintenance command refuses after a kill and names a claim or an attempt marker | The kill left the claim, a `started` run and its marker. An abandon by `--run-id` leaves the marker. | Follow [Recover After A Killed Maintenance Run](#recover-after-a-killed-maintenance-run). |
 | `chunks runs abandon` exits 1 with "could not be listed" | Firecube recorded the abandon but could not list the claims. | Fix the listing error, then run the same abandon again. |
 | `Left claim` line after an abandon | More than one run can own the claim, or another writer replaced it. | Inspect the current owner with `chunks claims list`. Verify that writer is stopped, then use `chunks claims clear`. |
 | Claim remains after crash | No abandon covers the claim. | Verify no writer is active, then use `chunks claims clear`. |
 | Claim does not look stale | The heartbeat timestamp is still recent. | Use `--force` only if the writer is gone. |
-| Run records `failed` with `ClaimLostError` | Another writer replaced a claim of the run. The run admits no further batch. Writes already in flight can finish. Firecube skips the recovery of the failed group. | Find the other writer and wait until it stops. Inspect the group, because it can hold part of a batch and data of the other writer. Then [recover the failed batch](recover-failed-batch.md). |
+| Run records `failed` with `ClaimLostError` | Another writer replaced a claim of the run. The run admits no further batch. Writes already in flight can finish. Firecube skips the recovery of the failed group. | Find the other writer and wait until it stops. Inspect the group, because it can hold part of a batch and data of the other writer. Then [recover the failed batch](../recover/resume-after-a-failed-batch.md). |
 | `ClaimReleaseError`: the claim "was not released" | A heartbeat write was still in flight when the run released the claim. The record stays and goes stale. | Confirm the process has stopped. Wait until the claim is stale, then use `chunks claims clear`. |
 | `chunks claims clear` exits 1 and keeps the claim | Another writer took the claim after the command read it. | List the claims again. Confirm that the new owner is stopped, then clear the claim. |
 | Claim operations fail with `ConfigurationError` on a storage other than `file` and `s3` | The storage cannot write conditionally, so Firecube refuses to acquire, renew or read a claim record. A listing of a missing or empty claims directory still returns no claims. | Use a `file://` or `s3://` product. Do not read an empty listing on such a storage as proof that no writer is active. |
 | `ProductUnderMaintenanceError`: `Product MY_PRODUCT is under exclusive maintenance by <owner> (claim MY_PRODUCT:maintenance:exclusive), so <run> is refused. Retry when that maintenance has finished.` | A maintenance run holds the exclusive claim of the product. At run start, Firecube refuses the new run and records it as failed. An index rebuild is refused before any run exists. | Wait for the maintenance run to finish. Then start the run again. If the message says the claim is stale, verify that the owner process is gone. Abandon a run only after its process has stopped. Then follow [Abandon A Stuck Run](#abandon-a-stuck-run) with the owner as `--run-id`. Or follow [Clear A Blocking Claim](#clear-a-blocking-claim) with `--domain MY_PRODUCT:maintenance:exclusive`. See [Exclusive Maintenance](../../concepts/maintenance-runs.md). |
-| Run ends with `status=failed` and "later batch(es) were not attempted" | Append ingestion stopped before processing all inputs. | Fix the reported error, then [recover the failed batch](recover-failed-batch.md). |
-| Rerun refused: "spans from a failed run exist" | The retry needs an explicit choice about keeping earlier work. | Follow [Resume After A Failed Batch](recover-failed-batch.md) for the original write mode. |
-| Append refuses an insertion | An incoming timestamp is absent from the target but earlier than its latest timestamp. | See [Resume After A Failed Batch](recover-failed-batch.md#failure-recovery). |
+| Run ends with `status=failed` and "later batch(es) were not attempted" | Append ingestion stopped before processing all inputs. | Fix the reported error, then [recover the failed batch](../recover/resume-after-a-failed-batch.md). |
+| Rerun refused: "spans from a failed run exist" | The retry needs an explicit choice about keeping earlier work. | Follow [Resume After A Failed Batch](../recover/resume-after-a-failed-batch.md) for the original write mode. |
+| Append refuses an insertion | An incoming timestamp is absent from the target but earlier than its latest timestamp. | See [Resume After A Failed Batch](../recover/resume-after-a-failed-batch.md#failure-recovery). |
 
 ## Next Steps
 
 - **Next task:** [Inspect ChunkManager State](inspect.md). Confirm current runs and claims.
-- **Next task:** [Resume After A Failed Batch](recover-failed-batch.md). Rerun ingestion after a failed run.
+- **Next task:** [Resume After A Failed Batch](../recover/resume-after-a-failed-batch.md). Rerun ingestion after a failed run.
 - **Task:** [Post-Crash Recovery](post-crash-recovery.md). Sweep many stale runs and claims.
 - **Task:** [Delete Spans And Reingest A Range](delete.md). Remove a written span or range during recovery.

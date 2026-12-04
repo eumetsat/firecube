@@ -202,7 +202,7 @@ firecube zarr metadata set title="Weekly temperature" \
 
 The output is that of a first run, with a new id and a new run id. A snapshot restore can undo an ad-hoc metadata revision. See [Apply A Metadata Revision Again After A Restore](apply-a-metadata-revision.md#apply-a-metadata-revision-again-after-a-restore).
 
-A later ingest can replace a value that you set. See [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md).
+A later ingest can replace a value that you set. See [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md#attributes-after-a-metadata-change).
 
 ## Recover From An Interrupted Run
 
@@ -238,4 +238,4 @@ The symptoms of `zarr metadata apply` are in
 - **Next task:** [Create A Release](../releases/create.md) names the state after the change.
 - **Task:** [Apply A Zarr Metadata Revision](apply-a-metadata-revision.md) applies a metadata revision that a plugin installs.
 - **Task:** [Snapshots](../snapshots/index.md) takes and compares snapshots.
-- **Concept:** [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md) explains what a later ingest does to a changed attribute.
+- **Concept:** [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md#attributes-after-a-metadata-change) explains what a later ingest does to a changed attribute.

@@ -21,7 +21,7 @@ Expected output resembles:
 VERIFIED resolved index e005a8267701c3fe
 ```
 
-The command verifies that the record can be read, is not in the legacy format and matches the root attributes of the product. It writes nothing and takes no claim. See [Comparisons Of Verify](../../../concepts/output-formats/zarr/resolved-index.md#comparisons-of-verify).
+The command verifies that the record can be read, is not in the legacy format and matches the root attributes of the product. It writes nothing and takes no claim. See [The Record](../../../concepts/output-formats/zarr/resolved-index.md#the-record).
 
 If the root attributes hold no hash, the command prints one line before the verdict and exits 0:
 

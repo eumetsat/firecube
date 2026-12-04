@@ -2,11 +2,11 @@
 
 Operators whose readers see an old array shape after an ingest use this page to refresh the consolidated metadata image of a product with `firecube zarr metadata consolidate`. A reader that opens the product with consolidated metadata then sees the current shapes of the arrays.
 
-The command writes metadata documents only. It never writes or moves a chunk. This page assumes a product on `file://` or `s3://` storage that records a product label. To learn what the image is and why it goes stale, read [Consolidated Metadata](../../concepts/zarr-products/consolidated-metadata.md).
+The command writes metadata documents only. It never writes or moves a chunk. This page assumes a product on `file://` or `s3://` storage that records a product label. To learn what the image is and why it goes stale, read [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md).
 
 ## When To Run The Command
 
-Run the command after any event that grew an array beside an existing image. See [Why A Reader Sees An Old Shape](../../concepts/zarr-products/consolidated-metadata.md#why-a-reader-sees-an-old-shape) for the reason. Two events are common:
+Run the command after any event that grew an array beside an existing image. See [Why A Reader Sees An Old Shape](../../concepts/zarr-products/zarr-metadata.md#why-a-reader-sees-an-old-shape) for the reason. Two events are common:
 
 - An ingest that appends data, or adds an array, to a product that has an image.
 - A `firecube zarr upgrade` of a v2 store that had a `.zmetadata`, followed by an ingest. See [After An Upgrade](#after-an-upgrade).
@@ -126,12 +126,12 @@ If a run of a Zarr metadata revision failed on the same product, run that metada
 
 ## After An Upgrade
 
-If the v2 root held a `.zmetadata`, the upgrade builds an image. Run the command after each later ingest that appends data. Use the procedure above. [Consolidated Metadata](../../concepts/zarr-products/consolidated-metadata.md#which-products-have-an-image) explains why the image exists and goes stale. The upgrade steps are in [Run The Upgrade](upgrade/run.md).
+If the v2 root held a `.zmetadata`, the upgrade builds an image. Run the command after each later ingest that appends data. Use the procedure above. [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md#the-consolidated-image) explains why the image exists and goes stale. The upgrade steps are in [Run The Upgrade](upgrade/run.md).
 
 ## Next Steps
 
 - **Next task:** [Change Zarr Metadata](change-metadata.md) changes an attribute of a finished product.
 - **Task:** [Metadata And Snapshots](metadata-and-snapshots.md) helps you choose the command that changes or captures metadata.
 - **Task:** [Recover Runs And Claims](../chunk-manager/recover.md) clears a claim that a kill left behind.
-- **Concept:** [Consolidated Metadata](../../concepts/zarr-products/consolidated-metadata.md) explains why an image goes stale.
+- **Concept:** [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md) explains why an image goes stale.
 - **Reference:** [Python API](../../reference/python-api.md) documents the same operation for a script.

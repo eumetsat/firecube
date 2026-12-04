@@ -21,7 +21,7 @@ The plugin must:
 - map source values to deterministic indexes through the resolved index.
 
 See the [DirectZarrIngestor guide](../../guides/plugins/direct-zarr.md#implement-the-plugin)
-for the plugin contract. Use [Parallelism](../../concepts/parallelism.md) first if
+for the plugin contract. Use [How Parallel Writes Stay Safe](../../concepts/parallel-writes/index.md) first if
 you have not yet chosen a write model.
 
 ## 1. Preallocate The Product
@@ -99,6 +99,6 @@ If a plan or a worker refuses, find its message on [Fix A Refused Slot Range](fi
 
 - **Task:** [Start And Verify Workers](start-workers.md) - write the ranges and verify the runs
 - **Task:** [Fix A Refused Slot Range](fix-refused-slot-range.md) - find a refusal message and its action
-- **Concept:** [How Parallel Zarr Writes Stay Safe](../../concepts/output-formats/zarr/parallel-writes.md) - understand the slot safety model
-- **Concept:** [Parallelism And Concurrent Runs](../../concepts/parallelism.md#concurrent-runs) - learn which runs Firecube admits side by side
+- **Concept:** [How Parallel Zarr Writes Stay Safe](../../concepts/parallel-writes/index.md) - understand the slot safety model
+- **Concept:** [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) - learn which runs Firecube admits side by side
 - **Reference:** [CLI Reference](../../reference/cli.md) - look up all slot and ingest flags

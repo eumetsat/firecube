@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 340" role="img" aria-labelledby="title desc">
+<title id="title">Writes into one stored unit with and without the unit write buffer</title>
+<desc id="desc">Without the buffer, each of three pieces makes Firecube read the stored unit, merge the piece and upload the whole unit. With the buffer, Firecube collects the three pieces in memory and uploads the complete unit once.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#7d8693"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#4b5563} .ok{fill:#1d7a4c;font-weight:700} .bad{fill:#c0281d;font-weight:700} .H{font-size:21px;font-weight:700} .h{font-size:17px} .s{font-size:15px}</style></defs>
+<rect x="0" y="0" width="980" height="340" fill="#ffffff"/>
+<text x="215" y="36" text-anchor="middle" class="H">Without the buffer</text>
+<text x="730" y="36" text-anchor="middle" class="H">With the buffer</text>
+<rect x="20" y="64" width="90" height="40" rx="8" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="65" y="90" text-anchor="middle" class="h">piece 1</text>
+<path d="M110 84 H288" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="199" y="74" text-anchor="middle" class="s">read, merge, upload</text>
+<rect x="490" y="64" width="90" height="40" rx="8" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="535" y="90" text-anchor="middle" class="h">piece 1</text>
+<path d="M580 84 H623" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="20" y="164" width="90" height="40" rx="8" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="65" y="190" text-anchor="middle" class="h">piece 2</text>
+<path d="M110 184 H288" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="199" y="174" text-anchor="middle" class="s">read, merge, upload</text>
+<rect x="490" y="164" width="90" height="40" rx="8" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="535" y="190" text-anchor="middle" class="h">piece 2</text>
+<path d="M580 184 H623" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="20" y="264" width="90" height="40" rx="8" fill="#ffedd5" stroke="#ff7043" stroke-width="2"/>
+<text x="65" y="290" text-anchor="middle" class="h">piece 3</text>
+<path d="M110 284 H288" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="199" y="274" text-anchor="middle" class="s">read, merge, upload</text>
+<rect x="490" y="264" width="90" height="40" rx="8" fill="#ffedd5" stroke="#ff7043" stroke-width="2"/>
+<text x="535" y="290" text-anchor="middle" class="h">piece 3</text>
+<path d="M580 284 H623" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="290" y="54" width="150" height="260" rx="10" fill="#fbfbfd" stroke="#6b7280" stroke-width="2"/>
+<text x="365" y="86" text-anchor="middle" class="h">stored unit</text>
+<text x="365" y="108" text-anchor="middle" class="s mu">in the object store</text>
+<text x="365" y="190" text-anchor="middle" class="h b">replaced 3 times</text>
+<path d="M465 30 V330" fill="none" stroke="#d6dde5" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="625" y="54" width="150" height="260" rx="10" fill="#f7fbff" stroke="#4f8bd6" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="700" y="86" text-anchor="middle" class="h">memory</text>
+<text x="700" y="108" text-anchor="middle" class="s mu">collect and encode</text>
+<rect x="655" y="140" width="90" height="26" rx="3" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<rect x="655" y="172" width="90" height="26" rx="3" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<rect x="655" y="204" width="90" height="26" rx="3" fill="#ffedd5" stroke="#ff7043" stroke-width="2"/>
+<text x="700" y="262" text-anchor="middle" class="s">complete unit</text>
+<path d="M775 184 H833" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="804" y="166" text-anchor="middle" class="s">upload</text>
+<text x="804" y="212" text-anchor="middle" class="s">once</text>
+<rect x="835" y="54" width="135" height="260" rx="10" fill="#fbfbfd" stroke="#6b7280" stroke-width="2"/>
+<text x="902" y="86" text-anchor="middle" class="h">stored unit</text>
+<text x="902" y="190" text-anchor="middle" class="h b">written 1 time</text>
+</svg>

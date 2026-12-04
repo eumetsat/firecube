@@ -126,7 +126,7 @@ A measurement with every value different gave a peak of 320 MiB for `uint8` stor
 | `Missing Zarr v3 store metadata at <uri>` (exit 4) | One input does not point at a store root. | Name the store directory, not a parent directory or an array path. |
 | `holds both v2 and v3 metadata` (exit 2) | A store holds the metadata of both formats. The command refuses it. | Compare a store that holds one format. |
 | `shape`, `dtype` or `dimension_names` difference | The stores use different array schemas. | Compare the ingestion configuration before you copy or promote either store. |
-| `consolidated_image` difference | The consolidated metadata of one store is stale. | Refresh the store that reports it. See [Refresh The Consolidated Metadata Of A Zarr Product](consolidate-metadata.md). [Consolidated Metadata](../../concepts/zarr-products/consolidated-metadata.md) explains why an image goes stale. |
+| `consolidated_image` difference | The consolidated metadata of one store is stale. | Refresh the store that reports it. See [Refresh The Consolidated Metadata Of A Zarr Product](consolidate-metadata.md). [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md) explains why an image goes stale. |
 | `fill` difference after the order of the stores changed | The fill mapping from a v2 null fill to v3 depends on the source. | Pass the source store first. |
 
 ## Next Steps

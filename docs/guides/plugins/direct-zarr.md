@@ -28,7 +28,7 @@ this order:
 1. [DirectZarrIngestor write model](../../concepts/output-formats/zarr/direct-region.md) — what a write intent is.
 2. [Time Axes And Coordinate Ownership](../../concepts/output-formats/zarr/time-axes.md) — the time axes and the coordinate owner.
 3. [Index Specification](../../reference/index-specification.md) — `TimeAxis`, `IndexSpec`, and `ItemInfo`.
-4. [Parallelism](../../concepts/parallelism.md) — when slot-range workers are the right model.
+4. [How Parallel Writes Stay Safe](../../concepts/parallel-writes/index.md) — when slot-range workers are the right model.
 5. [ChunkManager Records](../../concepts/control-plane.md) — the claims that keep workers apart.
 
 Running several workers, preallocating the store, and planning slot ranges is
@@ -253,7 +253,7 @@ A second run that covers slots of an earlier run fails unless you pass
 their effects and their limits are in
 [Re-Running A Product](../../concepts/output-formats/zarr/rerun.md).
 In staged write mode, a partial rewrite of a stored unit is in
-[Staged Runs](../../concepts/output-formats/zarr/chunk-ownership.md#staged-runs).
+[Staged Runs](../../concepts/parallel-writes/stored-units.md#staged-runs).
 A message that a staged run refuses is in
 [Refusals Of A Staged Run](../../operations/parallel-writes/fix-refused-slot-range.md#refusals-of-a-staged-run).
 
@@ -263,7 +263,7 @@ The serial run above is the smoke test. To run one worker for each slot range,
 follow [Run Parallel Zarr Writes](../../operations/parallel-writes/run.md). Plan
 the ranges with `firecube zarr slots`, so that each worker owns whole stored
 units. The reason is in
-[Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md). The
+[Stored Units](../../concepts/parallel-writes/stored-units.md). The
 [MTG FCI L1C benchmark notebook](../../showcase/mtg-fci-l1c-benchmarks.ipynb)
 reproduces a parallel setup with real observations.
 

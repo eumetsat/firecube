@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 400" role="img" aria-labelledby="title desc">
+<title id="title">The three rechunk strategies</title>
+<desc id="desc">Three ways to copy a source into units. Direct pull: one source chunk lies across the border of unit 0 and unit 1, so it is decoded for each unit and decoded again. Band pull: the source is decoded once into a band, and the band is written to the units. Two stage: stage 1 writes the source into a scratch array, stage 2 writes the units from it.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#7d8693"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#4b5563} .ok{fill:#1d7a4c;font-weight:700} .bad{fill:#c0281d;font-weight:700} .H{font-size:21px;font-weight:700} .h{font-size:17px} .s{font-size:15px}</style></defs>
+<rect x="0" y="0" width="1060" height="400" fill="#ffffff"/>
+<rect x="2" y="10" width="336" height="380" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<text x="170.0" y="44" text-anchor="middle" class="H m">direct pull</text>
+<text x="170.0" y="363.0" text-anchor="middle" class="s mu">no scratch</text>
+<rect x="362" y="10" width="336" height="380" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<text x="530.0" y="44" text-anchor="middle" class="H m">band pull</text>
+<text x="530.0" y="354.0" text-anchor="middle" class="s mu">each source chunk</text>
+<text x="530.0" y="372.0" text-anchor="middle" class="s mu">is decoded once</text>
+<rect x="722" y="10" width="336" height="380" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<text x="890.0" y="44" text-anchor="middle" class="H m">two stage</text>
+<text x="890.0" y="354.0" text-anchor="middle" class="s mu">scratch is</text>
+<text x="890.0" y="372.0" text-anchor="middle" class="s mu">uncompressed</text>
+<rect x="10" y="84" width="70" height="236" rx="8" fill="#f7fbff" stroke="#4f8bd6" stroke-width="2"/>
+<text x="45.0" y="106" text-anchor="middle" class="h b">source</text>
+<rect x="260" y="84" width="70" height="118" rx="8" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<rect x="260" y="202" width="70" height="118" rx="8" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="295.0" y="148" text-anchor="middle" class="h b">unit 0</text>
+<text x="295.0" y="266" text-anchor="middle" class="h b">unit 1</text>
+<rect x="15" y="166" width="60" height="72" rx="6" fill="#ffedd5" stroke="#ff7043" stroke-width="2.4"/>
+<text x="45.0" y="189.0" text-anchor="middle" class="s">one</text>
+<text x="45.0" y="207.0" text-anchor="middle" class="s">source</text>
+<text x="45.0" y="225.0" text-anchor="middle" class="s">chunk</text>
+<path d="M82 202 H258" fill="none" stroke="#4b5563" stroke-width="1.4" stroke-dasharray="3 5"/>
+<path d="M72 180 L256 140" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<path d="M72 224 L256 266" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="170.0" y="128" text-anchor="middle" class="s">decode</text>
+<text x="170.0" y="284" text-anchor="middle" class="s">decode</text>
+<text x="170.0" y="304" text-anchor="middle" class="s bad">again</text>
+<rect x="370" y="172" width="70" height="60" rx="8" fill="#f7fbff" stroke="#4f8bd6" stroke-width="2"/>
+<text x="405.0" y="207" text-anchor="middle" class="h b">source</text>
+<rect x="495.0" y="172" width="70" height="60" rx="8" fill="#fff8df" stroke="#d6a400" stroke-width="2"/>
+<text x="530.0" y="207" text-anchor="middle" class="h b">band</text>
+<rect x="620" y="110" width="70" height="84" rx="8" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<rect x="620" y="210" width="70" height="84" rx="8" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="655.0" y="157" text-anchor="middle" class="h b">units</text>
+<text x="655.0" y="257" text-anchor="middle" class="h b">units</text>
+<path d="M442 202 H491.0" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="467.5" y="174" text-anchor="middle" class="s">decode</text>
+<text x="467.5" y="191" text-anchor="middle" class="s">once</text>
+<path d="M567.0 194 L616 154" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<path d="M567.0 210 L616 252" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="592.5" y="128" text-anchor="middle" class="s">write</text>
+<rect x="730" y="172" width="70" height="60" rx="8" fill="#f7fbff" stroke="#4f8bd6" stroke-width="2"/>
+<text x="765.0" y="207" text-anchor="middle" class="h b">source</text>
+<rect x="855.0" y="172" width="70" height="60" rx="8" fill="#fbfbfd" stroke="#6b7280" stroke-width="2" stroke-dasharray="7 5"/>
+<text x="890.0" y="207" text-anchor="middle" class="h b">scratch</text>
+<rect x="980" y="110" width="70" height="84" rx="8" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<rect x="980" y="210" width="70" height="84" rx="8" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="1015.0" y="157" text-anchor="middle" class="h b">units</text>
+<text x="1015.0" y="257" text-anchor="middle" class="h b">units</text>
+<path d="M802 202 H851.0" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="827.5" y="190" text-anchor="middle" class="s">stage 1</text>
+<path d="M927.0 194 L976 154" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<path d="M927.0 210 L976 252" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="952.5" y="128" text-anchor="middle" class="s">stage 2</text>
+</svg>

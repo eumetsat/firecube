@@ -133,4 +133,4 @@ A dry run names the state. `Recovery state: partial pre-swap` means that a stale
 - **Next task:** [Validate A Zarr Group](validate.md) validates the group after the rewrite.
 - **Task:** [Preallocate A Product](../parallel-writes/preallocate.md) shows the markers that preallocation stamps.
 - **Task:** [Zarr Products](index.md) helps you choose another command for a finished product.
-- **Concept:** [Exclusive Maintenance](../../concepts/maintenance-runs.md#commands-that-only-check) explains how the command checks the claim.
+- **Concept:** [Exclusive Maintenance](../../concepts/maintenance-runs.md) explains which writers a maintenance claim refuses.

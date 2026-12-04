@@ -34,7 +34,7 @@ Repeat `--input-data` to read several sources in one run. The kinds can mix.
 
 ## The Two Doors
 
-The command line and Python read their storage settings from different places. The CLI reads `FIRECUBE_*` variables and `config.toml`. The Python door `firecube.open_product` reads neither. See [The Python Door Reads No Environment](../concepts/configuration.md#the-python-door-reads-no-environment).
+The command line and Python read their storage settings from different places. The CLI reads `FIRECUBE_*` variables and `config.toml`. The Python door `firecube.open_product` reads neither. See [Settings In Python](../concepts/configuration.md#settings-in-python).
 
 ## Next Steps
 

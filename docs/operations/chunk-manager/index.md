@@ -22,10 +22,10 @@ records, write claims, and the checkpoint. See
 |---|---|
 | You want to see runs, claims, records or the checkpoint. | [Inspect ChunkManager State](inspect.md) |
 | A kill stopped a command, or a claim blocks a command. | [Recover Runs And Claims](recover.md) |
-| A run recorded `failed` and you want to run it again. | [Resume After A Failed Batch](recover-failed-batch.md) |
+| A run recorded `failed` and you want to run it again. | [Resume After A Failed Batch](../recover/resume-after-a-failed-batch.md) |
 | A crash left many stale runs and claims. | [Post-Crash Recovery](post-crash-recovery.md) |
-| `chunks runs list` shows a run with the status `damaged`. | [Abandon A Damaged Run](abandon-damaged-run.md) |
-| A command refuses because an upgrade stopped while an older writer ran. | [Finish An Interrupted Upgrade](recover-interrupted-upgrade.md) |
+| `chunks runs list` shows a run with the status `damaged`. | [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md) |
+| A command refuses because an upgrade stopped while an older writer ran. | [Finish An Interrupted Upgrade](../recover/recover-interrupted-upgrade.md) |
 | You want to delete tracked records or storage objects. | [Delete Records And Data](delete-data-and-records.md) |
 | You want to delete the data of a span or write a range again. | [Delete Spans And Reingest A Range](delete.md) |
 | The checkpoint is missing or damaged. | [Checkpoint](compact.md) |

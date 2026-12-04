@@ -1,48 +1,41 @@
 # Traces
 
-If you inspect slow phases or batches, you learn which spans a command emits and how to find its run.
+Operators learn here which spans an ingest emits, how they nest and how a trace matches an external job.
 
-Firecube emits OpenTelemetry spans while a command runs. Use traces to inspect slow phases,
-understand batch timing, or connect a Firecube run to an external job.
+Firecube emits OpenTelemetry spans while an ingest runs. A span covers one phase of the run and records when it started and ended. The service name of the trace is `firecube-ingestor-<plugin>`.
 
-To export spans, see
-[Export Traces](../../operations/enable-observability.md#export-traces).
+## Span Destinations
 
-## Span Hierarchy
+If `OTEL_EXPORTER_OTLP_ENDPOINT` is set, Firecube exports the spans over OTLP HTTP. If only `OTEL_DEBUG=1` is set, Firecube prints each span as JSON to stdout. If both are set, the endpoint wins. With neither, the spans stay in the process and the log lines still carry their IDs.
 
-An ingest trace starts at the CLI command `firecube.cli.ingest`. Below it, the
-`firecube.ingest` span covers the plugin run. A `firecube.batch` span covers
-each pipeline batch. A `firecube.finalize` span covers finalization. A
-`firecube.upload_s3` span covers the staged upload when S3 staged writes are
-used. Source discovery has no span of its own.
+## Span Tree
 
-The example sets `OTEL_DEBUG=1` and runs one ingest of the test plugin `e2e_zarr`. Firecube then writes each span to stdout as a JSON object. The result of the command uses the same stream. A span prints when it ends, so a child span prints before its parent. The first command prints the first 10 lines of stdout. The second command lists the span names.
+The span `firecube.cli.ingest` is the root of the trace. It holds `firecube.ingest`, which covers the plugin run. `firecube.ingest` holds one `firecube.batch` for each pipeline batch and one `firecube.finalize`. A staged write to S3 adds `firecube.upload_s3`.
+
+The figure shows the nesting of the spans of one ingest.
+
+<figure markdown="span">
+  ![A tree of spans. The command span holds the run span. The run span holds one span for each batch and the finalize span.](../../assets/images/firecube-span-tree-light.svg#only-light){ width="860" }
+  ![A tree of spans. The command span holds the run span. The run span holds one span for each batch and the finalize span.](../../assets/images/firecube-span-tree-dark.svg#only-dark){ width="860" }
+  <figcaption markdown="span">The run span holds the batches and the finalization. Only [`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] adds the two spans below each batch.</figcaption>
+</figure>
+
+[`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] adds `firecube.batch.prepare` and `firecube.batch.zarr_write` below each batch. [`GenericParquetIngestor`][firecube.plugin_sdk.GenericParquetIngestor] and [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor] end the tree at the batch span. A plugin adds its own spans through [`ctx.telemetry`][firecube.plugin_sdk.PluginContext.telemetry].
+
+If `pipeline_workers` is 2 or more, Firecube carries the trace context into the worker threads. Each batch span stays below `firecube.ingest`.
+
+The example sets `OTEL_DEBUG=1` and runs one ingest of the example plugin. The second command lists the span names. A span prints when it ends, so a child prints before its parent.
 
 ```bash
-OTEL_DEBUG=1 firecube ingest e2e_zarr \
-  --input-data file:///data/products/src \
-  --target file:///data/products/tr1.zarr \
-  --product-name e2e_zarr \
-  --write-mode direct > spans.out 2> job.log
-echo "exit code: $?"
-head -n 10 spans.out
+OTEL_DEBUG=1 firecube ingest quickstart_plugin \
+  --input-data "file://${PWD}/sample_data" \
+  --target "file://${PWD}/out/tr.zarr" \
+  --product-name quickstart_plugin \
+  --write-mode staged > spans.out 2> job.log
 grep -E '^    "name": "firecube' spans.out
 ```
 
-The first span is `firecube.batch.prepare`. It has a `parent_id`. The span `firecube.cli.ingest` prints last, because it is the root of the trace.
-
 ```text
-exit code: 0
-{
-    "name": "firecube.batch.prepare",
-    "context": {
-        "trace_id": "0xf4f080e883891aefdfbe6bc0af96cacb",
-        "span_id": "0x5f88c6c407709b19",
-        "trace_state": "[]"
-    },
-    "kind": "SpanKind.INTERNAL",
-    "parent_id": "0x7cb6daadfc6a7e85",
-    "start_time": "2026-12-03T13:36:41.218300Z",
     "name": "firecube.batch.prepare",
     "name": "firecube.batch.zarr_write",
     "name": "firecube.batch",
@@ -51,34 +44,21 @@ exit code: 0
     "name": "firecube.cli.ingest",
 ```
 
-Template spans add detail where the engine owns the work. For example,
-`GenericZarrIngestor` emits preparation and Zarr write spans around each batch.
-Plugins can add product-specific spans for work the engine cannot describe. The
-[Observability Reference](../../reference/observability.md#trace-spans) lists
-every span.
-
-When `pipeline_workers` is 2 or more, Firecube preserves trace parentage across worker
-threads. Batch spans still appear under the run trace instead of becoming
-disconnected root spans.
-
-## Plugin Spans
-
-Use `ctx.telemetry.span(...)` for product-specific phases. See
-[Add Plugin Telemetry](../../guides/plugins/observability.md) for the full span
-contract and usage guidance.
+[Trace Spans](../../reference/observability.md#trace-spans) lists every span with its attributes.
 
 ## Run Correlation
 
-A trace joins to an external job through the run identifier. The span
-`firecube.ingest` carries the identifier of the Firecube run as `firecube.run_id`.
+The span `firecube.ingest` carries the run ID of Firecube as `firecube.run_id`. The same ID names the run in `firecube chunks runs list`.
 
-The environment variable `KFP_RUN_ID` carries the identifier of the external job. When it is set, every span that the telemetry sink opens gets the attribute `kfp_run_id`. This covers `firecube.ingest`, `firecube.batch`, `firecube.finalize` and plugin spans. The CLI span `firecube.cli.ingest` does not get it. To set the variable, see
-[Correlate A Run](../../operations/enable-observability.md#correlate-a-run).
+The environment variable `KFP_RUN_ID` carries the ID of an external job. If it is set, every span that Firecube opens below the root gets the attribute `kfp_run_id`. This includes `firecube.ingest`, `firecube.batch`, `firecube.finalize` and the spans of a plugin. Only the root span `firecube.cli.ingest` lacks it.
 
-## Next Steps
+!!! note "Limits"
+    - If a program installs its own OpenTelemetry `TracerProvider` before Firecube runs, Firecube leaves it as it is. That provider exports the Firecube spans. Only its own exporters apply.
+    - Only a staged write to S3 emits the span `firecube.upload_s3`.
 
-- **Task:** [Enable Observability](../../operations/enable-observability.md) exports traces and correlates a run.
-- **Task:** [Add Plugin Telemetry](../../guides/plugins/observability.md) adds a plugin span.
+## What's Next
+
+- **Task:** [Export Traces Over OTLP](../../operations/export-traces-over-otlp.md) sets the endpoint and checks the export.
+- **Task:** [Carry A Run Identifier](../../operations/carry-a-run-identifier.md) ties a run to an external job.
 - **Next concept:** [Logs](logs.md) explains how `trace_id` joins a log line to a trace.
-- **Next concept:** [Metrics](metrics.md) explains the end-of-run metrics.
 - **Reference:** [Observability Reference](../../reference/observability.md) lists every span.

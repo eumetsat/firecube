@@ -23,6 +23,17 @@ Use this prompt for public SDK and plugin-author documentation.
   writing. Preserve established headings, command prefixes, verification
   style, and transition-link formatting when they remain consistent with the
   selected type and current documentation policy.
+- A plugin page that runs a Firecube command follows the task shape of §5.
+  Use Before You Begin, `## Step N:` headings, Failure Recovery and What's Next.
+- Run its commands in the learning-path workspace, `/tmp/firecube-docs`, with
+  `${PWD}` paths. Paste the output unchanged. Write the Python tab of a step
+  whose command calls a `firecube.Product` method, a `product.records` read
+  method or a public top-level `firecube` function only with `python_example`.
+- Plugin source snippets are not counterpart tabs. Write them by hand.
+- Prepare the plugin source before the numbered steps. Every numbered step has
+  a command block and its output.
+- Write a blank line before every list. Keep a planned page out of the nav.
+- Write each public API name as an autorefs cross-reference, never bare inline code (§5).
 - Keep Concepts explanations separate from Guides procedures. A write-model
   explanation and an implementation guide may cover the same public class when
   they develop context and tradeoffs versus direct action, respectively.
@@ -45,12 +56,16 @@ presentation convention, removing sections the task does not need.
 ````markdown
 # Implement X In A Plugin
 
-## Goal
+One sentence: the plugin author, the capability they implement and the public
+API it uses.
 
-Describe the plugin capability the reader will implement and the public API it
-uses.
+## Before You Begin
 
-## Minimal Example
+- Name the scaffold from `firecube plugins create my-plugin` that the page
+  extends.
+- Name the installed plugin version.
+
+## The Minimal Example
 
 Use imports from `firecube.plugin_sdk` unless the page is explicitly about an
 advanced public API.
@@ -74,22 +89,33 @@ Use the names `firecube plugins create my-plugin` generates (`MyPluginIngestor`,
 their scaffold. Explain only the public API facts required to perform this task. Link complete
 signatures, fields, defaults, and constraints to Reference.
 
-## Verify
+## Step 1: Verify The Plugin
 
 Give one local command that validates the plugin behavior.
 
-```bash
-uv run firecube ingest my_plugin ...
-```
+=== "CLI"
 
-## Common Mistakes
+    ```bash
+    firecube ingest my_plugin ...
+    ```
 
-| Mistake | Fix |
-|---------|-----|
-| Importing private runtime modules | Import from `firecube.plugin_sdk` |
+    ```text
+    ...
+    ```
 
-## Next Steps
+=== "Python"
 
-Link to task-oriented or reference pages. Avoid internal design notes unless the
+    {{ python_example("Product.<method>", "<example name>") }}
+
+## Failure Recovery
+
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `ImportError` from a private runtime module | The plugin imports a private module | Import from `firecube.plugin_sdk` |
+
+## What's Next
+
+Link to task-oriented or reference pages, one item per link as
+`- **Role:** [Title](path.md)` followed by one clause. Avoid internal design notes unless the
 reader is implementing Firecube itself.
 ````

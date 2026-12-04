@@ -172,5 +172,5 @@ Do not overwrite an archive that a later archive names as its predecessor. A res
 - **Task:** [Create Archives](create.md#create-an-incremental-archive). The rules and refusals of `--since`.
 - **Task:** [Restore Archives](restore.md). The options of `archive restore` and the restore of one archive.
 - **Task:** [Inspect And Validate Archives](inspect.md). The other archive commands.
-- **Next task:** [Read A Release With Xarray](../releases/read-a-release-with-xarray.md). Open the data of a backup with xarray.
+- **Next task:** [Read A Release With Xarray](read-a-release-with-xarray.md). Open the data of a backup with xarray.
 - **Task:** [Create A Release](../releases/create.md). Copy a release to a full zip backup.

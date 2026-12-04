@@ -12,7 +12,7 @@ Explore what you can build with Firecube.
 
 <div class="showcase-intro-links" markdown>
 
-**New to Firecube?** [Quickstart](../quickstart/index.md) runs an installed plugin.
+**New to Firecube?** [Quickstart](../getting-started/index.md) runs an installed plugin.
 **Building your own?** [Plugin Development](../guides/plugins/index.md) covers individual authoring tasks.
 
 </div>
@@ -20,54 +20,6 @@ Explore what you can build with Firecube.
 </div>
 
 <div class="showcase-features" markdown>
-
-<div class="showcase-feature" markdown>
-<div class="showcase-feature-copy" markdown>
-
-<span class="showcase-label">Beginner notebook · Generated data</span>
-
-## Firecube 101: NetCDF To Zarr
-
-Create a cube from three days of data, append the next three, and check that
-retrying an arrival adds no duplicates. Small files, no credentials.
-
-<div class="showcase-actions" markdown>
-
-[Open the notebook](netcdf-to-zarr.ipynb){ .md-button .md-button--primary }
-<a class="md-button notebook-download" href="netcdf-to-zarr/netcdf-to-zarr.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook</a>
-
-</div>
-
-</div>
-<div class="showcase-feature-image" markdown>
-
-[![A Zarr cube grows from three days to six: original dates in blue and appended dates in orange.](../assets/images/netcdf-to-zarr-preview.png)](netcdf-to-zarr.ipynb)
-
-<span class="showcase-caption">Two arrivals · One cube · Six unique days</span>
-
-</div>
-</div>
-
-<div class="showcase-feature" markdown>
-<div class="showcase-feature-copy" markdown>
-
-<span class="showcase-label">Beginner notebook · Generated data</span>
-
-## Ingest From Python
-
-Run a plugin with `firecube.open_product`, read the record of the run, and ingest
-a repeated delivery with `resume_existing=True`. Check the count of skipped days.
-Small files, no credentials.
-
-<div class="showcase-actions" markdown>
-
-[Open the notebook](ingest-from-python.ipynb){ .md-button .md-button--primary }
-<a class="md-button notebook-download" href="ingest-from-python/ingest-from-python.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook</a>
-
-</div>
-
-</div>
-</div>
 
 <div class="showcase-feature" markdown>
 <div class="showcase-feature-copy" markdown>

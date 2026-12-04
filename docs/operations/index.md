@@ -108,10 +108,10 @@ Use this group when you inspect run history, free a blocked product or clean up 
 - [ChunkManager Operations](chunk-manager/index.md): find the page for inspecting, recovering or cleaning up the `.firecube/` control plane of a product.
 - [Inspect ChunkManager State](chunk-manager/inspect.md): inspect product state before a recovery or a cleanup. The commands change nothing.
 - [Recover Runs And Claims](chunk-manager/recover.md): free a product after a kill stopped a command or a writer left a blocking claim.
-- [Resume After A Failed Batch](chunk-manager/recover-failed-batch.md): run ingestion again after a run recorded failed, keep the finished batches and check the result.
-- [Finish An Interrupted Upgrade](chunk-manager/recover-interrupted-upgrade.md): recover a store by hand when a command refuses with the message that names an interrupted upgrade.
+- [Resume After A Failed Batch](recover/resume-after-a-failed-batch.md): run ingestion again after a run recorded failed, keep the finished batches and check the result.
+- [Finish An Interrupted Upgrade](recover/recover-interrupted-upgrade.md): recover a store by hand when a command refuses with the message that names an interrupted upgrade.
 - [Post-Crash Recovery](chunk-manager/post-crash-recovery.md): clear stale runs and write claims in one pass after a cluster crash, an eviction or a SIGKILL.
-- [Abandon A Damaged Run](chunk-manager/abandon-damaged-run.md): abandon a run with the status damaged, which blocks writers as a started run does.
+- [Abandon A Damaged Run](recover/abandon-a-damaged-run.md): abandon a run with the status damaged, which blocks writers as a started run does.
 - [Delete Records And Data](chunk-manager/delete-data-and-records.md): delete the tracked records of a product and the storage objects that they name.
 - [Delete Spans And Reingest A Range](chunk-manager/delete.md): delete the data that a span wrote and write the range again.
 - [Checkpoint](chunk-manager/compact.md): check the checkpoint of one product and write it again.
@@ -137,7 +137,7 @@ Use this group when you keep a finished product in a known state: a snapshot, a 
 - [Compare Releases](releases/compare.md): see what differs between a release and the live cube, or between two releases.
 - [Export A Pinned Release](releases/export.md): copy the objects of a pinned release to a new artifact before a bucket rule destroys them.
 - [Read A Pinned Release From Python](releases/read-a-pinned-release.md): read the bytes of a pinned release from Python without a copy.
-- [Read A Release With Xarray](releases/read-a-release-with-xarray.md): open the data of a copied release, a full backup or an incremental backup with xarray.
+- [Read A Release With Xarray](archive/read-a-release-with-xarray.md): open the data of a copied release, a full backup or an incremental backup with xarray.
 
 ### Archives
 

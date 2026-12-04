@@ -25,9 +25,9 @@ Choose the chunk or shard shape of each array before the first run. A written ar
 
 ## Understand The Model
 
-- [How Parallel Zarr Writes Stay Safe](../../concepts/output-formats/zarr/parallel-writes.md) explains why disjoint slot ranges are safe.
-- [Chunk Ownership](../../concepts/output-formats/zarr/chunk-ownership.md) explains why Firecube refuses a range that splits a stored chunk.
-- [Parallelism And Concurrent Runs](../../concepts/parallelism.md#concurrent-runs) explains which runs Firecube admits side by side.
+- [How Parallel Zarr Writes Stay Safe](../../concepts/parallel-writes/index.md) explains why disjoint slot ranges are safe.
+- [Slots](../../concepts/parallel-writes/slots.md) explains why Firecube refuses a range that splits a stored chunk.
+- [Concurrent Runs](../../concepts/parallel-writes/concurrent-runs.md) explains which runs Firecube admits side by side.
 
 ## Recover A Run
 

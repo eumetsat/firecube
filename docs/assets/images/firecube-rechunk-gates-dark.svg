@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 470" role="img" aria-labelledby="title desc">
+<title id="title">The eight phases of a rechunk run and their gates</title>
+<desc id="desc">Eight phases of a rechunk run in a row: Admission, Claims, Journal, Payload, Documents, Comparison, Pin check, Record. Admission has the gates label, pin, metadata unchanged and output place. Claims has claims on source and output and metadata unchanged, again. Comparison has equality, bit for bit. Pin check has source equals its pin. Record has the completeness record. A refusal at admission writes nothing. A failed comparison or pin check leaves no completeness record and exits 1. The completeness record is the only proof of a finished copy.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#9aa3ad"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#e6e8eb} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#b4bcc6} .ok{fill:#5fd18f;font-weight:700} .bad{fill:#ff8c8c;font-weight:700} .H{font-size:21px;font-weight:700} .h{font-size:17px} .s{font-size:15px}</style></defs>
+<rect x="0" y="0" width="1040" height="470" fill="#1b1e25"/>
+<rect x="11" y="24" width="108" height="48" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2"/>
+<text x="65.0" y="54" text-anchor="middle" class="h b">Admission</text>
+<path d="M121 48 H138" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="141" y="24" width="108" height="48" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2"/>
+<text x="195.0" y="54" text-anchor="middle" class="h b">Claims</text>
+<path d="M251 48 H268" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="271" y="24" width="108" height="48" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2"/>
+<text x="325.0" y="54" text-anchor="middle" class="h b">Journal</text>
+<path d="M381 48 H398" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="401" y="24" width="108" height="48" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2"/>
+<text x="455.0" y="54" text-anchor="middle" class="h b">Payload</text>
+<path d="M511 48 H528" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="531" y="24" width="108" height="48" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2"/>
+<text x="585.0" y="54" text-anchor="middle" class="h b">Documents</text>
+<path d="M641 48 H658" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="661" y="24" width="108" height="48" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2"/>
+<text x="715.0" y="54" text-anchor="middle" class="h b">Comparison</text>
+<path d="M771 48 H788" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="791" y="24" width="108" height="48" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2"/>
+<text x="845.0" y="54" text-anchor="middle" class="h b">Pin check</text>
+<path d="M901 48 H918" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="921" y="24" width="108" height="48" rx="8" fill="#1f6b46" stroke="#4cc58a" stroke-width="2"/>
+<text x="975.0" y="54" text-anchor="middle" class="h b">Record</text>
+<rect x="11" y="100" width="108" height="32" rx="7" fill="#4a2413" stroke="#ff8a5c" stroke-width="2"/>
+<text x="65.0" y="121.0" text-anchor="middle" class="s">label</text>
+<rect x="11" y="140" width="108" height="32" rx="7" fill="#4a2413" stroke="#ff8a5c" stroke-width="2"/>
+<text x="65.0" y="161.0" text-anchor="middle" class="s">pin</text>
+<rect x="11" y="180" width="108" height="50" rx="7" fill="#4a2413" stroke="#ff8a5c" stroke-width="2"/>
+<text x="65.0" y="201.5" text-anchor="middle" class="s">metadata</text>
+<text x="65.0" y="218.5" text-anchor="middle" class="s">unchanged</text>
+<rect x="11" y="238" width="108" height="32" rx="7" fill="#4a2413" stroke="#ff8a5c" stroke-width="2"/>
+<text x="65.0" y="259.0" text-anchor="middle" class="s">output place</text>
+<rect x="141" y="100" width="108" height="68" rx="7" fill="#4a2413" stroke="#ff8a5c" stroke-width="2"/>
+<text x="195.0" y="122.0" text-anchor="middle" class="s">claims on</text>
+<text x="195.0" y="139.0" text-anchor="middle" class="s">source and</text>
+<text x="195.0" y="156.0" text-anchor="middle" class="s">output</text>
+<rect x="141" y="176" width="108" height="68" rx="7" fill="#4a2413" stroke="#ff8a5c" stroke-width="2"/>
+<text x="195.0" y="198.0" text-anchor="middle" class="s">metadata</text>
+<text x="195.0" y="215.0" text-anchor="middle" class="s">unchanged,</text>
+<text x="195.0" y="232.0" text-anchor="middle" class="s">again</text>
+<rect x="661" y="100" width="108" height="50" rx="7" fill="#5a1f22" stroke="#ff6464" stroke-width="2"/>
+<text x="715.0" y="121.5" text-anchor="middle" class="s">equality,</text>
+<text x="715.0" y="138.5" text-anchor="middle" class="s">bit for bit</text>
+<rect x="791" y="100" width="108" height="50" rx="7" fill="#5a1f22" stroke="#ff6464" stroke-width="2"/>
+<text x="845.0" y="121.5" text-anchor="middle" class="s">source equals</text>
+<text x="845.0" y="138.5" text-anchor="middle" class="s">its pin</text>
+<rect x="921" y="100" width="108" height="50" rx="7" fill="#1f6b46" stroke="#4cc58a" stroke-width="2"/>
+<text x="975.0" y="121.5" text-anchor="middle" class="s">completeness</text>
+<text x="975.0" y="138.5" text-anchor="middle" class="s">record</text>
+<path d="M11 321 V330 H119 V321" fill="none" stroke="#4cc58a" stroke-width="2.4"/>
+<text x="11" y="356" text-anchor="start" class="s b" fill="#5fd18f">refused: nothing is written</text>
+<path d="M661 321 V330 H899 V321" fill="none" stroke="#ff6464" stroke-width="2.4"/>
+<text x="780.0" y="362.0" text-anchor="middle" class="s bad">failed: no completeness</text>
+<text x="780.0" y="380.0" text-anchor="middle" class="s bad">record, exit 1</text>
+<path d="M921 321 V330 H1029 V321" fill="none" stroke="#4cc58a" stroke-width="2.4"/>
+<text x="975.0" y="361.0" text-anchor="middle" class="s ok">the only proof</text>
+<text x="975.0" y="379.0" text-anchor="middle" class="s ok">of a finished</text>
+<text x="975.0" y="397.0" text-anchor="middle" class="s ok">copy</text>
+<rect x="11" y="418" width="26" height="20" rx="5" fill="#4a2413" stroke="#ff8a5c" stroke-width="2"/>
+<text x="46" y="434" text-anchor="start" class="s">refuses the run</text>
+<rect x="250" y="418" width="26" height="20" rx="5" fill="#5a1f22" stroke="#ff6464" stroke-width="2"/>
+<text x="285" y="434" text-anchor="start" class="s">stops the run, no record</text>
+</svg>

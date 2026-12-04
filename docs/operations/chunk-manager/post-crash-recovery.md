@@ -15,7 +15,7 @@ command, use the table in
     already terminal. The sweep leaves a fresh claim in place, because a live
     process can still renew it. The dry run previews the claims that the sweep
     releases and leaves. See
-    [Runs, Claims And Staleness](../../concepts/runs-and-claims.md#staleness).
+    [Staleness](../../concepts/staleness.md).
 
 Pass the product URI through `--target` for every ChunkManager command on
 this page. This binds the command directly to the product without a storage
@@ -63,7 +63,7 @@ MY_PRODUCT               stale    run-20260710-abc123:F002 MY_PRODUCT:zarr_regio
 MY_PRODUCT               stale    run-20260710-def456:F003 MY_PRODUCT:zarr_region:F003
 ```
 
-The filter `--status started` does not list a damaged run. The sweep in the next steps skips every damaged run. Abandon each one by its id. See [Abandon A Damaged Run](abandon-damaged-run.md).
+The filter `--status started` does not list a damaged run. The sweep in the next steps skips every damaged run. Abandon each one by its id. See [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md).
 
 If both lists are empty, the product is already clean. Skip to
 [Resume Ingestion](#resume-ingestion).
@@ -255,18 +255,18 @@ Release one claim with [Clear A Blocking Claim](recover.md#clear-a-blocking-clai
 | Dry-run shows fewer runs than `runs list --status started` | Some runs are not yet stale. A damaged run shows only under `--status damaged`. | Wait, or use `--run-id` per run. |
 | `claims list` still shows entries after the sweep | A new writer started between steps. | Stop the writer and repeat the sweep. |
 | `runs abandon --all-stale` exits 1 with "could not be listed" | Firecube could not list the claims, so it abandoned no run. | Fix the listing error and run the sweep again. |
-| `chunks compact rebuild` exits 1 | A run has not ended, or an event segment of a run is corrupt. | If `chunks runs list --status damaged` shows a run, see [Abandon A Damaged Run](abandon-damaged-run.md). If the run is complete, see [A Completed Run With An Unreadable Segment](abandon-damaged-run.md#a-completed-run-with-an-unreadable-segment). |
+| `chunks compact rebuild` exits 1 | A run has not ended, or an event segment of a run is corrupt. | If `chunks runs list --status damaged` shows a run, see [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md). If the run is complete, see [A Completed Run With An Unreadable Segment](../recover/abandon-a-damaged-run.md#a-completed-run-with-an-unreadable-segment). |
 
 ## Resume Ingestion
 
 Once the product is clean, rerun the ingestion with
 `--option resume_existing=true`. Keep the `--write-mode` of the first run. The
 full command is in
-[Resume Ingestion](recover-failed-batch.md#resume-ingestion).
+[Resume Ingestion](../recover/resume-after-a-failed-batch.md#resume-ingestion).
 
 ## Next Steps
 
 - **Task:** [Recover Runs And Claims](recover.md). Single-run and single-claim recovery.
-- **Task:** [Abandon A Damaged Run](abandon-damaged-run.md). Abandon a run that the sweep skips.
+- **Task:** [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md). Abandon a run that the sweep skips.
 - **Task:** [Inspect ChunkManager State](inspect.md). Confirm state before and after recovery.
 - **Next task:** [Checkpoint](compact.md). Write the checkpoint again.

@@ -8,7 +8,16 @@ The [CLI Reference](cli.md) lists the flags of each command. The [Configuration 
 
 Every command that takes one product URI uses `-t` or `--target`. `firecube zarr compare` is the exception. It takes two stores as positional arguments.
 
-A store records its product label once. [Product Label](../concepts/product-label.md) owns the rules: where the label comes from, which commands read it and which refuse a different `--product-name`.
+A store records its product label once. [Product Label](../concepts/product-label.md) explains where the label comes from and why commands check it. A command that passes another `--product-name` than the recorded label exits with code 2. The refusal names both labels.
+
+Some commands open a store that records no label. Among them are:
+
+- `adopt`, which records the label.
+- `ingest`, `zarr preallocate`, `zarr slots`, `zarr index rebuild` and `archive restore`, which record or resolve a label as they write.
+- `archive create`, which opens the store under its normalised URI.
+- `zarr validate`, `parquet validate`, `parquet consolidate`, `catalog intake`, `advise batch-size` and `advise compliance`, which only read.
+
+Three more cases differ. `zarr compare` takes two URIs and opens no labelled product. A `firecube chunks` command given a base URI skips each store that records no label. The new product of `zarr rechunk` takes its label from the source or from `--product-name`.
 
 ## Output Format
 

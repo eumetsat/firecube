@@ -135,7 +135,7 @@ Expected output resembles:
 
 The key `written` is `true` when this call stored its own manifest or moved the hint. It is `false` when a checkpoint at the head existed already. The key `repaired` lists the blocks that the call rebuilt, relative to `.firecube/`. If the ledger holds no entry, `checkpoint` and `head` are `0` and `manifest` is `null`.
 
-If you abandoned a damaged run, a rebuild is not required. See [Abandon A Damaged Run](abandon-damaged-run.md).
+If you abandoned a damaged run, a rebuild is not required. See [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md).
 
 ## Upgrade A Store Of The Old Layout
 
@@ -145,7 +145,7 @@ If many pods start on a cube of Firecube 0.1.8, each pod that starts before the 
 
 The upgrade deletes the files of `.firecube/active/` and `.firecube/compact/`. Firecube ignores `.firecube/snapshots/` and `.firecube/LATEST.json`. Delete them to free the space.
 
-Stop every writer of Firecube 0.1.8 before the upgrade. An upgraded store refuses these 0.1.8 writers before any write: a plain ingest, a resume ingest and a `force_reingest` with no slot range. A `force_reingest` with a slot range is not refused first. It can write a run and a chunk before it fails. Going back to 0.1.8 on an upgraded store is not supported. If an upgrade stopped while an older writer ran, see [Finish An Interrupted Upgrade](recover-interrupted-upgrade.md).
+Stop every writer of Firecube 0.1.8 before the upgrade. An upgraded store refuses these 0.1.8 writers before any write: a plain ingest, a resume ingest and a `force_reingest` with no slot range. A `force_reingest` with a slot range is not refused first. It can write a run and a chunk before it fails. Going back to 0.1.8 on an upgraded store is not supported. If an upgrade stopped while an older writer ran, see [Finish An Interrupted Upgrade](../recover/recover-interrupted-upgrade.md).
 
 ## Failure Recovery
 
@@ -153,11 +153,11 @@ Stop every writer of Firecube 0.1.8 before the upgrade. An upgraded store refuse
 |---|---|---|
 | `No checkpoint found for MY_PRODUCT` | The store holds no checkpoint. A reader replays the ledger. | Run `firecube chunks compact rebuild`. |
 | `Error: The checkpoint hint ... is damaged ... Rebuild the checkpoint.` (exit 1) | The file `_hint.json` or the manifest that it names is damaged. | Run `firecube chunks compact rebuild`. |
-| `Cannot rebuild checkpoint for MY_PRODUCT: non-terminal runs exist: ...` (exit 1) | A run has not ended or its record is damaged. | Wait for the run, or abandon it. See [Recover Runs And Claims](recover.md) and [Abandon A Damaged Run](abandon-damaged-run.md). |
-| `Run ... is damaged (...), and its spans cannot be judged, so nothing is read.` (exit 1) | A completed run has an event segment that does not parse. | See [Abandon A Damaged Run](abandon-damaged-run.md#a-completed-run-with-an-unreadable-segment). |
+| `Cannot rebuild checkpoint for MY_PRODUCT: non-terminal runs exist: ...` (exit 1) | A run has not ended or its record is damaged. | Wait for the run, or abandon it. See [Recover Runs And Claims](recover.md) and [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md). |
+| `Run ... is damaged (...), and its spans cannot be judged, so nothing is read.` (exit 1) | A completed run has an event segment that does not parse. | See [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md#a-completed-run-with-an-unreadable-segment). |
 
 ## Next Steps
 
 - **Next task:** [Inspect ChunkManager State](inspect.md). Check records after a rebuild.
 - **Task:** [Delete Records And Data](delete-data-and-records.md). Clean up after inspection.
-- **Task:** [Finish An Interrupted Upgrade](recover-interrupted-upgrade.md). Recover a store whose upgrade stopped.
+- **Task:** [Finish An Interrupted Upgrade](../recover/recover-interrupted-upgrade.md). Recover a store whose upgrade stopped.

@@ -7,11 +7,11 @@ standard storage writes, run tracking, and recovery around that code.
 
 This guide assumes Firecube is installed and its environment is activated
 with `source .venv/bin/activate`. See
-[Installation](../../quickstart/installation.md) if you still need to set up
+[Installation](../../getting-started/install.md) if you still need to set up
 an environment.
 
 Want a complete worked example instead? The
-[Quickstart](../../quickstart/index.md) runs an installed NetCDF-to-Zarr
+[Quickstart](../../getting-started/index.md) runs an installed NetCDF-to-Zarr
 plugin. [Showcase](../../showcase/index.md) has notebooks for incremental
 ingestion, real-world datasets, and parallel benchmarks.
 
@@ -91,9 +91,7 @@ contract: [Declare The Schema And Index](direct-zarr.md).
   give a Zarr store that Firecube did not write a product label
 - **[Plugin Registry](../../plugin-registry/index.md)** — see the published
   plugins
-- **[Quickstart](../../quickstart/index.md)** — run an installed plugin from
+- **[Quickstart](../../getting-started/index.md)** — run an installed plugin from
   source files to a verified Zarr product
-- **[Firecube 101: NetCDF To Zarr](../../showcase/netcdf-to-zarr.ipynb)** — create a reader
-  and verify its stored values
 - **[API Reference](../../reference/index.md)** — look up the public types
   used by template plugins

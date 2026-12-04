@@ -16,7 +16,7 @@ The command runs these steps, in this order:
 6. It deletes every v2 document. The root documents go last.
 7. It records the run as complete. It takes no second snapshot.
 
-If the comparison finds a difference, the command deletes the v3 documents it wrote. See [Why The Upgrade Compares Before It Deletes](../../../concepts/zarr-products/v2-to-v3.md#why-the-upgrade-compares-before-it-deletes) and [Kept Chunks And Metadata Revisions](../../../concepts/zarr-products/v2-to-v3.md#kept-chunks-and-metadata-revisions) for the reasons.
+If the comparison finds a difference, the command deletes the v3 documents it wrote. See [The Comparison Before The Deletion](../../../concepts/zarr-products/v2-to-v3.md#the-comparison-before-the-deletion) and [The Chunk Keys](../../../concepts/zarr-products/v2-to-v3.md#the-chunk-keys) for the reasons.
 
 ## When To Use The Command
 

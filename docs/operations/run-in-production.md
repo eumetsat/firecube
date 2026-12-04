@@ -20,7 +20,7 @@ firecube ingest <plugin> \
 
 One job then has one product URI, one run record and one set of ChunkManager records to inspect.
 
-Use a full product URI, such as `s3://bucket/products/MY_PRODUCT.zarr`. The plugin class owns the output format. The storage flags are in [Product Storage](../concepts/storage.md#ingest-settings). The label of the product is in [Target And Label](../reference/cli-conventions.md#target-and-label). The sources of every setting are in the [Configuration Model](../concepts/configuration.md).
+Use a full product URI, such as `s3://bucket/products/MY_PRODUCT.zarr`. The plugin class owns the output format. The storage flags are in [Product Storage](../concepts/storage.md#the-target). The label of the product is in [Target And Label](../reference/cli-conventions.md#target-and-label). The sources of every setting are in the [Configuration Model](../concepts/configuration.md).
 
 ## Preview A Run
 
@@ -38,7 +38,7 @@ A dry run writes nothing. It prints the batches, the groups and the result of th
 
 ## Keep ChunkManager Records With The Product
 
-ChunkManager records live in the `.firecube/` directory of the product. They are product state and not disposable logs. If you move, copy or restore a product by hand, keep `.firecube/` with the data. Firecube archive operations preserve it. The reasons are in [Product State Placement](../concepts/storage.md#product-state-placement). The inspection and recovery commands are in [Operations](index.md).
+ChunkManager records live in the `.firecube/` directory of the product. They are product state and not disposable logs. If you move, copy or restore a product by hand, keep `.firecube/` with the data. Firecube archive operations preserve it. The reasons are in [Placement Beside The Data](../concepts/control-plane.md#placement-beside-the-data). The inspection and recovery commands are in [Operations](index.md).
 
 ## Upgrade An Old Cube Before Many Pods Start
 
@@ -54,7 +54,7 @@ Stop every older writer of the cube first. The page [Checkpoint](chunk-manager/c
 
 ## Make Retries Explicit
 
-Choose the retry from the plugin class before you start it. A Parquet product accepts no resume and needs a new target. A Zarr product resumes with `--option resume_existing=true`. [Retries And Recovery](../concepts/orchestration/retries.md) states what each class keeps and replaces. Firecube checks ChunkManager before it writes. If a check blocks the command, Firecube does not guess. The Zarr command is in [Resume Ingestion](chunk-manager/recover-failed-batch.md#resume-ingestion).
+Choose the retry from the plugin class before you start it. A Parquet product accepts no resume and needs a new target. A Zarr product resumes with `--option resume_existing=true`. [Retries And Recovery](../concepts/orchestration/retries.md) states what each class keeps and replaces. Firecube checks ChunkManager before it writes. If a check blocks the command, Firecube does not guess. The Zarr command is in [Resume Ingestion](recover/resume-after-a-failed-batch.md#resume-ingestion).
 
 [Re-Running A Product](../concepts/output-formats/zarr/rerun.md) explains what `resume_existing` and `force_reingest` keep and replace.
 
@@ -66,7 +66,7 @@ The production command changes the target URI and the credentials. It does not c
 
 ## Choose Parallelism From The Output Format
 
-Firecube admits runs per product, not per write domain. A second job against one product starts only in the cases that [Concurrent Runs](../concepts/parallelism.md#concurrent-runs) lists. The page [Parallelism And Concurrent Runs](../concepts/parallelism.md) also names the write domain of each plugin class. Read it before you raise a worker count or start a second job against one product.
+Firecube admits runs per product, not per write domain. A second job against one product starts only in the cases that [Concurrent Runs](../concepts/parallel-writes/concurrent-runs.md) lists. The page [Write Domains](../concepts/parallel-writes/write-domains.md) also names the write domain of each plugin class. Read it before you raise a worker count or start a second job against one product.
 
 ## Control Workspace Cleanup
 
@@ -108,5 +108,5 @@ Enable metrics, traces and JSON logs before the first production run. The steps 
 
 - **Next task:** [Tune Performance](tune-performance.md). Tune batches, writes, uploads and memory.
 - **Next task:** [Enable Observability](enable-observability.md). Push metrics, export traces, set the log format.
-- **Concept:** [Parallelism](../concepts/parallelism.md). Choose safe workers and write domains.
+- **Concept:** [Write Domains](../concepts/parallel-writes/write-domains.md). Choose safe workers and write domains.
 - **Task:** [Operations](index.md). Inspect, recover and clean up products.

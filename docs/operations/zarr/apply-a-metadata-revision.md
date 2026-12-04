@@ -183,4 +183,4 @@ The table of [Change Zarr Metadata](change-metadata.md#failure-recovery) lists t
 - **Task:** [Write A Zarr Metadata Revision](../../guides/plugins/write-a-zarr-metadata-revision.md) shows the plugin author's side.
 - **Task:** [Snapshots](../snapshots/index.md) takes, compares and restores snapshots.
 - **Task:** [Recover Runs And Claims](../chunk-manager/recover.md) recovers runs and claims in detail.
-- **Concept:** [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md) explains what a later ingest does to a changed attribute.
+- **Concept:** [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md#attributes-after-a-metadata-change) explains what a later ingest does to a changed attribute.

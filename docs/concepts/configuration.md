@@ -1,149 +1,105 @@
 # Configuration Model
 
-Users and operators who start Firecube commands read this page to place a value in the right source. The sources are the command line, an environment variable, `config.toml` and a plugin default. After it, you can say which source wins when two sources set the same value.
+Operators and users who start Firecube commands learn here where a setting comes from. After this page, you can say which source wins when two sources set one value.
 
-Firecube configuration controls three things:
+Storage settings and plugin options each have their own order of sources. The more specific source wins.
 
-- Which run you are starting.
-- How Firecube connects to storage and runs the engine.
-- Which product-specific options a plugin receives.
+## Two Orders
 
-## Where Each Input Belongs
+<figure markdown="span">
+  ![Two ranked lanes. Storage settings: a flag, an environment variable, config.toml, a built-in default. Plugin options: --option, a plugins section of config.toml, a plugin default. The Python door open_product reads none of them.](../assets/images/firecube-configuration-precedence-light.svg#only-light){ width="860" }
+  ![Two ranked lanes. Storage settings: a flag, an environment variable, config.toml, a built-in default. Plugin options: --option, a plugins section of config.toml, a plugin default. The Python door open_product reads none of them.](../assets/images/firecube-configuration-precedence-dark.svg#only-dark){ width="860" }
+  <figcaption markdown="span">Each lane runs from the most specific source to the least specific.</figcaption>
+</figure>
 
-| Input | Use it for |
-|---|---|
-| CLI flags | Run identity and storage choices for one command, such as `--target`, `--product-name`, `--storage-type`, `--storage-driver`, and `--write-mode`. |
-| Environment variables | CLI storage settings that change by deployment, such as S3 credentials, endpoint, and region. |
-| `config.toml` | Reusable settings you want to keep between runs, such as storage defaults, metrics settings, and plugin defaults. |
-| `--option key=value` | Engine, template, or plugin options for one run. |
-| Plugin defaults | Product defaults declared by the installed plugin. |
+### Storage Settings
 
-## Precedence
+A flag applies to one command. An environment variable applies to one shell or one deployment. The file applies to every run that reads it. The built-in default applies when no other source sets the value.
 
-The CLI resolves a storage setting from the first source that sets it. The order runs from the CLI flag, to the environment variable, to `config.toml`, to the built-in default. A flag is the most specific input. A default is the least specific.
+For example, the file can select the driver `obstore`. The variable `FIRECUBE_STORAGE_DRIVER=fsspec` then overrides the file. The flag `--storage-driver obstore` overrides the variable.
 
-The [Configuration Reference](../reference/config.md#precedence) holds the storage precedence and the storage variables. A store records its product label once. See [Product Label](product-label.md), and [CLI Conventions](../reference/cli-conventions.md#target-and-label) for the options that name it.
+### Plugin Options
 
-### Example: One Option From Three Sources
+The keys of `--option key=value` and of a `[plugins.<name>]` section set engine, template and plugin options. The flag `--option` wins over the section. The section wins over the default that the plugin declares.
 
-This example sets the storage driver in the file `config.toml` and in the environment. It also sets the driver with a flag. The run is a dry run. The CLI logs the line `Using obstore storage driver` only when the driver is `obstore`. The file is the one in [Config File](#example-a-config-file).
+A key that no option tier declares stops the run. A key with the prefix `x_` bypasses that check. The CLI passes its value to the plugin as an untyped string.
 
-```console
-firecube --config-file config.toml ingest e2e_zarr --input-data file:///data/products/in0 \
-    --target file:///data/products/q.zarr --write-mode direct --dry-run 2>&1 \
-    | grep -o "Using obstore storage driver"
+### The Product Label
+
+The product label has a third order. [Product Label](product-label.md) owns it.
+
+## Settings In Python
+
+[`open_product`][firecube.open_product] takes its storage settings from `driver=`, which [`StorageDriverConfig.from_options`][firecube.StorageDriverConfig.from_options] builds.
+
+```python
+import os
+
+import firecube
+from firecube import StorageDriverConfig
+
+driver = StorageDriverConfig.from_options(
+    endpoint_url=os.environ["FIRECUBE_ENDPOINT_URL"],
+    access_key=os.environ["FIRECUBE_ACCESS_KEY"],
+    secret_key=os.environ["FIRECUBE_SECRET_KEY"],
+    region=os.environ.get("FIRECUBE_REGION", "eu-west-1"),
+)
+
+with firecube.open_product(
+    "s3://my-bucket/MY_PRODUCT.zarr",  # or "file:///data/products/MY_PRODUCT.zarr"
+    format="zarr",
+    driver=driver,
+) as p:
+    ...
 ```
 
-```text
-Using obstore storage driver
-```
+With the `fsspec` driver, a setting that you leave out of `driver=` can come from the `AWS_*` variables.
 
-The file sets `driver = "obstore"`, so the file decides when nothing else sets the driver. The next run adds `FIRECUBE_STORAGE_DRIVER=fsspec`. The line does not appear, so the environment variable wins over the file. The command prints nothing:
+## The Config File
 
-```console
-FIRECUBE_STORAGE_DRIVER=fsspec firecube --config-file config.toml ingest e2e_zarr \
-    --input-data file:///data/products/in0 --target file:///data/products/q.zarr \
-    --write-mode direct --dry-run 2>&1 | grep -o "Using obstore storage driver"
-```
-
-The last run adds `--storage-driver obstore` to the second command. The line appears again, so the flag wins over the environment variable:
-
-```console
-FIRECUBE_STORAGE_DRIVER=fsspec firecube --config-file config.toml ingest e2e_zarr \
-    --input-data file:///data/products/in0 --target file:///data/products/q.zarr \
-    --write-mode direct --dry-run --storage-driver obstore 2>&1 \
-    | grep -o "Using obstore storage driver"
-```
-
-```text
-Using obstore storage driver
-```
-
-The product label has its own order. The CLI takes the first of three sources. The first is `--product-name`. The second is the `default_product_name` key in the `[plugins.<name>]` section. The third is the `PRODUCT_NAME` of the plugin. Every concrete plugin declares `PRODUCT_NAME`, so `ingest` needs no `--product-name`. The commands `adopt` and `zarr index rebuild` require the option.
-
-## Explicit Flags In The Examples
-
-The documentation examples pass `--target`, `--storage-type`, `--storage-driver` and `--write-mode`. The flags `--storage-type` and `--storage-driver` are optional. They keep the chosen backend visible in the command.
-
-`firecube ingest` requires `--target`, `--write-mode` and a source. `zarr preallocate` and `zarr slots` also require `--write-mode`. No other command takes `--write-mode`.
-
-If you omit `--storage-type`, the CLI infers it from the URI scheme. A `--storage-type` that disagrees with the scheme is refused. If you omit `--storage-driver`, the driver is `fsspec` unless the environment or `config.toml` selects another. The plugin class owns the output format, so no flag selects it.
-
-For runnable examples, see [Run Ingestion](../quickstart/ingestion.md). For the complete command surface, see the [CLI Reference](../reference/cli.md).
-
-## Environment Variables
-
-Use environment variables for values that change by shell, container or deployment. The CLI reads the `FIRECUBE_*` variables. They override `config.toml`, and an explicit CLI flag overrides them.
-
-The [Configuration Reference](../reference/config.md#storage-environment-variables) lists the variables. [Configure S3 Access](../operations/s3-access.md) shows how to set the S3 credentials. If the CLI ignores S3 credentials, read the end of that page, [Verify The Product](../operations/s3-access.md#verify-the-product).
-
-## The Python Door Reads No Environment
-
-The Python door `firecube.open_product` reads no `FIRECUBE_*` variable and no `config.toml`. A library call then gives the same result in every shell. The settings of the call are the only source.
-
-Pass every storage setting in `driver=`. Build the value with [`StorageDriverConfig.from_options`](../reference/python-api.md#firecube.StorageDriverConfig.from_options). A setting that you give in `driver=` is never overridden by the environment.
-
-With the `fsspec` driver, a setting that you leave out of `driver=` can come from the `AWS_*` environment. The S3 library reads that environment. Neither the CLI nor the Python door sets an `AWS_*` variable.
-
-The steps are in [Configure S3 Access](../operations/s3-access.md#from-python).
-
-## Config File
-
-Use `config.toml` for settings that you keep between runs. By default, the CLI reads `~/.config/firecube/config.toml`. The root option `--config-file` selects another file.
-
-The file accepts five top-level sections: `storage`, `database`, `plugins`, `archive` and `metrics`. A `[plugins.<name>]` section applies only when the CLI environment has that plugin. The name must match the plugin name. The CLI rejects a file that you name with `--config-file` when it holds any other section. The CLI accepts other sections in the default file.
-
-### Example: A Config File
-
-This file has two sections. The `[storage]` section sets the driver. The `[plugins.e2e_zarr]` section sets the option `pipeline_workers` for the plugin `e2e_zarr`:
+The CLI reads `~/.config/firecube/config.toml` by default. The root option `--config-file` selects another file. The example shows each section with its keys.
 
 ```toml
+# Where the products live and how Firecube connects to storage.
 [storage]
-driver = "obstore"
+type = "s3"                                       # "local" or "s3"
+driver = "fsspec"                                 # "fsspec" or "obstore"
+endpoint_url = "https://s3.example.com"           # S3-compatible endpoint, a URL with a scheme
+region = "eu-west-1"                              # S3 region
+path_style = true                                 # path-style addressing, the default
+access_key = "${S3_ACCESS_KEY}"                   # reads an environment variable
+secret_key = "${S3_SECRET_KEY}"                   # give it together with access_key
+anonymous = false                                 # true reads a public bucket without signing
+bucket = "my-bucket"                              # base bucket that --all-products scans
+# target_path = "/data/products"                  # base directory when type is "local"
 
-[plugins.e2e_zarr]
-pipeline_workers = 2
+# Defaults for one plugin. The name must match an installed plugin.
+[plugins.quickstart_plugin]
+default_product_name = "quickstart_plugin"        # product label for the first write
+pipeline_workers = 2                              # engine option
+pipeline_batch_size = 40                          # engine option
+
+# Defaults of "firecube archive create".
+[archive]
+compression = "zstd"                              # codec for Tensogram archives
+overwrite = false                                 # replace an existing archive
+allow_nan = true                                  # keep NaN values
+allow_inf = true                                  # keep infinite values
+
+# Metric push settings.
+[metrics]
+pushgateway_url = "http://pushgateway.monitoring:9091"   # FIRECUBE_PUSHGATEWAY_URL overrides it
+label_allowlist = ["frp_variant", "custom_label"]        # metadata keys that become metric labels
 ```
 
-The CLI reads the file when you pass it with `--config-file`:
+A `[plugins.<name>]` section applies only when the CLI environment has that plugin. A value under `[storage]` can hold `${VAR}`. Firecube replaces it with the environment variable when it loads the file.
 
-```bash
-firecube --config-file config.toml ingest e2e_zarr --show-options
-```
+!!! note "Limits"
+    The CLI rejects a file that `--config-file` names when the file holds an unknown section. The CLI accepts other sections in the default file. [Configuration Reference](../reference/config.md) lists the accepted sections.
 
-A key that no option tier declares stops the run. A dry run with the same file and the key `pipeline_wrkers` exits 70 and gives this message:
+## What's Next
 
-```text
-Error: ValueError: Unknown configuration options for e2e_zarr: pipeline_wrkers. Use --show-options to see valid keys. Experimental options must use the x_ prefix (e.g. x_foo=...).
-```
-
-The keys, the full example file and the commands that inspect a plugin are in the [Configuration Reference](../reference/config.md#configuration-file). Metric settings are in the [Observability Reference](../reference/observability.md#config-file). To keep S3 credentials in the file, see [Configure S3 Access](../operations/s3-access.md#store-persistent-settings).
-
-## Option Tiers
-
-The CLI matches the keys of `--option key=value` and `[plugins.<name>]` against the active option tiers. Unknown keys fail immediately, so typos do not pass silently.
-
-| Tier | Examples | Applies to |
-|---|---|---|
-| Engine options | `pipeline_workers`, `pipeline_batch_size`, `extract_workers`, `resume_existing` | Runtime behavior shared by plugins. |
-| Template options | `zarr_chunk_shape`, `zarr_compression` | Behavior of the template class, such as the Zarr template. |
-| Plugin options | `region`, thresholds, filters, product-specific switches | Options declared by the installed plugin. |
-
-Two engine settings have their own flags: `--input-filters` and `--stac-search`. The CLI refuses them as `--option` keys. They are valid keys in a `[plugins.<name>]` section.
-
-Options with the `x_` prefix, such as `--option x_foo=1`, are in the experimental namespace. They bypass tier validation. The CLI passes the value to the plugin as an untyped string. Use them only for plugin features that no declared option covers yet.
-
-The active tiers depend on the plugin and its template. Inspect them before you write a config file:
-
-```bash
-firecube plugins describe <plugin_name>
-firecube ingest <plugin_name> --show-options
-firecube plugins explain <plugin_name>.engine.pipeline_workers
-```
-
-## Next Steps
-
-- **Task:** [Configure S3 Access](../operations/s3-access.md) sets credentials and connection settings.
-- **Task:** [Run Ingestion](../quickstart/ingestion.md) runs one local ingestion.
+- **Task:** [Configure S3 Access](../operations/s3-access.md) sets the credentials and the connection settings.
+- **Task:** [Run An Ingest And Open The Cube](../getting-started/learn/run-an-ingest.md) runs one local ingest.
 - **Next concept:** [Product Storage](storage.md) explains the target, the driver and the write mode.
-- **Reference:** [Configuration Reference](../reference/config.md) gives the complete generated schema.
+- **Reference:** [Configuration Reference](../reference/config.md) lists the keys, the variables and the option tiers.

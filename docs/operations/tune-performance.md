@@ -2,7 +2,7 @@
 
 This page is for the operator of a slow or memory-hungry ingest run. After it, you can find the phase that dominates the run and change the setting that matches it.
 
-Firecube tuning is straightforward once you know where the time goes: preprocessing, writes, staged upload or memory. For the concurrency models, see [Parallelism](../concepts/parallelism.md). For measured workloads, see [Benchmarks](../concepts/benchmarks.md). The defaults of every option are in the [`EngineConfig` reference](../reference/config.md#engineconfig).
+Firecube tuning is straightforward once you know where the time goes: preprocessing, writes, staged upload or memory. For the concurrency models, see [Write Domains](../concepts/parallel-writes/write-domains.md). For measured workloads, see [Benchmarks](../reference/benchmarks.md). The defaults of every option are in the [`EngineConfig` reference](../reference/config.md#engineconfig).
 
 <figure markdown="span">
   ![Firecube performance phases: source files, preprocessing, writes, optional staged upload, and metrics.](../assets/images/firecube-performance-bottlenecks.svg){ width="860" }
@@ -37,7 +37,7 @@ Start with one representative day or one bounded source window. Record these val
 - pipeline duration, upload duration and total duration
 - failed batches and storage errors
 
-Change one setting and run again. Compare your numbers with the workloads on [Benchmarks](../concepts/benchmarks.md).
+Change one setting and run again. Compare your numbers with the workloads on [Benchmarks](../reference/benchmarks.md).
 
 ## If Preprocessing Is Slow
 
@@ -55,7 +55,7 @@ Raise the worker count in small steps. If CPU use is already high, more workers 
 
 ## If Zarr Writes Are Slow
 
-For `GenericZarrIngestor`, more `pipeline_workers` do not make one append writer concurrent. [Parallelism](../concepts/parallelism.md) explains which write domains run concurrently.
+For `GenericZarrIngestor`, more `pipeline_workers` do not make one append writer concurrent. [Write Domains](../concepts/parallel-writes/write-domains.md) explains which write domains run concurrently.
 
 Start with these checks:
 
@@ -66,9 +66,9 @@ Start with these checks:
 - Set `dask_scheduler=synchronous` when pipeline workers are active. Dask then adds no competing thread pool.
 - Set `zarr_unit_write_buffer=true` when a sharded layout on S3 rewrites a whole shard for every piece written into it.
 
-The unit write buffer raises the memory of each process. Its [limits](../concepts/output-formats/zarr/unit-write-buffer.md#limits) name the writes and codecs that it supports. The memory it needs is measured in [Benchmarks](../concepts/benchmarks.md#unit-write-buffer-sharded-s3).
+The unit write buffer raises the memory of each process. Its [limits](../concepts/output-formats/zarr/unit-write-buffer.md#limits) name the writes and codecs that it supports. The memory it needs is measured in [Benchmarks](../reference/benchmarks.md#unit-write-buffer-sharded-s3).
 
-For the Zarr product model, see [Zarr](../concepts/output-formats/zarr/index.md). For the same-group concurrency model, see [How Parallel Zarr Writes Stay Safe](../concepts/output-formats/zarr/parallel-writes.md). To run that model, use [Run Parallel Zarr Writes](parallel-writes/run.md). For the buffer, see [How The Unit Write Buffer Works](../concepts/output-formats/zarr/unit-write-buffer.md) and the notebook [Unit Write Buffer](../showcase/unit-write-buffer.ipynb).
+For the Zarr product model, see [Zarr](../concepts/output-formats/zarr/index.md). For the same-group concurrency model, see [How Parallel Zarr Writes Stay Safe](../concepts/parallel-writes/index.md). To run that model, use [Run Parallel Zarr Writes](parallel-writes/run.md). For the buffer, see [The Unit Write Buffer](../concepts/output-formats/zarr/unit-write-buffer.md) and the notebook [Unit Write Buffer](../showcase/unit-write-buffer.ipynb).
 
 ## Parquet Tuning
 
@@ -125,7 +125,7 @@ For a sharded `DirectZarrIngestor` product on S3, written by several processes:
 --option zarr_region_write_concurrency=1
 ```
 
-The measurements cover the direct write mode only. The memory per process rises. See [Unit Write Buffer, Sharded S3](../concepts/benchmarks.md#unit-write-buffer-sharded-s3). The value `zarr_region_write_concurrency=1` is the default, and the buffer requires it.
+The measurements cover the direct write mode only. The memory per process rises. See [Unit Write Buffer, Sharded S3](../reference/benchmarks.md#unit-write-buffer-sharded-s3). The value `zarr_region_write_concurrency=1` is the default, and the buffer requires it.
 
 For CPU-heavy source parsing:
 
@@ -144,7 +144,7 @@ For tabular Parquet output:
 ## Next Steps
 
 - **Next task:** [Run In Production](run-in-production.md). Set up an unattended job.
-- **Concept:** [Benchmarks](../concepts/benchmarks.md). Compare measured workload profiles.
-- **Concept:** [Parallelism](../concepts/parallelism.md). Choose safe concurrency.
+- **Concept:** [Benchmarks](../reference/benchmarks.md). Compare measured workload profiles.
+- **Concept:** [Write Domains](../concepts/parallel-writes/write-domains.md). Choose safe concurrency.
 - **Concept:** [Metrics](../concepts/observability/metrics.md). Inspect timing and throughput signals.
 - **Reference:** [Observability Reference](../reference/observability.md). Find metric names and environment variables.

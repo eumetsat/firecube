@@ -1,38 +1,37 @@
 # How A Plugin Runs
 
-If you write a plugin, you learn what Firecube does around your code and where each hook runs.
+Plugin authors learn here what Firecube does around their code and where each hook runs.
+
+A plugin is a class. Firecube calls its hooks during an ingest.
 
 ## The Split Of Work
 
-A plugin owns the meaning of the product. It knows how to find the source files, how to read them and what the product looks like.
+A plugin owns the meaning of the product. Firecube discovers and batches the items, writes the output and records the run. It keeps the claims and run records in `.firecube/`.
 
-Firecube owns everything around that meaning. It reads the options, discovers and batches the items, writes the output and records the run. It also keeps the claims and the run records in the `.firecube/` directory of the product.
-
-The split has one consequence. A plugin never writes to the store itself, and it never records a run. A template class turns the data that the plugin returns into writes.
+<figure markdown="span">
+  ![For a template plugin, Firecube discovers and batches source items, the plugin shapes each batch for the product, and Firecube writes and tracks the result.](../assets/images/firecube-plugin-authoring-flow-light.svg#only-light){ width="900" }
+  ![For a template plugin, Firecube discovers and batches source items, the plugin shapes each batch for the product, and Firecube writes and tracks the result.](../assets/images/firecube-plugin-authoring-flow-dark.svg#only-dark){ width="900" }
+  <figcaption markdown="span">Firecube owns the steps before and after the plugin. The plugin owns the step between them.</figcaption>
+</figure>
 
 ## Template Responsibilities
 
-A template class is a `BaseIngestor` that already implements the batch step. Each template fixes what the plugin returns.
+A template is a [`BaseIngestor`][firecube.plugin_sdk.BaseIngestor] subclass that already implements the batch step. A plugin extends a template. A plugin does not extend [`BaseIngestor`][firecube.plugin_sdk.BaseIngestor] directly.
 
-- `GenericZarrIngestor` asks for one `xarray.Dataset` for each group and batch.
-- `GenericParquetIngestor` asks for one table for each group and batch.
-- `DirectZarrIngestor` asks for the array schema, the index and a list of write intents.
+[`BaseIngestor`][firecube.plugin_sdk.BaseIngestor] is for a custom pipeline, which is the exception. A custom pipeline implements the batch step itself and owns its writes. The guide [Custom Pipeline Plugins](../guides/plugins/base-ingestor.md) states what that costs.
 
-The example is the whole plugin `e2e_zarr`, a test plugin. It subclasses `GenericZarrIngestor` and implements one hook, `build_dataset`. The plugin opens the source files and returns one `xarray.Dataset`. It never writes to the store. Firecube discovers the files, batches them and writes the output.
+The three templates differ in what the plugin returns:
+
+- [`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] asks for one `xarray.Dataset` for each group and batch. Guide: [Append Datasets To Zarr](../guides/plugins/generic-zarr.md).
+- [`GenericParquetIngestor`][firecube.plugin_sdk.GenericParquetIngestor] asks for one table for each group and batch. Guide: [Write Tables To Parquet](../guides/plugins/generic-parquet.md).
+- [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor] asks for the array schema, the index and a list of write intents. Guide: [Declare The Schema And Index](../guides/plugins/direct-zarr.md).
+
+The example is the plugin of [Install The Example Plugin](../getting-started/learn/install-the-example-plugin.md). It inherits from [`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] and implements one hook, [`build_dataset`][firecube.plugin_sdk.GenericZarrIngestor.build_dataset]. The hook opens the source items and returns one `xarray.Dataset`. The excerpt leaves out the imports and the option class.
 
 ```python
-from __future__ import annotations
-
-from typing import Any, ClassVar
-
-import xarray as xr
-
-from firecube.plugin_sdk import GenericZarrIngestor, PluginContext, register_ingestor
-
-
-@register_ingestor("e2e_zarr")
-class E2eZarrIngestor(GenericZarrIngestor):
-    PRODUCT_NAME: ClassVar[str] = "e2e_zarr"
+@register_ingestor("quickstart_plugin")
+class QuickstartPluginIngestor(GenericZarrIngestor):
+    PRODUCT_NAME: ClassVar[str] = "quickstart_plugin"
 
     def build_dataset(
         self,
@@ -43,72 +42,55 @@ class E2eZarrIngestor(GenericZarrIngestor):
         _ = group
         if not items:
             return None
-        datasets = [xr.open_dataset(ctx.materialize(item), engine="h5netcdf") for item in items]
-        renamed = [ds.rename({"time": "timestamp"}) if "time" in ds.dims else ds for ds in datasets]
-        combined = xr.concat(
-            renamed,
-            dim=self.time_dim_name,
-            data_vars="minimal",
-            coords="minimal",
-            compat="equals",
-            join="exact",
-        )
-        return combined.sortby(self.time_dim_name).load()
+
+        datasets: list[xr.Dataset] = []
+        for item in items:
+            path = ctx.materialize(item)
+            with xr.open_dataset(path) as source:
+                datasets.append(source.load())
+
+        return xr.concat(datasets, dim="timestamp").sortby("timestamp")
 ```
-
-The command `firecube plugins describe e2e_zarr` lists the plugin and the options of each tier. The four lines below are its first lines. The plugin runs in the ingest examples of [Orchestration](orchestration.md).
-
-```text
-Name:        e2e_zarr
-Version:     0.1.0 (firecube-test-plugins)
-Module:      e2e_zarr_test_plugin.ingestor
-Product:     e2e_zarr
-```
-
-A custom pipeline subclasses `BaseIngestor` and implements the batch step itself. It then owns the writes. The guide [Custom Pipeline Plugins](../guides/plugins/base-ingestor.md) states what that costs.
 
 ## The Order Of The Hook Calls
 
-For each run, Firecube calls the hooks in this order. The hooks are in the [Hooks & Lifecycle reference](../reference/hooks.md).
+Firecube calls the hooks of a run in the order of the figure.
 
-1. Firecube validates the options. A `DirectZarrIngestor` also binds the index that `index_spec` declares and validates the schema. Firecube does this before it writes anything.
-2. Firecube calls `discover_source_files` once.
-3. Firecube plans the batches. For each item it calls `filter_item`, then `item_size_bytes`. For each batch it calls `get_batch_groups`.
-4. Firecube calls `on_pipeline_start` once.
-5. For each batch, the template runs the batch step. The batch step calls these hooks of the plugin: `batch_setup`, `prepare_batch_data`, the hook that builds the output, `cleanup_batch_data` and `batch_teardown`.
-6. After each batch, Firecube calls `on_batch_success` or `on_batch_failure` on the main thread.
-7. Firecube completes the output and writes the terminal record of the run.
+<figure markdown="span">
+  ![Firecube calls the hooks of a plugin in order. Planning hooks run first on the main thread. Each batch runs its five batch hooks on a worker thread. The main thread then calls on_batch_success or on_batch_failure.](../assets/images/firecube-plugin-hook-order-light.svg#only-light){ width="900" }
+  ![Firecube calls the hooks of a plugin in order. Planning hooks run first on the main thread. Each batch runs its five batch hooks on a worker thread. The main thread then calls on_batch_success or on_batch_failure.](../assets/images/firecube-plugin-hook-order-dark.svg#only-dark){ width="900" }
+  <figcaption markdown="span">The hooks of one run in call order. Only the batch hooks can run on a worker thread.</figcaption>
+</figure>
 
-A dry run stops after step 3. It calls only the planning hooks, and it processes no batch.
+Firecube validates the options before it writes anything. A [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor] also binds the index that [`index_spec`][firecube.plugin_sdk.DirectZarrIngestor.index_spec] declares and validates the schema.
+
+Planning follows. Firecube calls [`discover_source_files`][firecube.plugin_sdk.BaseIngestor.discover_source_files] once. It calls [`filter_item`][firecube.plugin_sdk.BaseIngestor.filter_item] and [`item_size_bytes`][firecube.plugin_sdk.BaseIngestor.item_size_bytes] for each item, and [`get_batch_groups`][firecube.plugin_sdk.BaseIngestor.get_batch_groups] for each batch.
+
+Then Firecube calls [`on_pipeline_start`][firecube.plugin_sdk.BaseIngestor.on_pipeline_start] once and runs the batches. After the last batch, Firecube completes the output and writes the terminal record of the run.
+
+A dry run stops after planning.
 
 ## Where The Hooks Run
 
-The batch step can run in worker threads when `pipeline_workers` is 2 or more. The hooks `on_pipeline_start`, `on_batch_success` and `on_batch_failure` always run on the main thread.
+The batch step can run in worker threads when `pipeline_workers` is 2 or more. The hooks [`on_pipeline_start`][firecube.plugin_sdk.BaseIngestor.on_pipeline_start], [`on_batch_success`][firecube.plugin_sdk.BaseIngestor.on_batch_success] and [`on_batch_failure`][firecube.plugin_sdk.BaseIngestor.on_batch_failure] always run on the main thread.
 
-A `GenericZarrIngestor` commits its appends in the order of the batches, even with several workers. The workers run `prepare_batch_data` in parallel. The host stops at the first failed batch, so no append lands past a gap.
+A [`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] commits its appends in the order of the batches, even with several workers. The workers run [`prepare_batch_data`][firecube.plugin_sdk.BaseIngestor.prepare_batch_data] in parallel. The host stops at the first failed batch. No append lands past it.
 
-Inside the batch step, `cleanup_batch_data` and `batch_teardown` run in a `finally` block. They run when the batch succeeds and when it fails.
+Inside the batch step, [`cleanup_batch_data`][firecube.plugin_sdk.BaseIngestor.cleanup_batch_data] and [`batch_teardown`][firecube.plugin_sdk.BaseIngestor.batch_teardown] run in a `finally` block, so they also run after a failure.
 
-## Hook Arguments
+## The Context Of A Hook
 
-The hooks that [Hooks & Lifecycle](../reference/hooks.md) documents receive a `PluginContext`, except three. `item_size_bytes`, `slice_meta_keys` and `catalog_group_info` take no context. Two helpers take a `RuntimeIngestContext`: `resolve_output_uri` and `default_aggregate_metrics`. `resolve_output_uri` also accepts a `PluginContext`. This page makes no claim about the internal methods of the engine.
+Most hooks receive a [`PluginContext`][firecube.plugin_sdk.PluginContext]. The context is read-only. It carries the inputs of the run and the telemetry sink.
 
-The `PluginContext` is read-only. It carries the source locations, the target, the options and the write mode. It also carries the slot window of the run and the telemetry sink.
-
-A plugin reports metrics and spans only through `ctx.telemetry`. Firecube owns the exporters and the log handlers.
-
-The reference [Context & Results](../reference/context.md) lists every member.
-
-## Custom Pipeline Differences
-
-The template classes call `batch_setup` and `batch_teardown` around the batch step. A direct `BaseIngestor` subclass has no such wrapper. Call the two hooks in the batch step. Keep the teardown in a `finally` block.
+A plugin reports metrics and spans only through [`ctx.telemetry`][firecube.plugin_sdk.PluginContext.telemetry]. Firecube owns the exporters and the log handlers. See [Observability](observability/index.md).
 
 !!! note "Limits"
-    A custom pipeline gets none of the write claims that the Zarr and Parquet templates take. It must coordinate its own writes.
+    A custom pipeline gets none of the write claims that the Zarr and Parquet templates take. It must coordinate its own writes. No template wraps [`batch_setup`][firecube.plugin_sdk.BaseIngestor.batch_setup] and [`batch_teardown`][firecube.plugin_sdk.BaseIngestor.batch_teardown] around its batch step.
 
-## Next Steps
+## What's Next
 
 - **Task:** [Plugin Development Overview](../guides/plugins/index.md) helps you choose the class that fits the product.
-- **Task:** [Plugin Extensions](../guides/plugins/extensions.md#custom-pipeline-lifecycle) calls the lifecycle hooks of a mixin from a custom pipeline.
-- **Next concept:** [Observability](observability/index.md) shows how a plugin reports metrics and spans.
-- **Reference:** [Hooks & Lifecycle](../reference/hooks.md) lists each hook.
+- **Task:** [Custom Pipeline Plugins](../guides/plugins/base-ingestor.md) writes the batch step and calls the lifecycle hooks yourself.
+- **Next concept:** [Output Formats](output-formats/index.md) states what each template writes.
+- **Reference:** [Hooks & Lifecycle](../reference/hooks.md) lists each hook and its arguments.
+- **Reference:** [Context & Results](../reference/context.md) lists every member of the context.

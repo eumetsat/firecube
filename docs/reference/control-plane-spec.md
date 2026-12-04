@@ -773,7 +773,7 @@ maintenance run. A collateral span keeps the slots outside the removed chunks.
 The delete replaces a collateral span whole only when all its slots were in
 removed chunks.
 
-See [Write Safety](../concepts/parallelism.md#concurrent-runs) for how claims
+See [Concurrent Runs](../concepts/parallel-writes/concurrent-runs.md) for how claims
 coordinate concurrent writers.
 
 ## Checkpoint

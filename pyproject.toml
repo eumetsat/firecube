@@ -89,6 +89,7 @@ docs = [
     "mkdocs-macros-plugin>=1.0,<2.0",
     "mike>=2.1",
     "mkdocs-jupyter>=0.26.3",
+    "mkdocs-redirects>=1.2.3",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -121,6 +122,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # IPython defines _exit_code after a `!command` cell line; ruff cannot see it.
 "docs/showcase/*.ipynb" = ["F821"]
+"docs/getting-started/*.ipynb" = ["F821"]
 
 [tool.ruff.format]
 quote-style = "double"

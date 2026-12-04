@@ -179,7 +179,7 @@ Reingesting in place refuses insert attempts (timestamps that would land in the 
 existing data), incoming or existing duplicates, and NaT values. State=2
 (deleted) and state=3 (failed_batch) slots are refilled.
 
-To choose between a resume and a force reingest after a failed run, see [Recover From A Failed Batch](recover-failed-batch.md).
+To choose between a resume and a force reingest after a failed run, see [Recover From A Failed Batch](../recover/resume-after-a-failed-batch.md).
 
 A cleanup or a reingest needs no rebuild. The ledger records each change, and a writer writes the [checkpoint](compact.md) at every 10th entry. To write it at once, run `firecube chunks compact rebuild`.
 
@@ -197,7 +197,7 @@ firecube chunks runs abandon \
   --yes-i-really-mean-it
 ```
 
-The sweep removes a marker only when its heartbeat is stale and its claims are retired. See [Runs, Claims And Staleness](../../concepts/runs-and-claims.md#staleness). Do not delete a marker by hand. To preview the sweep, see [Post-Crash Recovery](post-crash-recovery.md).
+The sweep removes a marker only when its heartbeat is stale and its claims are retired. See [Staleness](../../concepts/staleness.md). Do not delete a marker by hand. To preview the sweep, see [Post-Crash Recovery](post-crash-recovery.md).
 
 ## Failure Recovery
 

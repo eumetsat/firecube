@@ -185,6 +185,6 @@ The target can hold a partial restore until step 2 ends.
 ## Next Steps
 
 - **Task:** [Inspect And Validate Archives](inspect.md). Confirm archive contents before restoring.
-- **Next task:** [Read A Release With Xarray](../releases/read-a-release-with-xarray.md). Open the data of a release from its archive or from a restored copy.
+- **Next task:** [Read A Release With Xarray](read-a-release-with-xarray.md). Open the data of a release from its archive or from a restored copy.
 - **Task:** [Verify A Release](../releases/verify.md). Check the archives of a release before you need them.
 - **Next task:** [ChunkManager Operations](../chunk-manager/index.md). Inspect or operate the restored product state.

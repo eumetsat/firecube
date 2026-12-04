@@ -1,68 +1,61 @@
 # Logs
 
-If you collect logs, you learn where Firecube writes them and how a log line joins a trace.
+Operators learn here where logs go, which formats exist and how a log line joins a trace.
 
-Firecube logs to stderr. Command output, including JSON manifests and table
-output, goes to stdout.
+Firecube writes log lines to stderr while the command runs. The result of the command, such as the JSON manifest of an ingest, goes to stdout. Every command group of the CLI configures logging before its first line.
+
+## Streams And Trace Fields
+
+A log line written inside an active span carries the `trace_id` and the `span_id` of that span. Outside a span, both fields are empty strings. Search the trace ID in the trace backend to find the spans of the line.
+
+The figure shows the two streams and the join from a log line to a span.
+
+<figure markdown="span">
+  ![The result goes to stdout. Log lines go to stderr. The trace ID of a log line matches a span.](../../assets/images/firecube-log-streams-light.svg#only-light){ width="860" }
+  ![The result goes to stdout. Log lines go to stderr. The trace ID of a log line matches a span.](../../assets/images/firecube-log-streams-dark.svg#only-dark){ width="860" }
+  <figcaption markdown="span">Command output and logs use separate streams. The trace fields of a JSON log line point at the active span.</figcaption>
+</figure>
 
 ## Formats
 
-Firecube writes JSON logs by default. A plain format exists for local debugging.
-To choose the format and the level, see
-[Set The Log Format](../../operations/enable-observability.md#set-the-log-format).
-The [Log Fields](../../reference/observability.md#log-fields) table lists the
-JSON fields.
+Firecube writes JSON by default. The environment variable `FIRECUBE_LOG_FORMAT` selects the format, and `FIRECUBE_LOG_LEVEL` selects the level. The default level is `INFO`.
 
-When a log line is emitted inside an active trace span, `trace_id` and `span_id`
-are populated. Use those fields to join logs with traces in your observability
-backend. The plain format carries no trace fields, so keep the JSON format for that join.
+| Format | Line shape | Time stamp | Trace fields |
+|---|---|---|---|
+| `json` | One JSON object for each line. | UTC, in `asctime`. | `trace_id` and `span_id`. |
+| `plain` | `[time] [level] [logger:line] message`. | Local time. | None. |
 
-The example runs the same ingest of the test plugin `e2e_zarr` twice. The first run uses the default JSON format. The second run sets `FIRECUBE_LOG_FORMAT=plain`. The commands print the first two lines of the log of each run. Compare the fields of the two formats. The plain lines show the time, the level, the logger and the message. The JSON lines also carry `trace_id` and `span_id`.
+[Log Fields](../../reference/observability.md#log-fields) lists the JSON fields.
 
-```bash
-firecube ingest e2e_zarr \
-  --input-data file:///data/products/src \
-  --target file:///data/products/lg1.zarr \
-  --product-name e2e_zarr \
-  --write-mode direct > result.json 2> job.log
-echo "exit code: $?"
-head -n 2 job.log
-
-FIRECUBE_LOG_FORMAT=plain firecube ingest e2e_zarr \
-  --input-data file:///data/products/src \
-  --target file:///data/products/lg2.zarr \
-  --product-name e2e_zarr \
-  --write-mode direct > result.json 2> job.log
-echo "exit code: $?"
-head -n 2 job.log
-```
+The excerpt shows the first two stderr lines of one ingest of the example plugin, in the default format.
 
 ```text
-exit code: 0
-{"asctime":"2026-12-03T13:35:44Z","hostname":"worker-01","process":1123139,"thread":279191611369248,"name":"firecube.ingestor.e2e_zarr","filename":"resume_guard.py","lineno":150,"level":"INFO","trace_id":"addf1fba09c8a7daeaa3c62336ff2f49","span_id":"8c48dd19b49dd345","message":"resume-guard: duration=0.0003s runs_enumerated=0 spans_scanned=0 product=e2e_zarr"}
-{"asctime":"2026-12-03T13:35:44Z","hostname":"worker-01","process":1123139,"thread":279191611369248,"name":"firecube.ingestor.e2e_zarr","filename":"base.py","lineno":636,"level":"INFO","trace_id":"addf1fba09c8a7daeaa3c62336ff2f49","span_id":"8c48dd19b49dd345","message":"Found 3 files"}
-exit code: 0
-[14:35:45] [INFO] [firecube.ingestor.e2e_zarr:150] resume-guard: duration=0.0003s runs_enumerated=0 spans_scanned=0 product=e2e_zarr
-[14:35:45] [INFO] [firecube.ingestor.e2e_zarr:636] Found 3 files
+{"asctime":"2026-12-04T08:39:58Z","hostname":"worker-1","process":3289174,"thread":274143321077536,"name":"firecube.ingestor.quickstart_plugin","filename":"resume_guard.py","lineno":150,"level":"INFO","trace_id":"02874850f4bf42911f2fa4ad0b79fa96","span_id":"e6ec6854589a2314","message":"resume-guard: duration=0.0003s runs_enumerated=0 spans_scanned=0 product=quickstart_plugin"}
+{"asctime":"2026-12-04T08:39:58Z","hostname":"worker-1","process":3289174,"thread":274143321077536,"name":"firecube.ingestor.quickstart_plugin","filename":"base.py","lineno":636,"level":"INFO","trace_id":"02874850f4bf42911f2fa4ad0b79fa96","span_id":"e6ec6854589a2314","message":"Found 4 files"}
+```
+
+The next excerpt shows the first two lines of a second ingest with `FIRECUBE_LOG_FORMAT=plain`.
+
+```text
+[09:39:59] [INFO] [firecube.ingestor.quickstart_plugin:150] resume-guard: duration=0.0003s runs_enumerated=0 spans_scanned=0 product=quickstart_plugin
+[09:39:59] [INFO] [firecube.ingestor.quickstart_plugin:636] Found 4 files
 ```
 
 ## Progress Logs
 
-Firecube prints coarse pipeline progress lines during an ingest. The option
-`no_progress=true` suppresses them. It does not suppress all INFO logs. Direct
-parallel Zarr evidence logs are still emitted because they are operational
-evidence, not progress noise.
+An ingest prints coarse progress lines. `--option no_progress=true` suppresses them. Other `INFO` lines and the evidence lines of parallel Zarr writes still print.
 
-## Plugin Logging Rules
+## Plugin Loggers
 
-Plugins must not configure logging handlers (`basicConfig`, `dictConfig`,
-`addHandler`, `setLevel`). Firecube CLI configures logging before plugin code
-runs. See [Add Plugin Telemetry](../../guides/plugins/observability.md) for
-the full logging boundary.
+A plugin writes to a module logger and never configures a handler. [Add Plugin Telemetry](../../guides/plugins/observability.md) states the rule.
 
-## Next Steps
+!!! note "Limits"
+    - Only the `json` format carries trace fields. Use it when you join logs with traces.
+    - Only the CLI configures logging. A Python program that uses [`Product`][firecube.Product] sets up its own handlers.
 
-- **Task:** [Enable Observability](../../operations/enable-observability.md) sets the log format and level.
+## What's Next
+
+- **Task:** [Choose A Log Format](../../operations/choose-a-log-format.md) sets the format and the level.
 - **Task:** [Add Plugin Telemetry](../../guides/plugins/observability.md) states the logging rules for plugin code.
 - **Next concept:** [Traces](traces.md) explains the spans that `trace_id` and `span_id` point to.
 - **Reference:** [Observability Reference](../../reference/observability.md) lists the log fields.

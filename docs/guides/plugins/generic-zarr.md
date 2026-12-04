@@ -145,8 +145,7 @@ class MyPlugin(GenericZarrIngestor):
 
 See the [Plugin Templates](../../reference/templates.md#genericzarringestor)
 for the exact hook signature and optional group, path, and writer
-customizations, or [Firecube 101: NetCDF To Zarr](../../showcase/netcdf-to-zarr.ipynb)
-for a notebook that creates a plugin and checks the written store.
+customizations.
 
 When one local file path is not enough, these guides show `read_dataset` for
 the layout and, where needed, the `build_dataset` change that goes with it:
@@ -224,8 +223,8 @@ configuration error.
 ## Next Steps
 
 - **[GenericZarrIngestor (Append)](../../concepts/output-formats/zarr/generic-append.md)** — understand ordering and serialized group writes
-- **[Quickstart](../../quickstart/index.md)** — run an installed NetCDF-to-Zarr plugin
-- **[Firecube 101: NetCDF To Zarr](../../showcase/netcdf-to-zarr.ipynb)** — inspect the example plugin and verify its stored values
+- **[Quickstart](../../getting-started/index.md)** — run an installed NetCDF-to-Zarr plugin
+- **[Run An Ingest](../../getting-started/learn/run-an-ingest.md)** — open the written cube and inspect its stored values
 - **[Choose The Groups Of A Store](multi-group-writes.md)** — write more than the single default group, or write at the store root
 - **[Append Datasets With A Calendar](append-with-a-calendar.md)** — append datasets on a non-Gregorian CF calendar
 - **[Configure Zarr Chunking](configure-zarr-chunking.md)** — set chunk shape, and from there compression and sharding, before the first real run

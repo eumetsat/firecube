@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 200" role="img" aria-labelledby="title desc">
+<title id="title">A time axis of 1000 slots in stored units</title>
+<desc id="desc">A time axis of 1000 slots in 10 stored units of 100 slots each.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#9aa3ad"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#e6e8eb} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#b4bcc6} .ok{fill:#5fd18f;font-weight:700} .bad{fill:#ff8c8c;font-weight:700} .H{font-size:18px;font-weight:700} .h{font-size:17px} .s{font-size:15px}</style></defs>
+<rect x="0" y="0" width="860" height="200" fill="#1b1e25"/>
+<rect x="10" y="8" width="840" height="184" rx="10" fill="#1b1e25" stroke="#363b47" stroke-width="2"/>
+<text x="430" y="38" text-anchor="middle" class="H">Time axis: one slot for each cadence step, left to right</text>
+<rect x="40" y="56" width="190" height="58" rx="8" fill="#1e2f48" stroke="#6aa5ec" stroke-width="2"/>
+<text x="135.0" y="81" text-anchor="middle" class="h b">Unit 1</text>
+<text x="135.0" y="102" text-anchor="middle" class="s">slots 0-99</text>
+<rect x="260" y="56" width="190" height="58" rx="8" fill="#1e2f48" stroke="#6aa5ec" stroke-width="2"/>
+<text x="355.0" y="81" text-anchor="middle" class="h b">Unit 2</text>
+<text x="355.0" y="102" text-anchor="middle" class="s">slots 100-199</text>
+<rect x="480" y="56" width="340" height="58" rx="8" fill="#1e2f48" stroke="#6aa5ec" stroke-width="2"/>
+<text x="650.0" y="81" text-anchor="middle" class="h b">Units 3 to 10</text>
+<text x="650.0" y="102" text-anchor="middle" class="s">slots 200-999</text>
+<path d="M230 85 H260" fill="none" stroke="#9aa3ad" stroke-width="1.5"/>
+<path d="M450 85 H480" fill="none" stroke="#9aa3ad" stroke-width="1.5"/>
+<path d="M40 142 H640" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<path d="M668 142 H820" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<path d="M646 151 L656 133 M654 151 L664 133" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<path d="M40 135 V149" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<text x="40" y="172" text-anchor="middle" class="s">0</text>
+<path d="M260 135 V149" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<text x="260" y="172" text-anchor="middle" class="s">100</text>
+<path d="M480 135 V149" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<text x="480" y="172" text-anchor="middle" class="s">200</text>
+<path d="M820 135 V149" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<text x="820" y="172" text-anchor="middle" class="s">1000</text>
+</svg>

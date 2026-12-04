@@ -17,62 +17,78 @@ or recovering from one concrete Firecube workflow.
 - Apply `.prompts/docs-policy.md` first.
 - Write for users, not maintainers.
 - Start with the task and expected outcome.
-- Prefer commands, expected output, verification, and troubleshooting.
+- Prefer commands, expected output, verification, and failure recovery.
 - Assume the reader is competent to perform the task. Keep teaching,
   alternatives, and exhaustive reference out of the action flow.
 - Avoid internal service names, phase history, line numbers, source paths, commit labels, and `plans/` references.
+- Put first-run pages under `docs/getting-started/` and tasks under
+  `docs/operations/`. Follow the task shape of §5 of the policy.
+- Write one goal for each page. Run every command in the learning-path
+  workspace, `/tmp/firecube-docs`, and paste its output unchanged. Write paths
+  as `${PWD}/...`.
+- Write a blank line before every list.
+- Write each public API name as an autorefs cross-reference, never bare inline code (§5).
+- Show a step as `CLI` and `Python` tabs, CLI first, when its command has a
+  `firecube.Product` method, `product.records` read method or public top-level
+  `firecube` function counterpart. Write the Python tab only with
+  `python_example`. Never write it by hand.
+- Write a Clean Up section only when the task can be undone.
+- Keep a planned page out of the nav.
 
 ## Template
 
 ````markdown
 # Do X
 
-## When To Use This
+One sentence: the reader, and what they can do after the page.
 
-One or two sentences describing the user goal and when this page applies.
-
-## Prerequisites
+## Before You Begin
 
 - Firecube installed.
 - Required plugin installed.
 - Required input data or credentials available.
 
-## Steps
+The examples run in the directory of the learning path.
 
-1. Run the command:
+## Step 1: Run The Command
 
-   ```bash
-   uv run firecube ...
-   ```
+Describe the action in one or two sentences.
 
-2. Inspect the output:
+=== "CLI"
 
-   ```bash
-   uv run firecube ...
-   ```
+    ```bash
+    firecube ... --target "file://${PWD}/out/cube.zarr"
+    ```
 
-## Verify
+    ```text
+    ...
+    ```
 
-Show the smallest command or code snippet that proves the task worked.
+=== "Python"
+
+    {{ python_example("Product.<method>", "<example name>") }}
+
+## Step 2: Verify The Result
+
+Show the smallest command that proves the task worked.
 
 ```bash
-uv run firecube ...
+firecube ...
 ```
-
-Expected result:
 
 ```text
 ...
 ```
 
-## Troubleshooting
+## Failure Recovery
 
 | Symptom | Meaning | Recovery |
-|---------|-------|-----|
+|---|---|---|
 | Command fails with `...` | Missing required input | Run `...` |
 
-## Next Steps
+## What's Next
 
-Link to the next user-facing page. Avoid linking to architecture unless it helps
-the reader choose a concrete action.
+- **Next task:** [Title](path.md) one clause.
+- **Concept:** [Title](path.md) one clause.
+- **Reference:** [Title](path.md) one clause.
 ````

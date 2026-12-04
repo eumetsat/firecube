@@ -47,6 +47,6 @@ The method raises these errors:
 
 ## Next Steps
 
-- **Task:** [Read A Release With Xarray](read-a-release-with-xarray.md) opens a copied release from its `.zip` artifact.
+- **Task:** [Read A Release With Xarray](../archive/read-a-release-with-xarray.md) opens a copied release from its `.zip` artifact.
 - **Task:** [Export A Pinned Release](export.md) copies the pinned bytes to an artifact.
 - **Task:** [Releases](index.md) lists the actions.

@@ -167,7 +167,7 @@ version that the metadata revision sets.
 
 Firecube records no ownership of an attribute that a metadata revision changed,
 so an ingest can replace the changed value. The explanation
-[Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md)
+[Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md#attributes-after-a-metadata-change)
 states what each write path does.
 
 To keep the value of a metadata revision, declare that value in the schema.
@@ -229,7 +229,7 @@ runs the whole flow on a small store.
 | Fixing a released metadata revision and keeping its `id` | Publish the fix under a new `id`. The same id at a new version is refused. |
 | Setting a numpy scalar, a numpy array, a set or bytes | Convert it to plain JSON, for example with `.item()` or `.tolist()`. |
 | Reading the clock or a file in `plan` | Use `view.now` and the `StoreView`. |
-| Declaring another value for a key that a metadata revision changed, in a DirectZarr schema | Declare the value of the metadata revision. A DirectZarr ingest can write a declared group attribute over the stored one. An array attribute stays as stored. [Attributes After A Metadata Revision](../../concepts/zarr-products/attributes-after-metadata-revision.md) explains which paths write. |
+| Declaring another value for a key that a metadata revision changed, in a DirectZarr schema | Declare the value of the metadata revision. A DirectZarr ingest can write a declared group attribute over the stored one. An array attribute stays as stored. [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md#attributes-after-a-metadata-change) explains which paths write. |
 
 ## Next Steps
 

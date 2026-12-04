@@ -1,13 +1,17 @@
 # Output Formats
 
-This page is for plugin authors and operators who choose what a Firecube product is written as. After it, you know which output format fits which product shape.
+Plugin authors and operators who choose what a Firecube product is written as learn here which output format fits which product shape. After this page, you can pick Zarr or Parquet for a product.
 
-Firecube writes two product formats. **Zarr** holds multidimensional arrays. **Parquet** holds tables. An archive is not a product format. [Snapshots, Releases And Archives](../versioning/index.md) explains the archive of a finished Zarr product.
+!!! warning "Changed in 0.1.9"
+    The command `firecube ingest` no longer takes `--output-format`. The public class of a plugin fixes the output format. The command `firecube plugins describe <name>` shows the output format of a plugin.
+
+Firecube writes two product formats. **Zarr** holds multidimensional arrays. **Parquet** holds tables. An archive is a copy of a finished Zarr product and is not a product format. See [Snapshots, Releases And Archives](../versioning/index.md).
 
 The output format is separate from storage. The same product shape can go to a local `file://` target or an `s3://` target. Only the ingest flags change.
 
 <figure markdown="span">
-  ![Firecube turns source products into Zarr or Parquet outputs.](../../assets/images/firecube-output-format-choice.svg){ width="820" }
+  ![Firecube reads source files, zip files or remote URIs. Its plugin reads the data and its engine runs the batches. The output is a Zarr product or a Parquet product.](../../assets/images/firecube-output-format-choice-light.svg#only-light){ width="820" }
+  ![Firecube reads source files, zip files or remote URIs. Its plugin reads the data and its engine runs the batches. The output is a Zarr product or a Parquet product.](../../assets/images/firecube-output-format-choice-dark.svg#only-dark){ width="820" }
   <figcaption markdown="span">Pick the output format from the product shape first. Storage is a separate runtime choice.</figcaption>
 </figure>
 
@@ -16,35 +20,13 @@ The output format is separate from storage. The same product shape can go to a l
 | Your product is | Use | Why |
 |---|---|---|
 | A multidimensional array product | **[Zarr](zarr/index.md)** | Readers can open subsets of a large array product without downloading everything. |
-| Rows, detections, point observations, or feature records | **[Parquet](parquet.md)** | Each batch can write independent columnar files that downstream tools can filter efficiently. |
+| Rows, detections, point observations or feature records | **[Parquet](parquet.md)** | Each batch can write independent columnar files that downstream tools can filter efficiently. |
 
-A plugin produces a Zarr or Parquet product. To build a plugin, use the [Plugin Development overview](../../guides/plugins/index.md) to choose the public class. The pages here describe the persisted product, not the plugin implementation.
-
-## Example: The Output Format Of A Plugin Class
-
-The public class that a plugin extends fixes the output format. Each class has the attribute `output_format`. This script prints it for three classes:
-
-```python
-import firecube.plugin_sdk as sdk
-
-for name in ("GenericZarrIngestor", "DirectZarrIngestor", "GenericParquetIngestor"):
-    print(name, getattr(sdk, name).output_format)
-```
-
-The script prints:
-
-```text
-GenericZarrIngestor zarr
-DirectZarrIngestor zarr
-GenericParquetIngestor parquet
-```
-
-Two Zarr classes write the same format with different write models. [Zarr](zarr/index.md) compares them.
-
-## Next Steps
+## What's Next
 
 - **Task:** [Create A Plugin](../../guides/plugins/create-a-plugin.md) creates a plugin after you choose the product shape.
-- **Task:** [Tune Performance](../../operations/tune-performance.md) tunes chunking, sharding, compression and batch size.
-- **Next concept:** [Zarr](zarr/index.md) explains groups, arrays and stored units.
+- **Overview:** [Plugin Development](../../guides/plugins/index.md) helps you choose the public class.
+- **Task:** [Speed Up Zarr Writes](../../operations/tune-performance/speed-up-zarr-writes.md) tunes chunking, sharding, compression and batch size.
+- **Next concept:** [Zarr Overview](zarr/index.md) explains groups, arrays and stored units.
 - **Next concept:** [Parquet](parquet.md) explains the dataset and part-file layout.
 - **Next concept:** [Snapshots, Releases And Archives](../versioning/index.md) explains how a snapshot, a release and an archive keep a finished Zarr product.

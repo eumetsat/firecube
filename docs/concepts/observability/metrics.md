@@ -1,89 +1,69 @@
 # Metrics
 
-If you operate Firecube or write a plugin, you learn which metrics a run emits and who owns them.
+Operators and plugin authors learn here which metrics an ingest emits and how they reach a Pushgateway.
 
-Use metrics when you need counts, durations, throughput, storage failures, or
-small product-specific measurements from a Firecube run.
+Metrics answer how much work an ingest did and how each phase performed. A counter holds a value that only increases, such as files processed. A gauge holds a current value, such as a duration.
 
-Firecube is a batch CLI, so it does not expose a `/metrics` endpoint. It buffers
-metrics while the command runs. If a Pushgateway is configured, it pushes the final snapshot to Prometheus
-Pushgateway at the end. A scrape interval can miss a short command.
+[Standard Run Metrics](../../reference/observability.md#standard-run-metrics) lists every metric that a run exposes, with its Prometheus name and its kind.
 
-To configure the push, see
-[Enable Observability](../../operations/enable-observability.md#send-metrics-to-a-pushgateway).
+## Buffer And Push
 
-The `[metrics]` table of the config file accepts two keys, `pushgateway_url` and `label_allowlist`. If no Pushgateway URL is set, Firecube pushes nothing. The example sets `pushgateway_url` in a config file and runs one ingest of the test plugin `e2e_zarr`. A local HTTP listener on port 9391 stands in for the Pushgateway. It is not a Pushgateway. It records each request in `push.log`, so the example shows the request that Firecube sends.
+Firecube buffers every metric in memory while the ingest runs. When the run ends, it pushes the buffer to a Prometheus Pushgateway in one request. A command that lasts seconds can fall between two scrapes. The push hands the numbers to a service that outlives the command.
+
+The figure shows the push against the run and the scrapes of Prometheus.
+
+<figure markdown="span">
+  ![Firecube buffers metrics during the run. One request pushes them to the Pushgateway when the run ends. Prometheus scrapes the Pushgateway.](../../assets/images/firecube-metrics-push-light.svg#only-light){ width="860" }
+  ![Firecube buffers metrics during the run. One request pushes them to the Pushgateway when the run ends. Prometheus scrapes the Pushgateway.](../../assets/images/firecube-metrics-push-dark.svg#only-dark){ width="860" }
+  <figcaption markdown="span">Firecube pushes one snapshot when the run ends. Prometheus scrapes the Pushgateway, which outlives the command.</figcaption>
+</figure>
+
+Firecube pushes metrics when a Pushgateway URL is set. `FIRECUBE_METRICS_DISABLED=true` stops the push where a URL is set. A failed push logs a warning and does not change the result of the ingest.
+
+The sketch below sets `pushgateway_url` in the `[metrics]` table of a config file. A local HTTP listener on port 9391 stands in for the Pushgateway and records each request. The ingest ran with `FIRECUBE_CONFIG` set to the file.
 
 ```toml
 [metrics]
 pushgateway_url = "http://127.0.0.1:9391"
 ```
 
-```bash
-export FIRECUBE_CONFIG=/data/products/cfg/config.toml
-firecube ingest e2e_zarr \
-  --input-data file:///data/products/src \
-  --target file:///data/products/mt1.zarr \
-  --product-name e2e_zarr \
-  --write-mode direct > result.json 2> job.log
-echo "exit code: $?"
-head -n 1 push.log
-grep '^# TYPE' push.log | head -n 4
-```
-
-The request is one `PUT` to the grouping path of the run. The body is in the Prometheus text format and holds 48 `# TYPE` lines. The output lists the first four. `FIRECUBE_CONFIG` selects the config file, as [Configuration Reference](../../reference/config.md) states.
+The listener recorded one `PUT` to a grouping path. The path names the job, the host, the plugin and the product. The body holds 48 metric declarations. The excerpt shows the request line and the first four declarations.
 
 ```text
-exit code: 0
-PUT /metrics/job/firecube/instance/host/plugin/e2e_zarr/product/e2e_zarr
+PUT /metrics/job/firecube/instance/host/plugin/quickstart_plugin/product/quickstart_plugin
 # TYPE firecube_process_memory_peak_rss_bytes gauge
 # TYPE firecube_pipeline_workers gauge
 # TYPE firecube_pipeline_batch_size gauge
 # TYPE firecube_pipeline_batches_total counter
 ```
 
-## Engine Metrics
+## Engine Metrics And Plugin Metrics
 
-The engine emits the standard run metrics automatically. They are batch counts, file counts,
-timings of the pipeline, storage and validation, error counts, and related
-run-summary signals.
+Each metric has one owner. The table names what each owner emits.
 
-Plugin code must not emit those engine-owned metrics manually. Plugin metrics
-are product-specific values that the engine cannot infer. Examples are records
-extracted, detections found, scenes parsed, or domain-specific quality counters.
+| Owner | Emits | When |
+|---|---|---|
+| The engine | The run summary: batches, files, bytes, durations, storage and control-plane counters, and the peak memory of the process. | Once, when the run ends. |
+| A plugin | Product values that the engine cannot infer, such as detections found. | Through [`ctx.telemetry`][firecube.plugin_sdk.PluginContext.telemetry], at any point of a hook. |
 
-## Metric Kinds
+Leave engine-owned metrics to Firecube. [Add Plugin Telemetry](../../guides/plugins/observability.md) states the plugin rules.
 
-A counter holds a value that increases during a run, such as files parsed. A
-gauge holds a current value, such as a size or a duration. Put the unit in the
-metric name, for example `_seconds`, `_bytes` or `_rows`. The
-[Observability Reference](../../reference/observability.md#metric-kinds) lists
-the kinds and the name rules.
+## Names And Kinds
 
-## Plugin Metrics
-
-A plugin emits its own metrics through `ctx.telemetry`. See
-[Add Plugin Telemetry](../../guides/plugins/observability.md) for the plugin
-rules and an example.
+Firecube adds the prefix `firecube_` to a name that lacks it. It adds `_total` to the name of a counter. Put the unit in the name, for example `_seconds`, `_bytes` or `_rows`.
 
 ## Labels
 
-A metadata key becomes a Prometheus label only when the key is in the label
-allowlist. Operators can extend the allowlist in the config file or the
-environment. See the [Observability Reference](../../reference/observability.md#labels)
-for the labels and the allowlist. See
-[Add Plugin Telemetry](../../guides/plugins/observability.md) for the
-cardinality rule.
+Every metric carries the labels `plugin`, `product`, `output_format` and `write_mode`. A metadata key becomes a further label only when the key is in the label allowlist. The defaults, the config file and the environment extend the allowlist. [Labels](../../reference/observability.md#labels) lists them and the value limits.
 
-## Standard Run Metrics
+!!! note "Limits"
+    - Only a command that reaches its cleanup pushes its metrics.
+    - The Pushgateway keeps the last push of each grouping key. With the default grouping keys, two runs of one plugin and product on one host share a group. The later push replaces the earlier one. [Pushgateway Grouping](../../reference/observability.md#pushgateway-grouping) lists the keys.
+    - Firecube pushes, and Prometheus scrapes the Pushgateway.
 
-The [Observability Reference](../../reference/observability.md#standard-run-metrics)
-lists every standard run metric with its kind.
+## What's Next
 
-## Next Steps
-
-- **Task:** [Enable Observability](../../operations/enable-observability.md) pushes metrics to a Pushgateway.
-- **Task:** [Add Plugin Telemetry](../../guides/plugins/observability.md) adds one custom metric to a plugin.
-- **Next concept:** [Logs](logs.md) explains structured logs and the split of stdout and stderr.
-- **Next concept:** [Traces](traces.md) explains the spans of a run.
+- **Task:** [Push Metrics To A Gateway](../../operations/push-metrics-to-a-gateway.md) sets the URL and checks the push.
+- **Task:** [Add Plugin Telemetry](../../guides/plugins/observability.md) adds one metric to a plugin.
+- **Next concept:** [Logs](logs.md) explains the stream that carries the events of the same run.
 - **Reference:** [Observability Reference](../../reference/observability.md) lists every metric, label, grouping key and environment variable.
