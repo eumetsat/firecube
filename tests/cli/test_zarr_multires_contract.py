@@ -17,11 +17,14 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pytest
 import xarray as xr
+import zarr
 from click.testing import CliRunner
+from dask.config import set as dask_config_set
 
 from firecube.cli.main import cli
 from tests.integration.test_cli_index_show import stamp_label
@@ -371,3 +374,85 @@ def test_library_multires_dry_run_returns_frozen_plan(labelled_store: Path) -> N
     assert isinstance(plan.plan, tuple)
     with pytest.raises(dataclasses.FrozenInstanceError):
         plan.group = "x"  # type: ignore[misc]
+
+
+def _cf_time_store(store: Path, *, nan_time: str) -> tuple[np.ndarray, np.ndarray]:
+    """A 16x16 grid with CF-encoded ``pixel_time`` (float64 seconds, ``standard`` calendar).
+
+    ``dur`` is a timedelta64 array and ``val`` a float32 array. Rows 0 to 7 of ``dur`` and
+    ``val`` are NaN; ``nan_time`` is ``rows`` (same rows NaN in ``pixel_time``), ``all`` or
+    ``none``. Returns the stored ``pixel_time`` and ``val``.
+    """
+    n = 16
+    root = zarr.open_group(store, mode="w", zarr_format=3)
+    for name in ("y", "x"):
+        coord = root.create_array(name, shape=(n,), dtype="f8", dimension_names=(name,))
+        coord[:] = np.arange(n, dtype="f8")
+    when = root.create_array("time", shape=(2,), dtype="datetime64[s]", dimension_names=("time",))
+    when[:] = np.array(["2026-01-01T00:00:00", "2026-01-01T00:10:00"], "datetime64[s]")
+    ramp = np.arange(2 * n * n, dtype="f8").reshape(2, n, n)
+    pixel_time, dur, val = 6.3e8 + 3.0 * ramp, 5.0 + ramp, ramp.astype("f4")
+    dur[:, :8, :] = val[:, :8, :] = np.nan
+    if nan_time != "none":
+        pixel_time[:, :8, :] = np.nan
+    if nan_time == "all":
+        pixel_time[:] = np.nan
+    for name, data, attrs in (
+        ("pixel_time", pixel_time, {"units": "seconds since 2000-01-01", "calendar": "standard"}),
+        ("dur", dur, {"units": "seconds", "dtype": "timedelta64[ns]"}),
+        ("val", val, {}),
+    ):
+        array = root.create_array(
+            name,
+            shape=data.shape,
+            dtype=data.dtype,
+            dimension_names=("time", "y", "x"),
+            chunks=(1, 8, 8),
+            fill_value=float("nan"),
+            attributes=cast(Any, attrs),
+        )
+        array[:] = data
+    stamp_label(store, "pn")
+    return pixel_time, val
+
+
+@pytest.mark.parametrize(
+    "nan_time", ["rows", "all", "none"], ids=["nat_blocks", "all_nat", "no_nat"]
+)
+def test_multires_keeps_nat_and_nan_blocks_of_time_and_float_arrays(
+    tmp_path: Path, nan_time: str
+) -> None:
+    """Coarse time blocks without a timestamp are NaT, the layer is labelled proleptic Gregorian.
+
+    The command exits 0, the layer's ``pixel_time`` decodes to datetimes whose values are the
+    coarse means of the source seconds, and the base ``pixel_time`` keeps its ``standard`` label.
+    """
+    store = tmp_path / "x.zarr"
+    pixel_time, val = _cf_time_store(store, nan_time=nan_time)
+
+    flags = ["--storage-type", "local", "--storage-driver", "fsspec", "--resolutions", "2"]
+    with dask_config_set({"array.chunk-size": "512B"}):
+        result = _invoke_multires(
+            ["--target", store.as_uri(), "--lat-name", "y", "--lon-name", "x", *flags]
+        )
+
+    assert result.exit_code == 0, result.output
+    layer = xr.open_zarr(store, group="multires/2.0deg", consolidated=False)
+    assert layer["pixel_time"].shape == (2, 8, 8)
+    stored = zarr.open_group(store, mode="r")
+    assert stored["multires/2.0deg/pixel_time"].attrs["calendar"] == "proleptic_gregorian"
+    assert stored["pixel_time"].attrs["calendar"] == "standard"
+    blocks = lambda a: a.reshape(2, 8, 2, 8, 2)  # noqa: E731
+    with np.errstate(all="ignore"):
+        want_time = np.nanmean(blocks(pixel_time), axis=(2, 4))
+        want_val = np.nanmean(blocks(val.astype("f8")), axis=(2, 4))
+    got_time = layer["pixel_time"].values
+    assert got_time.dtype.kind == "M"
+    assert np.array_equal(np.isnat(got_time), np.isnan(want_time))
+    live = ~np.isnat(got_time)
+    assert live.sum() == {"rows": 2 * 4 * 8, "all": 0, "none": 2 * 8 * 8}[nan_time]
+    got_seconds = (got_time[live] - np.datetime64("2000-01-01", "ns")) / np.timedelta64(1, "s")
+    assert np.allclose(got_seconds, want_time[live], rtol=0, atol=1e-6)
+    assert np.array_equal(np.isnat(layer["dur"].values), np.isnan(want_val))
+    assert np.array_equal(np.isnan(layer["val"].values), np.isnan(want_val))
+    assert np.allclose(layer["val"].values, want_val, equal_nan=True)
