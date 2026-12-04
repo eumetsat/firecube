@@ -24,6 +24,8 @@ The module writes nothing.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import dataclasses
 import itertools
 import json
@@ -260,6 +262,11 @@ _V3_NUMERIC: Final = frozenset(
     }
 )
 _V3_TIME: Final[Mapping[str, str]] = {"numpy.datetime64": "M8", "numpy.timedelta64": "m8"}
+# The fixed-width string types of zarr-python: the numpy kind and the bytes of one character.
+_V3_FIXED_STRING: Final[Mapping[str, tuple[str, int]]] = {
+    "null_terminated_bytes": ("S", 1),
+    "fixed_length_utf32": ("<U", 4),
+}
 _FLOAT_TOKENS: Final[Mapping[str, float]] = {
     "NaN": math.nan,
     "Infinity": math.inf,
@@ -458,7 +465,20 @@ def _decoded_dtype(view: NodeView) -> np.dtype[Any]:
                         return np.dtype(f"<{_V3_TIME[data_type['name']]}[{scale}{unit}]")
                     except TypeError:
                         pass
-        raise _Unreadable(f"data_type {_show(data_type)} is not a numeric or time type")
+        if isinstance(data_type, dict) and data_type.get("name") in _V3_FIXED_STRING:
+            code, width = _V3_FIXED_STRING[data_type["name"]]
+            configuration = data_type.get("configuration")
+            length = configuration.get("length_bytes") if isinstance(configuration, dict) else None
+            if (
+                isinstance(length, int)
+                and not isinstance(length, bool)
+                and length > 0
+                and length % width == 0
+            ):
+                return np.dtype(f"{code}{length // width}")
+        raise _Unreadable(
+            f"data_type {_show(data_type)} is not a numeric, time or fixed-width string type"
+        )
     code = view.document.get("dtype", ABSENT)
     if isinstance(code, str):
         try:
@@ -467,7 +487,9 @@ def _decoded_dtype(view: NodeView) -> np.dtype[Any]:
             dtype = None
         if dtype is not None and dtype.kind in "biufmM" and dtype.fields is None:
             return dtype.newbyteorder("<")
-    raise _Unreadable(f"dtype {_show(code)} is not a numeric or time type")
+        if dtype is not None and dtype.kind in "SU" and dtype.itemsize > 0:
+            return dtype.newbyteorder("<") if dtype.kind == "U" else dtype
+    raise _Unreadable(f"dtype {_show(code)} is not a numeric, time or fixed-width string type")
 
 
 def _fill_bytes(dtype: np.dtype[Any], value: Any) -> bytes | None:
@@ -508,6 +530,16 @@ def _fill_bytes(dtype: np.dtype[Any], value: Any) -> bytes | None:
             and int64.min <= value <= int64.max
         ):
             return np.asarray(value, dtype=np.int64).tobytes()
+    if dtype.kind == "S" and isinstance(value, str):
+        # zarr spells a bytes fill in base64, in v2 and in v3.
+        try:
+            raw = base64.b64decode(value, validate=True)
+        except (binascii.Error, ValueError):
+            raw = None
+        if raw is not None and len(raw) <= dtype.itemsize:
+            return raw.ljust(dtype.itemsize, b"\x00")
+    if dtype.kind == "U" and isinstance(value, str) and len(value) * 4 <= dtype.itemsize:
+        return np.asarray(value, dtype=dtype).tobytes()
     raise _Unreadable(f"fill_value {_show(value)} is not a valid {dtype.name} value")
 
 
@@ -871,7 +903,9 @@ def _block_masks(
         signed_zero = rest & (a_values == 0) & (b_values == 0)
         rest &= ~signed_zero
     byte_order = np.zeros_like(rest)
-    if itemsize > 1:
+    # A wrong-endian view of U swaps the bytes inside each 4-byte character, not the whole
+    # item, so the whole-item check does not apply. S has no byte order.
+    if itemsize > 1 and a_values.dtype.kind not in "SU":
         byte_order = rest & (a_bytes == b_bytes[:, ::-1]).all(axis=1)
         rest &= ~byte_order
     return a_bytes, b_bytes, [rest, byte_order, signed_zero, nan_payload]

@@ -124,7 +124,7 @@ def _zarr_store(
     fmt: ZarrFmt = 3,
     *,
     values: np.ndarray = _VALUES,
-    fill: float | None = 0.0,
+    fill: float | str | bytes | None = 0.0,
     attrs: dict | None = None,
     dims: tuple[str, ...] = ("y", "x"),
     arrays: tuple[str, ...] = ("data",),
@@ -183,6 +183,44 @@ def test_strict_one_element_bit_change_is_reported_by_kind(
         a_word.to_bytes(4, "little").hex(),
         b_word.to_bytes(4, "little").hex(),
     )
+
+
+_STRINGS = pytest.mark.parametrize(
+    ("dtype", "fill"), [pytest.param("<U6", "", id="utf32"), pytest.param("|S6", b"", id="bytes")]
+)
+
+
+@_FORMATS
+@_STRINGS
+def test_strict_fixed_width_strings_compare_equal_and_a_changed_string_is_a_value_difference(
+    tmp_path: Path, fmt: ZarrFmt, dtype: str, fill: Any
+) -> None:
+    """Fixed-width string arrays compare bitwise: equal across chunkings, one change is one VALUE."""
+    values = np.array([["a", "bc", ""], ["dddd", "e", "ffffff"]]).astype(dtype)
+    other = values.copy()
+    other[1, 1] = "z"
+    a = _zarr_store(tmp_path / "a", fmt, values=values, fill=fill, chunks=(1, 3))
+
+    same = _strict(a, _zarr_store(tmp_path / "b", fmt, values=values, fill=fill, chunks=(2, 3)))
+    assert same.equal
+    assert same.layout_differences != ()
+
+    differ = _strict(a, _zarr_store(tmp_path / "c", fmt, values=other, fill=fill, chunks=(1, 3)))
+    assert [(d.kind, d.count, d.index) for d in differ.differences] == [(_Kind.VALUE, 1, (1, 1))]
+
+
+def test_strict_variable_length_strings_stay_unsupported(tmp_path: Path) -> None:
+    """A variable-length string array has no fixed byte width, so strict compare refuses it."""
+    values = np.array(["a", "bc", "dddd"], dtype=object)
+    stores = [
+        _zarr_store(tmp_path / n, 3, values=values, dtype="str", fill="", chunks=(3,), dims=("x",))
+        for n in "ab"
+    ]
+
+    report = _strict(*stores)
+
+    assert not report.equal
+    assert {d.kind for d in report.differences} == {_Kind.UNSUPPORTED}
 
 
 @_FORMATS
