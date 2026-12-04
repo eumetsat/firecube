@@ -176,7 +176,7 @@ A refusal before the first write leaves both stores as they were. For refusals a
 | `each shard must be a multiple of its chunk` or `Invalid value for --chunks` or `--chunk-key-encoding` (exit 2) | A size or an encoding is malformed. | Use positive counts, `full` or hours. Use `/` or `.` as the separator. |
 | `need a regular, described time axis` or `are not a whole number of … s steps` (exit 2) | The hours do not fit the axis. | Give a step count. |
 | `are outside bytes, zstd, blosc and crc32c` or `after sharding_indexed need shards` (exit 2) | `--codec` names another codec, or `--shards none` meets codecs after `sharding_indexed`. | Use `zstd`, `blosc` or `crc32c`. Leave out `--shards none`, or declare the chain with `--codec`. |
-| `admits numeric and datetime dtypes only` (exit 2) | An array holds another type, such as strings. | Firecube cannot rechunk this product. |
+| `admits numeric, datetime and fixed-width string dtypes only` (exit 2) | An array holds a refused type: variable-length strings, objects, structured values, complex values or a datetime without a unit. | Firecube cannot rechunk this product as it is. |
 | The output holds fewer chunk objects than the source | A rechunk stores no unit whose cells all equal the fill value. | No action. The comparison proves the values equal. |
 
 ## What's Next

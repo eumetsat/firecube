@@ -206,7 +206,9 @@ _REFUSALS: list[tuple[str, ArrayLayout, dict[str, Any], dict[str, Any], str]] = 
     ("hours fraction", ArrayLayout({"x": Hours(1)}), {}, {"time_steps": {"x": 7200}}, "not a whole number of 7200 s steps"),
     ("v2 shards", ArrayLayout({"x": 2}, {"x": 4}, zarr_format=2), {}, {}, "it is sharded"),
     ("v2 default keys", ArrayLayout({"x": 2}, chunk_key_encoding=KeyEncoding(), zarr_format=2), {}, {}, "chunk_key_encoding"),
-    ("string dtype", ArrayLayout({"x": 2}), {"dtype": "<U4"}, {}, "numeric and datetime dtypes only"),
+    ("object dtype", ArrayLayout({"x": 2}), {"dtype": "|O"}, {}, "admits numeric, datetime and fixed-width string dtypes only"),
+    ("void dtype", ArrayLayout({"x": 2}), {"dtype": "|V8"}, {}, "admits numeric, datetime and fixed-width string dtypes only"),
+    ("string without a codecs entry", ArrayLayout({"x": 2}, codecs=(DtypeCodecs("float*", (BYTES,)),)), {"dtype": "<U64"}, {}, "matches dtype <U64"),
     ("float128", ArrayLayout({"x": 2}), {"dtype": "<f16"}, {}, "installed Zarr cannot store"),
     ("gzip", ArrayLayout(STORED, codecs=(DtypeCodecs("*", ({"name": "gzip"},)),)), {}, {}, "gzip are outside bytes, zstd, blosc and crc32c"),
     ("no leading bytes", ArrayLayout(STORED, codecs=(DtypeCodecs("*", ({"name": "zstd"}, BYTES)),)), {}, {}, "must start with one bytes codec"),
@@ -226,6 +228,14 @@ def test_resolution_refuses_with_a_structured_error(
     error = _refused(layout, _array(**source), **kwargs)
     assert [refusal.path for refusal in error.refusals] == ["a"]
     assert fragment in str(error)
+
+
+@pytest.mark.parametrize("dtype", ["<U64", "S6"])
+def test_fixed_width_strings_resolve_to_a_dtype_numpy_reads_back(dtype: str) -> None:
+    """A resolved string layout names its dtype in a spelling `np.dtype` reads back, width included."""
+    layout = ArrayLayout({"x": 4}, codecs=(DtypeCodecs("*", (BYTES,)),))
+    resolved = _resolve(layout, _array(dtype=dtype)).arrays[0]
+    assert np.dtype(resolved.dtype) == np.dtype(dtype)
 
 
 def test_bytes_without_endian_resolves_for_a_single_byte_dtype() -> None:

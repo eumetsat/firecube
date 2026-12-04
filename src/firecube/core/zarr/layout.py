@@ -812,8 +812,8 @@ class RechunkPlan:
 _ADMITTED_CODECS: Final = frozenset({"bytes", "zstd", "blosc", "crc32c"})
 # The bytes-to-bytes codecs of L10, the only ones that can follow sharding_indexed.
 _AFTER_SHARDING: Final = _ADMITTED_CODECS - {"bytes"}
-# Decision L10 (2026-11-08): numeric and datetime dtypes, as the crosswalk admits them.
-_ADMITTED_KINDS: Final = frozenset("biufmM")
+# Decision L10 (2026-11-08), amended 2026-12-04: fixed-width strings (S, U) are admitted.
+_ADMITTED_KINDS: Final = frozenset("biufmMSU")
 _SECONDS_PER_HOUR: Final = 3600
 # zarr's ShardingCodec default, and the spec's recommended index chain.
 _SHARD_INDEX_CODECS: Final = (
@@ -1090,7 +1090,7 @@ def _invalid_codec(
             else:
                 # zarr refuses this at array creation; refuse it at plan time.
                 if isinstance(parsed, BytesCodec) and dtype.itemsize > 1 and parsed.endian is None:
-                    problem = f"dtype {dtype.name} has several bytes, so bytes needs an endian"
+                    problem = f"dtype {_dtype_spelling(dtype)} has several bytes, so bytes needs an endian"
         if problem is not None:
             return Message(
                 "Array {array_path!r}: codec {codec} is not valid: {problem}.",
@@ -1101,16 +1101,27 @@ def _invalid_codec(
     return None
 
 
+def _dtype_spelling(dtype: np.dtype[Any]) -> str:
+    """Return ``dtype.str`` for a fixed-width string, else ``dtype.name``, which journals key on."""
+    return dtype.str if dtype.kind in "SU" else dtype.name
+
+
 def _v3_data_type(dtype: np.dtype[Any]) -> Any:
     if dtype.kind in "mM":
         unit, count = np.datetime_data(dtype)
         name = "numpy.datetime64" if dtype.kind == "M" else "numpy.timedelta64"
         return {"name": name, "configuration": {"unit": unit, "scale_factor": count}}
+    if dtype.kind == "U":
+        return "fixed_length_utf32"
+    if dtype.kind == "S":
+        return "null_terminated_bytes"
     return dtype.name
 
 
 def _neutral_fill(dtype: np.dtype[Any]) -> Any:
     # The layout carries no fill; the export checks the real fill on the real documents.
+    if dtype.kind in "SU":
+        return ""
     if dtype.kind == "b":
         return False
     if dtype.kind in "iu":
@@ -1187,8 +1198,8 @@ def _resolve_array(
         refusals.append(
             _refusal(
                 path,
-                "Array {array_path!r} has dtype {dtype}; a layout change admits numeric and "
-                "datetime dtypes only.",
+                "Array {array_path!r} has dtype {dtype}; a layout change admits numeric, "
+                "datetime and fixed-width string dtypes only.",
                 dtype=array.dtype,
             )
         )
@@ -1200,7 +1211,7 @@ def _resolve_array(
             _refusal(
                 path,
                 "Array {array_path!r} has dtype {dtype}, which the installed Zarr cannot store.",
-                dtype=dtype.name,
+                dtype=_dtype_spelling(dtype),
             )
         )
         return None
@@ -1276,14 +1287,16 @@ def _resolve_array(
             )
             return None
     else:
-        entry = next((e for e in layout.codecs if fnmatchcase(dtype.name, e.dtype)), None)
+        entry = next(
+            (e for e in layout.codecs if fnmatchcase(_dtype_spelling(dtype), e.dtype)), None
+        )
         if entry is None:
             refusals.append(
                 _refusal(
                     path,
                     "Array {array_path!r}: no codecs entry of profile {profile!r} matches dtype {dtype}.",
                     profile=profile.name,
-                    dtype=dtype.name,
+                    dtype=_dtype_spelling(dtype),
                 )
             )
             return None
@@ -1301,7 +1314,7 @@ def _resolve_array(
     resolved = ResolvedArrayLayout(
         path=path,
         shape=array.shape,
-        dtype=dtype.name,
+        dtype=_dtype_spelling(dtype),
         dimension_names=names,
         chunks=chunks,
         shards=shards,

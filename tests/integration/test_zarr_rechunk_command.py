@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -1035,6 +1036,48 @@ def test_v2_export_refuses_what_a_v2_reader_would_misread_before_creating_a_targ
     out = _rechunk(src, dst, f"{flags} --zarr-format 2", code=2)
     assert text in " ".join(out.output.split()) and not dst.exists()
     assert _tree(src, control=True) == before
+
+
+def _string_cube(tmp_path: Path, values: dict[str, np.ndarray]) -> Path:
+    """An adopted, pinned cube at tmp_path/src.zarr holding one (row, col) array per entry."""
+    src = tmp_path / "src.zarr"
+    root = zarr.open_group(src, mode="w", zarr_format=3)
+    for path, data in values.items():
+        root.create_array(
+            path, shape=data.shape, dtype=data.dtype, chunks=(2, 3), fill_value=data.dtype.type(),
+            dimension_names=["row", "col"], config={"write_empty_chunks": False},
+        )[...] = data  # fmt: skip
+    zarr.consolidate_metadata(root.store)
+    _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
+    _pin(src)
+    return src
+
+
+def test_rechunk_keeps_fixed_width_strings_byte_for_byte(tmp_path, subtests):
+    """Both fixed-width string types survive a rechunk, an all-fill chunk and an empty string included."""
+    row = ["ab", "", "cdef", "x", "", "yz"]
+    values = {
+        "names": np.array([["", ""] * 3] * 4 + [row] * 2, dtype="<U6"),
+        "blobs": np.array([[b"", b"q"] * 3] * 4 + [[s.encode() for s in row]] * 2, dtype="|S6"),
+    }
+    src = _string_cube(tmp_path, values)
+    dst = tmp_path / "dst.zarr"
+    _rechunk(src, dst, "--chunks row=3,col=2 --shards none --codec zstd:level=3")
+    for path, data in values.items():
+        with subtests.test(path):
+            stored = zarr.open_array(dst / path, mode="r")
+            assert stored.chunks == (3, 2)
+            assert stored.dtype == data.dtype
+            assert np.asarray(stored[...]).tobytes() == data.tobytes()
+
+
+def test_v2_export_of_a_string_array_names_its_zarr_type(tmp_path):
+    """A v2 export of a string array is refused with the zarr data type name, not a numpy width name."""
+    src = _string_cube(tmp_path, {"names": np.full((6, 6), "ab", dtype="<U6")})
+    out = _rechunk(src, tmp_path / "dst.zarr", "--shards none --zarr-format 2", code=2)
+    text = " ".join(out.output.split())
+    assert "fixed_length_utf32" in text
+    assert not re.search(r"\bstr\d+", text)
 
 
 def test_integer_chunk_the_writer_drops_fails_the_export_and_leaves_no_record(
