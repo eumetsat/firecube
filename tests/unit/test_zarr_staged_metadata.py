@@ -772,3 +772,62 @@ def test_staged_list_obstore_seed_lists_no_name_under_the_control_plane(
         assert "p.zarr/G/val/zarr.json" in names, names
         under_control_plane[records] = [name for name in names if ".firecube/" in name]
     assert under_control_plane == {5: [], 50: []}
+
+
+@pytest.mark.parametrize("failure", ["direct_uri_unresolved", "metadata_copy_failed"])
+def test_a_failed_staged_seeding_stops_the_run_and_leaves_the_target_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A swallowed seeding error published a time coordinate whose metadata disagrees with its chunk."""
+    import importlib
+    import sys
+
+    from click.testing import CliRunner
+
+    from firecube.cli.main import cli
+    from firecube.ingestor.errors import ConfigurationError
+    from firecube.ingestor.registry import loader
+    from firecube.ingestor.runtime import base
+    from firecube.ingestor.runtime.zarr import staged_metadata
+    from tests.integration.test_staged_write_resume import data_objects
+
+    # Other test modules reload this plugin module and restore the registry's old class afterwards.
+    # That class then asserts against a config class its module no longer holds. Register the live one.
+    live_plugin = importlib.import_module("regular_axis_test_plugin")
+    monkeypatch.setitem(
+        loader.AVAILABLE_INGESTORS, "regular_axis_calendar", live_plugin.RegularAxisCalendarIngestor
+    )
+    target = tmp_path / "dz.zarr"
+    argv = ["--target", target.as_uri(), "--product-name", "regular_axis_calendar"]
+    argv += ["--storage-type", "local", "--storage-driver", "fsspec", "--write-mode", "staged"]
+    argv += ["--option", "no_progress=true", "--option", "calendar=standard"]
+    argv += ["--option", "slot_count=90"]
+    preallocated = CliRunner().invoke(cli, ["zarr", "preallocate", "regular_axis_calendar", *argv])
+    assert preallocated.exit_code == 0, preallocated.output
+    before = data_objects(target)
+    fired: list[str] = []
+
+    def fail_seeding(*_args, **_kwargs):
+        fired.append(failure)
+        raise OSError(104, "Connection reset by peer (injected)")
+
+    if failure == "metadata_copy_failed":
+        monkeypatch.setattr(staged_metadata, "seed_staged_store_metadata", fail_seeding)
+    else:
+        resolve = base.BaseIngestor.resolve_output_uri
+
+        def resolve_or_fail(self, ctx, write_mode="direct"):
+            if write_mode == "direct" and sys._getframe(1).f_code.co_name == (
+                "seed_staged_metadata_pre_batch"
+            ):
+                fired.append(failure)
+                raise ConfigurationError("direct output URI does not resolve (injected)")
+            return resolve(self, ctx, write_mode)
+
+        monkeypatch.setattr(base.BaseIngestor, "resolve_output_uri", resolve_or_fail)
+
+    ingested = CliRunner().invoke(cli, ["ingest", "regular_axis_calendar", *argv])
+
+    assert fired, "the injected seeding failure was not reached"
+    assert ingested.exit_code != 0, "exit 0: the run published after its seeding failed"
+    assert data_objects(target) == before

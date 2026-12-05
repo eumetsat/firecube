@@ -529,6 +529,63 @@ def test_generic_zarr_resume_append_requests_stay_within_recorded_baseline(
     )
 
 
+GROUP_LISTINGS_BEFORE_FIRST_WRITE = {
+    "fsspec": 7,
+    "obstore": 3,
+}  # measured on 7e6dfe32, three runs each
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("driver", sorted(GROUP_LISTINGS_BEFORE_FIRST_WRITE))
+def test_resumed_first_write_of_an_absent_group_costs_one_listing_of_the_group(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, driver: str
+) -> None:
+    """Before the first write of a group a resume lists the group once more than before, to find a key under it."""
+    for name, value in S3_ENV.items():
+        monkeypatch.setenv(name, value)
+    for day in range(1, 4):
+        values = np.full((1, 10, 10), float(day), dtype="float32")
+        coords = {"time": [np.datetime64(f"2024-01-{day:02d}", "ns")]}
+        coords |= {"lat": np.arange(10.0), "lon": np.arange(10.0)}
+        xr.Dataset({"precipitation": (("time", "lat", "lon"), values)}, coords=coords).to_netcdf(
+            tmp_path / f"day{day}.nc", engine="h5netcdf"
+        )
+    bucket = f"absent-group-{uuid.uuid4().hex[:12]}"
+    with CountingMotoServer() as server:
+        monkeypatch.setenv("FIRECUBE_ENDPOINT_URL", server.endpoint)
+        boto3.client("s3", endpoint_url=server.endpoint, region_name="us-east-1").create_bucket(
+            Bucket=bucket
+        )
+        S3FileSystem.clear_instance_cache()
+        driver_calls = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver])
+        argv = ["ingest", "precip_daily", "--input-data", tmp_path.as_uri()]
+        argv += ["--target", f"s3://{bucket}/cube.zarr", "--product-name", "p"]
+        argv += ["--storage-type", "s3", "--storage-driver", driver, "--write-mode", "direct"]
+        argv += ["--option", "no_progress=true", "--option", "resume_existing=true"]
+
+        result = CliRunner().invoke(cli, argv)
+
+        assert result.exit_code == 0, result.output
+        requests = list(server.requests)
+    first_write = next(
+        i
+        for i, (op, keys) in enumerate(requests)
+        if op == "PutObject" and keys[0].startswith("cube.zarr/default/")
+    )
+    listings = [
+        keys[0]
+        for op, keys in requests[:first_write]
+        if op.startswith("ListObjects") and re.match(r"cube\.zarr/default(/|$)", keys[0])
+    ]
+    # One driver find is two requests on fsspec (s3fs lists, then lists again after a failed HEAD) and one on obstore.
+    increment = {"fsspec": 2, "obstore": 1}[driver]
+    assert len(listings) == GROUP_LISTINGS_BEFORE_FIRST_WRITE[driver] + increment, (
+        first_write,
+        listings,
+    )
+    assert driver_calls.touching(r"cube\.zarr/default/?$", "find") == 1, "group find calls"
+
+
 @pytest.mark.unit
 def test_fsspec_append_cost_per_prior_run_is_checked_in_the_default_lane(
     monkeypatch: pytest.MonkeyPatch,

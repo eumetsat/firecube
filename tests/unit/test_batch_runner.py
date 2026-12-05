@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
@@ -245,13 +245,16 @@ def test_seed_staged_metadata_re_raises_staged_metadata_error() -> None:
         )
 
 
-def test_seed_staged_metadata_swallows_other_exceptions() -> None:
+def test_seed_staged_metadata_raises_other_exceptions() -> None:
     ctx = SimpleNamespace(storage=SimpleNamespace(output=object()))
     logger = MagicMock()
 
-    with patch(
-        "firecube.ingestor.runtime.zarr.staged_metadata.seed_staged_store_metadata",
-        side_effect=Exception("boom"),
+    with (
+        patch(
+            "firecube.ingestor.runtime.zarr.staged_metadata.seed_staged_store_metadata",
+            side_effect=RuntimeError("boom"),
+        ),
+        pytest.raises(RuntimeError, match="boom"),
     ):
         seed_staged_metadata_for_batch(
             ctx=ctx,
@@ -264,4 +267,7 @@ def test_seed_staged_metadata_swallows_other_exceptions() -> None:
             logger=logger,
         )
 
-    logger.debug.assert_called_with("Staged metadata seeding skipped: %s", ANY)
+    assert not any(
+        call.args and call.args[0] == "Staged metadata seeding skipped: %s"
+        for call in logger.debug.call_args_list
+    )

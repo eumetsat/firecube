@@ -886,7 +886,9 @@ def append_time_groups(
     order = order if order is not None else AppendOrder()
     resume_svc = AppendResumeService(
         read_source_uri=read_source_uri,
-        resume_existing=resume_existing,
+        # A force-reingest also writes onto a stored product. The service's
+        # state-aware skip runs only under resume_existing without force (below).
+        resume_existing=resume_existing or force_reingest,
         append_dim=append_dim,
         chunk_shape=chunk_shape,
         shard_shape=shard_shape,
@@ -898,6 +900,7 @@ def append_time_groups(
         storage_config=storage_config,
         read_zarr_store=resume_zarr_store or zarr_store,
         coordinates=order.coordinates,
+        final_target_uri=final_target_uri,
     )
     writer = AppendWriteExecutor(
         zarr_store=zarr_store,

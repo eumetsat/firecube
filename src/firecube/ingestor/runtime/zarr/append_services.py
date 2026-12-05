@@ -31,6 +31,7 @@ import xarray as xr
 
 from firecube.core.storage.session import StorageSession, storage_config_from_binding
 from firecube.core.time.calendar import is_calendar_valued
+from firecube.core.uris import storage_uri_from_target
 from firecube.core.zarr._coord_common import live_child_group
 from firecube.core.zarr.guard.chunk_geometry import chunk_index_to_region
 from firecube.core.zarr.time_decode import (
@@ -44,6 +45,7 @@ from firecube.ingestor.errors import (
     DuplicateExistingTimestampsError,
     InsertRefusedError,
     IntegrityGuardError,
+    ResumeConflictError,
 )
 from firecube.ingestor.runtime.zarr.alignment import AlignmentMonitor
 from firecube.ingestor.runtime.zarr.append_order import StoredCoordinates, normalise_store_uri
@@ -316,8 +318,18 @@ class AppendResumeService:
         read_zarr_store: ZarrStoreHandle | None = None,
         time_dim_name: str | None = None,
         coordinates: StoredCoordinates | None = None,
+        final_target_uri: str | None = None,
     ) -> None:
+        """Bind the service to one append call.
+
+        Args:
+            resume_existing: The run writes onto a stored product; the first write of a group
+                that reads as absent then lists the group first.
+            final_target_uri: The store that listing reads, through ``resume_session`` or
+                ``session``; ``None`` lists ``read_source_uri``.
+        """
         self._coordinates = coordinates
+        self._final_target_uri = final_target_uri
         self._read_source_uri = read_source_uri
         self._write_target_uri: str | None = None
         self._read_zarr_store = read_zarr_store
@@ -426,6 +438,8 @@ class AppendResumeService:
             )
             self.mode = "a"
         else:
+            if self._resume_existing:
+                self._refuse_keys_under_absent_group(str(group))
             self.mode = "w"
             if self._chunk_shape and self._append_dim in self._chunk_shape:
                 self.chunk_len = int(self._chunk_shape[self._append_dim])
@@ -530,6 +544,7 @@ class AppendResumeService:
             )
             return exists, dim_names, shape, chunks
 
+        # Only a missing node reads as absent; any other read error propagates.
         try:
             var_dims_list: list[str] = [str(dim) for dim in getattr(ds[primary_var], "dims", ())]
             dim_names, shape, chunks = _read_array_meta_from_store(
@@ -539,8 +554,39 @@ class AppendResumeService:
                 sharded=self._shard_shape is not None or self._sharding,
             )
             return True, dim_names, shape, chunks
-        except Exception:
+        except (FileNotFoundError, KeyError):
             return False, None, None, None
+
+    def _refuse_keys_under_absent_group(self, group: str) -> None:
+        """Refuse to restart a non-root group that reads as absent but holds keys on the target.
+
+        One driver listing of the group decides; a listing error propagates and never reads as absence.
+
+        Raises:
+            ResumeConflictError: A key exists under the group on the listed store.
+            ValueError: No store URI or storage session is bound to list the group.
+        """
+        group_path = group.strip("/")
+        if not group_path:
+            return
+        target = self._final_target_uri or self._read_source_uri
+        session = self._resume_session
+        if target is None or session is None:
+            raise ValueError(
+                f"A resume or force-reingest that writes group {group_path!r} first needs a "
+                "store URI and a storage session to list the group"
+            )
+        group_uri = storage_uri_from_target(target).join(group_path)
+        first_key = next(iter(session.find(group_uri)), None)
+        if first_key is None:
+            return
+        raise ResumeConflictError(
+            f"Group {group_path!r} at {group_uri.to_str()} has no readable metadata of its "
+            f"primary array but holds stored keys, {first_key.to_str()} among them. The run "
+            "would restart the group over them, so it stops. Restore the group's metadata or "
+            "remove its keys. A resume needs list permission on the target to tell an absent "
+            "group from an unreadable one."
+        )
 
     def _effective_chunk(
         self,
