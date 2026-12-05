@@ -98,6 +98,8 @@ List the runs of the product. The list holds one `adopt` run with the status `co
 | `product … already has a control plane; nothing to adopt` (exit 0) | The store is a product already. The command wrote no run. | None. |
 | `Product label 'other' is refused` (exit 2) | The store records another label. | Pass the recorded label. See [Product Label](../../concepts/product-label.md). |
 | `Cannot run adopt for product …: active write claim(s) exist` (exit 1) | Another process holds a claim on the store. | Stop that process. If none runs, see [Clear A Blocking Claim](../recover/clear-a-blocking-claim.md). |
+| `name more than one label, …, and the product has no label stamp` | The run records of the store name two labels, and `--product-name` is neither. | Pass one of the labels that the message names. |
+| `No recovery command runs on a store with no label stamp whose records name several labels` | A run that has not ended or a held claim blocks the label. No command can release it on this store. | Stop its process. Remove every record and directory that the message names, including attempt markers. Then run `firecube adopt --product-name` again with the label that the message names. |
 | `No index record found` (exit 1, from `firecube zarr index show`) | The adoption writes no resolved-index record. | Run `firecube zarr index rebuild`. See [Rebuild The Resolved Index](resolved-index/rebuild.md). |
 | `records no product label. Record one with firecube adopt` (exit 2) | A command found a store that records no label. | Run `firecube adopt` on the store. Then run the command again. |
 

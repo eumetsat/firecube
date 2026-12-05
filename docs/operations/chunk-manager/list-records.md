@@ -138,6 +138,7 @@ Each item of the Python result is a [`SpanInfo`][firecube.SpanInfo].
 | `Invalid value: Expected START:END format` (exit 2) | The value of `--time-range` has no start and end. | Write the range as `START:END`. |
 | `Cannot apply a time-range filter` | A span records bounds that are not Gregorian dates, such as Feb 30 of a `360_day` calendar. | Omit `--time-range`. Select with `--pattern` or `--meta`. |
 | `No chunks found matching criteria.` | No record passes the filters. | Widen the filters. Add `--include-replaced` to see failed runs. |
+| `Warning: duplicate active spans in group …` | Two active spans of one group cover the same slots. | Ingest the slots again with `--option force_reingest=true`. |
 
 ## What's Next
 

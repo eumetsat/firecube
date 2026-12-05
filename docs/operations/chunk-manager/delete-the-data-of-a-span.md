@@ -148,6 +148,7 @@ print(ds[\"firecube_timestamp_state\"].values.tolist())
 | `is already replaced by an in-place fill` in `Warnings` | An earlier run filled the span. The command skipped it. | Add `--force` only to fill the span again. |
 | `is not time-chunk aligned; rerun with --force` in `Errors` (exit 1) | The span does not map to whole chunks. | Add `--force` only if the expanded deletion is acceptable. Preview it first. |
 | `shares physical chunks with other active spans` in `Errors` (exit 1) | A forced deletion also destroys another span. | Run `--force --dry-run`. Read the `WARNING` line of each span. Then add `--yes-i-really-mean-it`. |
+| `hold data in arrays the deletion writes` in `Errors` (exit 1) | Another active span stores data in the same arrays over the same slots. The deletion would delete its data. | Ingest the slots again with `--option force_reingest=true`. |
 | `does not contain expected time dimension` | The cube uses a custom time dimension. | Pass `--time-dim <name>` with the name that the cube uses. |
 | `explicit time dimension … contradicts` | `--time-dim` differs from the span record or the cube. | Leave out `--time-dim`. |
 | `Errors: <n>` after the counts (exit 1) | A payload change failed. The command recorded nothing for that span. | Run `firecube chunks list`. Fix the cause. Run the command again. |
