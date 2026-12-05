@@ -85,9 +85,10 @@ def adopt(
     it records none. A store that records another label is refused. A store with no
     label stamp whose runs name several labels gets the label when --product-name is
     one of them; its runs are not rewritten. Adopting a Zarr
-    format 2 store prints a warning, because Firecube cannot append to it. A group
-    below the root that holds its own consolidated metadata image keeps it, and adopt
-    prints one warning that names the group.
+    format 2 store prints a warning, because Firecube cannot append to it. When adopt
+    enrolls the store, a group below the root that holds its own consolidated metadata
+    image keeps it, and adopt prints one warning that names the group. A store that is
+    already a product prints no such warning.
 
     With --format json the progress lines go to stderr. --dry-run reports the run and
     the label it would record and writes nothing. Adopt asks for confirmation in a

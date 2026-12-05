@@ -567,6 +567,15 @@ def test_adopt_names_a_group_image_in_one_line_and_removes_nothing(tmp_path: Pat
     assert {p.relative_to(store): p.read_bytes() for p in store.rglob("zarr.json")} == documents
 
 
+def test_adopt_help_says_the_group_image_warning_comes_when_adopt_enrolls_the_store() -> None:
+    """A repeat adopt on a product prints no such warning, so the help must not promise it unqualified."""
+    paragraphs = [" ".join(p.split()) for p in _fc("adopt", "--help").output.split("\n\n")]
+
+    warning = [p for p in paragraphs if "names the group" in p]
+    assert len(warning) == 1, paragraphs
+    assert "enrolls the store" in warning[0], warning[0]
+
+
 @pytest.mark.parametrize(
     ("image", "stale"),
     [(None, False), ("root", True), ("group", True)],
