@@ -36,8 +36,8 @@ def run_left_consolidated_image_stale(
 ) -> bool:
     """Return whether a Zarr run grew arrays beside a consolidated image it did not refresh.
 
-    Reads the root `zarr.json`, then the `zarr.json` of each written group and of its parents,
-    one GET each. Reads nothing unless a successful batch grew an array.
+    Reads the root `zarr.json`, then the `zarr.json` of each group the run grew and of its
+    parents, one GET each. A growing batch whose coverage names no group counts all its groups. Reads nothing unless a successful batch grew an array.
 
     Args:
         ctx: The run's context; its output session names the store.
@@ -72,13 +72,27 @@ def _grew_arrays(result: PipelineResult) -> bool:
     )
 
 
+def _grown_groups(result: PipelineResult) -> list[str]:
+    """Return the groups named by the result's coverage, or the batch's groups when it names none.
+
+    A group that received only static intents is absent from coverage, so empty coverage falls back.
+    """
+    coverage = result.metrics.get("coverage") or []
+    groups = [
+        str(entry["group"])
+        for entry in coverage
+        if isinstance(entry, dict) and entry.get("group") is not None
+    ]
+    return groups or [str(group) for group in result.batch.groups]
+
+
 def _image_documents(results: Iterable[PipelineResult]) -> list[str]:
-    """Return the root `zarr.json` first, then that of each group a growing batch wrote and of its parents."""
+    """Return the root `zarr.json` first, then that of each group a growing batch grew and of its parents."""
     nodes: set[str] = set()
     for result in results:
         if not _grew_arrays(result):
             continue
-        for group in result.batch.groups:
+        for group in _grown_groups(result):
             parts = [part for part in str(group).split("/") if part]
             nodes.update("/".join(parts[:depth]) for depth in range(1, len(parts) + 1))
     return [_NODE_DOCUMENT, *(f"{node}/{_NODE_DOCUMENT}" for node in sorted(nodes))]

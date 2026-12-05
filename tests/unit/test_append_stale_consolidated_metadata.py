@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import warnings
@@ -29,8 +30,10 @@ import zarr
 from click.testing import CliRunner, Result
 from zarr.storage import LocalStore
 
+from firecube.cli._stale_image import warn_if_consolidated_image_is_stale
 from firecube.cli.main import cli
 from firecube.core.config import StorageConfig
+from firecube.core.controlplane.types import SpanCoverage
 from firecube.core.filesystem.store_factory import create_zarr_store
 from firecube.ingestor.errors import AppendOverwriteRefused
 from firecube.ingestor.registry import loader as _loader
@@ -586,3 +589,54 @@ def test_a_run_that_grew_arrays_beside_a_consolidated_image_is_flagged_stale(
     ctx = SimpleNamespace(output_format="zarr", storage=SimpleNamespace(output=output))
 
     assert run_left_consolidated_image_stale(cast(Any, ctx), [grew]) is stale
+
+
+def _coverage_entry(group: str, shape: str) -> dict[str, Any]:
+    """A coverage entry as the engine builds it: DirectZarr from ``SpanCoverage``, GenericZarr by the append services."""
+    if shape == "generic_zarr":
+        return {
+            "group": group,
+            "arrays": ["value"],
+            "time_index_ranges": [[0, 5]],
+            "aligned": True,
+            "state_array": f"{group}/firecube_timestamp_state",
+            "state_deleted_value": 2,
+            "time_min": None,
+            "time_max": None,
+            "time_dim_name": "timestamp",
+        }
+    return dataclasses.asdict(
+        SpanCoverage(group=group, arrays=["value"], time_index_ranges=[[0, 5]])
+    )
+
+
+@pytest.mark.parametrize("shape", ["direct_zarr", "generic_zarr"])
+def test_a_current_image_in_an_untouched_group_is_not_flagged_stale(
+    tmp_path: Path, shape: str
+) -> None:
+    """The scan covers the root and the groups the result's coverage names, not every group of the batch."""
+    store = tmp_path / "p.zarr"
+    for group in ("obs", "side"):
+        _dataset(_times()).to_zarr(
+            str(store), group=group, mode="a", zarr_format=3, consolidated=False
+        )
+    zarr.consolidate_metadata(str(store), path="side")
+    batch = PipelineBatch(batch_id="b0", data_path=tmp_path, groups=["obs", "side"])
+    metrics = {"zarr": {"arrays_grew": True}, "coverage": [_coverage_entry("obs", shape)]}
+    grew = PipelineResult(batch=batch, metrics=metrics)
+    output = make_local_session(str(store))
+    ctx = SimpleNamespace(output_format="zarr", storage=SimpleNamespace(output=output))
+
+    assert run_left_consolidated_image_stale(cast(Any, ctx), [grew]) is False
+
+
+def test_rendered_warning_names_the_refresh_command_with_the_target(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Guard: the operator is told which command refreshes the image, and of which store."""
+    result = cast(Any, SimpleNamespace(metrics={"zarr": {"stale_consolidated_image": True}}))
+
+    with caplog.at_level(logging.WARNING, logger="firecube.cli"):
+        assert warn_if_consolidated_image_is_stale(result, "file:///data/p.zarr")
+
+    assert "firecube zarr metadata consolidate --target file:///data/p.zarr" in caplog.text
