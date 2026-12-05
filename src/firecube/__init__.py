@@ -77,6 +77,7 @@ if TYPE_CHECKING:
         RunInfo,
         RunProducer,
         SpanInfo,
+        SpanListing,
         UnfinishedRuns,
     )
     from firecube.core.discovery import DiscoveryRequest, SourceItem, discover
@@ -236,6 +237,7 @@ __all__ = [
     "SpanDeletionPlan",
     "SpanDeletionResult",
     "SpanInfo",
+    "SpanListing",
     "StaleClaimSweep",
     "StaleRunSweep",
     "StorageDriverConfig",
@@ -349,6 +351,7 @@ _LAZY_TARGETS: dict[str, str] = {
     "SpanDeletionPlan": "firecube._api.chunks",
     "SpanDeletionResult": "firecube._api.chunks",
     "SpanInfo": "firecube.core.controlplane.types",
+    "SpanListing": "firecube.core.controlplane.types",
     "StaleClaimSweep": "firecube._api.chunks",
     "StaleRunSweep": "firecube._api.chunks",
     "StorageDriverConfig": "firecube.core.storage.driver_config",

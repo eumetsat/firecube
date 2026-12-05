@@ -176,6 +176,18 @@ def _slice_dedupe_key(
     return (product, group, t_min, t_max, slot_ranges)
 
 
+def _wanted_meta(meta: dict[str, Any] | None, **values: str | None) -> dict[str, Any] | None:
+    """Add each value that is not None to `meta`; None when one contradicts `meta`."""
+    wanted = dict(meta or {})
+    for name, value in values.items():
+        if value is None:
+            continue
+        if wanted.get(name, value) != value:
+            return None
+        wanted[name] = value
+    return wanted
+
+
 def _has_active_span_slice_collision(chunks: list[SpanInfo]) -> bool:
     """Return ``True`` when two or more active spans share a slice key.
 
@@ -1041,13 +1053,9 @@ class ChunkManager:
             UnparseableSpanBoundsError: `refuse_unparseable` is set and a time filter meets
                 span bounds that do not parse.
         """
-        wanted = dict(meta or {})
-        for name, value in (("group", group), ("plugin", plugin), ("run_id", run_id)):
-            if value is None:
-                continue
-            if wanted.get(name, value) != value:
-                return ()
-            wanted[name] = value
+        wanted = _wanted_meta(meta, group=group, plugin=plugin, run_id=run_id)
+        if wanted is None:
+            return ()
         chunks = self.repo.list_chunks(
             pattern=pattern,
             product=product,
@@ -1063,6 +1071,48 @@ class ChunkManager:
             filter_fn=filter_fn,
             refuse_unparseable=refuse_unparseable,
         )
+        return self._deduped(chunks)
+
+    def list_spans_with_duplicates(
+        self,
+        *,
+        product: str,
+        group: str | None = None,
+        plugin: str | None = None,
+        time_overlaps: tuple[str, str] | None = None,
+        include_replaced: bool = False,
+        pattern: str | None = None,
+        before: datetime | None = None,
+        after: datetime | None = None,
+        chunk_type: str | None = None,
+        meta: dict[str, Any] | None = None,
+        refuse_unparseable: bool = False,
+    ) -> tuple[tuple[SpanInfo, ...], tuple[tuple[SpanInfo, SpanInfo], ...]]:
+        """Return `list_spans` of these filters and the duplicate active spans, from one read.
+
+        The duplicates are found among the spans every filter but `pattern` admits, before
+        one span of a slice is left out.
+        """
+        wanted = _wanted_meta(meta, group=group, plugin=plugin)
+        if wanted is None:
+            return (), ()
+        swept: list[SpanInfo] = []
+        chunks = self.repo._projection.list_chunks(
+            pattern=pattern,
+            product=product,
+            before=before,
+            after=after,
+            chunk_type=chunk_type,
+            include_replaced=include_replaced,
+            meta=wanted or None,
+            time_overlaps=time_overlaps,
+            refuse_unparseable=refuse_unparseable,
+            before_pattern=swept,
+        )
+        return self._deduped(chunks), tuple(_overlapping_active_spans(swept))
+
+    def _deduped(self, chunks: list[SpanInfo]) -> tuple[SpanInfo, ...]:
+        """Return `chunks` with one active span kept of each slice, the latest-started run's."""
         run_started_at_by_id = (
             self._build_run_started_at_lookup(chunks)
             if _has_active_span_slice_collision(chunks)
@@ -1127,15 +1177,6 @@ class ChunkManager:
         """
         return tuple(
             self.repo.list_chunks(product=product, chunk_type="span", meta={"run_id": run_id})
-        )
-
-    def overlapping_active_spans(self, *, product: str) -> tuple[tuple[SpanInfo, SpanInfo], ...]:
-        """Return each pair of active spans of one group that store a common slot, older first.
-
-        It reads every active span, so it finds a duplicate that `list_spans` leaves out.
-        """
-        return tuple(
-            _overlapping_active_spans(self.repo.list_chunks(product=product, chunk_type="span"))
         )
 
     def slot_coverage(

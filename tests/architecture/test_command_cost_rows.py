@@ -205,7 +205,6 @@ _CALLER_ROWS = """
     _api/chunks.py | ProductChunks.delete_span_plan | list_spans
     _api/parquet.py | _list_parquet_files | find
     cli/chunks/_claims.py | list_cmd | held_claims
-    cli/chunks/_list.py | list_cmd | list_spans
     cli/chunks/_runs.py | list_cmd | list_runs
     cli/release/_inspect.py | list_cmd | list_releases
     cli/snapshot/_inspect.py | list_cmd | list_snapshots
@@ -241,7 +240,7 @@ _CALLER_ROWS = """
     core/controlplane/manager.py | ChunkManager.latest_key_writes | scan_runs
     core/controlplane/manager.py | ChunkManager.list_runs | list_runs
     core/controlplane/manager.py | ChunkManager.list_spans | list_chunks
-    core/controlplane/manager.py | ChunkManager.overlapping_active_spans | list_chunks
+    core/controlplane/manager.py | ChunkManager.list_spans_with_duplicates | list_chunks
     core/controlplane/manager.py | ChunkManager.slot_coverage | list_spans
     core/controlplane/manager.py | ChunkManager.spans_of_run | list_chunks
     core/controlplane/manager.py | ChunkManager.spans_overlapping | list_chunks

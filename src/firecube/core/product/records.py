@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         RunInfo,
         RunProducer,
         SpanInfo,
+        SpanListing,
         UnfinishedRuns,
     )
     from firecube.core.product.open import Product
@@ -1134,29 +1135,84 @@ class ProductRecords:
         spans = self._product.manager.spans_of_run(product=self._product.label, run_id=run_id)
         return _oldest_first(spans, lambda span: span.timestamp)
 
-    def overlapping_active_spans(self) -> tuple[tuple[SpanInfo, SpanInfo], ...]:
-        """Return each pair of active spans of one group that store a common slot.
+    def list_spans_with_duplicates(
+        self,
+        *,
+        group: str | None = None,
+        plugin: str | None = None,
+        time_overlaps: tuple[str, str] | None = None,
+        include_replaced: bool = False,
+        pattern: str | None = None,
+        before: datetime | None = None,
+        after: datetime | None = None,
+        chunk_type: str | None = None,
+        meta: dict[str, Any] | None = None,
+        refuse_unparseable: bool = False,
+    ) -> SpanListing:
+        """Return the records `list_spans` returns and the duplicate active spans, from one read.
 
-        Two such spans are duplicates: their shared chunks hold the data of only one of them.
-        A force-reingest of those slots replaces both. `list_spans` can leave one of the two out.
+        Two active spans of one group that store a common slot are duplicates.
+        `list_spans` can leave one of the two out; `duplicates` names both.
+        The duplicates are searched among the spans that every filter except `pattern` admits.
+        `pattern` narrows the listing only, so a pair is named even when it matches one span.
+        With `include_replaced`, a later overwrite trims a span's slots before the comparison.
+
+        Args:
+            group: Keep only records of this group.
+            plugin: Keep only records of this plugin.
+            time_overlaps: Keep only spans whose data time overlaps `(start, end)`, ISO 8601.
+            include_replaced: Keep records already marked replaced too.
+            pattern: A glob over the record keys of the listing.
+            before: Keep only records written before this time.
+            after: Keep only records written after this time.
+            chunk_type: Keep only records of this type, such as `span` or `chunk`.
+            meta: Keep only records whose metadata holds each of these values.
+            refuse_unparseable: Raise on span bounds that do not parse instead of leaving them out.
 
         Returns:
-            The pairs, each older span first, oldest pair first by its older span.
+            The listing, oldest first, and the duplicate pairs, each older span first.
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            UnparseableSpanBoundsError: `refuse_unparseable` is set and a time filter meets
+                span bounds that do not parse.
 
         Examples:
+            Count the records and name each pair of duplicate active spans:
+
             ```python
+            # Example: list-spans-with-duplicates
+            import pathlib
+
             import firecube
 
-            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
-                for older, newer in product.records.overlapping_active_spans():
+            target = (pathlib.Path.cwd() / "out" / "quickstart_plugin_out.zarr").as_uri()
+            with firecube.open_product(target, format="zarr") as product:
+                listing = product.records.list_spans_with_duplicates()
+                print(len(listing.spans), len(listing.duplicates))
+                for older, newer in listing.duplicates:
                     print(older.meta["group"], older.meta["run_id"], newer.meta["run_id"])
             ```
         """
-        pairs = self._product.manager.overlapping_active_spans(product=self._product.label)
-        return _oldest_first(pairs, lambda pair: pair[0].timestamp)
+        from firecube.core.controlplane.types import SpanListing
+
+        spans, pairs = self._product.manager.list_spans_with_duplicates(
+            product=self._product.label,
+            group=group,
+            plugin=plugin,
+            time_overlaps=time_overlaps,
+            include_replaced=include_replaced,
+            pattern=pattern,
+            before=before,
+            after=after,
+            chunk_type=chunk_type,
+            meta=meta,
+            refuse_unparseable=refuse_unparseable,
+        )
+        return SpanListing(
+            spans=_oldest_first(spans, lambda span: span.timestamp),
+            duplicates=_oldest_first(pairs, lambda pair: pair[0].timestamp),
+        )
 
     def has_active_spans(self, *, plugin: str | None = None) -> bool:
         """Tell whether the product holds an active span, of `plugin` when it is given.

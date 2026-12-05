@@ -99,6 +99,18 @@ def _subtract_from_span_payload(record: dict[str, Any], overwrites: list[list[in
     payload["timestamps_written"] = sum(end - start + 1 for start, end in remaining)
 
 
+def _trimmed_copies(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy `records`, then trim each active span's copy by the overwrites recorded after it."""
+    copies = [
+        {**record, "span": dict(record["span"])}
+        if isinstance(record.get("span"), dict)
+        else dict(record)
+        for record in records
+    ]
+    _apply_overwrite_ranges_to_active_coverage({str(n): copy for n, copy in enumerate(copies)})
+    return copies
+
+
 def _group_scope(scope: Scope) -> Scope:
     """The scope of every span of the group a touching scope asks about."""
     assert scope.touching is not None
@@ -179,7 +191,13 @@ class ManifestProjection:
         filter_fn: Callable[[SpanInfo], bool] | None = None,
         refuse_unparseable: bool = False,
         touching: tuple[str, int, int] | None = None,
+        before_pattern: list[SpanInfo] | None = None,
     ) -> list[SpanInfo]:
+        """Return the records every filter admits, newest first.
+
+        `before_pattern` receives each record that every filter but `pattern` admits. A record
+        read from history goes there with its span coverage trimmed by later overwrites.
+        """
         chunks: list[SpanInfo] = []
         unparseable: list[tuple[str, str, str]] = []
         time_fields = bool(time_min_after or time_max_before or time_overlaps)
@@ -214,11 +232,18 @@ class ManifestProjection:
                 # (its active record and the "replaced" copy written later).
                 records = self._load_history_records(item, latest_per_key=include_replaced)
             control_uri = StorageUri.parse(self._repo._manifest_uri_for_product(item))
-            for record in records:
+            # The current state is trimmed already; history is not.
+            trimmed = (
+                _trimmed_copies(records)
+                if before_pattern is not None and not current_only
+                else None
+            )
+            for n, record in enumerate(records):
                 chunk = record_to_chunk_info(item, record, control_uri)
                 if chunk_type is None and chunk.chunk_type == "run":
                     continue
-                if pattern and not self._repo._matches_pattern(chunk.key, pattern):
+                matched = not pattern or self._repo._matches_pattern(chunk.key, pattern)
+                if not matched and before_pattern is None:
                     continue
                 if chunk_type and chunk.chunk_type != chunk_type:
                     continue
@@ -246,13 +271,23 @@ class ManifestProjection:
                     continue
                 if after and chunk.datetime <= after:
                     continue
+                # A record the pattern leaves out is never refused, only left out.
                 if (
                     time_fields
                     and refuse_unparseable
-                    and not self._passes_time_filters(chunk, **time_args, unparseable=unparseable)
+                    and not self._passes_time_filters(
+                        chunk, **time_args, unparseable=unparseable if matched else None
+                    )
                 ):
                     continue
-                chunks.append(chunk)
+                if before_pattern is not None:
+                    before_pattern.append(
+                        chunk
+                        if trimmed is None
+                        else record_to_chunk_info(item, trimmed[n], control_uri)
+                    )
+                if matched:
+                    chunks.append(chunk)
 
         self._repo._refuse_unparseable_spans(unparseable)
         chunks.sort(key=lambda c: c.timestamp, reverse=True)

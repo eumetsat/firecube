@@ -500,6 +500,7 @@ def test_firecube_exports_exactly_the_public_surface_and_drops_the_release_reade
         "SnapshotRecord",
         "SnapshotRestoreResult",
         "SpanInfo",
+        "SpanListing",
         "StorageDriverConfig",
         "StorageUri",
         "UnfinishedRuns",

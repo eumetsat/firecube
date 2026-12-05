@@ -394,6 +394,7 @@ class _StacSpans:
 
     def slice_meta(self, ctx):
         meta = super().slice_meta(ctx)  # pyright: ignore[reportAttributeAccessIssue]
+        meta |= {"time_min": "2025-06-02T00:00:00Z", "time_max": "2025-06-03T00:00:00Z"}
         variant = os.environ.get("FORCE_REINGEST_VARIANT")
         if variant:
             meta["variant"] = variant
@@ -582,6 +583,107 @@ def test_chunks_list_names_duplicate_active_spans_and_the_recovery(stac_store):
     assert first in result.output
     assert second in result.output
     assert "force_reingest" in result.output
+
+
+def test_list_spans_with_duplicates_names_both_twins_of_a_pair(stac_store):
+    """The listing hides one twin of an exact-slice pair; the duplicates must still name both."""
+    target, first, second = _two_span_store(stac_store)
+
+    with firecube.open_product(target, format="zarr") as product:
+        listing = product.records.list_spans_with_duplicates()
+
+    assert [{(span.meta or {})["run_id"] for span in pair} for pair in listing.duplicates] == [
+        {first, second}
+    ]
+    assert len(listing.spans) == 1, "the listing is the deduplicated one"
+
+
+def test_chunks_list_prints_no_duplicates_warning_when_the_filters_select_neither_twin(
+    stac_store,
+):
+    """A group filter naming another group selects no span of the pair, so it warns of none."""
+    target, first, second = _two_span_store(stac_store)
+
+    result = CliRunner().invoke(cli, ["chunks", "list", "-t", target, "--meta", "group=other"])
+
+    assert result.exit_code == 0, result.output
+    assert "duplicate" not in result.output.lower(), result.output
+    assert first not in result.output and second not in result.output
+
+
+def test_chunks_list_pattern_matching_one_twin_still_warns_of_the_duplicates_pair(stac_store):
+    """Regression guard: the twin the pattern leaves out is still named, since it holds the data."""
+    target, first, second = _two_span_store(stac_store)
+
+    result = CliRunner().invoke(
+        cli, ["chunks", "list", "-t", target, "--pattern", f"span_{second}_*"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "duplicate" in result.output.lower(), result.output
+    assert first in result.output and second in result.output
+
+
+def test_list_spans_with_duplicates_include_replaced_does_not_pair_a_trimmed_span_with_its_overwriter(
+    tmp_path,
+):
+    """A span trimmed by an overwrite marker is not paired with the span that overwrote it.
+
+    The store is the legacy shape, built through the manager: raw history keeps the old span at
+    slots 0-9 and the overwriter at 4-5 with ``overwrites_index_ranges``, as a v0.1.8 recorder
+    left it. The listing has to apply the trim before it sweeps for duplicates.
+    """
+    product_name = "test_product"
+    out = str(tmp_path / product_name)
+    manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
+    _record_completed_span_run(
+        manager,
+        product=product_name,
+        run_id="old",
+        group="g",
+        time_index_ranges=[[0, 9]],
+        **_BOUNDS,
+    )
+    _start_run(manager, product=product_name, run_id="carrier", output_path=out)
+    manager.record_span(
+        product=product_name,
+        run_id="carrier",
+        batch_id="b0",
+        group="g",
+        status="active",
+        coverage=SpanCoverage(
+            group="g",
+            arrays=["g/FWI"],
+            time_index_ranges=[[4, 5]],
+            time_min=_BOUNDS["time_min"],
+            time_max=_BOUNDS["time_max"],
+        ),
+        meta={
+            "plugin": "test_product",
+            "group": "g",
+            "overwrites_index_ranges": [[4, 5]],
+            **_BOUNDS,
+        },
+    )
+    manager.record_run_terminal(
+        product=product_name,
+        run_id="carrier",
+        output_path=out,
+        output_format="zarr",
+        size=1,
+        meta={"plugin": "test_product"},
+        status="complete",
+    )
+    raw = manager.repo.list_chunks(product=product_name, chunk_type="span", include_replaced=True)
+    manager.close()
+    first, second = (set(range(a, b)) for span in raw for a, b in span.slot_ranges[:1])
+    assert len(raw) == 2 and first & second, "the raw history has no overlap to trim away"
+
+    with firecube.open_product((tmp_path / product_name).as_uri(), format="zarr") as product:
+        listing = product.records.list_spans_with_duplicates(include_replaced=True)
+
+    assert len(listing.spans) == 2
+    assert listing.duplicates == ()
 
 
 def test_force_reingest_first_time_no_prior_spans_does_not_raise(temp_workspace):

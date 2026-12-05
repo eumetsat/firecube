@@ -315,6 +315,8 @@ Each definition type and the function `discover` has one entry, on the page that
 
 ::: firecube.SpanInfo
 
+::: firecube.SpanListing
+
 ::: firecube.ClaimInfo
 
 ::: firecube.RunProducer

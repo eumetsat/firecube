@@ -33,10 +33,9 @@ def _duplicate_spans_warning(label: str, older: SpanInfo, newer: SpanInfo) -> st
     newer_run = (newer.meta or {}).get("run_id")
     return (
         f"Warning: duplicate active spans in group {group} of product {label}: "
-        f"the spans of runs {older_run} and {newer_run} cover the same slots. "
-        "They share chunks, so chunks delete-span refuses either span alone. "
-        "Ingest these slots again with --option force_reingest=true on this Firecube "
-        "version to replace both spans with one."
+        f"the spans of runs {older_run} and {newer_run} store common slots. "
+        "The listing can leave one of the two out. "
+        "Ingest these slots again with --option force_reingest=true on this Firecube version."
     )
 
 
@@ -134,11 +133,12 @@ def list_cmd(
     rows: list[tuple[Product, SpanInfo]] = []
     # Two patterns can match one key. A key is unique within its store only.
     seen: set[tuple[Product, str]] = set()
+    # Each pattern's read finds the same pairs; each pair is warned of once.
+    duplicates: dict[tuple[Product, str, str], tuple[SpanInfo, SpanInfo]] = {}
     for p in pattern or (None,):
-        matched = [
-            (product, chunk)
-            for product in products
-            for chunk in product.records.list_spans(
+        matched: list[tuple[Product, SpanInfo]] = []
+        for product in products:
+            listing = product.records.list_spans_with_duplicates(
                 pattern=p,
                 before=before_dt,
                 after=after_dt,
@@ -148,7 +148,9 @@ def list_cmd(
                 include_replaced=include_replaced,
                 refuse_unparseable=True,
             )
-        ]
+            matched.extend((product, chunk) for chunk in listing.spans)
+            for older, newer in listing.duplicates:
+                duplicates.setdefault((product, older.key, newer.key), (older, newer))
         # Newest first across stores, as one manager's listing orders its products; stable.
         matched.sort(key=lambda row: row[1].timestamp, reverse=True)
         for product, chunk in matched:
@@ -157,9 +159,8 @@ def list_cmd(
             seen.add((product, chunk.key))
             rows.append((product, chunk))
 
-    for product in products:
-        for older, newer in product.records.overlapping_active_spans():
-            click.echo(_duplicate_spans_warning(product.label, older, newer), err=True)
+    for (product, _older_key, _newer_key), (older, newer) in duplicates.items():
+        click.echo(_duplicate_spans_warning(product.label, older, newer), err=True)
 
     if limit:
         rows = rows[:limit]

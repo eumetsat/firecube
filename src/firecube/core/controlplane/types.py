@@ -769,6 +769,20 @@ class SpanInfo:
         return tuple(ranges)
 
 
+@dataclass(frozen=True, slots=True)
+class SpanListing:
+    """A span listing and the duplicate active spans found in the same read.
+
+    Attributes:
+        spans: The records every filter admits, oldest first, as `list_spans` returns them.
+        duplicates: Each pair of active spans of one group that store a common slot.
+            The older span comes first. Pairs are ordered by their older span, oldest first.
+    """
+
+    spans: tuple[SpanInfo, ...]
+    duplicates: tuple[tuple[SpanInfo, SpanInfo], ...]
+
+
 @dataclass
 class DeletionPlan:
     """Plan for chunk deletion operations.

@@ -37,8 +37,9 @@ class _FakeManager:
         self.calls.append(dict(kwargs))
         return list(self._entries)
 
-    def overlapping_active_spans(self, **kwargs) -> tuple:
-        return ()
+    def list_spans_with_duplicates(self, **kwargs) -> tuple:
+        self.calls.append(dict(kwargs))
+        return tuple(self._entries), ()
 
 
 def _span_chunk() -> SpanInfo:
@@ -169,9 +170,9 @@ def test_chunks_list_include_replaced_requests_history_from_manager(monkeypatch)
     seen: dict[str, object] = {}
 
     class _RecordingManager(_FakeManager):
-        def list_spans(self, **kwargs):
+        def list_spans_with_duplicates(self, **kwargs):
             seen.update(kwargs)
-            return super().list_spans(**kwargs)
+            return super().list_spans_with_duplicates(**kwargs)
 
     runner = CliRunner()
     monkeypatch.setattr(
@@ -189,7 +190,7 @@ def test_chunks_list_include_replaced_requests_history_from_manager(monkeypatch)
     assert seen.get("include_replaced") is False
 
 
-def test_chunks_list_warns_on_stderr_of_duplicate_spans_and_leaves_stdout_unchanged(monkeypatch):
+def test_chunks_list_warns_on_stderr_of_duplicates_and_leaves_stdout_unchanged(monkeypatch):
     """The duplicate-span warning names both runs and the recovery, and never reaches stdout."""
     older = _span_chunk()
     older.meta = {"group": "F120", "run_id": "run-old"}
@@ -197,8 +198,8 @@ def test_chunks_list_warns_on_stderr_of_duplicate_spans_and_leaves_stdout_unchan
     newer.meta = {"group": "F120", "run_id": "run-new"}
 
     class _DuplicatesManager(_FakeManager):
-        def overlapping_active_spans(self, **kwargs):
-            return ((older, newer),)
+        def list_spans_with_duplicates(self, **kwargs):
+            return tuple(self._entries), ((older, newer),)
 
     def invoke(manager: _FakeManager):
         monkeypatch.setattr(
@@ -214,6 +215,9 @@ def test_chunks_list_warns_on_stderr_of_duplicate_spans_and_leaves_stdout_unchan
     assert "run-old" in duplicated.stderr and "run-new" in duplicated.stderr
     assert "group F120" in duplicated.stderr
     assert "force_reingest=true" in duplicated.stderr
+    warning = " ".join(duplicated.stderr.split())
+    assert "replace both spans with one" not in warning, warning
+    assert "refuses either span alone" not in warning, warning
     assert duplicated.stdout == clean.stdout
     assert json.loads(duplicated.stdout)[0]["key"] == newer.key
 
