@@ -1101,15 +1101,31 @@ def watched(self, uri, *args, **kwargs):
             os._exit(71)
     return out
 setattr(StorageSession, spec["method"], watched)
+if spec["stale_key"]:
+    import firecube.core.archive.zip.backup_chain as backup_chain
+    prepare = backup_chain._prepare_target
+    def prepare_then_seed(target_path, **kwargs):
+        prepare(target_path, **kwargs)
+        stale = target_path / spec["stale_key"]
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_bytes(b"stale chunk")
+    backup_chain._prepare_target = prepare_then_seed
 uri = StorageUri.from_local_path(Path(spec["target"]))
 with open_product(uri, format="zarr", product_name="LBL", require_label=False) as product:
     restore_archive(product, archive=spec["archive"], archive_path=spec["path"], archive_format="zip")
 """
 
 
-def _restore_killed(archive: Path, target: Path, method: str, key_prefix: str, nth: int) -> int:
-    """Restore `archive` in a child that exits 71 after the `nth` call of `method` under `key_prefix`."""
+def _restore_killed(
+    archive: Path, target: Path, method: str, key_prefix: str, nth: int, stale_key: str = ""
+) -> int:
+    """Restore `archive` in a child that exits 71 after the `nth` call of `method` under `key_prefix`.
+
+    A restore into a non-empty target needs --overwrite and then clears it, so a key a delta
+    deletes can only appear after the preflight. `stale_key` writes one then, as a concurrent write.
+    """
     spec = {"method": method, "prefix": f"{target.as_uri()}/{key_prefix}", "nth": nth}
+    spec["stale_key"] = stale_key
     spec |= {"target": str(target), "archive": archive.as_uri(), "path": str(archive)}
     env = {
         **os.environ,
@@ -1153,10 +1169,8 @@ def test_chain_restore_killed_at_a_payload_deletion_leaves_no_coverage_over_it(
     with zipfile.ZipFile(delta) as zf:
         assert "g/a/c/0" in json.loads(zf.read("firecube-archive.json"))["deleted_keys"]
     target = tmp_path / "r.zarr"
-    (target / "g/a/c").mkdir(parents=True)
-    (target / "g/a/c/0").write_bytes(b"stale chunk")
 
-    assert _restore_killed(delta, target, "delete_literal", "g/a/c/0", 1) == 71
+    assert _restore_killed(delta, target, "delete_literal", "g/a/c/0", 1, "g/a/c/0") == 71
     assert not (target / "g/a/c/0").exists()
     assert _state(target)[2] == {}
 
@@ -1180,3 +1194,66 @@ def test_tensogram_replay_keeps_the_archived_run_times(
     with _open(target) as product:
         restore_archive(product, archive=arc.as_uri(), archive_path=str(arc), archive_format="tensogram")  # fmt: skip
         assert times(product) == archived
+
+
+def _full_and_delta(tmp_path: Path) -> tuple[Path, Path]:
+    """A labelled store archived once in full and once as a delta; return both archives."""
+    store, full, delta = tmp_path / "p.zarr", tmp_path / "f.zip", tmp_path / "i.zip"
+    xr.Dataset({"t": (("x",), np.arange(4.0))}).to_zarr(store, zarr_format=3)
+    target, runner = ["--target", store.as_uri()], CliRunner()
+    adopt = ["adopt", *target, "--product-name", "p.zarr", "--yes-i-really-mean-it"]
+    assert runner.invoke(cli, adopt).exit_code == 0
+    created = runner.invoke(cli, ["archive", "create", *target, "--archive", full.as_uri()])
+    since = created.output.split("Snapshot: ")[1].split()[0]
+    (store / "t/c/0").write_bytes(b"re-ingested chunk")
+    create = ["archive", "create", *target, "--archive", delta.as_uri(), "--since", since]
+    assert runner.invoke(cli, create).exit_code == 0
+    return full, delta
+
+
+@pytest.mark.parametrize("source", ["zip", "chain"])
+def test_zip_restore_into_a_non_empty_directory_is_refused_and_writes_nothing(
+    tmp_path: Path, source: str
+) -> None:
+    """Only a bare `.firecube` directory may hold the target without --overwrite."""
+    full, delta = _full_and_delta(tmp_path)
+    archive = full if source == "zip" else delta
+    target = tmp_path / "r.zarr"
+    target.mkdir()
+    (target / "precious.txt").write_text("keep me")
+    before = _tree(target)
+
+    restore = ["archive", "restore", "--archive", archive.as_uri(), "--target", target.as_uri()]
+    result = CliRunner().invoke(cli, restore)
+
+    assert result.exit_code == 1, result.output
+    assert _tree(target) == before, "a refused restore wrote into the directory"
+    assert (target / "precious.txt").read_text() == "keep me"
+
+
+def test_zip_restore_dry_run_reports_a_non_empty_directory_refusal(tmp_path: Path) -> None:
+    full, _ = _full_and_delta(tmp_path)
+    target = tmp_path / "r.zarr"
+    target.mkdir()
+    (target / "precious.txt").write_text("keep me")
+
+    with _open(target, "p.zarr") as product:
+        before = _tree(target)
+        with pytest.raises((ArchiveConversionError, FileExistsError)):
+            restore_archive(product, **_zip_args(full), dry_run=True)
+        assert _tree(target) == before
+
+    assert (target / "precious.txt").read_text() == "keep me"
+
+
+def test_zip_restore_into_a_directory_holding_only_firecube_still_runs(tmp_path: Path) -> None:
+    """Control: a bare `.firecube/` is the one non-empty directory the restore accepts."""
+    full, _ = _full_and_delta(tmp_path)
+    target = tmp_path / "r.zarr"
+    (target / ".firecube").mkdir(parents=True)
+
+    restore = ["archive", "restore", "--archive", full.as_uri(), "--target", target.as_uri()]
+    result = CliRunner().invoke(cli, restore)
+
+    assert result.exit_code == 0, result.output
+    assert (target / "zarr.json").is_file()

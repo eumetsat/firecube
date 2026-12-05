@@ -275,11 +275,13 @@ def _prepare_target(
 ) -> None:
     """Same rules as the .tgm restore: a directory holding only .firecube/ is not a store yet.
 
+    Any other content counts as an existing store, with or without a root ``zarr.json``.
     With `history`, the archive holds runs or a ledger, so the target's ledger and checkpoint
     go too, and the copy never mixes two histories.
     """
     is_store = target_path.exists() and not (
-        target_path.is_dir() and not (target_path / "zarr.json").exists()
+        target_path.is_dir()
+        and all(entry.name == CONTROL_DIRNAME for entry in target_path.iterdir())
     )
     if is_store:
         if not overwrite:

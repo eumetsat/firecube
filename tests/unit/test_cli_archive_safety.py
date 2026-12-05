@@ -444,6 +444,7 @@ def test_incremental_backup_that_would_delete_a_newline_named_key_is_refused_nam
 
 
 def test_incremental_backup_restore_fails_when_a_key_delete_fails(tmp_path, monkeypatch):
+    import firecube.core.archive.zip.backup_chain as backup_chain
     from firecube.core.storage.session import StorageSession
 
     def refuse(self, uri):
@@ -451,8 +452,16 @@ def test_incremental_backup_restore_fails_when_a_key_delete_fails(tmp_path, monk
 
     monkeypatch.setattr(StorageSession, "delete_literal", refuse)
     incremental = _release_backup_chain(tmp_path)[1]
-    (tmp_path / "t.zarr").mkdir()
-    (tmp_path / "t.zarr" / "a*b").write_text("star")  # a key the delta deletes, now in the target
+    real_prepare = backup_chain._prepare_target
+
+    def prepare_then_seed(target_path, **kwargs):
+        # A restore into a non-empty target needs --overwrite and then clears it, so the
+        # key the delta deletes can only reappear after the preflight, as a concurrent write.
+        real_prepare(target_path, **kwargs)
+        target_path.mkdir(parents=True, exist_ok=True)
+        (target_path / "a*b").write_text("star")
+
+    monkeypatch.setattr(backup_chain, "_prepare_target", prepare_then_seed)
     r = _restore(incremental, tmp_path / "t.zarr")
     assert r.exit_code != 0 and "delete refused" in r.output + str(r.exception), r.output
 
