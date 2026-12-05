@@ -30,6 +30,7 @@ import zarr
 from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec
 from zarr.registry import get_codec_class
 
+from firecube.core.zarr._coord_common import live_child_group
 from firecube.ingestor.runtime.zarr.root_group import refuse_reserved_attrs_of_group
 
 if TYPE_CHECKING:
@@ -306,12 +307,12 @@ def _open_preflight_compare_group(
             zarr_format=cast(Literal[3], zarr_format),
             use_consolidated=False,
         )
-        return cast(Any, root[str(group)])
     # FileNotFoundError: fs layer when the final target doesn't exist yet
-    # (fresh staged run). KeyError: zarr group-indexing when the group doesn't
-    # exist in an existing store.
-    except (FileNotFoundError, KeyError):
+    # (fresh staged run).
+    except FileNotFoundError:
         return None
+    # The group is read live; ``None`` when it does not exist in an existing store.
+    return live_child_group(root, str(group))
 
 
 def _preflight_compare_static_vars(
@@ -484,7 +485,9 @@ def write_dataset_to_zarr(
             zarr_format=zarr_format,
             use_consolidated=False,
         )
-        zarr_group = cast(Any, root[group_name])
+        zarr_group = cast(Any, live_child_group(root, group_name, mode="r+"))
+        if zarr_group is None:
+            raise KeyError(group_name)
 
         validate_time_array_schema(
             ds,

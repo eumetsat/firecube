@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Detect a run that grew arrays beside a consolidated image of the root `zarr.json`."""
+"""Detect a run that grew arrays beside a consolidated image of the root or of a written group."""
 
 from __future__ import annotations
 
@@ -27,15 +27,17 @@ if TYPE_CHECKING:
     from firecube.ingestor.types.context import PipelineResult, RuntimeIngestContext
 
 _CONSOLIDATED_FIELD = "consolidated_metadata"
+_NODE_DOCUMENT = "zarr.json"
 logger = logging.getLogger(__name__)
 
 
 def run_left_consolidated_image_stale(
     ctx: RuntimeIngestContext, results: Iterable[PipelineResult]
 ) -> bool:
-    """Return whether a Zarr run grew arrays beside a root consolidated image it did not refresh.
+    """Return whether a Zarr run grew arrays beside a consolidated image it did not refresh.
 
-    Reads the root ``zarr.json`` once, and only when a successful batch grew an array.
+    Reads the root `zarr.json`, then the `zarr.json` of each written group and of its parents,
+    one GET each. Reads nothing unless a successful batch grew an array.
 
     Args:
         ctx: The run's context; its output session names the store.
@@ -44,9 +46,14 @@ def run_left_consolidated_image_stale(
     if str(ctx.output_format or "").lower() != "zarr" or ctx.storage is None:
         return False
     output = ctx.storage.output
+    results = list(results)
     if output is None or not run_grew_arrays(results):
         return False
-    return root_carries_consolidated_image(output.fs(), output.product.product_uri)
+    fs, store_root = output.fs(), output.product.product_uri
+    return any(
+        document_carries_consolidated_image(fs, store_root, path)
+        for path in _image_documents(results)
+    )
 
 
 def run_grew_arrays(results: Iterable[PipelineResult]) -> bool:
@@ -55,25 +62,43 @@ def run_grew_arrays(results: Iterable[PipelineResult]) -> bool:
     Args:
         results: The run's batch results.
     """
+    return any(_grew_arrays(result) for result in results)
+
+
+def _grew_arrays(result: PipelineResult) -> bool:
+    zarr_metrics = result.metrics.get("zarr")
+    return bool(
+        result.success and isinstance(zarr_metrics, dict) and zarr_metrics.get("arrays_grew")
+    )
+
+
+def _image_documents(results: Iterable[PipelineResult]) -> list[str]:
+    """Return the root `zarr.json` first, then that of each group a growing batch wrote and of its parents."""
+    nodes: set[str] = set()
     for result in results:
-        zarr_metrics = result.metrics.get("zarr")
-        if result.success and isinstance(zarr_metrics, dict) and zarr_metrics.get("arrays_grew"):
-            return True
-    return False
+        if not _grew_arrays(result):
+            continue
+        for group in result.batch.groups:
+            parts = [part for part in str(group).split("/") if part]
+            nodes.update("/".join(parts[:depth]) for depth in range(1, len(parts) + 1))
+    return [_NODE_DOCUMENT, *(f"{node}/{_NODE_DOCUMENT}" for node in sorted(nodes))]
 
 
-def root_carries_consolidated_image(fs: StorageFilesystem, store_root: StorageUri) -> bool:
-    """Return whether the root `zarr.json` carries a consolidated metadata image.
+def document_carries_consolidated_image(
+    fs: StorageFilesystem, store_root: StorageUri, path: str = _NODE_DOCUMENT
+) -> bool:
+    """Return whether the group document at `path` below the store root carries a consolidated image.
 
-    Reads the root document with one GET. A missing or unreadable document gives ``False``.
+    Reads the document with one GET. A missing or unreadable document gives ``False``.
 
     Args:
         fs: The driver bound to the store.
         store_root: The store root.
+        path: The store-relative path of the group's `zarr.json`; the root's by default.
     """
     try:
-        document = json.loads(fs.read_bytes(store_root.join("zarr.json")))
+        document = json.loads(fs.read_bytes(store_root.join(path)))
     except (OSError, ValueError) as exc:
-        logger.debug("Root zarr.json not read for the consolidated image check: %s", exc)
+        logger.debug("%s not read for the consolidated image check: %s", path, exc)
         return False
     return isinstance(document, dict) and bool(document.get(_CONSOLIDATED_FIELD))

@@ -577,6 +577,7 @@ def _zarr_group_has_array(
     import zarr
 
     from firecube.core.filesystem.store_factory import create_zarr_store
+    from firecube.core.zarr._coord_common import live_child_group
 
     handle = create_zarr_store(uri=store_uri, storage_config=storage_config, mode="r")
     try:
@@ -588,9 +589,8 @@ def _zarr_group_has_array(
         )
     except FileNotFoundError:
         return False
-    try:
-        zarr_group = cast(Any, root if not group.strip("/") else root[group.strip("/")])
-    except KeyError:
+    zarr_group = cast(Any, root if not group.strip("/") else live_child_group(root, group))
+    if zarr_group is None:
         return False
     try:
         zarr_group[array_name]
@@ -688,6 +688,7 @@ def delete_span_via_region_nan_fill(
     import zarr
 
     from firecube.core.filesystem.store_factory import create_zarr_store
+    from firecube.core.zarr._coord_common import live_child_group
     from firecube.core.zarr._fill import _array_is_all_fill
 
     ranges = _contiguous_ranges(time_indices)
@@ -699,7 +700,11 @@ def delete_span_via_region_nan_fill(
         Any,
         zarr.open_group(**handle.zarr_kwargs(), mode="r+", zarr_format=3, use_consolidated=False),
     )
-    zarr_group = cast(Any, root if not group.strip("/") else root[group.strip("/")])
+    zarr_group = cast(
+        Any, root if not group.strip("/") else live_child_group(root, group, mode="r+")
+    )
+    if zarr_group is None:
+        raise KeyError(group.strip("/"))
 
     if array_paths is None:
         relative_array_paths = [

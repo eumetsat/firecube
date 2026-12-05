@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Warn after `ingest` that the run left the consolidated image of the root `zarr.json` stale."""
+"""Warn after `ingest` that the run left a consolidated image of the root or of a group stale."""
 
 from __future__ import annotations
 
@@ -39,9 +39,9 @@ def warn_if_consolidated_image_is_stale(result: IngestResult, target_uri: str) -
     if not (isinstance(zarr_metrics, dict) and zarr_metrics.get("stale_consolidated_image")):
         return False
     log.warning(
-        "This run grew arrays, but the consolidated metadata image in the root zarr.json "
-        "still describes the old shapes. Refresh it with: "
-        "firecube zarr metadata consolidate --target %s",
+        "This run grew arrays, but a consolidated metadata image, in the root zarr.json or "
+        "in the zarr.json of a group the run wrote, still describes the old shapes. "
+        "Refresh it with: firecube zarr metadata consolidate --target %s",
         target_uri,
     )
     return True

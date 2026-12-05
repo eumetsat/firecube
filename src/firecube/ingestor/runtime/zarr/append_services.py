@@ -31,6 +31,7 @@ import xarray as xr
 
 from firecube.core.storage.session import StorageSession, storage_config_from_binding
 from firecube.core.time.calendar import is_calendar_valued
+from firecube.core.zarr._coord_common import live_child_group
 from firecube.core.zarr.guard.chunk_geometry import chunk_index_to_region
 from firecube.core.zarr.time_decode import (
     decode_or_passthrough,
@@ -989,11 +990,14 @@ class AppendResumeService:
         """Classify an attached dataset batch against the current Zarr group."""
         root = self._open_read_root()
         assert root is not None
+        zarr_group = live_child_group(root, str(group))
+        if zarr_group is None:
+            raise KeyError(str(group))
         batch_values = np.asarray(ds[self._append_dim].values)
         batch_attrs = dict(ds[self._append_dim].attrs)
         return self.classify_incoming(
             batch_values,
-            cast(Any, root[str(group)]),
+            zarr_group,
             batch_attrs=batch_attrs,
             allow_refill_plus_append=allow_refill_plus_append,
         )
@@ -1085,9 +1089,8 @@ class AppendResumeService:
         root = self._open_read_root(missing_ok=True)
         if root is None:
             return set()
-        try:
-            grp = cast(Any, root[str(group)])
-        except KeyError:
+        grp = live_child_group(root, str(group))
+        if grp is None:
             return set()
 
         incoming = _extract_append_values(ds, self._append_dim)

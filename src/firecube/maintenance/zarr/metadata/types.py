@@ -104,12 +104,15 @@ class AdoptionResult:
         zarr_format: The format of the store, `2` or `3`, or `None` when nothing was adopted.
         label_recorded: Whether the store records the product label on return. A dry run
             reports `False` when a real run would record it.
+        group_images: The groups below the root that hold their own consolidated metadata
+            image, sorted. Adopt keeps each image. Empty when nothing was adopted.
     """
 
     outcome: Literal["adopted", "already-product", "dry-run"]
     run_id: str | None
     zarr_format: int | None
     label_recorded: bool
+    group_images: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

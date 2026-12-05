@@ -26,7 +26,7 @@ from firecube.core.controlplane.types import MAINTENANCE_OP_ADOPT
 from firecube.core.errors import Message
 from firecube.core.filesystem import StorageFilesystemFull
 from firecube.maintenance._run import MaintenanceRun
-from firecube.maintenance.zarr.metadata.documents import _zarr_format
+from firecube.maintenance.zarr.metadata.documents import _imaged_groups, _zarr_format
 from firecube.maintenance.zarr.metadata.errors import _UPGRADE_COMMAND
 from firecube.maintenance.zarr.metadata.types import AdoptionResult, _ignore_line
 
@@ -66,7 +66,8 @@ def adopt_product(
         dry_run: Read the store and report the run and the label it would record; write nothing.
 
     Returns:
-        The outcome, the run id, the store's Zarr format and whether the label is recorded.
+        The outcome, the run id, the store's Zarr format, whether the label is recorded,
+        and the groups below the root that keep their own consolidated image.
 
     Raises:
         ProductLabelMismatchError: The store records another label; nothing is written.
@@ -92,8 +93,11 @@ def adopt_product(
     run.admit(upgrade=not dry_run)
     if _is_product(manager, label):
         return _already_product(run, fs, control_root, label, label_recorded, report, dry_run)
-    documents = manager.enumerate_metadata_documents(label)
-    zarr_format = _zarr_format({document.path: document for document in documents})
+    documents = {
+        document.path: document for document in manager.enumerate_metadata_documents(label)
+    }
+    zarr_format = _zarr_format(documents)
+    group_images = tuple(sorted(node for node in _imaged_groups(documents, zarr_format) if node))
     if dry_run:
         report(
             f"would adopt the store as product {label} in one adopt run "
@@ -102,7 +106,11 @@ def adopt_product(
         state = "is recorded" if label_recorded else "would be recorded"
         report(f"product label {label} {state}")
         return AdoptionResult(
-            outcome="dry-run", run_id=None, zarr_format=zarr_format, label_recorded=label_recorded
+            outcome="dry-run",
+            run_id=None,
+            zarr_format=zarr_format,
+            label_recorded=label_recorded,
+            group_images=group_images,
         )
     with run.claimed():
         if _is_product(manager, label):
@@ -123,7 +131,11 @@ def adopt_product(
             )
         )
     return AdoptionResult(
-        outcome="adopted", run_id=run.run_id, zarr_format=zarr_format, label_recorded=True
+        outcome="adopted",
+        run_id=run.run_id,
+        zarr_format=zarr_format,
+        label_recorded=True,
+        group_images=group_images,
     )
 
 

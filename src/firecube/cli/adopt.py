@@ -40,6 +40,12 @@ def _adoption_payload(result: AdoptionResult) -> dict[str, Any]:
     }
 
 
+def _group_image_owners(groups: tuple[str, ...]) -> str:
+    """Name the groups that hold an image, with the verb that agrees with their number."""
+    names = ", ".join(repr(group) for group in groups)
+    return f"group {names} holds" if len(groups) == 1 else f"groups {names} each hold"
+
+
 @click.command(
     "adopt",
     epilog="""\b
@@ -77,7 +83,9 @@ def adopt(
 
     A store that is already a product stays as it is, and gets the product label if
     it records none. A store that records another label is refused. Adopting a Zarr
-    format 2 store prints a warning, because Firecube cannot append to it.
+    format 2 store prints a warning, because Firecube cannot append to it. A group
+    below the root that holds its own consolidated metadata image keeps it, and adopt
+    prints one warning that names the group.
 
     With --format json the progress lines go to stderr. --dry-run reports the run and
     the label it would record and writes nothing. Adopt asks for confirmation in a
@@ -101,6 +109,13 @@ def adopt(
         warn=echo_warning,
         dry_run=dry_run,
     )
+    if result.group_images:
+        echo_warning(
+            f"Warning: {_group_image_owners(result.group_images)} its own consolidated "
+            "metadata image, which adopt keeps. A reader that trusts it sees the shapes it "
+            f"records; after a write, refresh it with: firecube zarr metadata consolidate "
+            f"--target {target}"
+        )
     if not json_out:
         return
     payload = _adoption_payload(result)

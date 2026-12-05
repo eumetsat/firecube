@@ -24,10 +24,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 import zarr
+from zarr.errors import ContainsArrayError
 
 from firecube.core.cf import CFReport, CFSeverity
 from firecube.core.cf.validator import validate_cf18
 from firecube.core.errors import ConfigurationError, FirecubeError
+from firecube.core.zarr._coord_common import live_child_group
 
 if TYPE_CHECKING:
     from firecube.core.product.open import Product
@@ -203,11 +205,11 @@ class ProductAdvise:
         _require_zarr(product, "advise.batch_size")
         root = product.session.zarr.open_group(product.identity.product_uri, mode="r")
         try:
-            node = root[group]
-        except KeyError as exc:
-            raise GroupNotFoundError(*exc.args) from exc
-        if not isinstance(node, zarr.Group):
-            raise NotAGroupError(f"Path '{group}' is not a Zarr group.")
+            node = live_child_group(root, group)
+        except ContainsArrayError as exc:
+            raise NotAGroupError(f"Path '{group}' is not a Zarr group.") from exc
+        if node is None:
+            raise GroupNotFoundError(group)
         time_chunk_size = _find_time_chunk_size(node)
         if time_chunk_size is None:
             recommended = None

@@ -25,6 +25,7 @@ import zarr
 from zarr.errors import GroupNotFoundError
 
 from firecube.core.filesystem.store_factory import ZarrStoreHandle
+from firecube.core.zarr._coord_common import live_child_group
 from firecube.core.zarr._fill import _fill_mask
 from firecube.core.zarr.time_decode import (
     decode_or_passthrough,
@@ -250,11 +251,12 @@ class AppendOrder:
             self._boundaries.pop(key, None)
             self.coordinates.discard(handle.target_uri, group, time_dim)
             return None
-        if group not in root or time_dim not in root[group]:
+        zarr_group = live_child_group(root, group)
+        if zarr_group is None or time_dim not in zarr_group:
             self._boundaries.pop(key, None)
             self.coordinates.discard(handle.target_uri, group, time_dim)
             return None
-        array = cast(Any, root[group])[time_dim]
+        array = cast(Any, zarr_group)[time_dim]
         length = array.shape[0]
         previous = self._boundaries.get(key)
         if previous is not None and previous.length > length:

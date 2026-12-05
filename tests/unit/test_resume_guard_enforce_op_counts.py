@@ -27,7 +27,9 @@ from typing import Any, NamedTuple, cast
 from unittest.mock import MagicMock
 
 import boto3
+import numpy as np
 import pytest
+import xarray as xr
 import zarr
 from click.testing import CliRunner
 from direct_zarr_capable_test_plugin import DirectZarrCapableTestIngestor
@@ -347,6 +349,19 @@ QUESTION_REQUESTS = r"/\.firecube/(runs/[^/]+/run\.json|active(/.*)?)$"
 RUNS_KEYS = r"\.firecube/runs(/|$)"
 
 
+S3_ENV = {
+    "AWS_ACCESS_KEY_ID": "testing",
+    "AWS_SECRET_ACCESS_KEY": "testing",
+    "AWS_DEFAULT_REGION": "us-east-1",
+    "AWS_EC2_METADATA_DISABLED": "true",
+    "AWS_S3_ADDRESSING_STYLE": "path",
+    "FIRECUBE_ACCESS_KEY": "testing",
+    "FIRECUBE_SECRET_KEY": "testing",
+    "FIRECUBE_REGION": "us-east-1",
+    "FIRECUBE_PATH_STYLE": "true",
+}
+
+
 def _append_costs(
     monkeypatch: pytest.MonkeyPatch, driver: str, sizes: tuple[int, int]
 ) -> dict[int, dict[str, int]]:
@@ -355,17 +370,7 @@ def _append_costs(
     The history is real ingests into one S3 store on a counting moto server. After the first
     measurement the same store grows to the second size, so a size is the number of prior runs.
     """
-    endpoint_env = {
-        "AWS_ACCESS_KEY_ID": "testing",
-        "AWS_SECRET_ACCESS_KEY": "testing",
-        "AWS_DEFAULT_REGION": "us-east-1",
-        "AWS_EC2_METADATA_DISABLED": "true",
-        "AWS_S3_ADDRESSING_STYLE": "path",
-        "FIRECUBE_ACCESS_KEY": "testing",
-        "FIRECUBE_SECRET_KEY": "testing",
-        "FIRECUBE_REGION": "us-east-1",
-        "FIRECUBE_PATH_STYLE": "true",
-    }
+    endpoint_env = S3_ENV
     real_schema = DirectZarrCapableTestIngestor.zarr_schema
 
     def one_slot_chunks(self: Any, ctx: Any) -> Any:
@@ -465,6 +470,63 @@ def test_obstore_append_cost_per_prior_run_stays_at_the_recorded_slope(
 ) -> None:
     """On S3 with obstore one append costs at most 6.0 requests more per prior run, no run HEAD."""
     _assert_append_cost_is_flat_per_prior_run(monkeypatch, "obstore", 5, 15)
+
+
+GENERIC_ZARR_APPEND_REQUESTS = {
+    "fsspec": 229,
+    "obstore": 173,
+}  # measured on 30615711, three runs each
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("driver", sorted(GENERIC_ZARR_APPEND_REQUESTS))
+def test_generic_zarr_resume_append_requests_stay_within_recorded_baseline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, driver: str
+) -> None:
+    """A GenericZarr append of three days onto three, with resume_existing, on S3 makes at most the recorded requests."""
+    # Neither a run-record rewrite nor a claim renewal may fire inside the window: both follow the clock.
+    monkeypatch.setitem(
+        cast(dict[str, Any], RunEventWriter.__init__.__kwdefaults__), "heartbeat_threshold_s", 1e9
+    )
+    monkeypatch.setitem(
+        cast(dict[str, Any], FilesystemClaimService.__init__.__kwdefaults__),
+        "heartbeat_interval_s",
+        10**9,
+    )
+    for name, days in (("first", range(1, 4)), ("second", range(4, 7))):
+        (tmp_path / name).mkdir()
+        for day in days:
+            values = np.full((1, 10, 10), float(day), dtype="float32")
+            coords = {"time": [np.datetime64(f"2024-01-{day:02d}", "ns")]}
+            coords |= {"lat": np.arange(10.0), "lon": np.arange(10.0)}
+            xr.Dataset(
+                {"precipitation": (("time", "lat", "lon"), values)}, coords=coords
+            ).to_netcdf(tmp_path / name / f"day{day}.nc", engine="h5netcdf")
+    bucket = f"generic-append-{uuid.uuid4().hex[:12]}"
+    with CountingMotoServer() as server:
+        for name, value in {**S3_ENV, "FIRECUBE_ENDPOINT_URL": server.endpoint}.items():
+            monkeypatch.setenv(name, value)
+        boto3.client("s3", endpoint_url=server.endpoint, region_name="us-east-1").create_bucket(
+            Bucket=bucket
+        )
+
+        def ingest(name: str, *options: str) -> None:
+            S3FileSystem.clear_instance_cache()
+            argv = ["ingest", "precip_daily", "--input-data", (tmp_path / name).as_uri()]
+            argv += ["--target", f"s3://{bucket}/cube.zarr", "--product-name", "p"]
+            argv += ["--storage-type", "s3", "--storage-driver", driver, "--write-mode", "direct"]
+            result = CliRunner().invoke(cli, [*argv, "--option", "no_progress=true", *options])
+            assert result.exit_code == 0, result.output
+
+        ingest("first")
+        server.clear()
+        ingest("second", "--option", "resume_existing=true")
+        requests = len(server.requests)
+        chunks_written = server.count(r"cube\.zarr/default/precipitation/c/", "PutObject")
+    assert chunks_written >= 1, "the append wrote no chunk of the data variable"
+    assert requests <= GENERIC_ZARR_APPEND_REQUESTS[driver], Counter(
+        op for op, _ in server.requests
+    )
 
 
 @pytest.mark.unit

@@ -243,6 +243,8 @@ def repair_failed_group(
     """
     import zarr
 
+    from firecube.core.zarr._coord_common import live_child_group
+
     outcome = RepairOutcome()
     errors: list[str] = []
 
@@ -271,9 +273,8 @@ def repair_failed_group(
             logger.warning("Failed-batch repair could not delete group %r: %s", group, exc)
         return outcome
 
-    try:
-        zarr_group = cast(Any, root[group])
-    except (KeyError, FileNotFoundError):
+    zarr_group = cast(Any, live_child_group(root, group, mode="r+"))
+    if zarr_group is None:
         return outcome
 
     try:
