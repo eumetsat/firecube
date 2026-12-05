@@ -27,6 +27,7 @@ must skip static arrays and refuse spans it cannot resolve.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1078,3 +1079,33 @@ def test_delete_span_refuses_the_whole_selection_when_one_selected_span_is_refus
     assert {(span.meta or {})["run_id"]: span.status for span in stored} == {
         f"run-{run}-full-id": "active" for run in "abc"
     }
+
+
+def test_delete_span_refuses_a_span_record_without_a_group_before_anything_starts(
+    tmp_path: Path,
+) -> None:
+    """A span record with no ``group`` key is refused by name; no maintenance run or claim starts."""
+    _seed_raw_store(tmp_path)
+    span_key = _span_key(tmp_path, "run-raw")
+    segment = next(_store_root(tmp_path).glob(".firecube/runs/run-raw/events-*-00001.jsonl"))
+    events = [json.loads(line) for line in segment.read_text().splitlines()]
+    for event in events:
+        if event["event_type"] == "span_committed":
+            del event["record"]["meta"]["group"]
+            del event["meta"]["group"]
+    segment.write_text("".join(json.dumps(event, separators=(",", ":")) + "\n" for event in events))
+    before = _hash_files(_store_root(tmp_path))
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            *("chunks", "--workspace", str(tmp_path), "delete-span"),
+            *("--target", _store_root(tmp_path).as_uri(), "--run-id", "run-raw"),
+            *("--force", "--yes-i-really-mean-it"),
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert span_key in result.output
+    assert not isinstance(result.exception, KeyError), repr(result.exception)
+    assert _hash_files(_store_root(tmp_path)) == before

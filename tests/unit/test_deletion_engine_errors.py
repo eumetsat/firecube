@@ -35,6 +35,7 @@ def _span_chunk(*, product: str) -> SpanInfo:
         size=0,
         timestamp=1.0,
         manifest_path=f"/tmp/{product}/.firecube/spans/span_b1_F120.json",
+        meta={"group": ""},
         record={"span": {"arrays": [], "time_index_ranges": []}},
     )
 

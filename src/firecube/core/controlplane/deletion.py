@@ -2021,6 +2021,17 @@ class DeletionEngine:
         if not self.repo.base_uri:
             raise ManifestError("No base URI configured")
 
+        # An absent group key never means the root group: refuse before any claim or run starts.
+        for selected in spans_list:
+            if "group" not in (selected.meta if isinstance(selected.meta, dict) else {}):
+                raise ManifestError(
+                    Message(
+                        "Span {span} is not deleted: its record names no group, so the "
+                        "engine cannot tell which arrays it wrote.",
+                        span=selected.key,
+                    )
+                )
+
         claims = self._acquire_maintenance_claims(
             products=[product],
             operation="delete_spans",
