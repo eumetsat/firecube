@@ -92,6 +92,7 @@ class SpanRecorder:
         record_spans: bool = True,
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
+        span_meta: dict[str, Any] | None = None,
     ) -> None:
         """Record the run's final span coverage, then its terminal record, through ChunkManager.
 
@@ -99,6 +100,10 @@ class SpanRecorder:
         and no new coverage raises ManifestError and leaves the run unfinished. The spans,
         their overwritten ranges and the replacement are recorded before the run completes,
         so the run's ledger entry puts them in effect together.
+
+        `slice_meta` goes on the terminal record. `span_meta` goes on the run's span records.
+        The lookup of the prior spans a `force_reingest` replaces matches `span_meta` key by
+        key. Without `span_meta`, `slice_meta` serves both.
         """
         if threading.current_thread() is not threading.main_thread():
             raise ManifestError("Run registration must occur on the main thread.")
@@ -123,6 +128,16 @@ class SpanRecorder:
         if timestamps_skipped > 0:
             meta["timestamps_skipped"] = timestamps_skipped
 
+        # A key only the run record carries, such as `stac_discovery`, never enters the span
+        # records or the replacement lookup: no stored span carries it, so no span would match.
+        spans_meta = meta
+        if span_meta is not None:
+            spans_meta = dict(span_meta)
+            if time_min:
+                spans_meta["time_min"] = time_min
+            if time_max:
+                spans_meta["time_max"] = time_max
+
         storage_bytes: int = 0
         storage_summary = result.metrics.storage
         if storage_summary is not None and storage_summary.bytes is not None:
@@ -132,7 +147,7 @@ class SpanRecorder:
         common: dict[str, Any] = {
             "product": product,
             "run_id": run_id,
-            "meta": meta,
+            "meta": spans_meta,
             "coverage": coverage,
             "record_spans": record_spans,
             "changed": changed,
@@ -141,7 +156,7 @@ class SpanRecorder:
         entry_plan: EntryPlan | None = None
         if force_reingest:
             base, plan = self._plan_replacement(
-                product=product, run_id=run_id, meta=meta, coverage=coverage
+                product=product, run_id=run_id, meta=spans_meta, coverage=coverage
             )
         self._record_coverage(**common, plan=plan, again=False)
         if force_reingest:
@@ -150,7 +165,7 @@ class SpanRecorder:
         def replan() -> EntryPlan:
             """Plan the replacement again on a newer view and record what it changes."""
             base, found = self._plan_replacement(
-                product=product, run_id=run_id, meta=meta, coverage=coverage
+                product=product, run_id=run_id, meta=spans_meta, coverage=coverage
             )
             self._record_coverage(**common, plan=found, again=True)
             return EntryPlan(base=base, footprint=found.read_set(coverage, changed))

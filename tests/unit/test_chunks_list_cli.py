@@ -37,6 +37,9 @@ class _FakeManager:
         self.calls.append(dict(kwargs))
         return list(self._entries)
 
+    def overlapping_active_spans(self, **kwargs) -> tuple:
+        return ()
+
 
 def _span_chunk() -> SpanInfo:
     return SpanInfo(
@@ -184,6 +187,35 @@ def test_chunks_list_include_replaced_requests_history_from_manager(monkeypatch)
     result = runner.invoke(list_cmd, ["--format", "json"], obj={})
     assert result.exit_code == 0, result.output
     assert seen.get("include_replaced") is False
+
+
+def test_chunks_list_warns_on_stderr_of_duplicate_spans_and_leaves_stdout_unchanged(monkeypatch):
+    """The duplicate-span warning names both runs and the recovery, and never reaches stdout."""
+    older = _span_chunk()
+    older.meta = {"group": "F120", "run_id": "run-old"}
+    newer = _span_chunk()
+    newer.meta = {"group": "F120", "run_id": "run-new"}
+
+    class _DuplicatesManager(_FakeManager):
+        def overlapping_active_spans(self, **kwargs):
+            return ((older, newer),)
+
+    def invoke(manager: _FakeManager):
+        monkeypatch.setattr(
+            "firecube.cli.chunks._list.scoped_products", lambda *args, **kwargs: [bound(manager)]
+        )
+        return CliRunner().invoke(list_cmd, ["--format", "json"], obj={})
+
+    clean = invoke(_FakeManager([newer]))
+    duplicated = invoke(_DuplicatesManager([newer]))
+
+    assert clean.exit_code == 0 and duplicated.exit_code == 0, duplicated.output
+    assert clean.stderr == ""
+    assert "run-old" in duplicated.stderr and "run-new" in duplicated.stderr
+    assert "group F120" in duplicated.stderr
+    assert "force_reingest=true" in duplicated.stderr
+    assert duplicated.stdout == clean.stdout
+    assert json.loads(duplicated.stdout)[0]["key"] == newer.key
 
 
 def test_chunks_list_time_range_over_feb_30_span_exits_nonzero_naming_it(

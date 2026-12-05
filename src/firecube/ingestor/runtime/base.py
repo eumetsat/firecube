@@ -698,10 +698,15 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             "item_ids": sorted(item_ids),
         }
 
-    def _run_record_meta(self, ctx: PluginContext) -> dict[str, Any]:
-        """The meta of the run's started and failed records: slice meta, plugin, STAC provenance."""
+    def _span_meta(self, ctx: PluginContext) -> dict[str, Any]:
+        """The meta of the run's span records: slice meta and plugin, as each batch records it."""
         meta = self.slice_meta(ctx)
         meta.setdefault("plugin", self.name)
+        return meta
+
+    def _run_record_meta(self, ctx: PluginContext) -> dict[str, Any]:
+        """The meta of the run's started and failed records: slice meta, plugin, STAC provenance."""
+        meta = self._span_meta(ctx)
         stac_record = self.stac_discovery_record(ctx)
         if stac_record is not None:
             meta["stac_discovery"] = stac_record
@@ -1479,8 +1484,9 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
 
                 # 5. Runtime control-plane lifecycle. The producer is captured once;
                 # the failure record below carries the same record. It stays out of
-                # slice_meta: register_run copies that into span records and into the
-                # force-reingest query, which matches prior spans on every meta key.
+                # slice_meta and out of the span meta: register_run copies the span meta
+                # into span records and into the force-reingest query, which matches prior
+                # spans on every meta key.
                 producer = capture_producer(
                     plugin_name=self.name,
                     plugin_cls=type(self),
@@ -1572,6 +1578,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                         run_id=run_id,
                         product=product,
                         slice_meta=slice_meta,
+                        span_meta=self._span_meta(runtime_plugin_ctx),
                         force_reingest=runtime_ctx.force_reingest,
                         record_spans=not execution_result.spans_recorded,
                     )

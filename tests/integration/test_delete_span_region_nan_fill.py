@@ -198,8 +198,10 @@ def _record_span(
     arrays: Sequence[str] | None = None,
     state_deleted_value: int = 2,
     aligned: bool = False,
+    group: str = GROUP,
+    extra_meta: dict[str, Any] | None = None,
 ) -> None:
-    """Record a span; *arrays* are names inside the group, default per store kind."""
+    """Record a span; *arrays* are names inside *group* (``""`` is the root group)."""
     if arrays is None:
         arrays = APPEND_SPAN_ARRAYS if append_store else [ARRAY_NAME]
     output_path = str(_store_root(manager.workspace))
@@ -207,8 +209,8 @@ def _record_span(
     time_min = (base_time + timedelta(days=start)).isoformat()
     time_max = (base_time + timedelta(days=end)).isoformat()
     coverage = SpanCoverage(
-        group=GROUP,
-        arrays=[f"{GROUP}/{name}" for name in arrays],
+        group=group,
+        arrays=[f"{group}/{name}" if group else name for name in arrays],
         time_index_ranges=[[start, end]],
         aligned=aligned,
         state_array=state_array_path or (STATE_PATH if append_store else None),
@@ -230,14 +232,15 @@ def _record_span(
         product=PRODUCT,
         run_id=run_id,
         batch_id=batch_id,
-        group=GROUP,
+        group=group,
         status="active",
         coverage=coverage,
         meta={
             "plugin": "test",
-            "group": GROUP,
+            "group": group,
             "time_min": time_min,
             "time_max": time_max,
+            **(extra_meta or {}),
         },
     )
     manager.record_run_terminal(
@@ -951,3 +954,127 @@ def test_repro_replaced_span_skip_warning_names_the_force_flag(tmp_path: Path) -
     assert "already replaced by an in-place fill" in skipped.output
     assert "Rerun with --force to fill it again." in skipped.output
     assert "force=True" not in skipped.output
+
+
+@pytest.mark.parametrize(
+    ("with_state", "dry_run"),
+    [
+        pytest.param(False, False, id="chunk_keys"),
+        pytest.param(True, False, id="region_fill"),
+        pytest.param(False, True, id="dry_run"),
+    ],
+)
+def test_delete_span_refuses_a_root_group_span_whose_slots_another_active_span_covers(
+    tmp_path: Path, with_state: bool, dry_run: bool
+) -> None:
+    """The root group "" is a group: deleting the older of two spans over slots 0-1 wiped the newer's."""
+    root = zarr.open_group(store=str(_store_root(tmp_path)), mode="w", zarr_format=3)
+    data = root.create_array(
+        ARRAY_NAME,
+        shape=(4, 2),
+        chunks=(1, 2),
+        dtype="f4",
+        fill_value=np.nan,
+        dimension_names=(TIME_DIM, "x"),
+    )
+    data[:] = np.ones((4, 2), dtype=np.float32)
+    if with_state:
+        state = root.create_array(
+            STATE_NAME,
+            shape=(4,),
+            chunks=(4,),
+            dtype="u1",
+            fill_value=0,
+            dimension_names=(TIME_DIM,),
+        )
+        state[:] = np.uint8(1)
+    manager = _manager(tmp_path)
+    try:
+        for run_id in ("run-old-full-id", "run-new-full-id"):
+            _record_span(
+                manager,
+                run_id=run_id,
+                batch_id=f"batch-{run_id}",
+                start=0,
+                end=1,
+                append_store=with_state,
+                state_array_path=STATE_NAME if with_state else None,
+                arrays=[ARRAY_NAME],
+                group="",
+            )
+    finally:
+        manager.close()
+    before = _hash_files(_store_root(tmp_path) / ARRAY_NAME)
+    state_before = _hash_files(_store_root(tmp_path) / STATE_NAME) if with_state else {}
+    args = [
+        "chunks", "--workspace", str(tmp_path), "delete-span",
+        "--target", _store_root(tmp_path).as_uri(), "--run-id", "run-old-full-id", "--force",
+    ]  # fmt: skip
+    args += ["--dry-run"] if dry_run else ["--yes-i-really-mean-it"]
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code != 0, result.output
+    assert "run-new-full-id" in result.output
+    assert _hash_files(_store_root(tmp_path) / ARRAY_NAME) == before
+    if with_state:
+        assert _hash_files(_store_root(tmp_path) / STATE_NAME) == state_before
+    # list_spans dedupes two active spans of one group and slots, so read the records themselves.
+    manager = _manager(tmp_path)
+    try:
+        stored = manager.repo.list_chunks(product=PRODUCT, chunk_type="span", include_replaced=True)
+    finally:
+        manager.close()
+    assert {span.key: span.status for span in stored} == {
+        "span_run-old-full-id_batch-run-old-full-id": "active",
+        "span_run-new-full-id_batch-run-new-full-id": "active",
+    }
+
+
+@pytest.mark.parametrize("with_state", [False, True], ids=["chunk_keys", "region_fill"])
+def test_delete_span_refuses_the_whole_selection_when_one_selected_span_is_refused(
+    tmp_path: Path, with_state: bool
+) -> None:
+    """B is refused for the unselected C, and deleting A alone left B active over erased slot 0."""
+    if with_state:
+        _seed_append_store(tmp_path, runs=())
+    else:
+        _create_raw_data_array(tmp_path)
+    manager = _manager(tmp_path)
+    try:
+        for run, start, end, selected in (("a", 0, 0, True), ("b", 0, 1, True), ("c", 1, 1, False)):
+            _record_span(
+                manager,
+                run_id=f"run-{run}-full-id",
+                batch_id=f"batch-{run}",
+                start=start,
+                end=end,
+                append_store=with_state,
+                arrays=[ARRAY_NAME],
+                extra_meta={"selection": "yes"} if selected else None,
+            )
+    finally:
+        manager.close()
+    paths = [ARRAY_NAME, *([STATE_NAME] if with_state else [])]
+    before = {path: _hash_files(_group_dir(tmp_path) / path) for path in paths}
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            *("chunks", "--workspace", str(tmp_path), "delete-span"),
+            *("--target", _store_root(tmp_path).as_uri(), "--meta", "selection=yes"),
+            *("--force", "--yes-i-really-mean-it"),
+        ],
+    )
+
+    assert result.exit_code != 0, result.output
+    assert "run-c-full-id" in result.output
+    assert {path: _hash_files(_group_dir(tmp_path) / path) for path in paths} == before
+    manager = _manager(tmp_path)
+    try:
+        stored = manager.repo.list_chunks(product=PRODUCT, chunk_type="span", include_replaced=True)
+    finally:
+        manager.close()
+    assert {(span.meta or {})["run_id"]: span.status for span in stored} == {
+        f"run-{run}-full-id": "active" for run in "abc"
+    }

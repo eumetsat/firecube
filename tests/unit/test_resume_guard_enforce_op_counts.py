@@ -874,9 +874,10 @@ COST_ROWS = [
     ),
     pytest.param(
         _cli_op("list", "-f", "json", chunks=True),
-        lambda t, s: SCHEMA_READ + _question(t, s, 3),
+        # the listing and the duplicate-span check each read the span history once
+        lambda t, s: SCHEMA_READ + 2 * _question(t, s, 3),
         True,
-        1,
+        2,
         id="cost_chunks_list",
     ),
     pytest.param(

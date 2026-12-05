@@ -241,6 +241,7 @@ _CALLER_ROWS = """
     core/controlplane/manager.py | ChunkManager.latest_key_writes | scan_runs
     core/controlplane/manager.py | ChunkManager.list_runs | list_runs
     core/controlplane/manager.py | ChunkManager.list_spans | list_chunks
+    core/controlplane/manager.py | ChunkManager.overlapping_active_spans | list_chunks
     core/controlplane/manager.py | ChunkManager.slot_coverage | list_spans
     core/controlplane/manager.py | ChunkManager.spans_of_run | list_chunks
     core/controlplane/manager.py | ChunkManager.spans_overlapping | list_chunks

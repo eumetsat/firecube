@@ -198,6 +198,36 @@ def _has_active_span_slice_collision(chunks: list[SpanInfo]) -> bool:
     return False
 
 
+def _overlapping_active_spans(chunks: Iterable[SpanInfo]) -> list[tuple[SpanInfo, SpanInfo]]:
+    """Return each pair of active spans of one product and group that store a common slot.
+
+    Run it before `_dedupe_active_spans`, which hides one of two spans of the same slice.
+    Each pair is ordered by record time, older first; pairs are ordered by group and first slot.
+    """
+    by_group: dict[tuple[str, str], list[tuple[int, int, SpanInfo]]] = {}
+    for chunk in chunks:
+        group = (chunk.meta or {}).get("group")
+        if chunk.chunk_type != "span" or not chunk.is_active or not isinstance(group, str):
+            continue
+        for start, stop in chunk.slot_ranges:
+            by_group.setdefault((chunk.product, group), []).append((start, stop, chunk))
+    pairs: list[tuple[SpanInfo, SpanInfo]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for (product, _group), ranges in sorted(by_group.items(), key=lambda item: item[0]):
+        ranges.sort(key=lambda item: (item[0], item[1]))
+        open_ranges: list[tuple[int, int, SpanInfo]] = []
+        for start, stop, span in ranges:
+            open_ranges = [held for held in open_ranges if held[1] > start]
+            for _start, _stop, other in open_ranges:
+                older, newer = sorted((other, span), key=lambda s: (s.timestamp, s.key))
+                pair = (product, older.key, newer.key)
+                if other.key != span.key and pair not in seen:
+                    seen.add(pair)
+                    pairs.append((older, newer))
+            open_ranges.append((start, stop, span))
+    return pairs
+
+
 def _dedupe_active_spans(
     chunks: list[SpanInfo],
     run_started_at_by_id: dict[tuple[str, str], float] | None = None,
@@ -1097,6 +1127,15 @@ class ChunkManager:
         """
         return tuple(
             self.repo.list_chunks(product=product, chunk_type="span", meta={"run_id": run_id})
+        )
+
+    def overlapping_active_spans(self, *, product: str) -> tuple[tuple[SpanInfo, SpanInfo], ...]:
+        """Return each pair of active spans of one group that store a common slot, older first.
+
+        It reads every active span, so it finds a duplicate that `list_spans` leaves out.
+        """
+        return tuple(
+            _overlapping_active_spans(self.repo.list_chunks(product=product, chunk_type="span"))
         )
 
     def slot_coverage(

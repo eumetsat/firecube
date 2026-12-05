@@ -1134,6 +1134,30 @@ class ProductRecords:
         spans = self._product.manager.spans_of_run(product=self._product.label, run_id=run_id)
         return _oldest_first(spans, lambda span: span.timestamp)
 
+    def overlapping_active_spans(self) -> tuple[tuple[SpanInfo, SpanInfo], ...]:
+        """Return each pair of active spans of one group that store a common slot.
+
+        Two such spans are duplicates: their shared chunks hold the data of only one of them.
+        A force-reingest of those slots replaces both. `list_spans` can leave one of the two out.
+
+        Returns:
+            The pairs, each older span first, oldest pair first by its older span.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+
+        Examples:
+            ```python
+            import firecube
+
+            with firecube.open_product("file:///data/products/MY_PRODUCT.zarr", format="zarr") as product:
+                for older, newer in product.records.overlapping_active_spans():
+                    print(older.meta["group"], older.meta["run_id"], newer.meta["run_id"])
+            ```
+        """
+        pairs = self._product.manager.overlapping_active_spans(product=self._product.label)
+        return _oldest_first(pairs, lambda pair: pair[0].timestamp)
+
     def has_active_spans(self, *, plugin: str | None = None) -> bool:
         """Tell whether the product holds an active span, of `plugin` when it is given.
 

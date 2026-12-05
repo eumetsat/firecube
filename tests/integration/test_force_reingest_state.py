@@ -14,17 +14,27 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import pytest
+import xarray as xr
+import zarr
+from click.testing import CliRunner
 
+import firecube
 from firecube.cli._errors import render
+from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.controlplane.types import EVENT_REPLACEMENT_COMMITTED
 from firecube.core.errors import ManifestError, StorageError
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
+from firecube.ingestor.registry import loader
 from firecube.ingestor.runtime.recording import SpanRecorder
 from firecube.ingestor.types.context import (
     IngestResult,
@@ -32,8 +42,19 @@ from firecube.ingestor.types.context import (
     ResultMetrics,
 )
 from firecube.ingestor.types.result_metrics import PipelineMetrics, StorageMetrics
-from firecube.plugin_sdk import ExecutionParams
+from firecube.plugin_sdk import (
+    DirectZarrIngestor,
+    ExecutionParams,
+    GenericZarrIngestor,
+    IndexSpec,
+    ItemInfo,
+    RegularTimeAxis,
+    WriteIntent,
+    ZarrArraySpec,
+    ZarrGroupSpec,
+)
 from tests.helpers.cli_hints import run_hint
+from tests.helpers.fake_stac import FakeStacApi, install_fake_stac, stac_item
 from tests.helpers.ledger import ledger_entries
 from tests.helpers.rows import table_row
 from tests.helpers.storage import make_test_binding
@@ -331,6 +352,236 @@ def test_force_reingest_of_a_real_run_replaces_prior_spans_and_spans_carry_no_pr
         for d in (tmp_path / "p.zarr" / ".firecube" / "runs").iterdir()
         for e in _read_run_wal_events(tmp_path, product="p.zarr", run_id=d.name)
     )
+
+
+_STAC_SOURCE = "stac://stac-a.test/api/collections/coll-a"
+_STAC_API = "https://stac-a.test/api"
+_STAC_DAYS = {"a-1": 1, "a-2": 2}
+
+
+class _StacSpans:
+    """Mixin for the two span-writing STAC plugins below.
+
+    Each item writes ``day + FORCE_REINGEST_BASE`` into the slot of its day, so a second run
+    writes values that tell it from the first. ``FORCE_REINGEST_VARIANT`` adds a key to the
+    batch-span meta only: a run with another variant never finds the earlier run's spans to
+    replace, which builds the two-span store without relying on the defect.
+    """
+
+    SOURCE_ITEMS = True
+    time_dim_name = "time"
+
+    @staticmethod
+    def _base() -> float:
+        return float(os.environ.get("FORCE_REINGEST_BASE", "0"))
+
+    def index_spec(self, ctx):
+        return IndexSpec(
+            name="stac_spans_v1",
+            groups={
+                "g": RegularTimeAxis(
+                    coordinate="time",
+                    epoch="2025-06-01T00:00:00Z",
+                    cadence_s=86400,
+                    mode="floor",
+                    slot_count=5,
+                )
+            },
+        )
+
+    def inspect_item(self, item, ctx):
+        return ItemInfo(coordinate=dt.datetime.fromisoformat(item.datetime.replace("Z", "+00:00")))
+
+    def slice_meta(self, ctx):
+        meta = super().slice_meta(ctx)  # pyright: ignore[reportAttributeAccessIssue]
+        variant = os.environ.get("FORCE_REINGEST_VARIANT")
+        if variant:
+            meta["variant"] = variant
+        return meta
+
+
+class _DirectStacSpans(_StacSpans, DirectZarrIngestor):
+    PRODUCT_NAME = name = "stac_spans_direct"
+
+    def zarr_schema(self, ctx):
+        array = ZarrArraySpec(
+            name="values",
+            shape=(5, 2),
+            dtype="float32",
+            chunks=(1, 2),
+            dimension_names=("time", "x"),
+            fill_value=-1.0,
+        )
+        return [ZarrGroupSpec(group="g", arrays=[array])]
+
+    def build_write_intents(self, batch, ctx):
+        position = self.resolved_index(ctx)
+        return [
+            WriteIntent(
+                group="g",
+                array="values",
+                ts_index=position.position("g", self.inspect_item(item, ctx).coordinate),
+                data=np.full((2,), _STAC_DAYS[item.item_id] + self._base(), dtype="float32"),
+                kind="1d",
+            )
+            for item in batch.items
+        ]
+
+
+class _GenericStacSpans(_StacSpans, GenericZarrIngestor):
+    PRODUCT_NAME = name = "stac_spans_generic"
+
+    def get_batch_groups(self, items, ctx):
+        return ["g"]
+
+    def build_dataset(self, group, items, ctx):
+        items = sorted(items, key=lambda item: item.item_id)
+        times = np.array(
+            [
+                np.datetime64(self.inspect_item(i, ctx).coordinate.replace(tzinfo=None), "ns")
+                for i in items
+            ]
+        )
+        values = np.stack(
+            [np.full((2,), _STAC_DAYS[i.item_id] + self._base(), dtype="float32") for i in items]
+        )
+        return xr.Dataset({"values": (("time", "x"), values)}, coords={"time": times, "x": [0, 1]})
+
+
+@pytest.fixture
+def stac_store(tmp_path, monkeypatch):
+    """Serve the fake STAC API; return ``.target`` and ``.ingest(plugin, base, *opts, variant=)``.
+
+    ``ingest`` runs the CLI against ``.target`` and asserts exit code 0.
+    """
+    items = [
+        stac_item(
+            item_id,
+            "coll-a",
+            {"data": (f"https://data.test/coll-a/{item_id}.nc", ["data"])},
+            base=_STAC_API,
+            datetime=f"2025-06-{day:02d}T00:00:07Z",
+        )
+        for item_id, day in _STAC_DAYS.items()
+    ]
+    install_fake_stac(monkeypatch, FakeStacApi(_STAC_API, items))
+    for plugin in (_DirectStacSpans, _GenericStacSpans):
+        monkeypatch.setitem(loader.AVAILABLE_INGESTORS, plugin.name, plugin)
+    target = (tmp_path / "store.zarr").as_uri()
+
+    def ingest(plugin, base, *options, variant=None):
+        monkeypatch.setenv("FORCE_REINGEST_BASE", str(base))
+        if variant is None:
+            monkeypatch.delenv("FORCE_REINGEST_VARIANT", raising=False)
+        else:
+            monkeypatch.setenv("FORCE_REINGEST_VARIANT", variant)
+        args = ["ingest", plugin.name, "-t", target, "-i", _STAC_SOURCE, "-w", "direct"]
+        for option in options:
+            args += option.split(" ") if option.startswith("--") else ["--option", option]
+        result = CliRunner().invoke(cli, args)
+        assert result.exit_code == 0, result.output
+        return result
+
+    return SimpleNamespace(target=target, ingest=ingest)
+
+
+def _run_ids(target: str) -> list[str]:
+    with firecube.open_product(target, format="zarr") as product:
+        return [run.run_id for run in product.records.list_runs() if run.status == "complete"]
+
+
+def _stored_values(target: str) -> list[float]:
+    group = zarr.open_group(target.removeprefix("file://"), mode="r")
+    return np.asarray(group["g/values"])[:2, 0].tolist()
+
+
+# Rows: (cell id, plugin, ingest options). A slot window is a DirectZarr feature, so
+# GenericZarr has no slot-window row.
+_STAC_REINGEST_ROWS = (
+    ("direct-serial", _DirectStacSpans, ()),
+    ("direct-slot-window", _DirectStacSpans, ("--slot-start 0", "--slot-end 2")),
+    ("generic-serial", _GenericStacSpans, ()),
+)
+
+
+@pytest.mark.parametrize(
+    ("plugin", "window"),
+    [pytest.param(p, w, id=row_id) for row_id, p, w in _STAC_REINGEST_ROWS],
+)
+def test_force_reingest_from_stac_replaces_the_earlier_span_and_keeps_run_two_data(
+    stac_store, plugin, window
+):
+    """The earlier span is recorded replaced, so deleting it cannot remove run 2's chunks."""
+    target = stac_store.target
+    stac_store.ingest(plugin, 0, *window)
+    stac_store.ingest(plugin, 100, "force_reingest=true", *window)
+    first, second = _run_ids(target)
+    assert _stored_values(target) == [101.0, 102.0]
+
+    with firecube.open_product(target, format="zarr") as product:
+        active = {run_id: len(product.records.spans_of_run(run_id)) for run_id in (first, second)}
+        second_spans = product.records.spans_of_run(second)
+    assert active[first] == 0, "the earlier run still holds active spans"
+    assert [span.slot_ranges for span in second_spans] == [((0, 2),)]
+    store = Path(target.removeprefix("file://"))
+    replaced_keys = [
+        key
+        for event in _read_run_wal_events(store.parent, product=store.name, run_id=second)
+        if event["event_type"] == EVENT_REPLACEMENT_COMMITTED
+        for key in event["record"]["replaced_span_keys"]
+    ]
+    assert any(key.startswith(f"span_{first}_") for key in replaced_keys), replaced_keys
+
+    delete = CliRunner().invoke(
+        cli,
+        [
+            "chunks", "delete-span", "-t", target, "--run-id", first,
+            "--include-replaced", "--yes-i-really-mean-it",
+        ],
+    )  # fmt: skip
+    assert _stored_values(target) == [101.0, 102.0], delete.output
+
+
+def _two_span_store(stac_store) -> tuple[str, str, str]:
+    """Two runs, both active over slots 0 and 1 of group ``g``; returns target and run ids.
+
+    The second run's spans carry another ``variant`` key, so no build of the engine finds
+    the first run's spans to replace: the store is what a 0.1.8 force-reingest left behind.
+    """
+    stac_store.ingest(_DirectStacSpans, 0)
+    stac_store.ingest(_DirectStacSpans, 100, "force_reingest=true", variant="b")
+    first, second = _run_ids(stac_store.target)
+    with firecube.open_product(stac_store.target, format="zarr") as product:
+        assert [len(product.records.spans_of_run(r)) for r in (first, second)] == [1, 1]
+    return stac_store.target, first, second
+
+
+def test_delete_span_refuses_a_span_whose_slots_another_active_span_covers(stac_store):
+    """Deleting the earlier span of two active spans over the same slots wiped run 2's data."""
+    target, first, second = _two_span_store(stac_store)
+
+    result = CliRunner().invoke(
+        cli, ["chunks", "delete-span", "-t", target, "--run-id", first, "--yes-i-really-mean-it"]
+    )
+
+    assert result.exit_code != 0, result.output
+    assert second in result.output
+    assert _stored_values(target) == [101.0, 102.0]
+    with firecube.open_product(target, format="zarr") as product:
+        assert len(product.records.spans_of_run(first)) == 1
+        assert len(product.records.spans_of_run(second)) == 1
+
+
+def test_chunks_list_names_duplicate_active_spans_and_the_recovery(stac_store):
+    """The words asserted: "duplicate", both run ids, group ``g`` and ``force_reingest``."""
+    target, first, second = _two_span_store(stac_store)
+
+    result = CliRunner().invoke(cli, ["chunks", "list", "-t", target])
+
+    assert "duplicate" in result.output.lower(), result.output
+    assert first in result.output
+    assert second in result.output
+    assert "force_reingest" in result.output
 
 
 def test_force_reingest_first_time_no_prior_spans_does_not_raise(temp_workspace):

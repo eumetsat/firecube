@@ -26,6 +26,20 @@ from ._common import parse_datetime, parse_meta_filters, parse_time_range
 from ._manager import scoped_products
 
 
+def _duplicate_spans_warning(label: str, older: SpanInfo, newer: SpanInfo) -> str:
+    """Name two active spans of one group that store a common slot, and the recovery."""
+    group = (older.meta or {}).get("group")
+    older_run = (older.meta or {}).get("run_id")
+    newer_run = (newer.meta or {}).get("run_id")
+    return (
+        f"Warning: duplicate active spans in group {group} of product {label}: "
+        f"the spans of runs {older_run} and {newer_run} cover the same slots. "
+        "They share chunks, so chunks delete-span refuses either span alone. "
+        "Ingest these slots again with --option force_reingest=true on this Firecube "
+        "version to replace both spans with one."
+    )
+
+
 @click.command(
     "list",
     epilog="""\b
@@ -142,6 +156,10 @@ def list_cmd(
                 continue
             seen.add((product, chunk.key))
             rows.append((product, chunk))
+
+    for product in products:
+        for older, newer in product.records.overlapping_active_spans():
+            click.echo(_duplicate_spans_warning(product.label, older, newer), err=True)
 
     if limit:
         rows = rows[:limit]

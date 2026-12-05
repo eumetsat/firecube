@@ -55,6 +55,7 @@ from firecube.core.errors import (
     ManifestError,
     Message,
     Param,
+    PluginOption,
     ProductUnderMaintenanceError,
     StorageError,
 )
@@ -72,6 +73,9 @@ log = logging.getLogger(__name__)
 # Record types whose keys name control-plane records, not storage objects. Storage
 # deletion skips them: their data is removed with `delete-span`, not by key.
 RECORD_ONLY_TYPES = frozenset({"span", "run", EVENT_SCHEMA_VERIFICATION})
+
+# The plugin option a refusal tells the operator to set.
+_FORCE_REINGEST = PluginOption("force_reingest", "true")
 
 
 def _span_time_indices(time_ranges: Sequence[Any]) -> list[int]:
@@ -302,16 +306,31 @@ def _physical_ranges_by_array(
     return per_array_physical
 
 
-def _slots_held_by_active_spans(span: SpanInfo, active: Sequence[SpanInfo]) -> bool:
-    """Tell whether an active span of `span`'s group, other than `span`, covers one of its slots."""
+def _slots_held_by_active_spans(span: SpanInfo, active: Sequence[SpanInfo]) -> list[SpanInfo]:
+    """Return the active spans of `span`'s group, other than `span`, that cover one of its slots."""
     group = _span_group_name(span)
     ranges = _span_slot_ranges(span)
-    return any(
-        other.key != span.key
+    return [
+        other
+        for other in active
+        if other.key != span.key
         and other.is_active
         and _span_group_name(other) == group
         and intersect_index_ranges(ranges, _span_slot_ranges(other))
-        for other in active
+    ]
+
+
+def _shared_slots_refusal(span: SpanInfo, holders: Sequence[SpanInfo]) -> Message:
+    """Refuse to delete `span`, naming the run of each active span that shares its slots."""
+    runs = sorted({str((other.meta or {}).get("run_id") or other.key) for other in holders})
+    return Message(
+        "Span {span} is not deleted: active spans of group {group} from these runs cover the "
+        "same slots, and deleting its chunks would remove their data: {runs}. Ingest the "
+        "slots again with {force} to replace the duplicate spans with one.",
+        span=span.key,
+        group=_span_group_name(span),
+        runs=", ".join(runs),
+        force=_FORCE_REINGEST,
     )
 
 
@@ -2056,10 +2075,35 @@ class DeletionEngine:
                 # The last check before payload is deleted: the view the loop acts on.
                 refuse_changed_records(product, generations, all_spans)
             active_by_key = {s.key: s for s in all_spans if s.is_active}
+            others_by_group: dict[str, list[SpanInfo]] = {}
+            for other in active_by_key.values():
+                # The root group "" is a group too; only a span without a group is left out.
+                if other.key not in target_span_keys and "group" in (other.meta or {}):
+                    others_by_group.setdefault(_span_group_name(other), []).append(other)
             group_array_cache: dict[tuple[str, str], bool] = {}
             outcomes: list[dict[str, Any]] = []
 
+            # An active span whose slots another active span of its group, outside the
+            # selection, also covers is refused: its chunks hold that span's data too. One
+            # refusal refuses the whole selection before any payload or record changes, since
+            # another selected span can share the refused span's chunks.
+            refusals: list[str] = []
             for listed in spans_list:
+                span = active_by_key.get(listed.key)
+                if span is None or (_is_completed_region_fill(span) and not force):
+                    continue  # the loop below leaves it alone or acts on no active record
+                peers = (
+                    others_by_group.get(_span_group_name(span))
+                    if "group" in (span.meta or {})
+                    else None
+                )
+                holders = _slots_held_by_active_spans(span, peers) if peers else []
+                if holders:
+                    refusals.append(_shared_slots_refusal(span, holders))
+            if refusals:
+                outcomes.append({"errors": refusals})
+
+            for listed in [] if refusals else spans_list:
                 # The view's record of an active span decides, not the caller's copy. A span
                 # the view holds no active record of is left alone where an active span of
                 # its group covers its slots: those chunks hold that span's data.
