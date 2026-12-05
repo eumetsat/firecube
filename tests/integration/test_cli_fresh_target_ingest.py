@@ -288,3 +288,67 @@ def _ingest_real_exit(root, driver):
     args = ["ingest", _Parquet.name, "--input-data", root.as_uri(), "--write-mode", "direct"]
     args += ["--target", (root / "t.zarr").as_uri(), "--storage-type", "local", "--option", "no_progress=true", "--storage-driver", driver, *RESUME]  # fmt: skip
     return CliRunner().invoke(cli, args)
+
+
+class _TimeChunked(DirectZarrCapableTestIngestor):
+    time_chunk = 2
+
+    def zarr_schema(self, ctx):
+        groups = super().zarr_schema(ctx)
+        for group in groups:
+            arrays = group.arrays
+            assert arrays is not None
+            arrays[:] = [dataclasses.replace(a, chunks=(self.time_chunk, *(a.chunks or ())[1:])) if a.time_indexed else a for a in arrays]  # fmt: skip
+        return groups
+
+
+class _StoredChunk2(_TimeChunked):
+    name = "dry_run_stored_chunk2"
+
+
+class _DeclaredChunk1(_TimeChunked):
+    name = "dry_run_declared_chunk1"
+    time_chunk = 1
+
+
+def _straddled_store(root, monkeypatch):
+    """A DirectZarr store with a stored time chunk of 2, valid index, and a plugin declaring chunk 1."""
+    for cls in (_StoredChunk2, _DeclaredChunk1):
+        monkeypatch.setitem(loader.AVAILABLE_INGESTORS, cls.name, cls)
+    assert _ingest(root, _StoredChunk2.name, dry=False)[0].exit_code == 0
+    return ["--option", "resume_existing=true", "--slot-start", "0", "--slot-end", "1"]
+
+
+def test_dry_run_blocks_a_slot_window_that_straddles_a_stored_chunk(tmp_path, monkeypatch):
+    window = _straddled_store(tmp_path, monkeypatch)
+    before = _tree(tmp_path / "t.zarr")
+    result, manifest = _ingest(tmp_path, _DeclaredChunk1.name, *window)
+    plan = manifest["plan"]
+    assert result.exit_code == 1, result.output
+    assert plan["blocked"] and "[0, 2)" in json.dumps(plan), plan
+    assert _tree(tmp_path / "t.zarr") == before
+
+
+def test_real_ingest_refuses_a_slot_window_that_straddles_a_stored_chunk(tmp_path, monkeypatch):
+    window = _straddled_store(tmp_path, monkeypatch)
+    real = _ingest_real(tmp_path, _DeclaredChunk1.name, window)
+    assert real.exit_code == 2 and "[0, 2)" in real.output, real.output
+
+
+def _ingest_real(root, plugin, extra):
+    args = ["ingest", plugin, "--input-data", root.as_uri(), "--write-mode", "direct", "--target", (root / "t.zarr").as_uri()]  # fmt: skip
+    args += ["--storage-type", "local", "--storage-driver", "fsspec", "--option", "no_progress=true", *extra]  # fmt: skip
+    return CliRunner().invoke(cli, args)
+
+
+def test_product_ingest_dry_run_blocks_a_slot_window_that_straddles_a_stored_chunk(tmp_path, monkeypatch):  # fmt: skip
+    import firecube
+
+    _straddled_store(tmp_path, monkeypatch)
+    before = _tree(tmp_path / "t.zarr")
+    with firecube.open_product((tmp_path / "t.zarr").as_uri(), format="zarr") as product:
+        result = product.ingest(_DeclaredChunk1, sources=tmp_path.as_uri(), write_mode="direct", resume_existing=True, slot_window=(0, 1), dry_run=True)  # fmt: skip
+    assert result.manifest is not None
+    plan = result.manifest["plan"]
+    assert plan["blocked"] and "[0, 2)" in json.dumps(plan), plan
+    assert _tree(tmp_path / "t.zarr") == before

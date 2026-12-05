@@ -1187,6 +1187,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             )
             findings["maintenance"] = self._maintenance_finding(product, run_id)
             findings["index"] = self._index_finding(plugin_ctx, product, run_id)
+            findings["window_alignment"] = self._window_alignment_finding(runtime_ctx, plugin_ctx)
             # The real runners' planner: the slot window filters the items first.
             batches = _create_batches_with_parallel_filter(
                 host=self,
@@ -1248,6 +1249,40 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         try:
             self._chunk_manager.check_exclusive_maintenance(product=product, owner_id=run_id)
         except ProductUnderMaintenanceError as exc:
+            return {"status": "blocked", "reason": str(exc)}
+        return {"status": "pass", "reason": None}
+
+    def _window_alignment_finding(
+        self, runtime_ctx: RuntimeIngestContext, ctx: PluginContext
+    ) -> dict[str, Any]:
+        """Report a slot window that holds part of a stored chunk or shard, reading only.
+
+        A DirectZarr run with a slot window refuses that window at pod startup; this
+        judges the stored layout the same way, with no write session.
+        """
+        from firecube.core.zarr.guard.unit_ownership import require_window_owns_stored_units
+        from firecube.ingestor.runtime.zarr.direct_region_adapter import select_pod_written_specs
+        from firecube.ingestor.templates.direct_zarr import (
+            DirectZarrIngestor,
+            _open_zarr_root_for_read,
+        )
+
+        host: Any = self
+        window = _slot_range(runtime_ctx.execution)
+        if window is None or not isinstance(host, DirectZarrIngestor):
+            return {"status": "none", "reason": None}
+        specs = select_pod_written_specs(
+            host._cached_zarr_schema(ctx),
+            runtime_ctx.execution.slot_group,
+            time_coord_name=host._resolve_time_dim_name(),
+        )
+        root = _open_zarr_root_for_read(
+            host.resolve_output_uri(ctx, write_mode="direct"),
+            host._chunk_manager.storage_config,
+        )
+        try:
+            require_window_owns_stored_units(root, [path for path, _, _ in specs], window)
+        except ConfigurationError as exc:
             return {"status": "blocked", "reason": str(exc)}
         return {"status": "pass", "reason": None}
 
