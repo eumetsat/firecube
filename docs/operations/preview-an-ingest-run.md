@@ -62,6 +62,10 @@ The plan goes to stdout. The log lines go to stderr, which the example writes to
         "status": "none",
         "reason": null
       },
+      "window_alignment": {
+        "status": "none",
+        "reason": null
+      },
       "blocked": []
     }
     ```
@@ -159,6 +163,7 @@ Exit code 2 means the invocation is wrong. See [Exit Codes](../reference/cli-con
 | `blocked` lists `fresh_output` | The format needs a fresh target, and data or a claim exists. | Choose a new target. If a claim holds it, see [Clear A Blocking Claim](recover/clear-a-blocking-claim.md). |
 | `blocked` lists `maintenance` | Another owner holds the exclusive maintenance claim. | Wait for the maintenance command. If it was killed, see [Recover After A Killed Maintenance Command](recover/recover-after-a-killed-maintenance-command.md). |
 | `index` has the status `conflict` | The index of the plugin differs from the stored index. | See [Verify The Resolved Index](zarr/resolved-index/verify.md). |
+| `blocked` lists `window_alignment` | The slot window holds part of a stored chunk or shard. | Choose a window that covers whole stored chunks. See [Fix A Chunk Ownership Refusal](parallel-writes/fix-chunk-ownership-refusal.md). |
 | `--dry-run needs a BaseIngestor plugin that keeps run()` (exit 2) | The plugin replaces `run()`, so it cannot plan. | Run the ingest without a preview. |
 | `Input data not found` | A local source does not exist. | Correct the path of `--input-data`. |
 

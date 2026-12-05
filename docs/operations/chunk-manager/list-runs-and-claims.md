@@ -31,7 +31,7 @@ The `Status` column shows `started`, `complete`, `failed`, `abandoned` or `damag
 
 [`ProductRecords.list_runs`][firecube.ProductRecords.list_runs] sorts the runs by start time, oldest first. The command keeps the order of the store.
 
-A damaged run prints the reason on the line below its row. See [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md).
+A damaged run prints the reason on the line below its row. A complete run whose record is damaged keeps the status `complete` and prints the same line. See [Abandon A Damaged Run](../recover/abandon-a-damaged-run.md).
 
 ## Step 2: Filter The Runs By Status
 

@@ -27,7 +27,7 @@ The figure shows a root `zarr.json` that holds a copy of the array document. Loo
 
 The default reader of zarr-python and xarray trusts the image if one exists. A reader that passes `consolidated=False` reads the live documents. A reader that passes `consolidated=True` needs an image. If the product has none, xarray raises a `ValueError`.
 
-An ingest that grows an array writes the live document of the array and not the image. The default reader then returns the old shape. After such an ingest, Firecube logs one warning that names the refresh command. The warning covers the image of the root `zarr.json` only.
+An ingest that grows an array writes the live document of the array and not the image. The default reader then returns the old shape. After such an ingest, Firecube logs one warning that names the refresh command. The warning covers the root image and written groups' images.
 
 The example grew the array `temperature` from 4 to 6 rows after an image existed. The script opens the product twice with xarray:
 

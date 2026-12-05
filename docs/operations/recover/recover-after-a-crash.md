@@ -200,6 +200,7 @@ The new run has the status `complete`. The sweep kept the old run as `abandoned`
 | A `Skipped fresh:` list | A newer attempt of the run is live. | Leave the run alone. Its new process can still write. |
 | `runs abandon --all-stale` exits 1 with `could not be listed` | Firecube could not list the claims, so it abandoned no run. | Fix the listing error. Run the sweep again. |
 | The ingest refuses with `spans from a failed run exist` | The retry needs an explicit choice about earlier work. | See [Resume After A Failed Batch](resume-after-a-failed-batch.md). |
+| The ingest refuses with `has no readable metadata of its primary array but holds stored keys` | A group was created in part before the crash. A resume would restart it over the stored keys. | Restore the metadata of the group, or remove all keys under the group that the message names. Then run the ingest again. |
 
 ## What's Next
 
