@@ -204,6 +204,14 @@ def list_cmd(
     click.echo(header)
     click.echo("-" * (87 if show_skipped else 80))
 
+    # The ledger keeps a complete run complete when its run.json is damaged. The damaged
+    # filter names those runs; a complete run with a diagnostic error is not one of them.
+    damaged_complete: set[str] = set()
+    if any(run.error and not run.is_damaged for run in runs):
+        damaged_complete = {
+            run.run_id for run in product.records.list_runs(status="damaged", order="listing")
+        }
+
     for run in runs:
         # A damaged run's age cannot be trusted, so it is neither stale nor active.
         state = "-" if run.is_damaged else "stale" if run.stale else "active"
@@ -211,7 +219,7 @@ def list_cmd(
         if show_skipped:
             row = f"{row} {run.timestamps_skipped:<7}"
         click.echo(row)
-        if run.is_damaged:
+        if run.is_damaged or run.run_id in damaged_complete:
             click.echo(f"  damaged: {run.error}")
 
 

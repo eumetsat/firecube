@@ -146,12 +146,21 @@ class ManifestProjection:
         yield from self.list_chunks(product=product, include_replaced=True)
 
     def list_runs(self, *, product: str, status: str | None = None) -> list[RunInfo]:
-        """List every run from `runs/`; in the ledger layout the ledger decides each state."""
+        """List every run from `runs/`; in the ledger layout the ledger decides each state.
+
+        A run whose record is damaged keeps the damage reason in `error` even when the ledger
+        decides its state. The status `damaged` also matches such a run.
+        """
         entries = self._repo._list_run_entries(product)
         winning = self._repo._ledger_winners(product) if self._is_ledger(product) else None
         runs = [self._run_info_from_entry(product, entry, winning=winning) for entry in entries]
         if status is not None:
-            runs = [run for run in runs if run.status == status]
+            damaged_match = status == RunState.DAMAGED.value
+            runs = [
+                run
+                for run, entry in zip(runs, entries, strict=True)
+                if run.status == status or (damaged_match and classify_entry(entry).is_damaged)
+            ]
         return runs
 
     def list_chunks(
@@ -467,7 +476,7 @@ class ManifestProjection:
             completed_at=record.completed_at,
             events=record.events,
             parts=record.parts,
-            error=record.reason if state is RunState.DAMAGED else payload.get("error"),
+            error=record.reason if record.is_damaged else payload.get("error"),
             stale_threshold_s=self._repo.run_stale_threshold_s if threshold is None else threshold,
             slot_range=slot_range,
             slot_group=slot_group,

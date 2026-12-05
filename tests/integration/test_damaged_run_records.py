@@ -29,6 +29,7 @@ Each test that has such rows says which ones in its docstring.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from collections.abc import Callable
@@ -38,6 +39,7 @@ import pytest
 from click.testing import CliRunner, Result
 
 from firecube.cli.main import cli
+from firecube.core.controlplane import ChunkManager
 from tests.helpers.runs import (
     DAMAGE_CASES,
     RUN_JSON_DAMAGE_CASES,
@@ -46,6 +48,7 @@ from tests.helpers.runs import (
     run_dir_of,
     write_intact_run,
 )
+from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration
 
@@ -158,6 +161,46 @@ def test_runs_list_shows_a_damaged_run_as_damaged(tmp_path: Path, case: str) -> 
     assert as_json.exit_code == 0, as_json.output
     (row,) = [r for r in json.loads(as_json.stdout) if r["run_id"] == RUN_ID]
     assert row.get("reason") or row.get("error"), f"no damage reason in {row}"
+
+
+@pytest.mark.parametrize("with_checkpoint", [False, True], ids=["no_checkpoint", "checkpoint"])
+@pytest.mark.parametrize("run_json_bytes", [b"", b"{"], ids=["zero_bytes", "open_brace"])
+def test_runs_list_shows_the_damage_reason_of_a_complete_run_and_status_damaged_matches_it(
+    tmp_path: Path, run_json_bytes: bytes, with_checkpoint: bool
+) -> None:
+    """The ledger entry keeps the run ``complete``; the damaged ``run.json`` is shown beside it."""
+    assert _ingest(tmp_path).exit_code == 0
+    store = tmp_path / "t.zarr"
+    run_dir = write_intact_run(store, label=LABEL, run_id=RUN_ID)
+    assert list(run_dir.glob("events-*.jsonl")), "the planted run has no segments"
+    if with_checkpoint:
+        manager = ChunkManager(
+            binding=make_test_binding(store.parent, product=store.name, label=LABEL),
+            workspace=tmp_path / "checkpoint-workspace",
+        )
+        try:
+            manager.write_checkpoint(LABEL)
+        finally:
+            manager.close()
+    run_json = run_dir / "run.json"
+    run_json.write_bytes(run_json_bytes)
+    old = run_json.stat().st_mtime - 7 * 24 * 3600  # past any write-in-progress grace
+    os.utime(run_json, (old, old))
+    target = ("--target", store.as_uri())
+
+    listed = _invoke("chunks", "runs", "list", *target, "-f", "json")
+
+    assert listed.exit_code == 0, (listed.exit_code, listed.output)
+    (row,) = [r for r in json.loads(listed.stdout) if r["run_id"] == RUN_ID]
+    assert row["status"] == "complete", row
+    assert row["error"], f"the damaged run.json of a complete run shows no reason: {row}"
+    table = _invoke("chunks", "runs", "list", *target).output.splitlines()
+    (at,) = [i for i, line in enumerate(table) if line.startswith(RUN_ID)]
+    reason_line = table[at + 1].strip() if at + 1 < len(table) else ""
+    assert reason_line.startswith("damaged:"), f"no damage reason under the run row: {table}"
+    only_damaged = _invoke("chunks", "runs", "list", *target, "--status", "damaged", "-f", "json")
+    assert only_damaged.exit_code == 0, (only_damaged.exit_code, only_damaged.output)
+    assert [r["run_id"] for r in json.loads(only_damaged.stdout)] == [RUN_ID]
 
 
 @pytest.mark.parametrize(
