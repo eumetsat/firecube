@@ -238,3 +238,26 @@ def test_validate_reads_live_shape_not_root_snapshot(tmp_path):
 
     assert report.is_valid is False
     assert "array G/a: timestamp length 4 != time coordinate length 2" in report.validity_issues
+
+
+def test_validate_chunk_indices_ignore_a_directory_named_c_above_the_store(tmp_path):
+    import shutil
+
+    reports = {}
+    for parent in ("n", "c"):
+        store, group = _make_chunked_store(tmp_path / parent / "p.zarr", 4)
+        chunks = store / group / "c"
+        for stale in ("1", "2", "3"):
+            shutil.rmtree(chunks / stale)
+        (chunks / "9").mkdir()
+        (chunks / "9" / "0").write_bytes(b"x")
+        reports[parent] = _validate(store, group)
+
+    for parent, report in reports.items():
+        extras = [p[p.index("G/val/") :] for p in report.extra_chunks]
+        assert extras == ["G/val/c/9/0"], f"{parent}: extra_chunks {report.extra_chunks}"
+        assert report.absent_chunk_indices == {"G/val": [1, 2, 3]}, (
+            f"{parent}: absent_chunk_indices {report.absent_chunk_indices}"
+        )
+    assert reports["c"].max_indices == reports["n"].max_indices
+    assert reports["c"].expected_chunks == reports["n"].expected_chunks
