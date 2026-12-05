@@ -32,6 +32,11 @@ from tests.helpers.storage import make_test_binding
 class _FakeSnapshotsManager:
     def __init__(self) -> None:
         self.rebuilt: list[str] = []
+        self.heads_read: list[str] = []
+
+    def ledger_head(self, product: str) -> int:
+        self.heads_read.append(product)
+        return 0
 
     def write_checkpoint(self, product: str):
         self.rebuilt.append(product)
@@ -75,6 +80,7 @@ def test_rebuild_dry_run_does_not_invoke_manager(monkeypatch):
     assert r.exit_code == 0, r.output
     assert "[dry-run]" in r.output
     assert manager.rebuilt == []
+    assert manager.heads_read == ["TEST_PRODUCT.zarr"]
 
 
 def test_rebuild_without_dry_run_does_not_require_confirmation(monkeypatch):
