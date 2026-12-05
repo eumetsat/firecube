@@ -56,19 +56,21 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.errors import (
     ConfigurationError,
+    ProductLabelConflictError,
     ProductLabelMismatchError,
     ProductLabelMissingError,
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.product.open import open_product as open_core
 from firecube.core.storage.driver_config import StorageDriverConfig
+from firecube.core.storage.session import StorageSession
 from firecube.core.zarr.guard import metadata_authority
 from firecube.core.zarr.strict_compare import strict_compare_zarr_stores
 from firecube.maintenance.zarr.metadata.revision_history import value_digest
 from tests.helpers.cli_hints import run_hint
 from tests.helpers.kill import KILLED, run_command
 from tests.helpers.maintenance import hold_exclusive_maintenance
-from tests.helpers.storage import make_test_session
+from tests.helpers.storage import make_test_binding, make_test_session
 from tests.integration._staged_helpers import s3_env
 
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
@@ -1026,6 +1028,107 @@ def test_adopt_of_an_already_product_store_without_a_stamp_records_the_label(tmp
     assert "nothing to adopt" in result.output
     assert "p.zarr" in stamp.read_text()
     assert len(_runs(store, "adopt-")) == 1  # the store was not adopted a second time
+
+
+def _two_label_store(
+    base: Path, *, held: str | None = None, status: str = "complete"
+) -> tuple[Path, dict[str, bytes | None]]:
+    """A store with no product.json whose two run records name `cube.zarr` and `mtg_fci_l1c`.
+
+    `held` leaves the exclusive maintenance claim of that label behind, as a crashed run does,
+    before the records exist: a claim cannot be taken once they disagree.
+    """
+    store = _store(base, 3, adopt=False)
+    if held:
+        binding = make_test_binding(base, product=store.name, label=held)
+        manager = StorageSession(binding).control_plane()
+        with pytest.MonkeyPatch.context() as crash:
+            crash.setattr(ClaimHandle, "release", lambda self: self._stop.set())
+            domain = exclusive_maintenance_domain(held)
+            manager.repo.acquire_claim(product=held, domain=domain, owner_id="o", upgrade=False)
+            manager.close()
+        (store / ".firecube" / "product.json").unlink()  # the claim stamped its own label
+    for run_id, label in {"r1": "cube.zarr", "r2": "mtg_fci_l1c"}.items():
+        run_dir = store / ".firecube" / "runs" / run_id
+        run_dir.mkdir(parents=True)
+        record = {"product": label, "run_id": run_id, "status": status}  # as 0.1.8 left them
+        (run_dir / "run.json").write_text(json.dumps(record))
+    return store, _tree(store)
+
+
+def _adopt_as(store: Path, name: str, *extra: str):
+    args = ["adopt", "--target", store.as_uri(), "--product-name", name, *extra]
+    return CliRunner().invoke(cli, args)
+
+
+def test_adopt_dry_run_on_a_two_label_store_shows_both_names_and_writes_nothing(tmp_path):
+    store, before = _two_label_store(tmp_path)
+    result = _adopt_as(store, "mtg_fci_l1c", "--dry-run")
+    assert result.exit_code == 0, result.output
+    assert "cube.zarr" in result.output and "mtg_fci_l1c" in result.output
+    assert _tree(store) == before
+
+
+def test_adopt_settles_a_two_label_store_on_a_recorded_name_and_rewrites_no_run(tmp_path):
+    store, before = _two_label_store(tmp_path)
+    result = _adopt_as(store, "mtg_fci_l1c", *CONFIRM)
+    assert result.exit_code == 0, result.output
+    stamp = json.loads((store / ".firecube" / "product.json").read_text())
+    assert stamp["product"] == "mtg_fci_l1c"
+    runs = {p: d for p, d in _tree(store).items() if p.startswith(".firecube/runs/r")}
+    assert runs == {p: d for p, d in before.items() if p.startswith(".firecube/runs/r")}
+    listed = json.loads(_cli(store, "chunks", "runs", "list", "-f", "json").stdout)
+    assert {"r1", "r2"} <= {row["run_id"] for row in listed}
+
+
+@pytest.mark.parametrize(
+    ("name", "extra", "code", "messages"),
+    [
+        # the conflict stands for a name the records do not carry
+        ("other", CONFIRM, 1, ("cube.zarr", "mtg_fci_l1c")),
+        ("mtg_fci_l1c", [], 2, ("--yes-i-really-mean-it",)),
+    ],
+    ids=["name-the-records-do-not-carry", "no-confirmation-off-a-tty"],
+)
+def test_adopt_on_a_two_label_store_refuses_and_writes_nothing(
+    tmp_path, name, extra, code, messages
+):
+    store, before = _two_label_store(tmp_path)
+    result = _adopt_as(store, name, *extra)
+    assert result.exit_code == code, result.output
+    assert all(message in result.output for message in messages), result.output
+    assert _tree(store) == before
+
+
+def test_adopt_refuses_to_settle_while_a_held_claim_names_the_other_label(tmp_path):
+    store, before = _two_label_store(tmp_path, held="cube.zarr")
+    result = _adopt_as(store, "mtg_fci_l1c", *CONFIRM)
+    assert result.exit_code != 0, result.output
+    assert _tree(store) == before and not (store / ".firecube" / "product.json").exists()
+
+
+@pytest.mark.parametrize("dry", [["--dry-run"], CONFIRM], ids=["dry-run", "real-run"])
+@pytest.mark.parametrize(
+    "blocker", [{"status": "started"}, {"held": "mtg_fci_l1c"}], ids=["started-run", "held-claim"]
+)
+def test_settlement_adopt_makes_the_admission_of_a_real_run_also_in_a_dry_run(
+    tmp_path, blocker, dry
+):
+    store, before = _two_label_store(tmp_path, **blocker)
+    result = _adopt_as(store, "mtg_fci_l1c", *dry)
+    assert result.exit_code == 1, result.output
+    assert _tree(store) == before  # no stamp is left behind by the refusal
+
+
+def test_settled_open_does_not_let_an_archive_write_past_the_label_conflict(tmp_path):
+    store, before = _two_label_store(tmp_path)
+    archive = tmp_path / "out.zip"
+    settled = open_product(
+        store.as_uri(), format="zarr", product_name="mtg_fci_l1c", settle_label=True
+    )
+    with settled as product, pytest.raises(ProductLabelConflictError):
+        product.archive.create(archive.as_uri())
+    assert not archive.exists() and _tree(store) == before
 
 
 def _open(store: Path):

@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from firecube._api.advise import ProductAdvise
 from firecube._api.archive import ProductArchive
@@ -31,6 +31,8 @@ from firecube._api.parquet import ProductParquet
 from firecube._api.release import ProductRelease
 from firecube._api.snapshot import ProductSnapshot
 from firecube._api.zarr import ProductZarr
+from firecube.core.controlplane.product_label import check_product_label
+from firecube.core.filesystem import StorageFilesystemFull
 from firecube.core.product import open as _core_open
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
@@ -78,6 +80,21 @@ class Product:
         self._named = named
 
     def _core_handle(self) -> _core_open.Product:
+        """Return the core handle; refuse a closed one, or one that settles a label still unstamped.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+            ProductLabelConflictError: The handle settles its label, and the store records
+                several labels and no stamp.
+        """
+        handle = self._open_handle()
+        if handle.settles_label:
+            # Only adopt may act before the stamp; the ordinary check refuses every other use.
+            fs = cast(StorageFilesystemFull, handle.session.fs())
+            check_product_label(fs, handle.identity.control_root_uri, handle.label)
+        return handle
+
+    def _open_handle(self) -> _core_open.Product:
         """Return the core handle, or refuse a product whose block has ended.
 
         Raises:
@@ -1671,6 +1688,10 @@ class Product:
     ) -> AdoptionResult:
         """Adopt the store's current metadata as the product's baseline.
 
+        Opened with `settle_label`, it stamps the label on a store whose runs name several
+        labels, after admission under that label. It rewrites no run; every run is read
+        under the stamp. A held claim of another label refuses it.
+
         Args:
             dry_run: Report what the adoption would record, and write nothing.
             report: Receives each progress line; `None` discards them.
@@ -1768,7 +1789,7 @@ class Product:
             ```
         """
         return adopt_product(
-            self._core_handle(),
+            self._open_handle(),
             report=report if report is not None else _ignore_line,
             warn=warn if warn is not None else _ignore_line,
             dry_run=dry_run,
@@ -1790,6 +1811,7 @@ def open_product(
     driver: StorageDriverConfig | None = None,
     product_name: str | None = None,
     require_label: bool = True,
+    settle_label: bool = False,
 ) -> Iterator[Product]:
     """Open the product at `target` and yield its handle for the block.
 
@@ -1809,17 +1831,22 @@ def open_product(
             label is refused. A store that records none opens under this label.
         require_label: Refuse a store that records no label. When `False`, such a
             store opens under `product_name`, else under the normalised URI.
+        settle_label: Open an unstamped store whose run records name several labels,
+            `product_name` among them, so that `Product.adopt` stamps `product_name`.
+            Until the stamp exists, every member except `adopt`, `identity` and `label`
+            raises `ProductLabelConflictError`.
 
     Yields:
         The handle of the open product.
 
     Raises:
-        ValueError: `target` is not a storage URI, `format` is unknown, or
-            `product_name` is empty.
+        ValueError: `target` is not a storage URI, `format` is unknown, `product_name`
+            is empty, or `settle_label` is set without `product_name`.
         ProductLabelMissingError: The store records no label and `require_label` is set.
         ProductLabelMismatchError: The store records a label other than `product_name`.
         ManifestError: The stamp or a control-plane record cannot be read.
-        ProductLabelConflictError: An unstamped store's records name several labels.
+        ProductLabelConflictError: An unstamped store's records name several labels, and
+            `settle_label` is unset or `product_name` is not one of them.
 
     Examples:
         ```python
@@ -1836,6 +1863,7 @@ def open_product(
         product_name=product_name,
         require_label=require_label,
         revisions_reader=_read_revisions,
+        settle_label=settle_label,
     ) as handle:
         # A given name is the caller's label, even when it equals the URI.
         yield Product(handle, named=product_name is not None)

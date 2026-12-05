@@ -96,11 +96,12 @@ def open_target(
     storage_driver: str | None,
     storage_anonymous: bool | None,
     writable: bool,
+    settle_label: bool = False,
 ) -> Product:
     """Admit ``--target`` and open its product until the command's context closes.
 
     Without ``product_name`` the store must record a label. With it, a store that records
-    none opens under ``product_name``.
+    none opens under ``product_name``. Only ``adopt`` passes ``settle_label``.
 
     Raises:
         click.BadParameter: The target fails the URI rule.
@@ -137,6 +138,7 @@ def open_target(
             driver=driver,
             product_name=product_name,
             require_label=product_name is None,
+            settle_label=settle_label,
         )
     )
 

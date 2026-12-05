@@ -82,7 +82,9 @@ def adopt(
     invented.
 
     A store that is already a product stays as it is, and gets the product label if
-    it records none. A store that records another label is refused. Adopting a Zarr
+    it records none. A store that records another label is refused. A store with no
+    label stamp whose runs name several labels gets the label when --product-name is
+    one of them; its runs are not rewritten. Adopting a Zarr
     format 2 store prints a warning, because Firecube cannot append to it. A group
     below the root that holds its own consolidated metadata image keeps it, and adopt
     prints one warning that names the group.
@@ -91,7 +93,8 @@ def adopt(
     the label it would record and writes nothing. Adopt asks for confirmation in a
     terminal and needs --yes-i-really-mean-it elsewhere.
     """
-    # Opening refuses a store that records another label, before the confirmation.
+    # Opening reads only. It refuses a store that records another label, and a store whose
+    # runs name several labels unless one is --product-name, before the confirmation.
     product = open_target(
         ctx,
         command="adopt",
@@ -101,6 +104,7 @@ def adopt(
         storage_driver=storage_driver,
         storage_anonymous=storage_anonymous,
         writable=True,
+        settle_label=True,
     )
     json_out = output_format == "json"
     require_confirmation("adopt", confirmed=yes_i_really_mean_it, dry_run=dry_run)

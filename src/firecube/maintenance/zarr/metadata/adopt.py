@@ -21,9 +21,13 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
 from firecube.core.controlplane._run_state import RunState
-from firecube.core.controlplane.product_label import check_product_label, stamp_product_label
+from firecube.core.controlplane.product_label import (
+    check_product_label,
+    settlement_preview,
+    stamp_product_label,
+)
 from firecube.core.controlplane.types import MAINTENANCE_OP_ADOPT
-from firecube.core.errors import Message
+from firecube.core.errors import Message, ProductLabelConflictError
 from firecube.core.filesystem import StorageFilesystemFull
 from firecube.maintenance._run import MaintenanceRun
 from firecube.maintenance.zarr.metadata.documents import _imaged_groups, _zarr_format
@@ -52,9 +56,13 @@ def adopt_product(
     """Give a Zarr store that Firecube did not write a control plane, as one recorded `adopt` run.
 
     The store gets the handle's label. A store that records another label is refused
-    before anything is written. A store with `.firecube/schema.json` or recorded runs
-    is already a product and stays as it is; it gets the label if it records none. A
-    store whose only runs are failed or abandoned adopt runs is not, and is adopted.
+    before anything is written. An unstamped store whose records name several labels is
+    refused, unless the handle settles its label, the records name it and no held claim
+    names another. Such a store is admitted under that label first, then stamped; no run
+    is rewritten. A store with `.firecube/schema.json` or
+    recorded runs is already a product and stays as it is; it gets the label if it
+    records none. A store whose only runs are failed or abandoned adopt runs is not, and
+    is adopted.
     The run records the store as imported, with chunks unverified, and invents no
     span history. It writes no Zarr document. Adopting a Zarr format 2 store succeeds
     and warns that Firecube cannot append to it.
@@ -71,7 +79,8 @@ def adopt_product(
 
     Raises:
         ProductLabelMismatchError: The store records another label; nothing is written.
-        ProductLabelConflictError: The records of an unstamped store name several labels.
+        ProductLabelConflictError: The records of an unstamped store name several labels,
+            and the handle does not settle one of them, or a held claim names another.
         ManifestError: The label stamp or a control-plane record cannot be read.
         MigrationPlanError: The store has no root group document.
         ExclusiveMaintenanceRefusedError: Another claim, an unfinished run or a damaged run
@@ -81,7 +90,14 @@ def adopt_product(
     manager = product.manager
     fs = cast(StorageFilesystemFull, product.session.fs())
     control_root = product.identity.control_root_uri
-    label_recorded = check_product_label(fs, control_root, label) is not None
+    named: tuple[str, ...] = ()
+    try:
+        label_recorded = check_product_label(fs, control_root, label) is not None
+    except ProductLabelConflictError as exc:
+        # Settle only a label the records name, and only on a handle opened to settle it.
+        if not product.settles_label or label not in exc.labels:
+            raise
+        label_recorded, named = False, exc.labels
     run = MaintenanceRun(
         manager,
         product=label,
@@ -90,7 +106,21 @@ def adopt_product(
         scope_meta={"run_kind": MAINTENANCE_OP_ADOPT, "imported": True, "chunks": "unverified"},
         warn=warn,
     )
-    run.admit(upgrade=not dry_run)
+    if not named:
+        run.admit(upgrade=not dry_run)
+    else:
+        labels = ", ".join(repr(name) for name in named)
+        report(f"the runs and claims of the store name the labels {labels}; none is recorded")
+        # Admission reads under the label to settle, so a dry run refuses as a real run does
+        # and a refused real run writes nothing; the preview refuses another label's claim.
+        with settlement_preview(fs, control_root, label):
+            run.admit()
+        if not dry_run:
+            stamp_product_label(fs, control_root, label, settle=True)
+            report(f"recorded product label {label}; every run is read under it, none rewritten")
+            label_recorded = True
+            # The upgrade reads the stamp, which settles the label for every writer.
+            run.admit(upgrade=True)
     if _is_product(manager, label):
         return _already_product(run, fs, control_root, label, label_recorded, report, dry_run)
     documents = {

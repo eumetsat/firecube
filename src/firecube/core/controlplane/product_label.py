@@ -16,15 +16,17 @@
 
 The first control-plane write of a store creates the stamp, and nothing rewrites it.
 A store without a stamp takes the label that all its run records and held claims
-agree on. Writers and claim reads refuse any other label.
+agree on. Writers and claim reads refuse any other label. Only adopt settles records
+that name several labels, on one of those labels; the others are read under the stamp.
 """
 
 from __future__ import annotations
 
 import json
 import time
-from collections.abc import Collection
-from contextlib import suppress
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from typing import Any
 
 from firecube.core.controlplane._run_state import run_record_label
@@ -44,6 +46,9 @@ from firecube.core.errors import (
 )
 from firecube.core.filesystem import StorageFilesystemFull
 from firecube.core.storage.uri import StorageUri
+
+# The control root and label whose read-only checks a settlement preview accepts.
+_PREVIEW: ContextVar[tuple[str, str] | None] = ContextVar("label_settlement", default=None)
 
 
 def recorded_product_label(fs: StorageFilesystemFull, root: StorageUri) -> str | None:
@@ -68,20 +73,70 @@ def check_product_label(
     product: str,
     *,
     run_labels: Collection[str] | None = None,
+    settle: bool = False,
 ) -> str | None:
     """Refuse `product` unless the store under `control_root` records it or records no label.
 
     Reads only. Returns the stamped label, or `None` when the store has no stamp. Pass
-    `run_labels`, the labels the run records name, when a scan has read them.
+    `run_labels`, the labels the run records name, when a scan has read them. With
+    `settle`, or inside `settlement_preview` of this store and `product`, records that
+    name several labels accept `product` as `_label_from_records` allows. Only adopt
+    settles.
 
     Raises:
         ProductLabelMismatchError: The store records another label.
         ManifestError: The stamp, a run or claim record, or the `runs/` or `claims/`
             listing cannot be read, or the stamp is malformed.
-        ProductLabelConflictError: The run records and held claims name more than one label.
+        ProductLabelConflictError: The run records and held claims name more than one
+            label, and they do not settle on `product`.
+    """
+    previewed = _PREVIEW.get() == (control_root.to_str(), product)
+    return _checked_label(fs, control_root, product, run_labels, settle=settle or previewed)
+
+
+@contextmanager
+def settlement_preview(
+    fs: StorageFilesystemFull, control_root: StorageUri, product: str
+) -> Iterator[None]:
+    """Let read-only label checks of the store under `control_root` accept `product` in the block.
+
+    Only adopt uses it, to admit its run before it stamps `product`. A stamp is never
+    written under it: `stamp_product_label` ignores it.
+
+    Raises:
+        ProductLabelMismatchError: The store records another label.
+        ManifestError: The stamp or a control-plane record cannot be read.
+        ProductLabelConflictError: The records do not settle on `product`.
+    """
+    _checked_label(fs, control_root, product, None, settle=True)
+    token = _PREVIEW.set((control_root.to_str(), product))
+    try:
+        yield
+    finally:
+        _PREVIEW.reset(token)
+
+
+def _checked_label(
+    fs: StorageFilesystemFull,
+    control_root: StorageUri,
+    product: str,
+    run_labels: Collection[str] | None,
+    *,
+    settle: bool,
+) -> str | None:
+    """Refuse `product` as `check_product_label` does, settling only when `settle` is set.
+
+    Raises:
+        ProductLabelMismatchError: The store records another label.
+        ManifestError: The stamp or a control-plane record cannot be read.
+        ProductLabelConflictError: The records name several labels and do not settle.
     """
     stamped = _read_stamp(fs, control_root)
-    recorded = stamped if stamped is not None else _label_from_records(fs, control_root, run_labels)
+    recorded = (
+        stamped
+        if stamped is not None
+        else _label_from_records(fs, control_root, run_labels, settle=product if settle else None)
+    )
     if recorded is not None and recorded != product:
         raise _mismatch(control_root, given=product, recorded=recorded)
     return stamped
@@ -94,20 +149,22 @@ def stamp_product_label(
     *,
     content: bytes | None = None,
     run_labels: Collection[str] | None = None,
+    settle: bool = False,
 ) -> str:
     """Refuse a label the store does not record, then create the stamp if the store has none.
 
     With `content`, the stamp is those exact bytes, such as an archived stamp. A creator
     that loses the race re-reads the stamp and proceeds only when it records `product`.
-    `run_labels` is passed to `check_product_label`. Returns `product`, which the stamp now
-    records.
+    `run_labels` and `settle` act as in `check_product_label`; a settlement preview does
+    not. Returns `product`, which the stamp now records.
 
     Raises:
         ProductLabelMismatchError: The store records another label.
         ManifestError: The stamp, a run or claim record, or the `runs/` or `claims/`
             listing cannot be read, the stamp is malformed, or `content` is not a stamp
             that records `product`.
-        ProductLabelConflictError: The run records and held claims name more than one label.
+        ProductLabelConflictError: The run records and held claims name more than one
+            label, and they do not settle on `product`.
     """
     stamp_uri = control_root.join(PRODUCT_LABEL_FILENAME)
     if content is not None and _stamp_label(content, stamp_uri) != product:
@@ -115,7 +172,7 @@ def stamp_product_label(
             f"product label stamp for {stamp_uri.to_str()} does not record {product!r}: "
             f"{content[:200]!r}"
         )
-    if check_product_label(fs, control_root, product, run_labels=run_labels) is not None:
+    if _checked_label(fs, control_root, product, run_labels, settle=settle) is not None:
         return product
     if content is None:
         content = json.dumps({"product": product, "stamped_at": time.time()}).encode("utf-8")
@@ -173,18 +230,41 @@ def _stamp_label(raw: bytes, uri: StorageUri) -> str:
 
 
 def _label_from_records(
-    fs: StorageFilesystemFull, control_root: StorageUri, run_labels: Collection[str] | None = None
+    fs: StorageFilesystemFull,
+    control_root: StorageUri,
+    run_labels: Collection[str] | None = None,
+    *,
+    settle: str | None = None,
 ) -> str | None:
     """Return the label every run record and held claim under `control_root` names, or `None`.
 
     `run_labels` stands for the labels of the run records, read by the caller already.
+    Records that name several labels, `settle` among them, return `settle` while no held
+    claim names another label. Such a claim keys its domain by that label, so a stamp
+    would hide it from admission.
 
     Raises:
         ManifestError: A run or claim record that exists, or its directory, cannot be read.
-        ProductLabelConflictError: The records name more than one label.
+        ProductLabelConflictError: The records name more than one label, and `settle` is
+            not one of them, or a held claim names a label other than `settle`.
     """
     found = _run_labels(fs, control_root) if run_labels is None else set(run_labels)
-    labels = found | _held_claim_labels(fs, control_root)
+    held = _held_claim_labels(fs, control_root)
+    labels = found | held
+    if len(labels) > 1 and settle in labels and held <= {settle}:
+        return settle
+    if len(labels) > 1 and settle in labels:
+        others = sorted(held - {settle})
+        raise ProductLabelConflictError(
+            Message(
+                "The product at {product_uri} has no label stamp, and a held claim names the "
+                "label {labels}. Release that claim before the label {product!r} is recorded.",
+                product_uri=control_root.parent().to_str(),
+                labels=", ".join(repr(label) for label in others),
+                product=settle,
+            ),
+            labels=labels,
+        )
     if len(labels) > 1:
         ordered = sorted(labels)
         raise ProductLabelConflictError(
