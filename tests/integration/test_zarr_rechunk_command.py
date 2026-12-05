@@ -1112,7 +1112,12 @@ def test_rechunk_of_a_cube_with_a_scalar_fixed_width_string_exits_0(tmp_path):
     _cli(f"adopt -t {src.as_uri()} --product-name p --yes-i-really-mean-it")
     _pin(src)
 
-    _rechunk(src, tmp_path / "dst.zarr", "--chunks x=4")
+    dst = tmp_path / "dst.zarr"
+    _rechunk(src, dst, "--chunks x=4")
+
+    label = zarr.open_array(dst / "label", mode="r")
+    assert (label.dtype.str, label[()]) == ("|S6", b"ab")
+    assert len(list((dst / ".firecube" / "runs").glob("rechunked-*/plan.json"))) == 1
 
 
 def test_v2_export_of_a_string_array_names_its_zarr_type(tmp_path):

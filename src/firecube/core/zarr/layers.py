@@ -58,7 +58,9 @@ def _require_axis(ds: xr.Dataset, name: str, option: Param) -> None:
 def _label_datetimes_proleptic(ds: xr.Dataset) -> xr.Dataset:
     """Relabel datetime variables with a ``standard`` or ``gregorian`` encoding calendar as ``proleptic_gregorian``.
 
-    The ``standard`` guard compares each dask block minimum with 1582-10-15 and raises on an all-NaT block. Stored numbers do not change after that date.
+    The ``standard`` guard compares each dask block minimum with 1582-10-15 and raises on an all-NaT block. Stored numbers do not change when the encoding epoch is on or after that date.
+
+    An epoch before 1582-10-15 shifts the stored numbers. The decoded dates stay identical.
     """
     out = ds.copy(deep=False)
     for var in out.variables.values():
