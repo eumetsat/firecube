@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Any
@@ -39,8 +39,11 @@ from firecube.core.controlplane.types import (
     RUNS_DIRNAME,
 )
 from firecube.core.errors import (
+    CommandName,
     ManifestError,
     Message,
+    Param,
+    Placeholder,
     ProductLabelConflictError,
     ProductLabelMismatchError,
 )
@@ -114,6 +117,80 @@ def settlement_preview(
         yield
     finally:
         _PREVIEW.reset(token)
+
+
+def by_hand_recovery(
+    product_uri: str,
+    records: Sequence[str],
+    *,
+    label: str,
+    labels_left: Collection[str],
+    markers: bool = False,
+) -> Message:
+    """Name the control-plane records to remove by hand, then the adopt to run again.
+
+    Only a store with no label stamp whose records name several labels gets it, because no
+    recovery command runs there. Each record URI prints relative to `product_uri`.
+    `labels_left` holds the labels the records still name after the removal. The adopt keeps
+    `label` while it is among them or none is left; otherwise it names a label left.
+    With `markers`, the text says to remove each attempt marker together with its run.
+    """
+    adopt = CommandName(("adopt",), library="adopt_product")
+    if label in labels_left or not labels_left:
+        retry = Message(
+            "then run {adopt} {product_name} again.",
+            adopt=adopt,
+            product_name=Param("product_name", label),
+        )
+    else:
+        left = sorted(labels_left)
+        retry = Message(
+            "then run {adopt} {product_name} again. Once they are removed, no record names "
+            "the label {requested!r}, so adopt refuses it; the records left name {left}.",
+            adopt=adopt,
+            product_name=Param(
+                "product_name", left[0] if len(left) == 1 else Placeholder("<label>")
+            ),
+            requested=label,
+            left=", ".join(repr(name) for name in left),
+        )
+    together = ", each attempt marker together with its run" if markers else ""
+    return Message(
+        "\nNo recovery command runs on a store with no label stamp whose records name several "
+        "labels. If no process that owns these records is running, remove them by hand"
+        "{together}:{records}\n{retry}",
+        together=together,
+        records="".join(f"\n  {_product_relative(product_uri, record)}" for record in records),
+        retry=retry,
+    )
+
+
+def labels_left_after_removal(
+    fs: StorageFilesystemFull, control_root: StorageUri, records: Collection[str]
+) -> set[str]:
+    """Return the labels the run records and held claims under `control_root` name without `records`.
+
+    A run record or claim record is left out when its URI is one of `records` or lies below
+    one. Reads only.
+
+    Raises:
+        ManifestError: A run or claim record that exists, or its directory, cannot be read.
+    """
+    removed = [StorageUri.parse(record).path.rstrip("/") for record in records]
+
+    def kept(uri: StorageUri) -> bool:
+        return not any(uri.path == path or uri.path.startswith(f"{path}/") for path in removed)
+
+    runs = {label for uri, label in _run_records(fs, control_root).items() if kept(uri)}
+    held = {label for label, uris in _held_claims(fs, control_root).items() if any(map(kept, uris))}
+    return runs | held
+
+
+def _product_relative(product_uri: str, uri: str) -> str:
+    """Return the path of `uri` below the product root `product_uri`, else `uri` unchanged."""
+    root = StorageUri.parse(product_uri).path.rstrip("/")
+    path = StorageUri.parse(uri).path
+    return path[len(root) + 1 :] if path.startswith(f"{root}/") else uri
 
 
 def _checked_label(
@@ -249,19 +326,26 @@ def _label_from_records(
             not one of them, or a held claim names a label other than `settle`.
     """
     found = _run_labels(fs, control_root) if run_labels is None else set(run_labels)
-    held = _held_claim_labels(fs, control_root)
+    held_records = _held_claims(fs, control_root)
+    held = set(held_records)
     labels = found | held
     if len(labels) > 1 and settle in labels and held <= {settle}:
         return settle
     if len(labels) > 1 and settle in labels:
         others = sorted(held - {settle})
+        product_uri = control_root.parent().to_str()
+        records = sorted(uri.to_str() for label in others for uri in held_records[label])
         raise ProductLabelConflictError(
             Message(
                 "The product at {product_uri} has no label stamp, and a held claim names the "
-                "label {labels}. Release that claim before the label {product!r} is recorded.",
-                product_uri=control_root.parent().to_str(),
+                "label {labels}, so the label {product!r} cannot be recorded.{by_hand}",
+                product_uri=product_uri,
                 labels=", ".join(repr(label) for label in others),
                 product=settle,
+                # The named records are every held claim of another label, so `settle` stays.
+                by_hand=by_hand_recovery(
+                    product_uri, records, label=settle, labels_left=found | (held & {settle})
+                ),
             ),
             labels=labels,
         )
@@ -282,6 +366,15 @@ def _label_from_records(
 def _run_labels(fs: StorageFilesystemFull, control_root: StorageUri) -> set[str]:
     """Return the labels the readable `runs/*/run.json` under `control_root` name.
 
+    Raises:
+        ManifestError: `runs/` cannot be listed, or a `run.json` that exists cannot be read.
+    """
+    return set(_run_records(fs, control_root).values())
+
+
+def _run_records(fs: StorageFilesystemFull, control_root: StorageUri) -> dict[StorageUri, str]:
+    """Return the label each readable `runs/*/run.json` under `control_root` names, by run directory.
+
     Reads the raw records, because the WAL reader replaces their label with the caller's.
     A run without a readable `run.json` object, or whose record names no label, is left out.
 
@@ -289,17 +382,20 @@ def _run_labels(fs: StorageFilesystemFull, control_root: StorageUri) -> set[str]
         ManifestError: `runs/` cannot be listed, or a `run.json` that exists cannot be read.
     """
     runs_dir = control_root.join(RUNS_DIRNAME)
-    labels: set[str] = set()
+    labels: dict[StorageUri, str] = {}
     for entry in _listing(fs, runs_dir):
-        raw = _read_bytes(fs, WalReader._entry_to_uri(entry, runs_dir).join("run.json"))
+        run_dir = WalReader._entry_to_uri(entry, runs_dir)
+        raw = _read_bytes(fs, run_dir.join("run.json"))
         label = run_record_label(raw) if raw is not None else None
         if label is not None:
-            labels.add(label)
+            labels[run_dir] = label
     return labels
 
 
-def _held_claim_labels(fs: StorageFilesystemFull, control_root: StorageUri) -> set[str]:
-    """Return the labels the held records in `claims/` under `control_root` name.
+def _held_claims(
+    fs: StorageFilesystemFull, control_root: StorageUri
+) -> dict[str, list[StorageUri]]:
+    """Return the held records in `claims/` under `control_root`, by the label each names.
 
     A record's label begins its domain, `<label>:<category>:<name>`. A record without
     `state` is held. An unparsable record, or one that names no domain, is left out.
@@ -308,9 +404,10 @@ def _held_claim_labels(fs: StorageFilesystemFull, control_root: StorageUri) -> s
         ManifestError: `claims/` cannot be listed, or a record that exists cannot be read.
     """
     claims_dir = control_root.join(CLAIMS_DIRNAME)
-    labels: set[str] = set()
+    held: dict[str, list[StorageUri]] = {}
     for entry in _listing(fs, claims_dir):
-        payload = _read_json(fs, WalReader._entry_to_uri(entry, claims_dir))
+        uri = WalReader._entry_to_uri(entry, claims_dir)
+        payload = _read_json(fs, uri)
         if payload is None or payload.get("state", CLAIM_STATE_HELD) != CLAIM_STATE_HELD:
             continue
         domain = payload.get("domain")
@@ -319,10 +416,10 @@ def _held_claim_labels(fs: StorageFilesystemFull, control_root: StorageUri) -> s
         product = payload.get("product")
         # The product field disambiguates a label that itself holds a colon.
         if isinstance(product, str) and product and domain.startswith(f"{product}:"):
-            labels.add(product)
+            held.setdefault(product, []).append(uri)
         else:
-            labels.add(domain.split(":", 1)[0])
-    return labels
+            held.setdefault(domain.split(":", 1)[0], []).append(uri)
+    return held
 
 
 def _listing(fs: StorageFilesystemFull, directory: StorageUri) -> list[Any]:

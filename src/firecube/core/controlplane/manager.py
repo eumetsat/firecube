@@ -60,7 +60,11 @@ from firecube.core.controlplane._wal_reader import RunReadError
 from firecube.core.controlplane.claims import ClaimHandle
 from firecube.core.controlplane.deletion import DeletionEngine
 from firecube.core.controlplane.events import ConsolidatedTimeCoord
-from firecube.core.controlplane.product_label import recorded_product_label, stamp_product_label
+from firecube.core.controlplane.product_label import (
+    labels_left_after_removal,
+    recorded_product_label,
+    stamp_product_label,
+)
 from firecube.core.controlplane.ranges import merge_index_ranges
 from firecube.core.controlplane.repo import ClaimOwner, ManifestRepository, _owner_candidates
 from firecube.core.controlplane.types import (
@@ -3385,6 +3389,17 @@ class ChunkManager:
         """
         fs, product_root = self._metadata_store(self.repo.binding.identity.product_name)
         return recorded_product_label(fs, product_root)
+
+    def labels_left_after_removal(self, product: str, records: Collection[str]) -> set[str]:
+        """Return the labels the run records and held claims still name once `records` are removed.
+
+        `records` are URIs; a record at or below one of them counts as removed. Reads only.
+
+        Raises:
+            ManifestError: A run or claim record, or its directory, cannot be read.
+        """
+        fs, product_root = self._metadata_store(product)
+        return labels_left_after_removal(fs, product_root.join(CONTROL_DIRNAME), records)
 
     def _releases_store(self, product: str) -> tuple[StorageFilesystemFull, StorageUri]:
         """Return the driver and the `.firecube/releases/` directory of the product."""

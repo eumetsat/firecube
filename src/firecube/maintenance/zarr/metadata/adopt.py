@@ -113,8 +113,9 @@ def adopt_product(
         report(f"the runs and claims of the store name the labels {labels}; none is recorded")
         # Admission reads under the label to settle, so a dry run refuses as a real run does
         # and a refused real run writes nothing; the preview refuses another label's claim.
+        # No recovery command runs on this store, so a refusal names the records to remove.
         with settlement_preview(fs, control_root, label):
-            run.admit()
+            run.admit(several_labels=True)
         if not dry_run:
             stamp_product_label(fs, control_root, label, settle=True)
             report(f"recorded product label {label}; every run is read under it, none rewritten")

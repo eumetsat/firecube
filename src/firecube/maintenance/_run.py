@@ -31,9 +31,11 @@ from typing import TYPE_CHECKING, Any, Final
 from firecube.core.controlplane._ledger import ATTEMPT_STALE_S
 from firecube.core.controlplane._run_state import RunState, describe_damage
 from firecube.core.controlplane.claims import ClaimLossLatch, reporting_claim_loss
+from firecube.core.controlplane.product_label import by_hand_recovery
 from firecube.core.controlplane.types import (
     EXCLUSIVE_MAINTENANCE_NAME,
     MAINTENANCE_OPS,
+    RUNS_DIRNAME,
     WriteDomain,
     exclusive_maintenance_domain,
 )
@@ -46,6 +48,7 @@ from firecube.core.errors import (
     Placeholder,
     ProductUnderMaintenanceError,
 )
+from firecube.core.storage.uri import StorageUri
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.claims import ClaimHandle
@@ -232,7 +235,7 @@ class MaintenanceRun:
 
     # --- admission ---------------------------------------------------------------------
 
-    def admit(self, *, upgrade: bool = False) -> None:
+    def admit(self, *, upgrade: bool = False, several_labels: bool = False) -> None:
         """Refuse the run while another claim, an unfinished run or a damaged run blocks it.
 
         The call takes no claim. Without `upgrade` it reads only, so a dry run calls it and
@@ -240,6 +243,8 @@ class MaintenanceRun:
         upgraded to it first. On a ledger store every attempt marker refuses; then the
         claims of `ADMISSION_CLAIM_DOMAINS` are read by key, and the claims directory is
         never listed. The run's own id and the holder's run are never blocking.
+        Pass `several_labels` when the run's own store has no label stamp and its records
+        name several labels. Its refusal then names the records to remove by hand.
 
         Raises:
             ExclusiveMaintenanceRefusedError: A product holds a claim of another owner, a
@@ -258,7 +263,8 @@ class MaintenanceRun:
             for manager, product, _domain in self._claims:
                 manager.open_for_writing(product=product)
         for manager, product, _domain in self._claims:
-            self._refuse_blocked(manager, product, held=None)
+            by_hand = several_labels and product == self.product
+            self._refuse_blocked(manager, product, held=None, by_hand=by_hand)
         self._admitted = True
 
     def nothing_to_do(self) -> None:
@@ -281,10 +287,13 @@ class MaintenanceRun:
         if self._started:
             raise RuntimeError(f"run {self.run_id} has started, so it has something to do")
 
-    def _refuse_blocked(self, manager: ChunkManager, product: str, *, held: str | None) -> None:
+    def _refuse_blocked(
+        self, manager: ChunkManager, product: str, *, held: str | None, by_hand: bool = False
+    ) -> None:
         """Raise the admission refusal for one product, or return when nothing blocks it.
 
         `held` names the claim domain the run holds on the product, which never blocks.
+        `by_hand` makes the refusal name the records to remove by hand.
         The attempt markers are read before the claims: a marker-covered claim is taken
         only under a marker that stays until its claims are retired. The check writes
         nothing, so a refused run leaves the store as it was.
@@ -310,7 +319,7 @@ class MaintenanceRun:
         ]
         if blocking or found.runs or found.unreadable:
             raise ExclusiveMaintenanceRefusedError(
-                self._refusal(manager, product, blocking, found),
+                self._refusal(manager, product, blocking, found, by_hand=by_hand),
                 product=product,
                 claims=[claim.domain for claim in blocking],
                 runs=[run.run_id for run in found.runs]
@@ -331,11 +340,14 @@ class MaintenanceRun:
         product: str,
         claims: Sequence[ClaimInfo],
         found: BlockingRuns,
+        *,
+        by_hand: bool = False,
     ) -> Message:
         """Name each blocking claim and run, with the clear, abandon or sweep that removes it.
 
         A marked run that is abandoned, ended or stale names the stale sweep: an abandon
-        leaves the marker, and only the sweep removes it.
+        leaves the marker, and only the sweep removes it. With `by_hand`, name the claim
+        records and run directories to remove by hand instead.
         """
         from firecube.core.controlplane.manager import maintenance_refusal_message
         from firecube.core.controlplane.repo import abandon_hint, abandon_needs_confirmation
@@ -356,6 +368,8 @@ class MaintenanceRun:
                 else "non-terminal or unreadable run(s) exist"
             )
             details.append(f"{held}: {named}")
+        if by_hand:
+            return _by_hand_refusal(manager, product, self.op, "; ".join(details), claims, found)
         message = maintenance_refusal_message(
             manager=manager,
             product=product,
@@ -794,6 +808,51 @@ def _run_text(run: RunInfo, *, tombstoned: bool = False) -> str:
     if tombstoned:
         return f"{run.run_id} (status={run.status}, attempt marker tombstoned)"
     return f"{run.run_id} (status={run.status})"
+
+
+def _by_hand_refusal(
+    manager: ChunkManager,
+    product: str,
+    operation: str,
+    detail: str,
+    claims: Sequence[ClaimInfo],
+    found: BlockingRuns,
+) -> Message:
+    """Refuse the admission, naming each blocking record to remove by hand.
+
+    Name no recovery command: on a store whose records name several labels, none runs. Name
+    each claim record, the directory of each run that has a record, and each attempt marker
+    of a blocking run. A read error or an unresolved product root drops the records.
+    """
+    from firecube.core.controlplane.manager import maintenance_refusal_message
+
+    refusal = maintenance_refusal_message(
+        manager=manager, product=product, operation=operation, detail=detail, claims=()
+    )
+    # A run that only a marker names has an empty `run_dir`: its directory is not named.
+    with_dir = [run.run_id for run in found.runs if run.run_dir]
+    with_dir += [run_id for run_id, _error in found.unreadable]
+    blocking = {run.run_id for run in found.runs} | {run_id for run_id, _ in found.unreadable}
+    try:
+        product_uri = manager.get_product_root(product)
+        runs_dir = StorageUri.parse(manager.get_control_root(product)).join(RUNS_DIRNAME)
+        markers = manager.repo.attempt_markers(product) if found.marked else []
+        records = [claim.claim_path for claim in claims]
+        for run_id in sorted(blocking):
+            if run_id in with_dir:
+                records.append(runs_dir.join(run_id).to_str())
+            records += [view.uri.to_str() for view in markers if view.run_id == run_id]
+        labels_left = manager.labels_left_after_removal(product, records)
+    except Exception:
+        return refusal
+    by_hand = by_hand_recovery(
+        product_uri,
+        records,
+        label=product,
+        labels_left=labels_left,
+        markers=any(view.run_id in blocking for view in markers),
+    )
+    return Message.join("", [refusal, by_hand])
 
 
 def _sweep_hint(product_uri: str, run_ids: Sequence[str]) -> Message:

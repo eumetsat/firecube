@@ -24,6 +24,7 @@ import dataclasses
 import importlib.metadata
 import json
 import logging
+import re
 import shutil
 import subprocess
 import sys
@@ -1031,12 +1032,18 @@ def test_adopt_of_an_already_product_store_without_a_stamp_records_the_label(tmp
 
 
 def _two_label_store(
-    base: Path, *, held: str | None = None, status: str = "complete"
+    base: Path,
+    *,
+    held: str | None = None,
+    status: str = "complete",
+    r1_status: str | None = None,
 ) -> tuple[Path, dict[str, bytes | None]]:
     """A store with no product.json whose two run records name `cube.zarr` and `mtg_fci_l1c`.
 
     `held` leaves the exclusive maintenance claim of that label behind, as a crashed run does,
-    before the records exist: a claim cannot be taken once they disagree.
+    before the records exist: a claim cannot be taken once they disagree. `r1_status` gives
+    run r1 its own status, so `held="cube.zarr", r1_status="started"` is a store that
+    has both a started run and a held claim, with r2 complete.
     """
     store = _store(base, 3, adopt=False)
     if held:
@@ -1051,7 +1058,8 @@ def _two_label_store(
     for run_id, label in {"r1": "cube.zarr", "r2": "mtg_fci_l1c"}.items():
         run_dir = store / ".firecube" / "runs" / run_id
         run_dir.mkdir(parents=True)
-        record = {"product": label, "run_id": run_id, "status": status}  # as 0.1.8 left them
+        own = r1_status if run_id == "r1" and r1_status else status
+        record = {"product": label, "run_id": run_id, "status": own}  # as 0.1.8 left them
         (run_dir / "run.json").write_text(json.dumps(record))
     return store, _tree(store)
 
@@ -1118,6 +1126,47 @@ def test_settlement_adopt_makes_the_admission_of_a_real_run_also_in_a_dry_run(
     result = _adopt_as(store, "mtg_fci_l1c", *dry)
     assert result.exit_code == 1, result.output
     assert _tree(store) == before  # no stamp is left behind by the refusal
+
+
+@pytest.mark.parametrize(
+    ("blocker", "name", "claim", "run"),
+    [
+        ({"held": "cube.zarr", "r1_status": "started"}, "mtg_fci_l1c", True, False),
+        ({"held": "cube.zarr", "r1_status": "started"}, "cube.zarr", True, True),
+        ({"r1_status": "started"}, "cube.zarr", False, True),
+        ({"held": "cube.zarr"}, "cube.zarr", True, False),
+    ],
+    ids=["both-settlement", "both-admission", "started-admission", "held-admission"],
+)
+def test_two_label_refusal_names_what_to_remove_by_hand_and_no_command_that_fails(
+    tmp_path, blocker, name, claim, run
+):
+    store, before = _two_label_store(tmp_path, **blocker)
+    result = _adopt_as(store, name, *CONFIRM)
+    assert result.exit_code == 1, result.output
+    assert _tree(store) == before
+    (record,) = [*(store / ".firecube" / "claims").glob("*.json")] if claim else [None]
+    output, lowered = result.output, result.output.lower()
+    assert record is None or f".firecube/claims/{record.name}" in output, output
+    run_token = re.compile(r"\.firecube/runs/r1(?![\w.\-])")  # not .firecube/runs/r10
+    assert not run or run_token.search(output), output
+    assert "remove" in lowered and "do not remove" not in lowered, output
+    assert "adopt --product-name" in output and "again" in lowered, output
+    assert "do not run" not in lowered, output
+    assert "chunks claims clear" not in result.output, result.output
+    assert "chunks runs abandon" not in result.output, result.output
+
+
+def test_two_label_store_adopts_once_the_named_claim_and_run_are_removed_by_hand(tmp_path):
+    """Guard (research B, 2.6): the by-hand way out the refusals name works today."""
+    store, _ = _two_label_store(tmp_path, held="cube.zarr", r1_status="started")
+    (record,) = (store / ".firecube" / "claims").glob("*.json")
+    record.unlink()
+    shutil.rmtree(store / ".firecube" / "runs" / "r1")
+    result = _adopt_as(store, "mtg_fci_l1c", *CONFIRM)
+    assert result.exit_code == 0, result.output
+    stamp = json.loads((store / ".firecube" / "product.json").read_text())
+    assert stamp["product"] == "mtg_fci_l1c"
 
 
 def test_settled_open_does_not_let_an_archive_write_past_the_label_conflict(tmp_path):
