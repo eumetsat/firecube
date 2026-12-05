@@ -320,13 +320,57 @@ def _slots_held_by_active_spans(span: SpanInfo, active: Sequence[SpanInfo]) -> l
     ]
 
 
+def _span_spec(span: SpanInfo) -> dict[str, Any]:
+    """Return the ``span`` payload of a span record, or an empty dict when it has none."""
+    payload = span.record if isinstance(span.record, dict) else {}
+    spec = payload.get("span")
+    return spec if isinstance(spec, dict) else {}
+
+
+def _span_data_paths(
+    span: SpanInfo,
+    *,
+    has_array: Callable[[str], bool],
+    group_has_state: Callable[[str, str], bool],
+) -> set[str] | None:
+    """Return the store paths that hold `span`'s data, or None when its record cannot name them.
+
+    Each recorded array counts under both resolutions: the chunk-key deletion's and the
+    region fill's, which reads every name inside the group. A state array counts when the
+    store holds it: the group's, which a region fill writes, or the recorded one.
+    """
+    spec = _span_spec(span)
+    arrays = spec.get("arrays")
+    if not isinstance(arrays, list) or not arrays:
+        return None
+    group = _span_group_name(span)
+    try:
+        paths = set(_span_array_store_paths(arrays, group, has_array))
+    except ValueError:
+        return None
+    for name in arrays:
+        # `delete_span_via_region_nan_fill` fills `<group>/<relative>` for each name.
+        relative = _array_path_relative_to_group(str(name), group)
+        if relative:
+            paths.add(f"{group}/{relative}" if group else relative)
+    state_name = _span_state_array_name(spec=spec, group=group)
+    group_state_path = f"{group}/{state_name}" if group else state_name
+    if group_has_state(group, state_name):
+        paths.add(group_state_path)
+    recorded = spec.get("state_array")
+    recorded_path = recorded.strip("/") if isinstance(recorded, str) else ""
+    if recorded_path and recorded_path != group_state_path and has_array(recorded_path):
+        paths.add(recorded_path)
+    return paths
+
+
 def _shared_slots_refusal(span: SpanInfo, holders: Sequence[SpanInfo]) -> Message:
-    """Refuse to delete `span`, naming the run of each active span that shares its slots."""
+    """Refuse to delete `span`, naming the run of each active span whose data it would remove."""
     runs = sorted({str((other.meta or {}).get("run_id") or other.key) for other in holders})
     return Message(
-        "Span {span} is not deleted: active spans of group {group} from these runs cover the "
-        "same slots, and deleting its chunks would remove their data: {runs}. Ingest the "
-        "slots again with {force} to replace the duplicate spans with one.",
+        "Span {span} is not deleted: active spans of group {group} from these runs hold data "
+        "in arrays the deletion writes, over slots the span covers too: {runs}. Deleting the "
+        "span would remove their data. Ingest these slots again with {force} to rewrite them.",
         span=span.key,
         group=_span_group_name(span),
         runs=", ".join(runs),
@@ -1681,10 +1725,11 @@ class DeletionEngine:
         yes_i_really_mean_it: bool,
         all_spans: Sequence[SpanInfo],
         target_span_keys: set[str],
+        has_array: Callable[[str], bool],
+        is_managed_coordinate: Callable[[str], bool],
     ) -> dict[str, Any]:
         from firecube.core.zarr.validation import read_chunk_grid
 
-        has_array = _store_array_probe(store_uri, self.repo.storage_config)
         try:
             store_paths = _span_array_store_paths(arrays, group_name, has_array)
         except ValueError as exc:
@@ -1697,9 +1742,7 @@ class DeletionEngine:
         # A marked time coordinate is engine-managed: pods never refill its slots,
         # so the span's deletion neither removes nor measures its chunks.
         coord_path = _span_array_store_path(expected_time_dim_name, group_name, has_array)
-        if coord_path in store_paths and _is_managed_time_coordinate(
-            store_uri, coord_path, self.repo.storage_config
-        ):
+        if coord_path in store_paths and is_managed_coordinate(coord_path):
             store_paths.remove(coord_path)
             self.log.info(
                 "span %s: keeping engine-managed time coordinate %s", span.key, coord_path
@@ -2096,13 +2139,63 @@ class DeletionEngine:
                 # The root group "" is a group too; only a span without a group is left out.
                 if other.key not in target_span_keys and "group" in (other.meta or {}):
                     others_by_group.setdefault(_span_group_name(other), []).append(other)
+            # One probe, state lookup and coordinate lookup serve the guard and the deletion.
+            has_array = _store_array_probe(store_uri, self.repo.storage_config)
             group_array_cache: dict[tuple[str, str], bool] = {}
+            managed_coordinates: dict[str, bool] = {}
+            held_by_key: dict[str, set[str] | None] = {}
             outcomes: list[dict[str, Any]] = []
 
-            # An active span whose slots another active span of its group, outside the
-            # selection, also covers is refused: its chunks hold that span's data too. One
-            # refusal refuses the whole selection before any payload or record changes, since
-            # another selected span can share the refused span's chunks.
+            def group_has_state(group: str, state_name: str) -> bool:
+                if (group, state_name) not in group_array_cache:
+                    group_array_cache[group, state_name] = _zarr_group_has_array(
+                        store_uri=store_uri,
+                        group=group,
+                        array_name=state_name,
+                        storage_config=self.repo.storage_config,
+                    )
+                return group_array_cache[group, state_name]
+
+            def is_managed_coordinate(path: str) -> bool:
+                if path not in managed_coordinates:
+                    managed_coordinates[path] = _is_managed_time_coordinate(
+                        store_uri, path, self.repo.storage_config
+                    )
+                return managed_coordinates[path]
+
+            def held_paths(other: SpanInfo) -> set[str] | None:
+                if other.key not in held_by_key:
+                    held_by_key[other.key] = _span_data_paths(
+                        other, has_array=has_array, group_has_state=group_has_state
+                    )
+                return held_by_key[other.key]
+
+            def touched_paths(span: SpanInfo) -> set[str] | None:
+                # The paths the deletion of `span` writes: a region fill writes every listed
+                # array, a chunk-key deletion keeps an engine-managed time coordinate.
+                paths = _span_data_paths(span, has_array=has_array, group_has_state=group_has_state)
+                if paths is None:
+                    return None
+                spec = _span_spec(span)
+                ranges = spec.get("time_index_ranges")
+                group = _span_group_name(span)
+                state_name = _span_state_array_name(spec=spec, group=group)
+                indexed = isinstance(ranges, list) and bool(_span_time_indices(ranges))
+                if indexed and group_has_state(group, state_name):
+                    return paths
+                try:
+                    coord = _span_array_store_path(span_time_dims[span.key], group, has_array)
+                except ValueError:
+                    return None
+                if coord in paths and is_managed_coordinate(coord):
+                    paths.discard(coord)
+                return paths
+
+            # An active span whose deletion writes a store path that another active span of
+            # its group, outside the selection, holds over a common slot is refused: the
+            # deletion would remove that span's data. A record that cannot name its paths
+            # counts as sharing. One refusal refuses the whole selection before any payload or
+            # record changes, since another selected span can share the refused span's chunks.
             refusals: list[str] = []
             for listed in spans_list:
                 span = active_by_key.get(listed.key)
@@ -2114,6 +2207,13 @@ class DeletionEngine:
                     else None
                 )
                 holders = _slots_held_by_active_spans(span, peers) if peers else []
+                if holders:
+                    touched = touched_paths(span)
+                    holders = [
+                        other
+                        for other in holders
+                        if touched is None or (held := held_paths(other)) is None or touched & held
+                    ]
                 if holders:
                     refusals.append(_shared_slots_refusal(span, holders))
             if refusals:
@@ -2168,14 +2268,6 @@ class DeletionEngine:
                 time_indices = _span_time_indices(time_ranges)
                 group_name = _span_group_name(span)
                 state_array_name = _span_state_array_name(spec=spec, group=group_name)
-                cache_key = (group_name, state_array_name)
-                if cache_key not in group_array_cache:
-                    group_array_cache[cache_key] = _zarr_group_has_array(
-                        store_uri=store_uri,
-                        group=group_name,
-                        array_name=state_array_name,
-                        storage_config=self.repo.storage_config,
-                    )
                 common = {
                     "span": span,
                     "group_name": group_name,
@@ -2186,7 +2278,7 @@ class DeletionEngine:
                     "force": force,
                     "collateral_spans": [],
                 }
-                if time_indices and group_array_cache[cache_key]:
+                if time_indices and group_has_state(group_name, state_array_name):
                     outcomes.append(
                         self._delete_span_by_region_fill(
                             **common,
@@ -2211,6 +2303,8 @@ class DeletionEngine:
                         yes_i_really_mean_it=yes_i_really_mean_it,
                         all_spans=all_spans,
                         target_span_keys=target_span_keys,
+                        has_array=has_array,
+                        is_managed_coordinate=is_managed_coordinate,
                     )
                 )
 

@@ -43,6 +43,7 @@ from click.testing import CliRunner, Result
 from firecube.cli._errors import render
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager, SpanCoverage
+from tests.helpers.rows import table_row
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration
@@ -201,8 +202,9 @@ def _record_span(
     aligned: bool = False,
     group: str = GROUP,
     extra_meta: dict[str, Any] | None = None,
+    arrays_as_given: bool = False,
 ) -> None:
-    """Record a span; *arrays* are names inside *group* (``""`` is the root group)."""
+    """Record a span; *arrays* are names inside *group* (``""`` is the root group), or as given."""
     if arrays is None:
         arrays = APPEND_SPAN_ARRAYS if append_store else [ARRAY_NAME]
     output_path = str(_store_root(manager.workspace))
@@ -211,7 +213,7 @@ def _record_span(
     time_max = (base_time + timedelta(days=end)).isoformat()
     coverage = SpanCoverage(
         group=group,
-        arrays=[f"{group}/{name}" if group else name for name in arrays],
+        arrays=[name if arrays_as_given or not group else f"{group}/{name}" for name in arrays],
         time_index_ranges=[[start, end]],
         aligned=aligned,
         state_array=state_array_path or (STATE_PATH if append_store else None),
@@ -1109,3 +1111,126 @@ def test_delete_span_refuses_a_span_record_without_a_group_before_anything_start
     assert span_key in result.output
     assert not isinstance(result.exception, KeyError), repr(result.exception)
     assert _hash_files(_store_root(tmp_path)) == before
+
+
+def _seed_two_spans_over_one_slot_range(
+    tmp_path: Path,
+    x_arrays: Sequence[str],
+    y_arrays: Sequence[str],
+    *,
+    with_state: bool = False,
+) -> None:
+    """Group ``default`` with arrays ``a``, ``b``, a managed time coordinate; spans run-x/run-y-full-id on slots 0-3."""
+    root = zarr.open_group(store=str(_store_root(tmp_path)), mode="w", zarr_format=3)
+    group = root.require_group(GROUP)
+    for name, value in (("a", 1.0), ("b", 2.0)):
+        group.create_array(
+            name,
+            data=np.full((12, 2), value, dtype="f4"),
+            chunks=(4, 2),
+            fill_value=np.nan,
+            dimension_names=(TIME_DIM, "x"),
+        )
+    group.create_array(
+        TIME_DIM,
+        data=np.arange(12, dtype=np.int64) + 1,
+        chunks=(4,),
+        fill_value=0,
+        dimension_names=(TIME_DIM,),
+        attributes={"firecube_coord_managed": True},
+    )
+    if with_state:
+        group.create_array(
+            STATE_NAME,
+            data=np.ones(12, dtype="u1"),
+            chunks=(4,),
+            fill_value=0,
+            dimension_names=(TIME_DIM,),
+        )
+    manager = _manager(tmp_path)
+    try:
+        for run, arrays in (("x", x_arrays), ("y", y_arrays)):
+            _record_span(
+                manager,
+                run_id=f"run-{run}-full-id",
+                batch_id=f"batch-{run}",
+                start=0,
+                end=3,
+                append_store=with_state,
+                arrays=arrays,
+                arrays_as_given=True,
+                aligned=True,
+            )
+    finally:
+        manager.close()
+
+
+def _delete_span_x_with_cli(tmp_path: Path) -> Result:
+    """``chunks delete-span`` of ``run-x-full-id``, whatever its exit code."""
+    return CliRunner().invoke(
+        cli,
+        [
+            *("chunks", "--workspace", str(tmp_path), "delete-span"),
+            *("--target", _store_root(tmp_path).as_uri(), "--run-id", "run-x-full-id"),
+            *("--force", "--yes-i-really-mean-it"),
+        ],
+    )
+
+
+def test_delete_span_shared_paths_allows_a_deletion_that_touches_only_its_own_arrays(
+    tmp_path: Path, subtests: pytest.Subtests
+) -> None:
+    """Two spans over the same slots that share no store path no longer block each other."""
+    rows = {
+        "disjoint-arrays": ([f"{GROUP}/a"], [f"{GROUP}/b"]),
+        "only-common-path-is-the-managed-time-coordinate": (
+            [f"{GROUP}/a", f"{GROUP}/{TIME_DIM}"],
+            [f"{GROUP}/b", f"{GROUP}/{TIME_DIM}"],
+        ),
+    }
+    for row_id, (x_arrays, y_arrays) in rows.items():
+        with table_row(subtests, row_id, tmp_path) as (workdir, _mp):
+            _seed_two_spans_over_one_slot_range(workdir, x_arrays, y_arrays)
+            group_dir = _store_root(workdir) / GROUP
+            other_before = {name: _hash_files(group_dir / name) for name in ("b", TIME_DIM)}
+
+            result = _delete_span_x_with_cli(workdir)
+
+            assert result.exit_code == 0, result.output
+            group = _open_group(workdir)
+            assert np.isnan(np.asarray(group["a"][0:4])).all(), "the deleted span was not filled"
+            assert np.array_equal(np.asarray(group["a"][4:]), np.ones((8, 2), dtype=np.float32))
+            assert {name: _hash_files(group_dir / name) for name in other_before} == other_before
+
+
+def test_delete_span_shared_paths_still_refuses_what_would_erase_the_other_spans_data(
+    tmp_path: Path, subtests: pytest.Subtests
+) -> None:
+    """Guards: a shared state array, or one array under two spellings, stays refused with nothing changed."""
+    rows = {
+        "names-disjoint-but-the-state-array-is-shared": ([f"{GROUP}/a"], [f"{GROUP}/b"], True),
+        "one-array-under-two-spellings": (["a"], [f"{GROUP}/a"], False),
+    }
+    for row_id, (x_arrays, y_arrays, with_state) in rows.items():
+        with table_row(subtests, row_id, tmp_path) as (workdir, _mp):
+            _seed_two_spans_over_one_slot_range(workdir, x_arrays, y_arrays, with_state=with_state)
+            before = _hash_files(_store_root(workdir) / GROUP)
+
+            result = _delete_span_x_with_cli(workdir)
+
+            assert result.exit_code != 0, result.output
+            assert "run-y-full-id" in result.output
+            assert _hash_files(_store_root(workdir) / GROUP) == before
+
+
+def test_delete_span_shared_paths_refusal_does_not_promise_a_replacement_with_one_span(
+    tmp_path: Path,
+) -> None:
+    """Spans of different slice identity are not merged by a force-reingest, so the text must not say so."""
+    _seed_two_spans_over_one_slot_range(tmp_path, [f"{GROUP}/a"], [f"{GROUP}/a"])
+
+    result = _delete_span_x_with_cli(tmp_path)
+
+    assert result.exit_code != 0, result.output
+    assert "run-y-full-id" in result.output
+    assert "with one" not in " ".join(result.output.split())
