@@ -301,6 +301,57 @@ def test_rechunk_run_records_the_zarr_rechunk_op_not_a_metadata_revision(cube0, 
     assert not list((dst / ".firecube" / "runs").glob("zarr-metadata-revision-*"))
 
 
+RECHUNK_INDEX = "--chunks timestamp=50,x=10,lat=10"
+
+
+@pytest.fixture(scope="module")
+def indexed_rechunk(tmp_path_factory):
+    """(source, destination, empty input dir) of a rechunk of a preallocated and ingested cube."""
+    base = tmp_path_factory.mktemp("indexed")
+    src, data, plugin = base / "src.zarr", base / "in", "direct_zarr_capable_test_plugin"
+    data.mkdir()
+    common = f"-t {src.as_uri()} --write-mode direct -i {data.as_uri()}"
+    _cli(f"zarr preallocate {plugin} {common} --slot-start 0 --slot-end 1000", driver="")
+    _cli(f"ingest {plugin} {common} --slot-start 0 --slot-end 100", driver="")
+    _pin(src, driver="")
+    dst = base / "dst.zarr"
+    _rechunk(src, dst, RECHUNK_INDEX, driver="")
+    return src, dst, data
+
+
+def test_rechunk_carries_the_resolved_index_record_to_the_destination(indexed_rechunk):
+    src, dst, _data = indexed_rechunk
+    current = Path("index") / "current.json"
+    src_record = json.loads((src / ".firecube" / current).read_text())
+    assert (dst / ".firecube" / current).is_file(), "destination has no index/current.json"
+    dst_record = json.loads((dst / ".firecube" / current).read_text())
+    root_hash = json.loads((dst / "zarr.json").read_text())["attributes"][
+        "firecube_resolved_index_identity_hash"
+    ]
+    assert dst_record["identity_hash"] == src_record["identity_hash"] == root_hash
+    assert dst_record["index"] == src_record["index"]
+
+
+def test_ingest_into_a_rechunked_destination_does_not_conflict_on_the_index(indexed_rechunk):
+    _src, dst, data = indexed_rechunk
+    plugin = "direct_zarr_capable_test_plugin"
+    line = f"ingest {plugin} -t {dst.as_uri()} --write-mode direct -i {data.as_uri()}"
+    out = CliRunner().invoke(cli, f"{line} --slot-start 100 --slot-end 200 --dry-run".split())
+    index = re.search(r'"index": \{\s*"status": "(\w+)",\s*"reason": (.*)', out.output)
+    assert index, out.output
+    assert (out.exit_code, index.group(1), index.group(2)) == (0, "unchanged", "null")
+
+
+def test_rechunk_of_a_source_without_an_index_record_yields_a_destination_without_one(
+    cube0, tmp_path
+):
+    dst = tmp_path / "t.zarr"
+    _rechunk(cube0, dst, CRASH)
+    assert not (dst / ".firecube" / "index" / "current.json").exists()
+    attributes = json.loads((dst / "zarr.json").read_text()).get("attributes", {})
+    assert "firecube_resolved_index_identity_hash" not in attributes
+
+
 @pytest.mark.parametrize(
     ("zarr_format", "held"),
     [  # a zip holds only v3

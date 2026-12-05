@@ -62,6 +62,32 @@ def _planned_live(target: Product, journal: _Journal) -> dict[str, str]:
     return found
 
 
+def _carry_index_record(
+    source: Product,
+    target: Product,
+    guard: _Guard,
+    journal: _Journal,
+    report: Callable[[str], None],
+) -> None:
+    """Copy the source's resolved-index record verbatim into the target, if the source has one.
+
+    The record describes the time index, not the chunk layout. The write is create-only,
+    so a resumed run leaves a record already copied unchanged.
+    """
+    record = source.manager.find_index_record(product=source.label)
+    if record is None:
+        return
+    guard.check()
+    outcome = target.manager.import_index_record(
+        product=target.label, record=record, run_id=journal.run_id
+    )
+    report(
+        "copied the resolved-index record"
+        if outcome == "created"
+        else "the resolved-index record is already in place"
+    )
+
+
 def _apply(
     source: Product,
     target: Product,
@@ -120,6 +146,7 @@ def _apply(
     _remove_payload_temporaries(target, planned.layout, planned_paths, guard, report)
     written = _publish(metadata, journal, live, guard)
     report(f"wrote {written} of {len(journal.documents)} documents, the root last")
+    _carry_index_record(source, target, guard, journal, report)
 
     details = _verify(source, target, planned, report)
     guard.check()

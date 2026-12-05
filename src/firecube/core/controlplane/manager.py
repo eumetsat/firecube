@@ -2004,6 +2004,40 @@ class ChunkManager:
             return None
         return ResolvedIndexRecord.from_json_bytes(data)
 
+    def import_index_record(
+        self, *, product: str, record: ResolvedIndexRecord, run_id: str
+    ) -> Literal["created", "existing"]:
+        """Write *record* verbatim as ``.firecube/index/current.json`` if the product has none.
+
+        The write is create-only: a stored record is never replaced, so a repeat returns
+        ``"existing"``. The root attrs mirror is not touched. The caller is the owner *run_id*
+        of the product's exclusive maintenance claim.
+
+        Raises:
+            ProductUnderMaintenanceError: Another owner than *run_id* holds the claim.
+        """
+        domain = WriteDomain(product=product, category="resolved_index", name="current")
+        outcome: Literal["created", "existing"] = "created"
+        with (
+            self.acquire_claim(
+                product=product, domain=domain, owner_id=run_id, describe_conflict=False
+            ),
+            self._holding(domain, run_id),
+        ):
+            self.check_exclusive_maintenance(product=product, owner_id=run_id)
+            control_root_uri = self.repo.get_control_root_uri(product)
+            _fs, control_root = self.repo._get_fs(control_root_uri)
+            index_dir = control_root.join(INDEX_DIRNAME)
+            with contextlib.suppress(Exception):
+                _fs.makedirs(index_dir, exist_ok=True)
+            try:
+                _fs.atomic_writer.write_atomic(
+                    index_dir.join(INDEX_CURRENT_FILENAME), record.to_json_bytes()
+                )
+            except FileExistsError:
+                outcome = "existing"
+        return outcome
+
     def ensure_resolved_index(
         self,
         *,
