@@ -1438,3 +1438,43 @@ def test_refused_commit_after_complete_is_never_complete(
     assert [r.status for r in manager.list_runs(product=product) if r.run_id == "run-new"] != [
         "complete"
     ]
+
+
+def test_list_spans_with_duplicates_include_replaced_after_a_wider_force_reingest(tmp_path):
+    """Spans replaced whole by a wider force_reingest are listed replaced and paired with nothing."""
+    manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
+    for run_id, ranges in (("one", [[2, 2]]), ("two", [[3, 3]])):
+        _record_completed_span_run(
+            manager,
+            product="test_product",
+            run_id=run_id,
+            group="g",
+            time_index_ranges=ranges,
+            **_BOUNDS,
+        )
+    _force_partial(manager, "wide", [[2, 3]])
+    manager.close()
+
+    with firecube.open_product((tmp_path / "test_product").as_uri(), format="zarr") as product:
+        current = product.records.list_spans_with_duplicates()
+        everything = product.records.list_spans_with_duplicates(include_replaced=True)
+    assert [span.key for span in current.spans] == ["span_wide_single_g"]
+    assert current.duplicates == ()
+    assert {span.key: span.status for span in everything.spans} == {
+        "span_one_batch-001_g": "replaced",
+        "span_two_batch-001_g": "replaced",
+        "span_wide_single_g": "active",
+    }
+    assert everything.duplicates == ()
+
+
+@pytest.mark.parametrize("include_replaced", [False, True])
+def test_list_spans_with_duplicates_reports_two_active_spans_over_one_slot(
+    stac_store, include_replaced
+):
+    target, first, second = _two_span_store(stac_store)
+    with firecube.open_product(target, format="zarr") as product:
+        listing = product.records.list_spans_with_duplicates(include_replaced=include_replaced)
+    assert [{(span.meta or {})["run_id"] for span in pair} for pair in listing.duplicates] == [
+        {first, second}
+    ]

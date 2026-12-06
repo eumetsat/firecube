@@ -439,9 +439,9 @@ class ManifestProjection:
         """Return keyed WAL records for ``product`` sorted by record timestamp.
 
         With ``latest_per_key`` only the last record per key survives, in WAL
-        order (run entries by ``started_at`` then event order), mirroring the
-        upsert-by-key invariant of `apply_events`. WAL order, not the record
-        timestamp, decides: a replacement record carries the caller-supplied
+        order (run entries by ``started_at`` then event order), and a span a
+        replacement event replaced is marked so, as `apply_events` does. WAL order, not the
+        record timestamp, decides: a replacement record carries the caller-supplied
         replacement time, which need not be later than the active record's. A damaged run
         is refused or left out as `_projected_run_entries` says.
         """
@@ -454,14 +454,15 @@ class ManifestProjection:
         latest: dict[str, dict[str, Any]] = {}
         for run_entry in run_entries:
             for event in self._repo._read_run_events(product, run_entry):
+                if latest_per_key:
+                    # Upsert by key, and mark the spans a replacement event replaced.
+                    apply_events(latest, [event], self._repo.log)
+                    continue
                 record = record_from_event(event, self._repo.log)
                 key = record.get("key")
                 if not key:
                     continue
-                if latest_per_key:
-                    latest[str(key)] = record
-                else:
-                    events.append(record)
+                events.append(record)
         if latest_per_key:
             events = list(latest.values())
         events.sort(key=lambda item: float(item.get("timestamp", 0.0) or 0.0))
