@@ -1,6 +1,5 @@
 ---
 description: Create or rewrite Firecube plugin-author documentation
-agent: build
 ---
 
 # Write Plugin Author Documentation

@@ -2,70 +2,49 @@
 
 High-risk behavior that needs better tests. This is a backlog for new tests; it
 is not permission to re-add broad snapshots, source-grep tests, or
-assertion-light mock tests.
+assertion-light mock tests. An entry leaves this file when a test covers it.
 
 ## P0 - Add Before Trusting The Suite
 
-1. Control-plane deletion must be proven against real persisted state.
-   Add real-store coverage for `ChunkManager.delete_spans(dry_run=True)`, partial
-   deletion failure, and fail-closed behavior when storage deletion is requested
-   without a usable storage filesystem/config. The assertions must inspect span
-   records, timestamp state, and storage contents after the operation.
+1. Ingestor result typing must be enforced through `BaseIngestor.run()`.
+   No test makes a plugin return a bad result shape, plain dict metrics or an
+   invalid output container. `tests/architecture/test_typed_pipeline_result.py`
+   scans the source for magic-key access, and
+   `tests/unit/test_result_constructor_contract.py` covers the constructors.
+   Add tests in `tests/unit/` that run a plugin through `BaseIngestor.run()` and
+   assert that the runtime boundary fails clearly before downstream code
+   consumes the result.
 
-2. Chunk maintenance CLI commands need real effects coverage.
-   `firecube chunks delete-span`, `claims clear`, `runs abandon`, and
-   `snapshots rebuild/status` currently lean too much on typed/fake-manager
-   checks. Add CLI tests that operate on a real `.firecube/` root and verify
-   chunk rows, claims, run records, snapshots, and manifests.
-
-3. Remote write paths need end-to-end parity tests.
-   Add GenericZarr and DirectZarr remote write tests for both `fsspec` and
-   `obstore` through the public ingest path. Cover staged-upload failure
-   atomicity so a failed upload cannot leave a product marked complete.
-
-4. Ingestor result typing must be enforced through `BaseIngestor.run()`.
-   Add tests where plugins return bad result shapes, plain dict metrics, or
-   invalid output containers, and assert the public runtime boundary fails
-   clearly before downstream code consumes the result.
-
-5. The contract matrix does not run a refused URI for each declared role.
-   One rule admits every CLI URI option, and behaviour tests pin it for the
+2. The contract matrix does not run a refused URI for each declared role.
+   One rule admits every CLI URI option, and behavior tests pin it for the
    archive, catalog, parquet, `zarr index` and `chunks runs` commands.
    `uri_roles` in `tests/cli/_command_contracts.py` declares the URI options
    of each command. No matrix test runs a refused value for each declared
-   role. Argument builders exist only for `--product` commands
-   (`tests/cli/test_per_command_contracts.py:153`). The entry for
-   `plugins create` declares `--target-dir` as `artifact-output`
-   (`tests/cli/_command_contracts.py:277`), although `AGENTS.md` exempts
-   `--target-dir` from the URI rule.
+   role. `_local_product_args` in `tests/cli/test_per_command_contracts.py`
+   builds arguments for the inspect and artifact-output tiers only.
+   Add a matrix test there that builds the arguments of each command and
+   asserts the refusal of each declared role.
 
 ## P1 - Next Coverage Targets
 
-1. Clarify CLI smart defaults for write-tier commands.
-   The manifest still marks write commands as not smart-default eligible while
-   current behavior infers storage type from `file://` and `s3://` targets.
-   Add focused tests for `ingest`, `zarr slots`, `zarr preallocate`, and
-   `zarr multires` with omitted `--storage-type` and omitted `--storage-driver`,
-   then update the manifest to match the accepted contract.
+1. The contract manifest and the smart default disagree.
+   `ContractEntry.smart_default_eligible` in `tests/cli/_command_contracts.py`
+   is `False` for `ingest` and for every `_row` entry, and no test reads the
+   field. Current behavior infers the storage type from `file://` and `s3://`
+   targets (`apply_smart_default`, covered by `tests/cli/test_uri_scheme_policy.py`).
+   Add tests in `tests/cli/test_per_command_contracts.py` that run `ingest`,
+   `zarr slots`, `zarr preallocate` and `zarr multires` with `--storage-type`
+   and `--storage-driver` omitted, then make the manifest state the accepted
+   contract.
 
-2. Validate `zarr validate` machine-readable behavior.
-   Add tests for JSON payload shape, `--max-chunks`, `--timeout`, and
-   `--on-timeout`. These should assert parsed output and exit semantics, not
-   only that Click accepted the flags.
+2. `zarr validate` is not tested through the CLI for its limits.
+   `tests/unit/test_zarr_validation.py` covers `max_chunks` and
+   `on_timeout="fail"` on the function. No test covers `--timeout`, and none
+   runs `--max-chunks`, `--timeout` or `--on-timeout fail` through the CLI.
+   Add tests in `tests/cli/test_zarr_validate_contract.py` that assert the
+   parsed JSON and the exit code, not only that Click accepted the flags.
 
-3. Exercise DirectZarr concurrent disjoint slot writes.
-   Use a real local store, real manager, and real writer with non-overlapping
-   slot ranges. Assert final arrays and control-plane rows, not just claim calls.
-
-4. Prove GenericZarr staged metadata seeding through the runtime engine.
-   Existing helper tests are useful but do not fully exercise the engine path
-   that invokes pre-batch metadata seeding for staged Zarr outputs.
-
-5. Tighten storage summaries and driver reporting.
-   Add direct-S3 result-summary tests where metrics storage is absent and the
-   selected driver must still be reported accurately.
-
-6. The fake STAC API filters only by collection, id and page token.
+3. The fake STAC API filters only by collection, id and page token.
    `tests/helpers/fake_stac.py` honours `collections`, `ids` and the page token.
    It ignores `datetime`, `bbox` and `intersects`.
    `STAC_SEARCH_KEYS` admits these three and `ids`, and `discover()` refuses every other key.
@@ -74,37 +53,45 @@ assertion-light mock tests.
    each of the three, then assert the discovered items, not the request body.
    The tests that pin the refusal of any other key stay as they are.
 
+4. No test shows that an anonymous source object is fetched.
+   `tests/integration/test_ingest_anonymous_moto.py` runs both drivers against
+   a moto bucket, with and without `--storage-anonymous`, and asserts that the
+   listing reaches the pipeline. Its docstring says the run exits non-zero
+   because of the plugin stub, so nothing asserts that a listed object is
+   materialized. Add the assertion that a listed object is fetched for each
+   driver.
+
+5. The S3 lane skips the resume of an interrupted `zarr upgrade` and the v2
+   export of `zarr rechunk`.
+   `test_interrupted_upgrade_resumes_to_the_tree_of_a_clean_upgrade` in
+   `tests/integration/test_zarr_metadata_command.py` runs on a local store with
+   both drivers. The S3 lane holds
+   `test_upgrade_through_a_configured_s3_endpoint_leaves_the_tree_of_a_local_upgrade`,
+   which runs one uninterrupted upgrade. No S3 test in
+   `tests/integration/test_zarr_rechunk_command.py` passes `--zarr-format 2`.
+   Both paths hold the object-store specific steps (deletes, create-if-absent).
+   Add an S3-marked test that interrupts `zarr upgrade` at a put and at a
+   delete, resumes it and compares the tree with an uninterrupted upgrade, and a
+   second S3-marked test that runs `zarr rechunk --zarr-format 2` and compares
+   the result with the local one.
+
 ## P2 - Lower-Risk Gaps
 
-1. WAL negative branches: malformed records, duplicate run IDs, and missing
-   projection files should have explicit failure-mode tests.
-
-2. Maintenance claim races: snapshot rebuild and maintenance operations should
-   prove they block or roll back correctly while active claims exist.
-
-3. Plugin CLI JSON behavior: plugin management commands need focused JSON
-   output tests for success and error paths.
-
-4. DirectZarr retained-payload regression. No test or benchmark bounds how many
+1. DirectZarr retained-payload regression. No test or benchmark bounds how many
    `WriteIntent.data` payloads remain live during `_process_batch()` and
-   `write_groups()`. Before any change to intent-lifetime semantics (lazy
-   payload thunks, streaming variants, sub-slot batching), add an instrumented
-   `slow`-marked regression that proves the max simultaneously-live payload
-   count is bounded by the intended contract, using a synthetic plugin that
-   emits multiple large data-bearing intents. Absolute RSS/memray evidence
-   belongs in a performance lane, not the default behavioral gate. For the largest
-   per-slot payloads measured, the current retention floor is ~14.8 GiB/worker; any lazy-payload
-   change must bring this measurably below that floor.
+   `write_groups()`. `tests/integration/test_callable_payload_integration.py`
+   states that no test in the repository measures retained peak memory. Before
+   any change to intent-lifetime semantics (lazy payload thunks, streaming
+   variants, sub-slot batching), add an instrumented `slow`-marked regression
+   that proves the maximum simultaneously live payload count is bounded by the
+   intended contract, using a synthetic plugin that emits multiple large
+   data-bearing intents. Absolute RSS or memray evidence belongs in a
+   performance lane, not the default behavioral gate.
 
-5. CoverageTracker sub-slot granularity for future sub-batching designs.
-   `CoverageTracker.record_write` (`runtime/coverage.py`) records at
-   `(group, ts_index)`. Any future proposal that emits multiple batches per
-   `ts_index` (nc_part-per-batch, tile-per-batch, channel-per-batch) MUST first
-   address partial-slot crash-resume detection: without sub-slot coverage
-   tracking, a mid-slot crash where some but not all sub-batches succeeded
-   produces a Zarr slot with fill-value regions indistinguishable from
-   legitimate writes. Data integrity, not just batch failure. Prerequisite for
-   accepting any such plugin design.
+2. Plugin CLI JSON behavior on error paths. `tests/integration/test_plugin_lifecycle.py`
+   covers `plugins list`, `plugins describe` and `plugins explain` with
+   `--format json` on success. No test covers the JSON output of an error, such
+   as an unknown plugin or an unknown option key.
 
 ## Rule For Filling These Gaps
 

@@ -1,6 +1,5 @@
 ---
 description: Run Firecube docs code examples and verify prose claims against the codebase
-agent: build
 ---
 
 # Documentation Fact-Check
@@ -13,9 +12,9 @@ Run code examples in the docs and verify prose claims against the actual codebas
 
 Examples:
 
-- `/doc-fact-check quickstart/ingestion.md`
-- `/doc-fact-check concepts/`
-- `/doc-fact-check`
+- `getting-started/learn/run-an-ingest.md`
+- `concepts/`
+- no argument
 
 If no arguments are given, check all `.md` files under `docs/`.
 
@@ -23,11 +22,7 @@ If no arguments are given, check all `.md` files under `docs/`.
 
 ```bash
 uv sync --extra test --group docs
-uv pip install -e tests/fixtures/cli_test_plugin
-uv pip install -e tests/fixtures/direct_zarr_capable_test_plugin
-uv pip install -e tests/fixtures/direct_zarr_non_capable_test_plugin
-uv pip install -e tests/fixtures/multi_group_capable_test_plugin
-uv pip install -e tests/fixtures/cf_time_dim_test_plugin
+uv pip install -e tests/fixtures/firecube_test_plugins
 uv run firecube --help
 ```
 
@@ -44,6 +39,9 @@ For each fenced code block in the selected docs:
 - **Runnable**: self-contained Python or Bash with no placeholders, no ellipsis, and no user-specific files.
 - **Continuation**: follows a runnable block on the same page and reuses its variables; concatenate with its predecessor.
 - **Skip**: partial snippets, signatures-only snippets, output samples, unlabeled blocks, install commands, destructive commands, cloud/S3 commands without local fixtures, or commands requiring private data/plugins.
+
+A `{{ python_example(...) }}` call is not a fenced block. It renders the named
+example of a docstring. Check that example in the docstring.
 
 ### Execute Runnable Blocks
 
@@ -64,7 +62,7 @@ Check:
 
 - **CLI flags and subcommands**: run `uv run firecube ... --help`.
 - **Config keys**: verify against config parsing and documented examples.
-- **Public SDK imports**: verify names are exported from `firecube.ingestor.api` or `firecube.core.api`.
+- **Public SDK imports**: verify names are exported from `firecube`, `firecube.plugin_sdk`, `firecube.errors` or `firecube.ingestor.extensions`. `firecube.ingestor.api` and `firecube.core.api` are deprecated until v0.2.0.
 - **Plugin entry points**: verify entry point group names and loading behavior.
 - **Default values**: verify against dataclasses/config classes.
 - **Metric names and environment variables**: verify against source.

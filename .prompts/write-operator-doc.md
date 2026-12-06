@@ -1,6 +1,5 @@
 ---
 description: Create or rewrite Firecube operator documentation
-agent: build
 ---
 
 # Write Operator Documentation
@@ -48,7 +47,8 @@ One sentence: the operator, and what they can do after the page.
 - Required storage credentials.
 - Stop every writer of the product, when the task needs the exclusive claim.
 
-The examples run in the directory of the learning path.
+The examples run in the directory of the learning path, `/tmp/firecube-docs` or any
+directory built the same way. On S3, substitute your target URI.
 
 ## Step 1: Preview The Operation
 

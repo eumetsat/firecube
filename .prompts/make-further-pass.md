@@ -1,6 +1,5 @@
 ---
 description: Run a strictness-graded quality review pass over Firecube changes
-agent: build
 ---
 
 # Further Pass Review
@@ -19,7 +18,7 @@ State the pass number at the start and increase strictness on later passes.
 - Naming quality: variables, functions, modules, CLI flags, docs headings.
 - Comments and docs quality: accurate, helpful, not redundant.
 - Duplicate sources of truth introduced or touched by the change.
-- Public API imports stay on `firecube.ingestor.api` or `firecube.core.api`.
+- Public API imports come from `firecube.plugin_sdk` and top-level `firecube`. `firecube.ingestor.api` and `firecube.core.api` are deprecated until v0.2.0.
 - Required formatter, lint, and focused tests run.
 
 ## Pass 3-4: Hardening
@@ -66,6 +65,7 @@ Everything from Pass 3-4, plus:
 
    ```bash
    uv run ruff check .
+   uv run ruff format --check .
    uv run pyright
    uv run pytest <focused tests>
    uv run mkdocs build --strict --site-dir /tmp/firecube-mkdocs-check

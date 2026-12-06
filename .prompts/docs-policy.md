@@ -1,6 +1,5 @@
 ---
 description: Apply Firecube's documentation audience and public/private boundary rules
-agent: build
 ---
 
 # Documentation Policy
@@ -54,13 +53,12 @@ Do not put these in public task pages unless they are required for a user action
 
 - phase history, audit findings, reviewer names, commit labels, or evidence logs
 - line numbers, private module paths, or source-file archaeology
-- internal service names such as `SpanRecorder`, `PipelineExecutor`, `ManifestRepository`, or private facades (`RuntimeIngestContext` is exported from `firecube.ingestor.api` and documented in the API reference, so it is not on this list)
+- internal service names such as `SpanRecorder`, `PipelineExecutor`, `ManifestRepository`, or private facades (`RuntimeIngestContext` is exported from `firecube.plugin_sdk` and documented in the API reference, so it is not on this list)
 - internal design invariants, implementation rationale, decision history,
   tradeoff matrices, or implementation debates
 - `plans/` or other project-management references
 
-Route first-run material to `docs/getting-started/` and tasks to
-`docs/operations/`. Use these homes instead:
+Use these homes instead:
 
 - `docs/getting-started/`: first-run material. It routes a reader to the
   learning path or to production, and it holds the install and first-ingest
@@ -95,6 +93,12 @@ content page's dominant need, but it must not interrupt or change that need.
 Move interrupting sections to their canonical owner and link them.
 
 ## 5. Writing Rules
+
+The gate `tests/sdk/test_docs_page_shape.py` enforces the concept rules below
+(a figure, 800 prose words, no numbered procedure, one command and output pair),
+the task rules (the headings, a command block in every step, the Python tab) and,
+on every page of Getting Started, Concepts and Operations, the list rule, the
+Python tab rule and the cross-reference rule for public names.
 
 - Start with the reader's question and dominant need.
 - Open every content page with its reader and the task it serves, in one sentence,
@@ -136,9 +140,10 @@ Move interrupting sections to their canonical owner and link them.
 
 ### Concept Pages
 
-A concept page is an explanation under `docs/concepts/`. The glossary and the
-index are exempt from the template and from the example rule. So is a
-compatibility page that only points to its new page. The opening-sentence rule
+A concept page is an explanation under `docs/concepts/`. A landing page, which
+is the Concepts index or the overview page of a group, is exempt from the
+template and from the example rule. So is a compatibility page that only points
+to its new page. The opening-sentence rule
 above and the no-procedure rule above apply to a concept page, and the template
 adds to them:
 
@@ -161,7 +166,7 @@ adds to them:
 
 A concept page has at most 800 prose words. Code blocks do not count. Exactly
 800 passes. A concept page has no numbered procedure and no more than one
-command and output pair.
+command and output pair. Link the task instead of writing a procedure.
 
 Rules for the Concepts section:
 
@@ -172,7 +177,6 @@ Rules for the Concepts section:
 - A concept page explains one subject. The overview page of a group may compare the subjects of the group and route to their pages.
 - Order the pages of a group from basic to advanced.
 - Split a group of more than about ten pages into sub-groups.
-- Never write a numbered procedure on a concept page. Link the task instead.
 - Write section headings as noun phrases. Never start one with "What", except
   the closing heading "What's Next".
 - Write headings in Title Case, as the site does.
@@ -199,14 +203,12 @@ adds to them:
    real output in a second code block. Never put output lines in the command
    block. Do not change a character of either. Every step has a command block.
 5. `## Failure Recovery`: a table with the columns Symptom, Meaning and
-   Recovery. Scope it to the page.
+   Recovery, and at least one row. Scope it to the page.
 6. `## What's Next`: at most five links. Write each item as
    `- **Role:** [Title](path)` followed by one clause, with Role one of `Task`,
    `Next task`, `Concept` or `Reference`.
 7. `## Clean Up`: write it only when the task can be undone, and only then.
    State the command that undoes it.
-
-The heading "What's Next" is the one heading that may start with "What".
 
 Rules for the Operations section:
 
@@ -221,8 +223,8 @@ Rules for the Operations section:
   then a list of its groups. Each item is a link whose text equals the H1 of the
   page, then a task description of 18 words at most. The index never lists every
   page.
-- A page that the plan names as planned stays out of the nav until a writer
-  creates it. Track it in `plans/TODO.md`.
+- A planned page stays out of the nav until a writer creates it. Track it in
+  `plans/TODO.md`.
 - A tutorial page and a landing page are exempt from the numbered-step template
   but follow the list rules above.
 
@@ -232,10 +234,11 @@ Rules for the Operations section:
   command has a Python counterpart. A counterpart is a `firecube.Product`
   method, a `product.records` read method, or a public top-level `firecube`
   function with a docstring example, such as `firecube.restore_archive`.
-  `docs/reference/python-api.md` lists the commands with none of these.
+  The section "Commands Without A Counterpart" of `docs/reference/python-api.md`
+  lists the commands with none of these.
 - Write the Python tab only through the macro `python_example`. It takes
   `<Class>.<method>` or the path of a top-level function. For example,
-  `{{ python_example("ProductRelease.create", "preview") }}`. The macro renders
+  `{{ python_example("ProductRelease.create", "preview-copied-release") }}`. The macro renders
   the named example of the method's docstring and its output block. Never
   write the Python by hand on a page.
 - An unknown method path or example name fails `mkdocs build --strict`.
@@ -252,7 +255,7 @@ Rules for the Operations section:
 
 ### Figures
 
-- Use at least one figure on a concept page. Use SVG by default.
+- Use SVG by default.
 - Use a GIF only when the meaning is an order of events. Use at most one GIF on
   a page, keep it near 300 KB, and give it a PNG poster.
 - Put no caption text inside an image. Write the caption under it.
@@ -278,7 +281,7 @@ source-code concern. Docstring conventions live in `plans/STYLE.md`.
   symbol fail `mkdocs build --strict` with an ambiguous-anchor error. A second
   page covers the symbol with prose and a link, never a second render.
 - **Directives target public facades only** (`firecube.plugin_sdk`,
-  `firecube.ingestor.extensions`, `firecube`). The modules
+  `firecube.ingestor.extensions`, `firecube.errors`, `firecube`). The modules
   `firecube.ingestor.api` and `firecube.core.api` are deprecated until v0.2.0.
   Internal module paths must not appear in the reference.
 - **Every facade export is documented or allowlisted.** Exports with no
@@ -291,14 +294,20 @@ source-code concern. Docstring conventions live in `plans/STYLE.md`.
   how-to: put it in a task page and link to it.
 - **Named task examples are the one boundary case.** The `Examples:` section of
   a counterpart may hold named examples. A task step shows them as its Python
-  tab. A counterpart is a `firecube.Product` method, a `product.records` read
-  method or a public top-level `firecube` function. The first
+  tab. The first
   line of each fenced block is `# Example: <name>`. Build paths from
   `pathlib.Path.cwd()`, to mirror `${PWD}` in the CLI tab. Put a
   ```` ```text ```` output block, copied from a real run in the learning-path
   workspace, directly below every example that a page uses. A task page
   renders the example through `python_example`. The workflow around the
   example stays on the task page.
+- **One unnamed generic example per public method is allowed.** It has no
+  `# Example: <name>` line and no page renders it. It uses the placeholder
+  product path `file:///data/products/MY_PRODUCT.zarr` (`MY_PRODUCT.parquet`
+  for a Parquet dataset), and any other path it needs sits under
+  `file:///data/` too. Every further example of the method is named and builds
+  its paths from `pathlib.Path.cwd()`. A remote example (`s3://`, `stac://`)
+  is exempt from the path rule.
 - **No static API prose on reference pages.** A reference page is `:::`
   directives, short connective glue, and links. Hand-written sections that
   restate a public symbol's behavior, constraints, or examples duplicate the
@@ -307,12 +316,11 @@ source-code concern. Docstring conventions live in `plans/STYLE.md`.
   `docs/reference/` are rejected by
   `tests/sdk/test_reference_pages_stay_generated.py`; a page that genuinely
   needs one must be allowlisted there with a reason.
-- **Cross-reference every public name in prose.** The §5 rule applies: write
-  ``[`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor]``, never a
-  bare `inline code` name. The anchor comes from the `:::` directive.
+- **Cross-reference every public name in prose.** The §5 rule applies. The
+  anchor comes from the `:::` directive.
 - **Link to auto-generated anchors, not hand-made headings.** When another
   page points at reference material for one symbol, target the mkdocstrings
-  anchor (`#firecube.ingestor.api.TimeAxis.discovered`), which exists for as
+  anchor (`#firecube.plugin_sdk.TimeAxis.discovered`), which exists for as
   long as the symbol does, rather than a static section heading that can be
   deleted with its section.
 - Keep reference pages complete for their declared surface. A hook that every
@@ -323,10 +331,10 @@ source-code concern. Docstring conventions live in `plans/STYLE.md`.
 
 Use the prompt templates under `.prompts/` when creating or rewriting pages:
 
-- `/write-user-doc` for user tasks.
-- `/write-plugin-doc` for SDK/plugin pages.
-- `/write-operator-doc` for production operations.
-- `/write-internal-doc` for architecture and design rationale.
+- `.prompts/write-user-doc.md` for user tasks.
+- `.prompts/write-plugin-doc.md` for SDK/plugin pages.
+- `.prompts/write-operator-doc.md` for production operations.
+- `.prompts/write-internal-doc.md` for architecture and design rationale.
 
 Templates are scaffolds. Remove empty sections before publishing.
 

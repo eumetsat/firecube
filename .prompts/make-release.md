@@ -1,6 +1,5 @@
 ---
 description: Prepare a Firecube release with checks, version update, and publishing notes
-agent: build
 ---
 
 # Make Release
@@ -9,7 +8,7 @@ Prepare a new Firecube release.
 
 ## Arguments
 
-Provide the target package version as `$ARGUMENTS`, for example `/make-release 0.2.0`.
+Provide the target package version as `$ARGUMENTS`, for example `0.2.0`.
 If no version is given, ask the user for the intended version. Do not infer a
 major version bump. The package version is bare PEP 440-compatible SemVer; the
 git tag is `v<version>`.
@@ -32,11 +31,7 @@ overwrite user changes.
 
 ```bash
 uv sync --locked --extra test --group docs
-uv pip install -e tests/fixtures/cli_test_plugin
-uv pip install -e tests/fixtures/direct_zarr_capable_test_plugin
-uv pip install -e tests/fixtures/direct_zarr_non_capable_test_plugin
-uv pip install -e tests/fixtures/multi_group_capable_test_plugin
-uv pip install -e tests/fixtures/cf_time_dim_test_plugin
+uv pip install -e tests/fixtures/firecube_test_plugins
 ```
 
 ### 3. Lint And Tests
@@ -59,7 +54,7 @@ publishable local suite and report what was skipped.
 uv run mkdocs build --strict --site-dir /tmp/firecube-mkdocs-check
 ```
 
-Run `/doc-fact-check` on changed or high-traffic docs before publishing.
+Follow `.prompts/doc-fact-check.md` on changed or high-traffic docs before publishing.
 
 ### 5. Package Build
 
@@ -106,14 +101,16 @@ rg -n "schema_version|SCHEMA_VERSION|ARCHIVE_VERSION|PLAN_SCHEMA_VERSION|CURRENT
 
 Do not change schema or contract versions just because the package version
 changed. Change them only when the persisted format or machine-readable output
-contract changes, and update `plans/RELEASE.md` if the contract map changes.
+contract changes, and update `docs/reference/control-plane-spec.md` when a
+control-plane format changes. `tests/sdk/test_control_plane_spec_consistency.py`
+checks that page against the code. `plans/RELEASE.md` states no contract version.
 
 ## Release Process
 
 ### 1. Version Update
 
 Update `pyproject.toml` `[project].version` to the target version and refresh
-`uv.lock`.
+`uv.lock` with `uv lock`.
 
 Do not hardcode the package version in runtime code or public docs. Runtime
 version exports and docs examples should derive from the package version.
@@ -154,13 +151,8 @@ fi
 ```
 
 The entry follows Keep a Changelog 1.1.0 strictly, as section 8 of
-`.prompts/docs-policy.md` states:
-
-- Use only these `###` headings, in this order: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. Use each at most once per version. Omit it when empty.
-- Write one entry per user-visible consequence. State the consequence first and the mechanism in one clause.
-- Write a migration step as a sentence inside the `Changed` or `Removed` entry that requires it.
-- Do not add statistics, test counts, coverage numbers, internal refactors with no user-visible effect, commit hashes or extra headings.
-- A version with no tag has no comparison link at the foot of the file.
+`.prompts/docs-policy.md` states: its headings, their order, what an entry
+holds and what it may not hold.
 
 Leave out a commit that changes nothing a user, plugin author or operator can
 observe. Test counts, coverage and build results belong in the release report
@@ -177,7 +169,7 @@ The release notes and the report may carry the check results. Include:
 - type-check result, for example `pyright: 0 errors`
 - coverage percentage from the pytest coverage `TOTAL` line
 - docs build result
-- package or container build result, when run
+- package build result, when run
 
 Do not invent a number. If a result is unavailable, write the check result and
 why the number is unavailable.
@@ -188,7 +180,7 @@ Only after user approval:
 
 ```bash
 git add pyproject.toml uv.lock CHANGELOG.md docs README.md
-git commit -m "chore: release X.Y.Z"
+git commit -s -m "chore: release X.Y.Z"
 ```
 
 Do not tag from a feature branch. The release commit should be reviewed and
@@ -213,24 +205,24 @@ make release VERSION=X.Y.Z
 ```
 
 `make release` creates and pushes the annotated tag `vX.Y.Z` only when
-`VERSION` matches `pyproject.toml`, the working tree is clean, and local `main`
-matches `origin/main`.
+`VERSION` matches `pyproject.toml`, the working tree is clean, local `main`
+matches `origin/main`, and the tag exists neither locally nor on the remote. The
+tag is annotated and not signed.
 
-The tag pipeline should run validation, container build, scan, patch, smoke
-test, and push jobs. Watch the tag pipeline and confirm:
+Create the GitHub Release from the matching `CHANGELOG.md` entry. Publishing
+the release starts the publish workflow and the docs deploy workflow.
 
-- `version_check` accepts `CI_COMMIT_TAG == v<pyproject version>`
-- the container image is pushed as `:vX.Y.Z`
-- the image label `org.opencontainers.image.version` is the bare package version
+Watch both workflow runs and confirm:
 
-Create the GitHub Release manually from the matching `CHANGELOG.md` entry and
-include the pushed container image reference.
+- the publish job accepts the release tag, that is `v` plus the `pyproject.toml` version
+- the package `firecube==X.Y.Z` is on PyPI
+- the documentation site lists version `X.Y.Z`, with the alias `latest` for a release that is not a pre-release
 
 For package smoke testing in a clean environment:
 
 ```bash
 uv venv /tmp/firecube-release-smoke
-/tmp/firecube-release-smoke/bin/python -m pip install dist/firecube-X.Y.Z-py3-none-any.whl
+uv pip install --python /tmp/firecube-release-smoke/bin/python dist/firecube-X.Y.Z-py3-none-any.whl
 /tmp/firecube-release-smoke/bin/firecube --help
 ```
 

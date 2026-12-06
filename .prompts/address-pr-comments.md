@@ -1,6 +1,5 @@
 ---
 description: Review and resolve unresolved pull request comments
-agent: build
 ---
 
 # Address Review Comments
@@ -9,18 +8,10 @@ Review and resolve all actionable feedback on a pull request.
 
 ## Arguments
 
-Provide the MR/PR number or URL as `$ARGUMENTS`. If no argument is given, detect
+Provide the PR number or URL as `$ARGUMENTS`. If no argument is given, detect
 the current branch's open review if possible.
 
 ## 1. Fetch Review Feedback
-
-Use the available hosting CLI:
-
-```bash
-glab mr view "$ARGUMENTS" --comments
-```
-
-or:
 
 ```bash
 gh pr view "$ARGUMENTS" --comments
@@ -28,8 +19,13 @@ gh pr diff "$ARGUMENTS"
 ```
 
 If threaded inline comments are not visible, use the host API to fetch unresolved
-threads/comments directly. Report if authentication or network access prevents
-fetching review comments.
+threads/comments directly:
+
+```bash
+gh api "repos/{owner}/{repo}/pulls/<number>/comments"
+```
+
+Report if authentication or network access prevents fetching review comments.
 
 ## 2. Analyze Each Comment
 
@@ -54,10 +50,18 @@ Do not resolve comments, commit, or push unless the user explicitly asks.
 
 ## 4. Verify
 
-Run the smallest relevant verification first, then broaden as needed:
+Run the smallest relevant verification first, then broaden as needed. Install the
+test dependencies and the fixture plugin first, with `uv sync` before the
+`uv pip install`, because `uv sync` removes packages that it was not asked for:
+
+```bash
+uv sync --extra test --group docs
+uv pip install -e tests/fixtures/firecube_test_plugins
+```
 
 ```bash
 uv run ruff check .
+uv run ruff format --check .
 uv run pyright
 uv run pytest <focused tests>
 uv run mkdocs build --strict --site-dir /tmp/firecube-mkdocs-check

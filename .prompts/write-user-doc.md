@@ -1,6 +1,5 @@
 ---
 description: Create or rewrite a user-facing Firecube how-to page
-agent: build
 ---
 
 # Write User Documentation
@@ -48,7 +47,8 @@ One sentence: the reader, and what they can do after the page.
 - Required plugin installed.
 - Required input data or credentials available.
 
-The examples run in the directory of the learning path.
+The examples run in the directory of the learning path, `/tmp/firecube-docs` or any
+directory built the same way. On S3, substitute your target URI.
 
 ## Step 1: Run The Command
 

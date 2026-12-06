@@ -1,6 +1,5 @@
 ---
 description: Measure Firecube coverage and add focused tests for meaningful gaps
-agent: build
 ---
 
 # Improve Code Coverage
@@ -14,15 +13,11 @@ start with the full project.
 
 ## 1. Measure Current Coverage
 
-Install test dependencies and fixture plugins if needed:
+Install test dependencies and the fixture plugin if needed:
 
 ```bash
 uv sync --extra test
-uv pip install -e tests/fixtures/cli_test_plugin
-uv pip install -e tests/fixtures/direct_zarr_capable_test_plugin
-uv pip install -e tests/fixtures/direct_zarr_non_capable_test_plugin
-uv pip install -e tests/fixtures/multi_group_capable_test_plugin
-uv pip install -e tests/fixtures/cf_time_dim_test_plugin
+uv pip install -e tests/fixtures/firecube_test_plugins
 ```
 
 Run coverage:
@@ -84,6 +79,7 @@ Run:
 
 ```bash
 uv run ruff check .
+uv run ruff format --check .
 uv run pyright
 uv run pytest <focused tests>
 uv run pytest --strict-deps --cov=firecube --cov-report=term-missing

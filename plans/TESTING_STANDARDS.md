@@ -1,8 +1,8 @@
 # Testing Standards
 
-Contributor and agent guidance for writing, reviewing, pruning, and running
+Contributor guidance for writing, reviewing, pruning, and running
 Firecube tests. This document defines what good tests are. `plans/TEST.md`
-defines command policy, skip policy, and CI invocation.
+defines command policy, skip policy, markers, lanes, and CI invocation.
 
 ## Audience
 
@@ -59,7 +59,8 @@ Reject these patterns in review:
 - **Static archaeology**: scanning for historical strings, phase names, or old
   private paths unless the test protects an active architecture invariant.
 - **Dead fixture tests**: tests tied to removed plugins, product names, or sample
-  paths that no longer represent a current contract.
+  paths that no longer represent a current contract. Generic tests use neutral
+  sample product and plugin names, unless the test is about an external plugin.
 - **Bare assertion loops**: a `for` loop of asserts inside one test without
   `subtests` (or equivalent per-row reporting) stops at the first failure and
   hides which row failed.
@@ -94,6 +95,7 @@ Prefer:
 - JSON or machine-readable output shape checks
 - semantic help assertions for required flags and safety warnings
 - a small command-contract matrix driven by one source of truth
+  (`tests/cli/_command_contracts.py`)
 - docs example checks for removed commands and missing required flags
 
 Avoid:
@@ -128,6 +130,9 @@ When using a fake, assert on Firecube-visible effects, not only fake method call
 Examples: output arrays, WAL events, claim files, deletion result fields, metrics,
 or user-facing errors.
 
+A behavior that is not tested yet goes into `plans/TEST_GAPS.md`. A stale test
+or a placeholder does not stand in for it.
+
 ## Dependency And Skip Rules
 
 The skip policy in `plans/TEST.md` is binding. In short:
@@ -144,97 +149,16 @@ for test-extra packages.
 
 ## Test Markers And Lanes
 
-Markers are for selecting lanes, not for hiding tests. Current markers are
-defined in `pyproject.toml`; new markers must be added there before use.
-
-Implemented target lanes for the testing overhaul:
-
-| Lane | Purpose | Target Contents |
-|---|---|---|
-| Fast behavioral | Default PR confidence | unit, contract, core integration; exclude slow, live/mocked S3 stress, docs-static, broad snapshots |
-| Static policy | Architecture and public-surface drift | architecture, contract matrix, forbidden import/pattern tests |
-| Docs/CLI | Documentation and help drift | focused source docs checks and semantic help conformance |
-| Extended storage | Storage-driver and S3 parity | s3, obstore/fsspec remote integration, larger upload paths |
-| Release | Full pre-tag evidence | strict deps, warnings as errors, coverage, docs build, package checks |
-
-The command for each lane is defined in `plans/TEST.md` ("Lanes"). `README.md`,
+Markers are for selecting lanes, not for hiding tests. The registered markers
+are in `pyproject.toml`; new markers must be added there before use. The lanes
+and their commands are in `plans/TEST.md` ("Lanes"); `README.md`,
 `CONTRIBUTING.md`, the PR template, `.prompts/`, `plans/RELEASE.md` and the CI
 workflows repeat those commands and follow `plans/TEST.md` when one changes.
 
 Do not add a new lane marker unless the marker is registered, documented, and
 assigned a clear command in `plans/TEST.md`.
 
-## Current Overhaul Plan
-
-### Phase 0 - Establish Standards
-
-- Add this document and link it from `AGENTS.md`, `plans/TEST.md`, and
-  `tests/README.md`.
-- Keep `plans/TEST.md` focused on command and skip policy.
-- Keep this file focused on test quality and portfolio shape.
-
-### Phase 1 - Inventory And Classify
-
-- Generate a collected-test inventory by file, marker, runtime, and purpose.
-- Classify tests into behavioral, static policy, docs/CLI, release-only, stale,
-  and deletion candidates.
-- Identify duplicate assertions across CLI help, docs examples, contract matrix,
-  and golden snapshots.
-- Record high-risk missing behavior in `plans/TEST_GAPS.md` instead of keeping
-  stale tests as placeholders.
-- Decide whether the registered `plugin` marker should be used or removed.
-
-Definition of done: every high-volume test file has an owner category and a lane.
-
-### Phase 2 - Fix Policy Drift
-
-- Add every test-extra Python package to the strict dependency guard. The
-  canonical strict-guard list is in `plans/TEST.md` ("Lanes").
-- Replace `pytest.importorskip` for test-extra packages with normal imports or a
-  strict-deps failure.
-- Remove or convert skips that only prune poor parametrization.
-- Require each `xfail` to reference an accepted TODO entry and removal condition.
-
-Definition of done: strict collection has no unexpected dependency skips.
-
-### Phase 3 - Consolidate CLI And Docs Static Tests
-
-- Collapse overlapping help tests into one semantic command-contract matrix.
-- Delete broad golden snapshots instead of moving them to another default gate.
-- Delete repository-wide docs example validation unless a focused docs contract
-  proves current public behavior better than the CLI contract matrix.
-- Replace full help text snapshots with focused assertions for required flags,
-  safety wording, and machine-readable output contracts.
-
-Definition of done: one-line prose wrapping changes do not fail the fast
-behavioral lane.
-
-### Phase 4 - Retire Stale Domain Fixtures
-
-- Rename generic control-plane test data away from historical product names when
-  the name is not part of the contract.
-- Delete empty or misleading product-specific plugin test scaffolding that no longer maps to
-  an installed fixture plugin.
-- Refresh `tests/README.md` whenever test tree structure changes.
-
-Definition of done: no test file advertises a plugin, product, or path that does
-not exist in the repo or as an explicit fixture dependency.
-
-### Phase 5 - Replace Low-Signal Tests With Behavior
-
-- Close the deletion-path xfails before adding more static deletion guards.
-- Rewrite mock-heavy wiring tests when a real-store or real-CLI test can prove
-  the same contract.
-- Add focused behavioral coverage for uncovered high-risk branches: deletion
-  failures, workspace cleanup failures, filesystem ops, plugin management, and
-  source format readers. Prioritize `plans/TEST_GAPS.md`.
-
-Definition of done: the highest-risk bugs are covered by behavioral tests, not
-only architecture scans or snapshots.
-
-### Phase 6 - Enforce In Agent Workloads
-
-Before an agent adds or edits tests, it must:
+## Before You Add Or Edit A Test
 
 1. Read `AGENTS.md`, `plans/TEST.md`, and this file.
 2. Name the behavior and risk category the test protects.
@@ -244,10 +168,10 @@ Before an agent adds or edits tests, it must:
 6. Run the smallest relevant test first, then the lane command required by the
    touched surface.
 
-Agents must not add broad snapshot, static grep, or xfail tests to make progress
-look measurable. Test count is not a quality metric.
+Do not add broad snapshot, static grep, or xfail tests to make progress look
+measurable. Test count is not a quality metric.
 
-### Table-driven merges (added 2026-10-14)
+## Table-Driven Merges
 
 Fold tests into one `subtests` table only when they share one body and differ
 only in data, and only when the table plus body is smaller than the tests it
@@ -271,6 +195,6 @@ Before accepting new or changed tests:
 - [ ] The test asserts Firecube-visible effects.
 - [ ] Static checks are justified by a current invariant.
 - [ ] Snapshot coverage is narrow and assigned to the correct lane.
-- [ ] Skips and xfails comply with `plans/TEST.md`.
+- [ ] Skips comply with `plans/TEST.md`. Each xfail names an accepted TODO item and a removal condition.
 - [ ] The test does not depend on stale plugin names, sample paths, or removed
   command surfaces.

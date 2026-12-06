@@ -1,6 +1,5 @@
 ---
 description: Audit Firecube edge cases across ingestion, storage, CLI, and docs
-agent: build
 ---
 
 # Improve Edge Case Handling
