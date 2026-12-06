@@ -4,8 +4,8 @@ Two control-plane trees (`.firecube/` only, no Zarr payload), built before the l
 existed so that they hold the formats of that time. Both are built by `build_store.py` in this
 directory, which writes through `ChunkManager` of the firecube that the interpreter imports.
 
-- `branch-211eca35/`: built with the tree at commit 211eca35. It holds one complete, one failed, one
-  abandoned, one started and one damaged run. The `run.json` of the damaged run holds a JSON
+- `branch-layout/`: built with a tree of the layout that had active-run markers and no ledger.
+  It holds one complete, one failed, one abandoned, one started and one damaged run. The `run.json` of the damaged run holds a JSON
   array, not an object. The tree has the marker files `.firecube/active/run-started` and
   `.firecube/active/run-damaged`. It has the store mark `.firecube/active/_mark.json`. It also has a
   `.firecube/compact/` cache.
@@ -21,12 +21,13 @@ add the trees with `git add -f`.
 
 ## Rebuild
 
-Run both from the repository root. The first needs the tree at commit 211eca35 checked out.
+Run both from the repository root. The first needs a tree checked out that has active-run markers and no ledger: it has
+`controlplane._active` and `ChunkManager.rebuild_compact`.
 
 ```bash
-rm -rf tests/fixtures/stores/branch-211eca35 /tmp/firecube-fixtures/branch \
+rm -rf tests/fixtures/stores/branch-layout /tmp/firecube-fixtures/branch \
   && uv run python tests/fixtures/stores/build_store.py branch /tmp/firecube-fixtures/branch \
-  && cp -a /tmp/firecube-fixtures/branch/store.zarr tests/fixtures/stores/branch-211eca35
+  && cp -a /tmp/firecube-fixtures/branch/store.zarr tests/fixtures/stores/branch-layout
 ```
 
 ```bash

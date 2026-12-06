@@ -1240,7 +1240,7 @@ def test_first_ingest_of_a_branch_store_numbers_ended_runs_once_and_removes_the_
 ) -> None:
     """Ended runs of a pre-ledger store of this branch are numbered once; active/ and compact/ go."""
     ended = {"run-complete", "run-failed", "run-abandoned"}
-    store, _ = _first_ingest_of_an_old_store(tmp_path, "branch-211eca35", ended, (30, 40))
+    store, _ = _first_ingest_of_an_old_store(tmp_path, "branch-layout", ended, (30, 40))
     assert len(markers(store, "run-damaged")) == 1
     assert not (fc(store) / "active").exists() and not (fc(store) / "compact").exists()
 
@@ -1512,7 +1512,7 @@ def test_documents_before_and_after_an_upgrade_skip_schema_json(
     tmp_path: Path,
 ) -> None:
     """A metadata capture names the same documents before and after an upgrade; no inventory lists schema.json."""
-    fixture_store(tmp_path, "branch-211eca35")
+    fixture_store(tmp_path, "branch-layout")
     m = open_manager(tmp_path)
     paths = lambda: [d.path for d in m.enumerate_metadata_documents(PRODUCT)]  # noqa: E731
     objects = lambda: [o.key for o in m.take_digest_inventory(PRODUCT).objects]  # noqa: E731

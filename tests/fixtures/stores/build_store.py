@@ -3,13 +3,13 @@
 Usage: python build_store.py {branch|v018} <target directory>
 
 The target directory receives one store, `store.zarr/`, holding only the `.firecube/`
-control plane. The `branch` profile writes every record kind that the tree at commit
-211eca35 knows: a complete, a failed, an abandoned, a started and a damaged run, the store
-mark and a compact cache. The `v018` profile writes what firecube v0.1.8 writes: three
+control plane. The `branch` profile writes every record kind that the layout with
+active-run markers and no ledger knows: a complete, a failed, an abandoned, a started and a
+damaged run, the store mark and a compact cache. The `v018` profile writes what firecube v0.1.8 writes: three
 complete runs, one failed run and one started run, and no `.firecube/active/`.
 """
 
-# This script targets the 211eca35 tree, which still has `controlplane._active` and
+# This script targets the tree before the ledger, which still has `controlplane._active` and
 # `ChunkManager.rebuild_compact`; neither exists in the current source.
 # pyright: reportMissingImports=false, reportAttributeAccessIssue=false
 

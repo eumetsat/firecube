@@ -693,7 +693,7 @@ def test_failed_listing_of_a_marker_prefix_never_leaves_the_store_upgraded(
     old markers must stay, and the unfinished runs must be untouched, whatever the writer did with
     the error. Only then is the injection cleared and the recovery checked.
     """
-    store = _old_store(tmp_path, "branch-211eca35")
+    store = _old_store(tmp_path, "branch-layout")
     firecube = store / ".firecube"
     unfinished = ("run-started", "run-damaged")
     records = {r: (firecube / "runs" / r / "run.json").read_bytes() for r in unfinished}

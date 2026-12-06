@@ -134,7 +134,7 @@ def test_compact_checkpoint_rebuild_writes_one_at_the_ledger_head_and_status_rep
 def test_compact_rebuild_on_a_store_of_the_old_layout_upgrades_it_and_changes_nothing_else(
     tmp_path,
 ):
-    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "stores" / "branch-211eca35"
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "stores" / "branch-layout"
     store = tmp_path / "store.zarr"
     shutil.copytree(fixture, store)
     control = store / ".firecube"
