@@ -153,6 +153,9 @@ class EngineConfig:
             claims no slots, so this is independent of ``pipeline_workers``;
             when both are above 1 the two multiply. Must be at least 1.
         cleanup_workspace: Delete temporary workspace files after the run.
+            A run whose write session failed to close, because writes were
+            still in flight, keeps its workspace and logs one ERROR naming it;
+            remove it by hand once the writes have stopped.
         workspace: Optional workspace directory override.
         input_filters: Optional list of input-file filters. Positive entries
             add matches to built-in discovery; ``!`` entries exclude matches

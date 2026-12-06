@@ -44,7 +44,9 @@ def _time_coordinate(source: _Source, group: str, named: Any) -> str | None:
     """Return the one time coordinate of *group*: a 1-D array named after its own dimension.
 
     The coordinate holds datetimes, or numbers with ``units`` and a non-Gregorian
-    ``calendar``. A coordinate the record names wins; two candidates give none.
+    ``calendar``. A coordinate the record names wins; two candidates give none. Numbers with
+    ``units`` such as ``days since 1970-01-01`` and a Gregorian-like or missing ``calendar``
+    do not qualify unless the record names the coordinate, so hours are refused on that axis.
     """
     from firecube.core.time.calendar import is_gregorian_like
 

@@ -137,6 +137,10 @@ def merge_stored_cells(
     with ``write_empty_chunks`` on, so it always holds a workspace object and
     keeps the bits of every inner chunk.
 
+    That encoding keeps the empty inner chunks of a merged shard. A merged
+    shard with absent inner chunks is therefore larger than the target's
+    shard, and every decoded cell has the same bits.
+
     Some units stay unmerged, and the caller's refusal holds for them:
 
     - a unit holding a touched write that never completed, such as a strided write;

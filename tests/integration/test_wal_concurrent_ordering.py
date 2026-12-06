@@ -64,7 +64,7 @@ _GROUP = "F024"
 _TIME_MIN = "2024-01-01T00:00:00"
 _TIME_MAX = "2024-01-02T00:00:00"
 _WRITER_THREAD_COUNT = 8
-"""Number of writer threads (must be >= 8 per TODO §14 point 3)."""
+"""Number of writer threads (at least 8)."""
 
 _SPANS_PER_WRITER = 18
 """Spans recorded by each writer thread. With the run_started and

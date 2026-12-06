@@ -371,7 +371,8 @@ class DirectRegionAdapter:
     ) -> tuple[list[StagedSlotWrite], list[StagedSlotWrite]]:
         """Slot writes of a staged batch: ``(touched, written on success)``.
 
-        A strided row selection is touched but never counts as written, so a
+        Only ``region`` and ``1d`` intents of pod-written arrays enter either
+        list; a ``timestamp`` intent never does. A strided row selection is touched but never counts as written, so a
         unit it lands in is refused rather than promoted half-filled. Pass
         *intents* through :meth:`absolute_slots` first: a negative slot raises
         ``ValueError``.

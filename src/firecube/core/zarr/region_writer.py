@@ -1421,8 +1421,9 @@ class RegionZarrWriter:
         (misleadingly as "Could not convert object to NumPy datetime" for
         datetime64). Slice-assign is numpy 1.x AND 2.x safe. Writing multi-element
         payloads to 1-D targets is REJECTED — the control-plane records writes
-        at ``(group, ts_index)`` granularity only (see DESIGN.md §"Risks To
-        Avoid"), so multi-slot payloads would create silent data-integrity gaps.
+        at ``(group, ts_index)`` granularity only (see ``plans/DESIGN.md``, Risks To
+        Avoid, "Sub-batching a single slot"), so multi-slot payloads would create
+        silent data-integrity gaps.
 
         Rank, non-time axes and layout come from this writer's cached handle.
         The write goes through the array read again under its unit locks,

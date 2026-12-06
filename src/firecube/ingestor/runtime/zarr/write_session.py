@@ -159,7 +159,9 @@ def _publish_promoted_document(
     The target's current document is read, merged with *payload* by
     `_merge_promoted_document` and put in one `update_document` operation,
     so a writer of this process that grows the array or stamps an attribute
-    meanwhile is never reverted. Returns ``False`` when the merge left the
+    meanwhile is never reverted. The node lock excludes the threads of this
+    process only: no claim stands behind *authority*, so another process is
+    not excluded. Returns ``False`` when the merge left the
     target's document as it was and nothing was written.
     """
     return update_document(
@@ -174,7 +176,8 @@ def _merge_promoted_document(key: str, payload: bytes, current: bytes | None) ->
     *payload* as is. For two arrays: the larger axis-0 extent (promotion never
     shrinks an array), the target's attributes plus the keys only *payload*
     has (target markers such as engine ownership live only there), the rest
-    from *payload*. ``None`` when that equals the current document, so an
+    from *payload*. A target equal or shorter on axis 0 takes no structural
+    comparison. ``None`` when that equals the current document, so an
     unchanged document is not rewritten.
 
     Raises:
@@ -629,7 +632,9 @@ class ZarrWriteSession:
         coordinate-managed. The session checks each coordinate seeding
         reported in the workspace, and the coordinate of each group holding
         an array this run wrote when the workspace holds it. It reads each
-        such coordinate document from the target once.
+        such coordinate document from the target once and lists nothing. A
+        coordinate that seeding reported is classified even when the run
+        wrote no array of its group.
 
         ``conditional_units`` maps the object key of each unit verified
         promotion merged to the validator of the target object the merge

@@ -808,11 +808,11 @@ class RechunkPlan:
 
 # --- helpers -------------------------------------------------------------------
 
-# Decision L10 (2026-11-08): the codecs a target may use; sharding is declared through shards.
+# The codecs a target may use; sharding is declared through shards.
 _ADMITTED_CODECS: Final = frozenset({"bytes", "zstd", "blosc", "crc32c"})
-# The bytes-to-bytes codecs of L10, the only ones that can follow sharding_indexed.
+# The admitted bytes-to-bytes codecs, the only ones that can follow sharding_indexed.
 _AFTER_SHARDING: Final = _ADMITTED_CODECS - {"bytes"}
-# Decision L10 (2026-11-08), amended 2026-12-04: fixed-width strings (S, U) are admitted.
+# The admitted dtype kinds; fixed-width strings (S, U) are among them.
 _ADMITTED_KINDS: Final = frozenset("biufmMSU")
 _SECONDS_PER_HOUR: Final = 3600
 # zarr's ShardingCodec default, and the spec's recommended index chain.
@@ -975,7 +975,7 @@ def _hours_to_steps(
     time_steps: Mapping[str, int],
     refusals: list[LayoutRefusal],
 ) -> int | None:
-    # Decision L9 (2026-11-08): hours only on a regular, described time axis; steps always.
+    # Hours only on a regular, described time axis; steps always.
     cadence = time_steps.get(dimension)
     if cadence is None:
         refusals.append(
@@ -1025,9 +1025,9 @@ def _shard_problems(
 def _check_codecs(
     path: str, codecs: Sequence[Mapping[str, Any]], dtype: np.dtype[Any]
 ) -> Message | None:
-    """Refuse a chain outside L10, or one *dtype* cannot use.
+    """Refuse a chain outside the admitted codecs, or one *dtype* cannot use.
 
-    L10 admits ``bytes`` first, then zstd, blosc or crc32c. A multi-byte dtype
+    A chain has ``bytes`` first, then zstd, blosc or crc32c. A multi-byte dtype
     needs a ``bytes`` endian.
     """
     names = [codec.get("name") for codec in codecs]

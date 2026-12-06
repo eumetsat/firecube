@@ -23,7 +23,7 @@ so a date that exists in both calendars (a ``360_day`` ``1850-03-01``, say) was 
 same year-month-day in Gregorian time: a different instant, with no error and nothing on disk
 to say the calendar was ever different. Only dates with no Gregorian counterpart (``02-29`` in
 a non-leap year, ``02-30``) raised. Without this guard that mislabeling is silent data
-corruption a reader cannot detect (see `plans/DESIGN.md` "fail loudly").
+corruption a reader cannot detect.
 
 This module gives the three write-time call sites one shared check.
 """

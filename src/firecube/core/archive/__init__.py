@@ -15,5 +15,7 @@
 """Single-file archives of a Zarr product, in the ZIP and Tensogram formats.
 
 `zip` holds the ZIP archive and its backup chain. `tensogram` holds the `.tgm`
-archive. The package imports nothing, so loading it loads neither format.
+archive. The package imports nothing, so loading it loads neither format. No module
+of `tensogram` imports a module of `zip`, and no module of `zip` imports one of `tensogram`.
+Code that both formats need lives in `_common`.
 """

@@ -841,6 +841,9 @@ class FsspecFilesystem:
     def head_version(self, uri: StorageUri, version_id: str) -> ObjectVersion | None:
         """Return version ``version_id`` of the object at ``uri``, or None when the store has none.
 
+        The call sends ``VersionId`` in a ``head_object`` request. It never opens the object
+        through s3fs ``open(version_id=)``, because the s3fs file sets ``IfMatch`` on its reads.
+
         Raises:
             ValueError: The binding or ``uri`` is not s3, or ``uri`` names no object.
             OSError: The store answers for a version other than ``version_id``, or the request fails.
