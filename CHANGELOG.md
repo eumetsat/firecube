@@ -7,1704 +7,284 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ## [Unreleased]
 
-### Added
-
-- `ProductChunkRuns.abandon` and `ProductChunkCompact.rebuild` take `dry_run=True`. The call previews the change and writes nothing. `abandon` returns a `RunAbandonResult` with `abandoned=False` and the new fields `dry_run`, `damage`, `event_segments` and `confirmation_required`. `rebuild` returns a `CheckpointResult` with `written=False` and `dry_run=True`.
-- Every page that moved has a redirect from its old URL, so old links and bookmarks still work.
-- The Operations pages show a Python tab beside the CLI tab for each step that has a Python way. The tabs show the example code and its output.
-- Getting Started has two notebooks, "CLI Notebook" and "Python API Notebook". Both follow the learning path. The first uses the CLI. The second uses the public Python API.
-- A link to a public API name in the documentation shows a preview of the API entry when you hover over it.
-- The documentation has new pages. Each one owns one task or one explanation.
-  - Operations: 15 groups, from Ingest Data to Tutorials. Each group has one page for each task. `operations/index.md` lists the groups.
-  - Operations, parallel writes: `operations/parallel-writes/fix-refused-slot-range.md`. It says what to do when a slot range is refused.
-  - Concepts: 9 groups, from Plugins to Observability. Each group has one page for each concept. `concepts/index.md` lists the groups.
-  - Plugin guides: `append-with-a-calendar.md`, `declare-engine-owned-arrays.md` and `move-to-plugin-sdk.md`.
-  - Reference: `errors.md` and `cli-conventions.md`.
-- The Operations pages on `zarr rechunk`, `zarr upgrade`, the resolved index and `zarr metadata` are split by task. They sit in the groups Adopt A Store, Zarr Metadata, Zarr Layout, Compare And Validate and Inspect A Product. The command `zarr consolidate-time-coord` has its own page, `operations/zarr/consolidate-time-coord.md`.
-- The Concepts group Maintaining A Zarr Product holds Zarr Metadata, Multiresolution Layers, Rechunking, Rechunk Gates, Zarr v2 To v3 and Reproducibility.
-- The Concepts section has four new pages. They are `concepts/control-plane.md`, `concepts/ledger-and-checkpoint.md`, `concepts/output-formats/zarr/time-axes.md` and `concepts/output-formats/zarr/rerun.md`. The first explains what a product holds next to its data. The second explains which record decides how a run ended. The last two split the page on `DirectZarrIngestor`.
-- The parallel Zarr writes group has three more pages in `operations/parallel-writes/`: Preallocate A Product, Plan Slot Ranges, and Start And Verify Workers.
-- The Concepts section has a group Snapshots, Releases And Archives in `concepts/versioning/`. It holds seven pages. The overview compares a snapshot, a release and an archive. One page each explains metadata snapshots, inventories, releases, archives, pinned releases and Tensogram. These features work on Zarr products only.
-- The Glossary has the new entries Archive, Digest inventory, Metadata snapshot and Release.
-
-### Changed
-
-- Each Concepts page explains one concept and carries a figure. Each Operations page covers one task and shows the CLI and Python ways in tabs. Update links to the pages that moved. The old URLs redirect.
-- The documentation site publishes `latest` as a redirect alias to the newest version, not as a copy.
-- `firecube chunks runs abandon --dry-run` on a `complete` run with a damaged event segment now prints a warning. The warning gives the damage, the segments and the confirmation that the real command needs. The real command refuses that run, and the preview now says so.
-- The Operations section of the documentation has new groups. They are listed in the entry under Added. Use the navigation or `operations/index.md` to find a page by task.
-- The Operations index lists each group with one sentence on when to read it. Each group has a list of its pages.
-- No Operations section heading starts with "What". Some headings have new names. Update a link that points at an old heading anchor.
-- Every Operations page has at most five Next Steps links. Each link has the label Task, Next task, Concept or Reference.
-- The documentation policy has a Task Pages section. It holds the template of an Operations page.
-- Fourteen pages moved into these groups. Each old path that existed at v0.1.8 redirects to the new page, so old links keep working. Update your bookmarks to the new paths.
-  - `parallel-zarr-writes.md` and `fix-chunk-ownership-refusal.md` moved to `operations/parallel-writes/`.
-  - `zarr-compare.md` and `firecube-index.md` moved to `operations/zarr/`.
-  - `concepts/production-guide.md` moved to `operations/run-in-production.md`.
-  - `concepts/performance.md` moved to `operations/tune-performance.md`.
-  - `reference/parallelism.md` moved to `reference/index-specification.md`.
-  - `concepts/output-formats/archive.md` moved to `concepts/versioning/tensogram.md`.
-  - Six pages that are newer than v0.1.8 moved to `operations/zarr/` with no stub. Three are the pages on `zarr upgrade`, `zarr rechunk` and `zarr metadata consolidate`. Three are the pages on adopted stores and metadata.
-- The message that refuses an interrupted upgrade now names `operations/recover/recover-interrupted-upgrade.md`. The message that refuses a slot range of `zarr slots` now names `operations/parallel-writes/fix-refused-slot-range.md`.
-- The pages cut repeated explanations to links. Each rule now has one owner page.
-- The page on snapshots is now four pages in `operations/snapshots/`: `take.md`, `list-and-show.md`, `compare.md` and `restore.md`. They sit in the Operations group Snapshots. Update links to the old folder `operations/zarr/snapshots/`. The old index page redirects to the group Snapshots of `operations/index.md`.
-- The Operations groups Snapshots, Releases and Archives are separate. The page "Read An Archive With Xarray" is `operations/archive/read-a-release-with-xarray.md`. The page on Tensogram is now `concepts/versioning/tensogram.md`. Update links to it.
-- The page on changing Zarr metadata is split into three pages. "Change Zarr Metadata" covers `zarr metadata set`. "Apply A Plugin Metadata Revision" covers `zarr metadata apply`. The explanation is the Concepts page "Zarr Metadata".
-- The old Maintenance group of the Operations section is now one page.
-- The pages on `zarr rechunk`, `zarr upgrade` and the resolved index are split by task. The pages are in `operations/zarr/rechunk/`, `operations/zarr/upgrade/` and `operations/zarr/resolved-index/`. The old single pages `rechunk.md`, `upgrade.md` and `resolved-index.md` no longer exist. They were newer than v0.1.8, so they have no redirect. Update links to the new pages.
-- The page on `zarr compare` covers the default check. The bit-for-bit check `zarr compare --strict` has its own page, `compare-strict.md`.
-- The page `operations/parallel-writes/run.md` now gives the overview of the six steps. Each step with detail links its own page. The headings of `run.md` changed, so update a link that points at an old anchor.
-- The product label has one owner page, `concepts/product-label.md`. The glossary, the configuration page and the CLI conventions link to it and no longer explain the label.
-- The list of commands that need stopped writers now includes `zarr upgrade`, `zarr rechunk`, `zarr multires` and `zarr consolidate-time-coord`. The documentation now says that `zarr index rebuild` needs `--product-name`, as `adopt` does.
-- The Concepts section of the documentation has new groups. They are listed in the entry under Added. `concepts/index.md` names each page once. Use it to find a page.
-- Three pairs of Concepts pages are merged, and each old path redirects to the new page. `concepts/chunkmanager.md` and `concepts/chunk-management.md` are now `concepts/control-plane.md`. `concepts/orchestration/write-safety.md` is now `concepts/parallel-writes/concurrent-runs.md`. `concepts/orchestration/execution-shapes.md` is now part of `concepts/orchestration/external-orchestrator.md`. Update your bookmarks to the new pages.
-- Two Concepts pages are newer than v0.1.8 and have no redirect. `product-label.md` is in `concepts/`. `resolved-index.md` is in `concepts/output-formats/zarr/`. The page `concepts/zarr-products/attributes-after-metadata-revision.md` is now part of `concepts/zarr-products/zarr-metadata.md` and redirects there.
-- The Operations pages on releases, Tensogram archives, `zarr upgrade`, `zarr rechunk`, `zarr metadata consolidate`, parallel writes and retries link the Concepts pages for the reasons. They no longer repeat them.
-- The URL `operations/chunk-manager/snapshots.md` that existed at v0.1.8 redirects to `operations/recover/rebuild-the-checkpoint.md`.
-- The 36 content pages of Concepts that were revised now carry a practical example. The example is a real command with its real output, or a real snippet. A snippet that was not run is labelled a sketch. `benchmarks.md` is the named exception. The glossary and the index are exempt.
-- The Concepts page "What A Product Holds" is now "Control Plane" in the group The Product And Its Records. The group Configuration And Storage holds Configuration Model and Product Storage.
-- Three Concepts titles changed. "What A Rechunk Does And What It Costs" is now "Rechunking". "What The Rechunk Gates Protect" is now "Rechunk Gates". "What Changes When A Store Moves From v2 To v3" is now "Zarr v2 To v3 Migration". The page paths do not change.
-- No title or section heading of a Concepts page starts with "What". Two titles still start with "How": "How A Plugin Runs" and "How Parallel Writes Stay Safe". The maintainer bans only "What".
-- The Next Steps links of a Concepts page are labelled `Task`, `Next concept` or `Reference`. The limits of a page sit in a note titled "Limits".
-- The Concepts index page lists each group with one sentence on when to read it and links the pages of the group.
-- The documentation policy (`.prompts/docs-policy.md`) has a section "Concept Pages". It sets the title, the lead, the example, the limits note and the Next Steps labels.
-
-### Fixed
-
-- Intake catalogs of an S3 product now resolve their storage options from the environment when you open the catalog. Earlier catalogs held `${FIRECUBE_*}` placeholders, which Intake 2.0.9 does not expand. The catalog now holds the keys as `{{ env(...) }}` templates and no secret. It holds the endpoint template only when the product storage has a custom endpoint. Export the `FIRECUBE_*` variables before you open the catalog. Generate the catalog again to replace an old one.
-- The documentation of the S3 verify step now says that the step needs `FIRECUBE_STORAGE_TYPE=s3`.
-- The documentation now gives the right default for the archive format, zip or Tensogram.
-- The documentation now gives the right name of the completeness record of `zarr rechunk`.
-- The documentation of `adopt` now says what the command writes: the control plane and the product label. On a store that is a product already, the command writes no run and exits 0.
-- The documentation of the tutorial "Change Metadata Of An Adopted Store" now matches its steps. You create an xarray store, adopt it, change its metadata and compare snapshots. You create no release.
-- The documentation of `zarr rechunk` now says that an omitted layout option keeps the stored value, except the chunk key encoding and the shard index. A run with no layout option resets both.
-- The documentation of `zarr rechunk` now says that a source holds Zarr v3 documents or Zarr v2 documents, never both.
-- The documentation of `zarr compare` now lists the messages that the command prints for a layout difference and for a content difference.
-- The documentation of `zarr validate` now says that the command has no `--format` option. The table of the keys of its JSON report is not on the page yet. See `plans/TODO.md`.
-- The documentation no longer says that distinct groups are always safe to write in parallel. The page on parallel writes states the conditions.
-- The documentation now says that a run with no attempt marker is stale 3600 s after the last update of its record. It also says that the stale thresholds are defaults and not fixed values.
-- The documentation now states the rule that admits a concurrent run in one place, `concepts/parallel-writes/concurrent-runs.md`. The other pages link it.
-- The documentation of the configuration file now lists the five top-level sections that the code accepts: `storage`, `database`, `plugins`, `archive` and `metrics`.
-- The documentation now says that a slot range must cover whole stored units. A stored unit is a chunk, or a shard when the array is sharded.
-- The documentation now says that Zip is the default archive format. The earlier text named Tensogram for packaging.
-- The documentation now says that `zarr_consolidate` makes an ingest write no consolidated metadata image.
-- The documentation now says what an interrupted ingest leaves. Ctrl-C exits 130 and SIGTERM exits 143. Both leave the run `started` and leave the attempt marker. Ctrl-C releases the claims and SIGTERM keeps them. The next ingest is refused until you run `firecube chunks runs abandon`. A maintenance command that Ctrl-C interrupts records the run `failed`.
-- The documentation of `enable-observability` no longer tells you to pass `--option run_id`, which the CLI refuses with exit 2. Firecube assigns the run id. To tie a run to an external job, set `KFP_RUN_ID`.
-
-## [0.1.9] - 2026-11-27
+## [0.1.9] - 2026-12-06
 
 ### Added
 
-- The module `firecube.plugin_sdk` holds every Firecube name a plugin imports:
-  templates, hooks, context and result types, array specs, errors, and the
-  storage and time helpers. It holds the names that a plugin needs from the two
-  modules `firecube.ingestor.api` and `firecube.core.api`. It also holds the
-  strict-compare names. They are the function `strict_compare_zarr_stores`, the
-  three types `StrictCompareReport`, `StrictDifference` and
-  `StrictDifferenceKind`, and the two layout types `StoredLayout` and
-  `LayoutDifference`. It loads no Click and no CLI module. Import the Firecube
-  names that your plugin uses from `firecube.plugin_sdk`. The page
-  `docs/reference/plugin-sdk.md` lists them.
-- The top-level module `firecube` is the Python door for code that works on a
-  product. It exports `open_product`, `Product`, `restore_archive` and
-  `discover`. It also exports the result and request types and the definition
-  types, such as `ZarrArraySpec`, `ZarrGroupSpec` and `IndexSpec`. It exports
-  the marker constants `ATTR_COORD_MANAGED` and `ATTR_PREALLOCATED`. It does not
-  export the layout types `StoredLayout` and `LayoutDifference` of a strict
-  comparison. `firecube.plugin_sdk` exports them. `firecube.plugin_sdk` does not
-  export the marker constants. A name loads on its first access, so `import firecube` imports no
-  maintenance or ingestor module. The page `docs/reference/python-api.md` lists
-  the names.
-- `firecube.open_product` opens a product store. Use it as a
-  context manager. It yields a `firecube.Product` and reads the recorded label.
-  It refuses a store that records a label other than the one you pass. By
-  default, it also refuses a store that records no label. It closes the manager
-  it built on exit.
-  - After the block ends, the handle refuses use. Every family, `records`,
-    `ingest` and `adopt` raise one `RuntimeError`.
-  - A family that you took inside the block refuses too, when you use it after
-    the block.
-  - `identity` and `label` stay readable after the block.
-- `Product.records` reads the control-plane records of a product. It writes
-  nothing. Each sequence it returns is a tuple, oldest first.
-  - Runs: `list_runs`, `read_run`, `unfinished_runs`, `stale_runs`, `has_runs`
-    and `latest_producer`.
-  - Spans: `list_spans`, `spans_overlapping`, `spans_of_run`,
-    `has_active_spans` and `slot_coverage`. A slot range is half-open:
-    `[start, end)`.
-  - Claims: `held_claims`, `stale_claims` and `find_claim`.
-  - Index record: `find_index_record`.
-  - Releases: `list_releases`, `read_release`, `find_release` and
-    `current_release`.
-  - Snapshots: `list_snapshots` and `read_snapshot`.
-  - Metadata revisions: `list_applied_metadata_revisions(mark_undone=False)`.
-    It works on a product that `firecube.open_product` opened.
-  - `firecube` exports `ProductRecords`, `RunInfo`, `SpanInfo`,
-    `ClaimInfo`, `RunProducer`, `UnfinishedRuns`, `ReleaseRecord` and `Snapshot`.
-    These are the types that the methods return.
-  - `firecube` does not export `ChunkManager`. Read the records
-    through `product.records`.
-- `RunInfo` gains the field `ledger_number`. It is the number of the ledger
-  entry that decides the state of the run. `list_runs` and `read_run` set it on
-  a store of the ledger layout. It is `None` in every other answer.
-- Each maintenance command that needs an open product is a method of `firecube.Product`. The methods are
-  grouped as the command tree is, so `firecube zarr metadata apply` is
-  `p.zarr.metadata.apply()`.
-  - Metadata: `p.zarr.metadata.apply()`, `p.zarr.metadata.set()`,
-    `p.zarr.metadata.consolidate()` and `p.adopt()`.
-  - Archive: `p.archive.create(archive, ...)`. `archive restore` needs no open
-    product, so it is the function `firecube.restore_archive(archive, target, ...)`.
-    Each takes the archive once, as a `file://` URI. A plain path raises
-    `ValueError`. The suffix names the format: `.zip` is `zip` and `.tgm` is
-    `tensogram`. The keyword `format=` decides a name that has no such suffix.
-    A `format=` that contradicts the suffix raises `ValueError`.
-    `p.archive.create()` takes no exclusive claim.
-  - Release: `p.release.create()`, `p.release.verify()`, `p.release.diff()`,
-    `p.release.export()` and `p.release.open_store()`.
-  - Snapshot: `p.snapshot.take()` and `p.snapshot.restore()`.
-  - Index and slots: `p.zarr.index.rebuild()`, `p.zarr.index.verify()`,
-    `p.zarr.preallocate()` and `p.zarr.slots()`.
-  - Zarr layout: `p.zarr.consolidate_time_coord()`, `p.zarr.upgrade()`,
-    `p.zarr.rechunk()` and `p.zarr.multires()`.
-  - `p.release.verify()` returns a `ReleaseCheck`.
-  - `p.release.open_store()` returns a read-only Zarr store. Every key of the
-    store reads at the object version that a pinned release records.
-  - `p.zarr.preallocate()` mints the run id `preallocate:<16 hex>` when the
-    caller gives none.
-  - `p.zarr.slots()` returns the plan that `firecube zarr slots` prints. Pass
-    one window of the plan to `p.ingest`.
-  - `p.zarr.preallocate()` and `p.zarr.slots()` take the plugin as a class or as
-    its registered name and build the plugin context themselves. The caller
-    needs no deep import.
-- The family `p.chunks` holds the chunk and run maintenance of
-  `firecube chunks`. The maintenance commands of `firecube chunks` call it. The
-  read commands use `p.records`.
-  - `p.chunks.delete_plan()` returns a `ChunkDeletionPlan`. `p.chunks.delete(plan)`
-    deletes exactly the records of that plan and plans nothing again. It takes
-    `manifest_only` and `storage_only`. It has no `dry_run`, because the plan
-    holds the chunk count, the size, the products and the records.
-  - `p.chunks.delete_span_plan()` returns a `SpanDeletionPlan`.
-    `p.chunks.delete_span(plan)` takes `dry_run`, `force`, `time_dim` and
-    `yes_i_really_mean_it`.
-  - `delete` and `delete_span` raise `ConfigurationError` for a plan that
-    another product, or another storage endpoint, made. They also raise it for
-    a plan that their planning method did not make.
-  - `p.chunks.runs.abandon()` and `p.chunks.runs.abandon_stale()` abandon runs.
-  - `p.chunks.claims.clear()` and `p.chunks.claims.clear_stale()` clear claims.
-  - `p.chunks.compact.rebuild()` and `p.chunks.compact.status()` rebuild and
-    read the checkpoint.
-  - Each method returns a frozen result type. `delete_plan` has no
-    `yes_i_really_mean_it`. Pass `include_metadata=True` to include metadata.
-- `firecube.list_products(base, *, driver=None)` lists the product stores under a
-  base URI. It returns one `ProductLocation` for each store, with the label or
-  `None`. `firecube chunks --all-products` calls it.
-- `p.snapshot.diff(before, after)` returns a `SnapshotDiff`. `p.zarr.validate()`
-  returns a `ZarrValidation`.
-- The families `p.advise`, `p.catalog` and `p.parquet` call the code that the
-  commands `firecube advise`, `firecube catalog` and `firecube parquet` ran.
-  - `p.advise.batch_size()` returns a `BatchSizeAdvice`. `p.advise.compliance()`
-    returns a `ComplianceReport`.
-  - `p.catalog.intake()` returns the catalog document as a `dict`.
-  - `p.parquet.validate()` returns a `ParquetValidation`.
-    `p.parquet.consolidate()` returns a `ParquetConsolidation`.
-  - `p.parquet.consolidate()` takes the keyword `report`. It is a callable that
-    receives the progress lines. Its default is `None`.
-  - A method of a family that works on one format refuses a product of another
-    format. It raises `ConfigurationError` that names both formats.
-    `p.advise` and `p.zarr.validate()` need `zarr`. `p.parquet` needs `parquet`.
-    `p.chunks` and `p.catalog` take every format.
-- `firecube` exports the names that the methods of the product need. They are
-  the seven families `ProductChunks`, `ProductChunkRuns`, `ProductChunkClaims`,
-  `ProductChunkCompact`, `ProductAdvise`, `ProductCatalog` and `ProductParquet`.
-  They are also `list_products`, the frozen result types, and four existing
-  types: `IngestResult`, `DiscoveryRequest`, `SourceItem` and
-  `ResolvedIndexRecord`. The page `docs/reference/python-api.md` lists them.
-  - The four names `ProductIdentity`, `RevisionRun`, `MultiresResult` and
-    `MultiresPlan` are exported too. A public signature names each of them.
-  - A type that is only a field of a result is not exported. An example is the
-    entry type of `MultiresPlan`.
-- The module `firecube.errors` holds the Firecube-specific errors of the
-  public surface. Import them from it. The page `docs/reference/exceptions.md`
-  lists them.
-  - It has `FirecubeError` and the Firecube classes that the `Raises` sections
-    name. One of them is `RemovedConfigKeyError`. `p.ingest` and
-    `p.zarr.preallocate()` raise it when `options` holds the key `output_name`,
-    which Firecube no longer accepts. Import it from `firecube.errors`.
-  - A public call also raises documented built-ins, such as `TypeError`,
-    `ValueError`, `FileNotFoundError` and `RuntimeError`. The module does not
-    hold them.
-  - Each name is the class that its defining module defines. An `except` clause
-    that names the old module keeps matching.
-  - Every class derives from `FirecubeError`, so `except FirecubeError` catches
-    each of them. Before, `GroupNotFoundError` was only a `KeyError` and
-    `NotAGroupError` was only a `ValueError`. They keep these bases.
-  - `import firecube.errors` imports no maintenance or ingestor module. A name
-    loads on its first access.
-- `p.ingest` runs a plugin into the product as one recorded run, from Python.
-  It takes the plugin as a class or as its registered name, never as an
-  instance. It takes the source URIs, the options, the resume and force
-  switches, and one slot window of a plan. It refuses a local source that does
-  not exist, an `upload_workers` below 1, and `dry_run` for a plugin that
-  overrides `run`. A handle that was opened with no name, on a store that
-  records no label, takes the `PRODUCT_NAME` of the plugin.
-- `IngestResult` gains the field `run_id`. It names the run record under
-  `.firecube/runs/`.
-- `write_mode` is a required keyword of `p.ingest`, `p.zarr.preallocate()` and
-  `p.zarr.slots()`. It is `"direct"` or `"staged"`. A call without it raises
-  `TypeError`. An unknown value raises `ValueError`. The library never picks a
-  write mode for you, as the CLI never does with `--write-mode`.
-- Run records name the producer of the run in `meta.producer`. The record holds
-  the plugin name, distribution and version, the Firecube version and a digest
-  of the run configuration. The `source.kind` field is `vcs`, `editable`,
-  `wheel` or `unknown`. A `null` value means the value is unknown.
-  - `firecube ingest` writes it to the `run_started` and `run_failed` records.
-  - `firecube zarr preallocate` writes it to the `run_started`,
-    `run_completed` and `run_failed` records.
-  - The `run_completed` record of an ingest and the span records do not carry it.
-- A product can hold an exclusive maintenance claim, with the domain
-  `<product>:maintenance:exclusive`. The maintenance commands take it, except
-  `archive create`. A command refuses while another claim,
-  or another run that is not terminal or is damaged, exists on the product.
-  The claim binds the label that the store records, so a second spelling of the
-  product URI cannot bypass it.
-- A recorded writer now refuses to run while another owner holds the exclusive
-  maintenance claim.
-  - `firecube ingest` and `firecube zarr preallocate` (also without a
-    coordinate) raise `ProductUnderMaintenanceError`.
-  - `firecube zarr index rebuild` prints the rendered refusal and exits 1.
-  - `firecube archive restore` and `firecube archive create` raise
-    `ArchiveClaimError`. `firecube chunks delete` raises `ManifestError`.
-  - Firecube records one `run_failed` for a refused ingest or preallocate.
-  - A refused archive restore, archive create, delete or index rebuild leaves
-    no run record. A refused archive restore also writes nothing into the
-    target.
-  - `firecube archive create` and `firecube chunks delete` check the claim
-    again after they acquire their own claim.
-  - If the claim is stale, clear it with `firecube chunks claims clear`, or
-    abandon its run with `firecube chunks runs abandon`.
-  - A `firecube zarr preallocate` without a coordinate records the start of
-    its run before its first write. It checks the exclusive claim at that
-    point.
-- The command group `firecube snapshot` captures the metadata documents of a
-  product. The commands are `take`, `list`, `show`, `diff` and `restore`. A
-  snapshot holds the exact bytes of every Zarr metadata document and of the
-  control-plane documents. A Zarr v2 document that sits beside a `zarr.json` is
-  a metadata document. It holds no chunk. Snapshots live in the new directory
-  `.firecube/metadata/`.
-  - `firecube snapshot take` makes an `observation` snapshot and takes no claim.
-  - A maintenance run makes a `coherent` snapshot while it holds the exclusive
-    maintenance claim.
-  - `firecube snapshot take --inventory` also records the size and the sha256
-    digest of every object in a digest inventory, and names it in the snapshot.
-    It reads every chunk, in blocks. It refuses, and writes nothing, if a
-    metadata document changes meanwhile. Without the flag no chunk is read.
-  - `firecube snapshot restore <record hash>` puts the metadata documents of a
-    snapshot back onto a product. It is the undo of a bad Zarr metadata
-    revision. It takes the exclusive maintenance claim, takes a snapshot first,
-    and is recorded as the maintenance operation `snapshot_restore`. Restore
-    the snapshot that it takes to undo the restore. The command refuses the
-    alias `latest`.
-  - `snapshot restore` writes no chunk. It refuses and writes nothing if the
-    data layout changed since the snapshot. A layout change is an array or group
-    that appeared or went, or a new shape, chunk grid, codec, data type or fill
-    value. It refuses a snapshot or a product that holds both Zarr formats.
-- The command group `firecube zarr metadata` changes attributes in the metadata
-  documents of a product with a recorded Zarr metadata revision. The commands
-  are `revisions`, `list`, `apply`, `set` and `consolidate`. There is no
-  `firecube migrate` command and no alias for it.
-  - `revisions` lists the Zarr metadata revisions that installed packages
-    register. `list` lists the ones that a product records.
-  - A run of `set` or `apply` takes the exclusive maintenance claim and writes
-    its plan before its first write. It takes a coherent snapshot before the
-    change and no snapshot after it, because the plan holds the new bytes. A run
-    of `consolidate` that has an image to refresh takes the claim and records a
-    run. It writes no plan and takes no snapshot.
-  - A real run needs a control plane. On a store that has none, it exits 1 and
-    writes nothing. Run `firecube adopt` first. `--dry-run` prints the
-    plan and writes nothing.
-  - Run the same `apply` command again to resume an interrupted run. A run of
-    `set` is not resumed: abandon it and call `set` again.
-  - The latest completed run of a metadata revision decides. If you give the
-    options of that run, the command writes nothing. If you give other options,
-    including those of an earlier run, the command applies them. Firecube
-    refuses the same id at another version of its distribution.
-  - A resume with other options than the interrupted run refuses. A journal that
-    an older version wrote records no options and matches any options.
-  - The run checks before each document write that it still holds the exclusive
-    maintenance claim. If the claim is gone, the run exits 1 before the next
-    document.
-- The command `firecube adopt` gives a Zarr store that Firecube did not write a
-  control plane.
-  - `firecube adopt` on a Zarr format 2 store prints a warning on
-    stderr. The warning says that Firecube cannot append to the store and that
-    ingest and preallocate do not support it. A Zarr format 3 store prints no
-    warning.
-- `firecube zarr metadata set KEY=JSON...` changes the attributes of one node.
-  Pass `--remove KEY` to take an attribute away, and `--node` to name the node.
-  The root group is the default. A value that is not valid JSON is a plain
-  string, so `title=Daily` sets `"Daily"` and `product_version=2` sets the
-  number 2.
-  - Each call is an ad-hoc Zarr metadata revision. Firecube generates its id,
-    `firecube:ad-hoc-<uuid4>`, and you never choose it. `--note TEXT` keeps free
-    text in the record of the change.
-  - A rebuild from plugin code does not reproduce an ad-hoc change. The command
-    warns once on stderr if a plugin produced the store. It warns on a dry run
-    too. `firecube zarr metadata list` marks ad-hoc runs.
-  - There is no built-in metadata revision `firecube:set-attrs` and no
-    `--set` option of `apply`. `apply` takes `--option KEY=VALUE` for a plugin
-    metadata revision.
-  - An interrupted ad-hoc run is not resumed. Abandon it with
-    `firecube chunks runs abandon`, then call `set` again.
-- A plugin can name the root attribute that holds the version of its dataset.
-  Declare the class variable `VERSION_ATTRIBUTE` on the ingestor, for example
-  `VERSION_ATTRIBUTE = "dataset_version"`. A value that is not a non-empty
-  string raises `TypeError` when Python defines the class. `firecube release
-  create` reads the attribute and refuses a version that differs from it. The
-  Zarr metadata revision code writes the attribute, and a release never does.
-  A plugin without the class variable gets no check.
-- A plugin can register its own Zarr metadata revision in the entry-point group
-  `firecube.zarr.metadata.revisions`. The public contract is
-  `ZarrMetadataRevision`, `StoreView`, `AttributePatch`, `ZarrMetadataPlan`,
-  `ReleaseRecord`, `NodeView` and `ABSENT`, all in `firecube.plugin_sdk`. The guide
-  "Write A Zarr Metadata Revision" explains the contract.
-  - A Zarr metadata revision never creates a release. The contract has no
-    `from_release` and no `to_release`.
-  - Firecube sorts the attributes of a plan into physical, interpretation,
-    descriptive and unknown classes.
-  - A run changes interpretation attributes only with `--allow interpretation`.
-    It changes unknown attributes only with `--allow unknown`.
-  - A run never changes a physical attribute.
-- A run of a Zarr metadata revision sets the root attribute
-  `firecube_last_modifier`. It names the operation `zarr_metadata_revision`, the
-  run and the time. The run id of a Zarr metadata revision starts with
-  `zarr-metadata-revision-`. Its snapshot carries the trigger
-  `zarr-metadata-revision-before`. The runs of `zarr upgrade` and `zarr rechunk`
-  record the operations `zarr_upgrade` and `zarr_rechunk`. A release and a
-  snapshot restore set no root attribute.
-- `firecube zarr metadata list` marks a Zarr metadata revision that a
-  `snapshot restore` undid. The row shows the state `undone` and the keys that
-  the restore rewrote. After the restore, `firecube zarr metadata apply` applies
-  the metadata revision again.
-  - A completed Zarr metadata revision records a digest of each value it wrote.
-    A completed restore records the keys it rewrote to another value. For each
-    key, the latest write decides.
-  - A restore that rewrote only some keys of a metadata revision still marks it
-    undone. A restore that stops before it completes marks nothing.
-  - Only `apply` and `list` read this state. An ingest, a `depends_on` check and
-    a release record do not.
-  - The order of the records is the wall-clock order of their start.
-- The command group `firecube release` names a finished state of a cube. The
-  commands are `create`, `list`, `show`, `verify`, `diff` and `export`. A release
-  binds a version string to a coherent snapshot and an inventory. Releases live
-  in the new directory `.firecube/releases/`. A release is `copied` or `pinned`.
-  A release never writes a Zarr document of the cube. It sets no root
-  attribute. It applies no Zarr metadata revision and runs no upgrade. If the
-  cube is not ready, `release create` refuses, writes nothing and names the
-  command to run first.
-  - `firecube release create VERSION --output URI` copies the release to a new
-    artifact and verifies the copy against the inventory. A URI that ends in
-    `.zip` writes one local ZIP file. Any other URI writes a plain Zarr store,
-    local or on S3. Nothing may exist at the output. Firecube writes the release
-    record only after the check passes.
-  - The artifact holds the objects of the cube, its own release record and a
-    `refs/current.json` that names the release. Opening or restoring the
-    artifact shows its own release as current.
-  - `firecube release create VERSION --retain-versions` records the S3 version
-    id of every object and copies no bytes. It is experimental. It needs a
-    versioned S3 bucket and the `fsspec` storage driver. It refuses the
-    `obstore` driver, an unversioned or suspended bucket, and an object without
-    a version id. A lifecycle rule that expires noncurrent versions destroys the
-    pinned bytes. The command refuses, and writes nothing, if an enabled rule
-    of that kind covers the prefix of the product. It also refuses if it cannot
-    read the lifecycle of the bucket. The message names the permission
-    `s3:GetLifecycleConfiguration`. Grant it, then run the command again.
-  - A rerun of a pinned release checks every pin, the bucket versioning and the
-    lifecycle before it makes the release current. It refuses if a pin is lost
-    or the versioning differs from the record. It also refuses if the lifecycle
-    cannot be read or expires noncurrent versions of the product.
-  - `--output` and `--retain-versions` exclude each other, and one is required.
-    There is no `--archive`, `--archive-full` or `--inventory` option. Use
-    `firecube archive create --since VERSION` for an incremental backup, and
-    `firecube snapshot take --inventory` for a pin without bytes.
-  - `--dry-run` prints what the release would write and what the cube does not
-    meet. It hashes no object and exits 1 when something is unmet.
-  - `--note TEXT` keeps free text in the release record.
-  - If the plugin that produced the cube declares a version attribute, the root
-    attribute must hold VERSION. Otherwise the command refuses and names
-    `firecube zarr metadata apply`. If no plugin resolves, one line says that
-    Firecube did not check the attribute.
-  - The record lists the Zarr metadata revisions that completed runs applied to
-    the cube. The record is created once and never changes.
-- `firecube release verify` checks the artifact or the version pins of a release
-  against its inventory. It never reads the live cube, so it does not see an
-  edit of a live chunk. A ZIP artifact reports whether it is present, missing or
-  changed. A store artifact reports whether it is intact. Both list the changed,
-  lost and added keys, and an artifact may hold nothing else. A pinned release
-  reports the bucket versioning, the lifecycle and the listed versions. The JSON
-  output holds this check under the key `objects`. Its fields `versioning` and
-  `lifecycle` are `unchanged` or `changed`. The versioning is `changed` when it
-  differs from the recorded state. The lifecycle is `changed` only when it cannot
-  be read or a rule now expires noncurrent versions of the product. The text
-  line reads `versioning:`.
-  `--sample N` checks N random versions instead of all. The command exits 1 when
-  an artifact is missing or differs, a version is lost, a bucket setting
-  changed, or no such release exists.
-- `firecube release diff VERSION [OTHER]` compares a release with the live cube,
-  or two releases. It reports the metadata documents and nodes that differ. It
-  lists the Zarr metadata revisions applied between the two sides and the arrays
-  whose shape differs. It lists the data objects that one side adds, drops or
-  changes. It compares data objects only when both sides carry an inventory of
-  the same kind. The live cube has none, so a comparison with it says so. The command exits 0 whether
-  or not the sides differ, and 1 when a release does not exist.
-- `firecube release export VERSION --output URI` copies a pinned release to a
-  plain Zarr store or a local ZIP file and verifies the copy. It reads each
-  object at the version that the release pins, so a later delete or overwrite
-  does not change the export. It writes nothing to the cube and does not change
-  the release record. It refuses a release that has an artifact already. A
-  product restored from the artifact is not an independently verifiable copy:
-  its release still pins the version ids of the source.
-- `firecube archive restore` restores an incremental backup. It follows the
-  markers down to the full backup, checks every backup before it writes, and
-  applies the backup chain oldest first. A broken backup chain writes nothing
-  and records no run. If a write fails in the middle of the chain, the target
-  stays partly restored. `firecube archive create --since` refuses an
-  incremental archive that deletes a key whose name holds a control character,
-  such as a newline. Restore cannot restore such a key. Write a full archive
-  instead.
-- `firecube release create --output` and `firecube archive create` refuse a
-  local product that holds a file the storage driver does not list. The
-  `obstore` driver does not list a name that ends in `#<digits>`, such as
-  `payload#12`. Rename such a file. The `fsspec` driver already refused it.
-- A zip archive can hold the reserved root entry `firecube-archive.json`, the
-  marker of a backup. The marker has the keys `version`, `mode` (`full` or
-  `incremental`), `previous_release`, `previous_backup_uri`,
-  `previous_backup_digest`, `inventory`, `metadata_manifest` and `deleted_keys`.
-  `firecube archive info` prints the mode, the version, the previous release and
-  the number of deleted keys. Restore never writes the marker into the product.
-  `archive validate` does not count it as a product key.
-- The storage capability `ObjectVersions` lists the versions and delete markers
-  of a versioned S3 bucket. The `fsspec` driver reports it on S3 only.
-- Every release, every `firecube archive create` of a product and every
-  `firecube snapshot take --inventory` writes an inventory manifest under
-  `.firecube/releases/inventories/`. It lists every object of the product with
-  its size and digest, or its S3 version. The inventory is exact only while no
-  writer runs, so stop the other writers before you create the release.
-- `firecube archive create --since REF` writes an incremental ZIP archive. REF
-  is a release version, or a snapshot taken with `snapshot take --inventory`
-  whose archive an earlier `archive create` recorded. The archive holds each
-  object that is new or changed since REF, every Zarr metadata document and the
-  list of deleted keys. `archive restore` applies the chain.
-  - Every `archive create` of a product, full or incremental, takes a snapshot
-    and a digest inventory. It records their ids, the archive URI, the archive
-    digest and the predecessor in its run record.
-  - The predecessor is the archive that REF records. If REF has none,
-    the command refuses and names a full `archive create`.
-  - An incremental create refuses any existing output, also with `--overwrite`.
-  - The command does not check the health of the chain of its predecessor.
-  - `archive create` of a ZIP archive to a `.tgm` path is a usage error.
-    Restore picks its reader by the suffix.
-  - A ZIP archive stores its entries uncompressed, because chunks are already
-    compressed. `--compression` applies to a Tensogram archive only.
-- The template option `zarr_unit_write_buffer` (off by default) makes a
-  `DirectZarrIngestor` run join the region pieces of a stored unit and write the
-  complete unit together. If a unit is not supplied completely, the run writes it
-  piece by piece. It needs `zarr_region_write_concurrency` at 1, the default.
-- A run that loses a write claim to another writer now stops and records
-  `failed` with `ClaimLostError`. The `run_failed` record names the claim in
-  `meta.lost_claim`. Inspect the group before you recover.
-- `--dry-run` exists on `firecube ingest`, `firecube snapshot take`,
-  `firecube release create`, `firecube zarr multires` and
-  `firecube zarr index rebuild`. It also exists on `firecube zarr metadata set`,
-  `firecube zarr metadata apply`, `firecube snapshot restore` and
-  `firecube adopt`. A dry run writes
-  nothing. It makes the refusals of the real run, except the ones listed below.
-  - `firecube ingest --dry-run` exits 1 when the resume guard, the index, the
-    fresh-target rule or an exclusive maintenance claim would block the run.
-  - The dry runs of `firecube zarr metadata set`, `firecube zarr metadata apply`
-    and `firecube adopt` do not check for a held exclusive maintenance claim.
-    The dry run of `firecube zarr preallocate` does the same. They exit 0 while
-    the real run exits 1.
-  - A dry run of `firecube ingest` does not check the staged sparse-window
-    refusal. It does not run the pod-startup drift check of a DirectZarr
-    product. It does not resolve a remote `AUTO` irregular axis.
-  - `firecube release create --dry-run` hashes no object. It prints what the
-    cube does not meet and exits 1 when something is unmet.
-  - `firecube snapshot restore --dry-run` lists the document changes that a
-    restore would make, and writes nothing.
-- The root option `firecube --debug` prints the traceback of an error. The
-  variable `FIRECUBE_DEBUG=1` does the same.
-- `firecube zarr compare` reports each differing attribute key on its own line,
-  as `attrs[<key>] <left> != <right>`. It treats identical NaN attribute values
-  as equal.
-- `ExecutionParams` is a public class in `firecube.ingestor.api`. It holds how a
-  run executes. The fields are `write_mode`, the slot window (`slot_start`,
-  `slot_end`, `slot_size` and `slot_group`), the static-array owner
-  (`static_owner_slot_start` and `suppress_static_emission_for_non_owner`) and
-  `dry_run`. A plugin reads it from `IngestContext.execution`.
-- `firecube zarr metadata set`, `firecube zarr metadata apply`,
-  `firecube snapshot restore`, `firecube adopt` and `firecube release create`
-  ask for confirmation on a terminal. Off a terminal, they exit 2 unless you
-  pass `--yes-i-really-mean-it`. `--dry-run` skips the question.
+- `firecube adopt` gives an existing Zarr store a control plane and records
+  its product label. It writes no Zarr document and no chunk. On a Zarr v2
+  store it warns that ingest cannot append to the store.
 - `firecube zarr upgrade` upgrades a Zarr v2 product to Zarr v3 in place. It
-  takes `-t/--target`, `--dry-run`, `--yes-i-really-mean-it` and `-f/--format`.
-  It takes no `--write-mode`. The Python call is `p.zarr.upgrade()`.
-  - It writes one `zarr.json` beside each v2 node. It moves and rewrites no chunk.
-  - It compares the v2 view with the v3 view bit for bit. Then it deletes every
-    v2 document and the root document last. If the comparison fails, the command
-    deletes the new documents and exits 1.
-  - The run holds the exclusive maintenance claim. It takes a coherent snapshot
-    before it writes, and none after. If the run stops, run the same command
-    again to resume it.
-  - A store that records no label exits 2 and names `firecube adopt`. Run
-    that command first.
-  - A Zarr v3 store exits 0 and changes nothing.
-  - A node with no v3 form exits 2 and changes nothing. Examples are a string
-    dtype, the order `F`, the codec gzip and a Delta filter.
-  - An array with a null v2 fill value must store every chunk. If a chunk is
-    missing, the command exits 1 and changes nothing.
-  - The result is an ordinary writable v3 product. It holds no v2 document.
-- `firecube zarr rechunk` copies a Zarr product into a new output with another
-  layout. The layout is the chunks, the shards, the codecs and the chunk key
-  encoding of every array. The command never writes the source. The Python call is
-  `p.zarr.rechunk()`. It takes no `--write-mode`.
-  - `-t/--target` names the existing source product and `--output` names the
-    new product. The command takes no `-i/--input-data`. The output must not
-    exist. It takes the label of the source. `--product-name` sets another
-    label. With `--format json`, the key `output` holds the URI of the output.
-  - Set the layout with `--chunks`, `--shards`, `--codec`, `--chunk-key-encoding`
-    and `--zarr-format`. `--shards none` gives unsharded arrays.
-  - A chunk size in hours, such as `time=24h`, needs a regular, described time
-    axis. Otherwise the command exits 2 at planning. Give a count of steps.
-  - A layout change admits numeric and datetime dtypes only. A string array
-    exits 2 at planning and the command writes nothing.
-  - The source must record a label, and a pin must hold it. A snapshot with an
-    inventory pins the source, and so does a pinned release. The pin whose
-    snapshot was taken last wins. A copied release pins nothing. A release is
-    not needed. Run `firecube adopt` and `firecube snapshot take --inventory`
-    first. A source with no pin exits 2 and names that command.
-  - With a pinned release, the payload copy reads the source at the recorded
-    version. This needs the `fsspec` driver. The final comparison
-    (`strict_compare_zarr_stores`) reads the live source, values included. With
-    a snapshot inventory, the command hashes the source against the inventory
-    after the copy. A source that changed since its pin is refused. Take a new
-    snapshot with `--inventory`.
-  - The command writes the chunks, then every array and group document with the
-    root last. It then compares the new product with the source bit for bit,
-    checks the source against its pin, and writes a completeness record.
-  - If a check fails, the command writes no record and exits 1. Firecube
-    refuses such a product as a source.
-  - If the run stops, run the same command again to resume it. Firecube refuses
-    an output that holds anything else. It also refuses a resume with another
-    layout, `--workers` or `--memory-budget`.
-  - If you omit `--codec`, each array keeps the codecs that follow
-    `sharding_indexed`, such as `crc32c`. `--codec` replaces the whole chain.
-    `--shards none` on a source with such codecs exits 2 and writes nothing.
-    Add `--codec` to declare the chain. A codec after `sharding_indexed` other
-    than `zstd`, `blosc` or `crc32c` exits 2.
-  - `--workers N` sets the writer threads. The default is 4. Each thread writes
-    only its own output shards.
-  - `--memory-budget` sets the bytes that the plan lets all writers hold. The
-    default is `2GiB`. It is a plan figure, not a memory ceiling. The read
-    buffers of the store library are not counted.
-  - If the budget is too small for a direct read, the copy runs in two stages.
-    It keeps scratch arrays at `<output URI>.rechunk-scratch` and deletes them
-    after each array.
-  - `--dry-run` prints the plan, the expected memory and the scratch size. It
-    creates no output and writes no control plane.
-  - `--zarr-format 2` exports a Zarr v2 product. It has v2 documents only and
-    no shards. A zstd codec needs `level`, such as `zstd:level=3`.
-  - A v2 export gives an integer array the fill value `null` and writes every
-    chunk. A time-valued int64 array with a NaT fill keeps its fill.
-  - Not every v3 product has a v2 form. A layout with shards, a big-endian
-    dtype or a codec outside bytes, zstd, blosc and crc32c exits 2.
-- `firecube zarr metadata consolidate` refreshes the consolidated metadata
-  image of a product. After an append, the default reader of zarr-python and
-  xarray reads the old shapes until you run it. The Python call is
-  `p.zarr.metadata.consolidate()`. It takes `-t/--target`, `--dry-run` and
-  `-f/--format`, and no `--write-mode`.
-  - It rebuilds the image of every group that already has one. It writes the
-    deepest group first and the root last. It writes no chunk and no other
-    document.
-  - The run holds the exclusive maintenance claim. It is recorded as the
-    maintenance operation `zarr_metadata_consolidate`.
-  - A product with no image, or with current images, exits 0 and writes nothing.
-  - A store that holds both Zarr v3 and v2 documents exits 1 and writes nothing.
-  - `--dry-run` lists the documents the command would write.
-  - A store that records no label exits 2. Run `firecube adopt` first.
-- `firecube ingest` logs one warning when a run grows or adds an array. The
-  warning applies if the root `zarr.json` holds a consolidated image that the
-  run does not refresh. It names
-  `firecube zarr metadata consolidate --target <uri>`. Run that command after
-  the ingest. The warning does not cover a stale image of a child group.
+  writes one `zarr.json` beside each v2 node, compares both views bit for bit
+  and then deletes the v2 documents. It moves and rewrites no chunk. Run the
+  same command again to resume an interrupted upgrade.
+- `firecube zarr rechunk` copies a product into a new product at `--output`
+  with other chunks, shards, codecs or chunk key encoding. Set the layout with
+  `--chunks`, `--shards`, `--codec` and `--chunk-key-encoding`. It never
+  writes the source. It compares the new product with the source bit for bit.
+- `firecube zarr rechunk` needs a pinned source. Pin it with
+  `firecube snapshot take --inventory` or with a pinned release. A source that
+  changed since its pin is refused. Run the same command again to resume an
+  interrupted copy.
+- `firecube zarr rechunk --zarr-format 2` exports a Zarr v2 product. A v2
+  export has no shards.
 - `firecube zarr compare --strict` compares two stores bit for bit. NaN
-  payloads, signed zeros, fill bytes, attributes, dimension names and each
-  consolidated metadata image count. A difference exits 1, not 3.
-  - A layout difference only warns and exits 0. Layout is the chunks, the shards,
-    the codecs and the chunk key encoding.
-  - A v2 store compared with a v3 store may differ only where the v2 format
-    requires it. Give the source store first.
-  - A store that holds both v2 and v3 metadata exits 2.
-  - The Python call is `strict_compare_zarr_stores` in `firecube.plugin_sdk`. It returns
-    a `StrictCompareReport`.
-- The digest inventory of a snapshot, a release or an archive hashes each object
-  in blocks of 8 MiB, so memory use stays bounded.
-  - `firecube release verify` of a copied release hashes the objects of the
-    artifact and lists the changed, added and lost keys. The JSON output has
-    the keys `changed_keys`, `lost_keys` and `added_keys` only when the list is
-    not empty.
-- The storage protocol gains three calls. They matter to you only if you write a
-  storage driver.
-  - `read_version` of `ObjectVersions` takes the keywords `start` and `end` and
-    reads one byte range of one version. It checks the version that the store
-    answers.
-  - `hash_object` returns the size and sha256 digest of one object, read in
-    blocks.
-  - The capability `StagedUploads` lists and deletes the staging files that a
-    stopped local write leaves. Only local bindings report it.
-- A run record that Firecube cannot read as a valid record is now `damaged`. A
-  run is `complete`, `failed`, `abandoned`, `started` or `damaged`. The statuses
-  `orphaned` and `unknown` no longer exist. A zero-byte `run.json` with no event
-  segments is no run for 120 seconds after its last change. After that it is
-  damaged. If Firecube cannot read the file's age, the record is damaged at once.
-  - A run record is also damaged in three more cases. Its `run_id` differs from
-    the name of its directory under `runs/`. Its `run_stale_threshold_s` or
-    `updated_at` holds a boolean, or a number that is not positive and finite. Its
-    entry under `runs/` is a file, not a directory. A missing or `null` field
-    stays valid.
-  - A damaged run blocks every writer that a started run blocks. The maintenance
-    and resume refusals name the run and print the command that abandons it. The
-    exit code is 1. The refusal of an ingest to a fresh output names no run and
-    no command.
-  - A damaged run that has event segments also stops the commands that read the
-    spans. These are `chunks list` and `chunks compact rebuild`. Each exits 1,
-    names the run and prints the abandon command.
-  - An ingest with `validate_zarr=true` or `force_reingest=true` reads the
-    spans too, and a damaged segment stops it the same way. A `force_reingest`
-    with no slice keys meets the segment only after its payload writes. A plain
-    `resume_existing` append reads no history and is not stopped.
-  - The printed abandon command carries `--yes-i-really-mean-it` when the run
-    has event segments. Without segments it carries no such flag. Every refusal
-    that prints the command follows this rule.
-  - A damaged run is never stale. `firecube chunks runs abandon --all-stale`
-    skips it and lists it as skipped.
-  - `firecube chunks runs list` shows the run with the status `damaged` and the
-    reason. It prints `-` in the `State` column, because the age of a damaged
-    run cannot be trusted. `--status damaged` selects these runs.
-    `--status started` does not.
-  - `firecube chunks runs abandon --run-id` abandons a damaged run. This
-    includes a run with no readable `run.json` and no event segments. It also
-    includes a stray file under `runs/` and a `run.json` that is a directory.
-    The abandon deletes that file or directory first.
-  - If a damaged run has event segments, it can have completed. The abandon
-    then needs `--yes-i-really-mean-it`, also in a terminal. Without the flag it
-    exits 2 and writes nothing. `--dry-run` prints what leaves the projection
-    and says that the abandon needs the flag.
-  - One case has no recovery. A run is complete, and one of its event segments
-    is unreadable. The abandon of that run writes no ledger entry and leaves the
-    status `complete`. It exits 0. The printed abandon command does not repair
-    the run.
-  - `firecube archive restore` of a Tensogram archive restores each run with the
-    status that the archive records. A run whose archived record holds no valid
-    status is restored as damaged. Before, it was restored as complete.
-  - The abandon deletes no payload from the store.
-  - The page "Abandon A Damaged Run" in the operator documentation describes
-    the recovery.
+  payloads, signed zeros, fill bytes, attributes, dimension names and
+  consolidated metadata count. A difference exits 1. A layout difference
+  warns and exits 0. The Python call is `strict_compare_zarr_stores` in
+  `firecube.plugin_sdk`.
+- `firecube zarr rechunk` and `firecube zarr compare --strict` handle
+  fixed-width string arrays and scalar arrays.
+- `firecube zarr metadata set KEY=JSON...` sets attributes of one node of a
+  product as a recorded change. `--remove KEY` removes an attribute, `--node`
+  names the node and `--note` keeps free text in the record.
+- `firecube zarr metadata apply ID` applies a metadata revision that an
+  installed package registers in the entry-point group
+  `firecube.zarr.metadata.revisions`. `firecube zarr metadata revisions`
+  lists the installed revisions. `firecube zarr metadata list` lists the ones
+  applied to a product.
+- `zarr metadata set` and `zarr metadata apply` change descriptive attributes
+  by default. Pass `--allow interpretation` or `--allow unknown` to change
+  attributes of these classes. They never change a physical attribute.
+- `firecube zarr metadata consolidate` refreshes the consolidated metadata
+  images of a product. `firecube ingest` warns and names this command when a
+  run grows an array beside an image that it does not refresh.
+- The command group `firecube snapshot` has the commands `take`, `list`,
+  `show`, `diff` and `restore`. A snapshot stores the exact bytes of every
+  Zarr metadata document of a product under `.firecube/metadata/`. It holds
+  no chunk. `take --inventory` also records the size and the sha256 digest of
+  every object in a digest inventory.
+- `firecube snapshot restore` puts the metadata documents of a snapshot back
+  onto a product. It takes a snapshot first, so you can undo the restore. It
+  refuses when the data layout changed since the snapshot.
+- The command group `firecube release` has the commands `create`, `list`,
+  `show`, `verify`, `diff` and `export`. A release binds a version name to a
+  snapshot and an inventory of a product. `verify` checks a release against
+  its inventory and exits 1 when they differ.
+- `firecube release create VERSION --output URI` copies the release to a
+  local `.zip` file or to a plain Zarr store and verifies the copy against
+  the inventory.
+- `firecube release create VERSION --retain-versions` records the S3 version
+  id of every object and copies no bytes. It is experimental. It needs a
+  versioned S3 bucket and the `fsspec` driver. `firecube release export`
+  copies such a release to an artifact later.
+- `firecube archive create --since REF` writes an incremental zip archive
+  that holds the changes since a release or a snapshot with an inventory.
+  `firecube archive restore` follows the chain down to the full archive and
+  applies it oldest first.
+- The maintenance commands hold an exclusive maintenance claim on the product
+  while they run. They refuse while another claim or an unfinished run exists.
+  `firecube ingest` and the other writers refuse while the claim is held.
+- A run whose record cannot be read has the status `damaged`. It blocks the
+  writers that a `started` run blocks. `firecube chunks runs list --status
+  damaged` selects such runs, and `firecube chunks runs abandon --run-id`
+  abandons one. If the run has event segments, the abandon needs
+  `--yes-i-really-mean-it`.
+- `firecube ingest --dry-run` prints the plan and writes nothing. It exits 1
+  when a check would block the run. `--dry-run` also exists on
+  `firecube zarr multires` and `firecube zarr index rebuild`.
+- The root option `firecube --debug` prints the traceback of an error.
+- The top-level module `firecube` is the Python API for work on a product.
+  `firecube.open_product` is a context manager that yields a
+  `firecube.Product`. Its methods follow the command tree, so
+  `firecube zarr metadata apply` is `p.zarr.metadata.apply()`.
+  `firecube.restore_archive`, `firecube.list_products` and
+  `firecube.discover` need no open product.
+- `Product.ingest` runs a plugin into the product from Python as one recorded
+  run. The keyword `write_mode` is required.
+- `Product.records` reads the runs, spans, claims, releases and snapshots of
+  a product and writes nothing.
+- `Product.zarr.rechunk` takes the layout as `profile=`, a `LayoutProfile`
+  built from `LayoutRule` and `ArrayLayout`, all exported from `firecube`.
 - `StorageDriverConfig.from_options()` builds the `driver=` argument of
-  `firecube.open_product` from plain values. Use it to open an S3 product from
-  Python.
-  - The keywords are `driver`, `endpoint_url`, `access_key`, `secret_key`,
-    `region`, `path_style` and `anonymous`.
-  - It raises `ValueError` for an unknown driver, an endpoint that is not a URL,
-    or only one of `access_key` and `secret_key`.
-  - It takes no session token.
-  - A setting that you give in `driver=` is never overridden by the environment.
+  `firecube.open_product` from plain values, for example for an S3 product.
+- The module `firecube.errors` holds the Firecube errors of the Python API.
+  Every class derives from `FirecubeError`.
+- The module `firecube.plugin_sdk` holds every Firecube name that a plugin
+  imports.
+- `ExecutionParams` holds how a run executes: the write mode, the slot window
+  and the dry run. A plugin reads it from `ctx.execution`.
+- A plugin can register its own Zarr metadata revision. The contract is
+  `ZarrMetadataRevision`, `StoreView`, `NodeView`, `AttributePatch`,
+  `ZarrMetadataPlan` and `ABSENT` in `firecube.plugin_sdk`.
+- A plugin can declare the class variable `VERSION_ATTRIBUTE` to name the
+  root attribute that holds its dataset version. `firecube release create`
+  refuses a version that differs from that attribute.
+- The template option `zarr_unit_write_buffer` makes a `DirectZarrIngestor`
+  run join the region pieces of a stored chunk or shard and write the
+  complete unit at once. It is off by default.
 
 ### Changed
 
-- `firecube.Product` is a class of its own. It holds the handle that
-  `firecube.open_product` opens and has no other base class than `object`. The
-  attribute `identity` is read-only. Assigning to it raises `AttributeError`.
-- `p.archive.create()` and `firecube.restore_archive()` take the archive once.
-  Before, they took the reference, the local path and the format as three
-  keywords. Pass the archive as a `file://` URI, as `--archive` takes it. Drop
-  `archive_path=` and `archive_format=`. Pass `format=` only for a name that has
-  no `.zip` or `.tgm` suffix.
-- `p.archive.create()` and `firecube.restore_archive()` admit an archive as the
-  CLI does. One admission serves both calls.
-  - A `file://` URI that names a host, such as `file://localhost/x.zip`, raises
-    `ValueError`. The text is the text of `--archive`.
-  - A `format=` that contradicts the suffix raises `ValueError` before any
-    write. `format="zip"` on a `.tgm` name and `format="tensogram"` on a `.zip`
-    name are examples.
-  - An unknown `format=` raises a `ValueError` that names `format`, not
-    `archive_format`.
-  - The case of `format=` does not matter, as the case of `--archive-format` does
-    not. `format="ZIP"` works and means `zip`.
-  - A call that creates a Tensogram archive raises `DeprecationWarning`. The text
-    is the text of the CLI notice.
-  - `firecube archive create --archive file:///x.zip --archive-format
-    tensogram`: before, it exited 0 and wrote a Tensogram archive under a `.zip`
-    name that `archive restore` cannot read. Now it exits 2 before any write.
-    It prints this on stderr, with a blank line before the last line:
-
-    ```text
-    Usage: firecube archive create [OPTIONS]
-    Try 'firecube archive create --help' for help.
-
-    Error: --archive names a .zip file, but the archive format is tensogram. Name a .tgm file, or use --archive-format zip.
-    ```
-- The `RuntimeError` of a closed handle ends with `open it again to use it`.
-  Before, it said `open it again to build a manager`. The public class has no
-  manager.
-- `p.ingest` refuses the key `run_id` in `options`. The engine assigns the run
-  id. Do not pass the key in `options`.
-- The four checks of an ingest input exist once, in `p.ingest`. The order is
-  `dry_run`, the local source, `upload_workers`, then the reserved option keys.
-  The CLI maps each library error to its exit code and message.
-- `firecube chunks delete` and `firecube chunks delete-span` refuse a plan when
-  the store changed since the plan was made. The command exits 1 and prints
-  `The records of ... changed since the plan was made`. Before, the common
-  race was a reingest during the confirmation prompt. The command then kept
-  the data and exited 0 with a warning. Run the command again to make a new
-  plan.
-  - A changed store is a planned record that was rewritten, trimmed or deleted,
-    or the same store reached through another endpoint.
-  - A writer that publishes in the instant after the last check can still cost
-    payload. The deletion can then raise `StalePlanAfterDeletionError`.
-    A deletion with `storage_only=True` skips the record commit and its check.
-  - A successor record with the same write timestamp, status and extent is not
-    detected.
-  - The deletion also reads the ledger head of each planned product, to find a
-    changed store.
-  - `firecube chunks delete-span` also reads more of the store than before.
-    The command stays among the commands that read the whole history of runs
-    until v0.2.0, because `delete_span_plan` lists every span.
-- `firecube chunks delete --all-products` prints the summary of the products that
-  it already deleted when a later product refuses a stale plan. The command then
-  prints the same `Error:` line and exits 1. Before, it printed the `Error:` line
-  and no summary, so the output did not show which products it had deleted.
-- A deletion plan is opaque. `ChunkDeletionPlan` and `SpanDeletionPlan` have no
-  public constructor and compare by identity.
-  - A plan holds a private snapshot that it took when `delete_plan` or
-    `delete_span_plan` made it. `delete` and `delete_span` act on that snapshot
-    only.
-  - `plan.chunks` and `plan.spans` are a listing for the reader. If you edit
-    them, the deletion does not change. `plan.bases` is read-only.
-  - A plan that `delete_plan` or `delete_span_plan` made in this process works
-    on every handle of the same store, a handle that you opened later included.
-    A handle of another store refuses it.
-  - A plan has no public constructor. Building a plan, or calling
-    `dataclasses.replace` on one, raises `TypeError`.
-  - A plan that reaches `delete` or `delete_span` and was not returned by the
-    planning call is refused with `ConfigurationError`. A copy is one example.
-    The store stays unchanged. The message names `delete_plan`, or
-    `delete_span_plan` for `delete_span`, and tells you to make the plan again.
-  - A plan does not survive another process or pickling. Make the plan again in
-    the process that deletes.
-- `p.chunks.runs.abandon(run_id, *, reason, yes_i_really_mean_it=False)` takes the
-  acknowledgement that `firecube chunks runs abandon` asks for.
-  - A damaged run that has event segments raises `ConfigurationError` without
-    `yes_i_really_mean_it=True`. The abandon makes the spans of the run leave
-    the records. Before, the method abandoned it with no acknowledgement.
-  - `abandon` and `abandon_stale` raise `ConfigurationError` for an empty or
-    blank `reason`. The text is `The reason of an abandon must not be empty.`
-    The call writes nothing.
-  - `firecube chunks runs abandon --run-id X --reason ""` on a stale run: before,
-    it exited 0 and abandoned the run. Now it exits 2, prints
-    `Error: The reason of an abandon must not be empty.` and writes nothing.
-  - `firecube chunks runs abandon --run-id X --reason ""` refuses the blank reason
-    first. It does so before the confirmation prompt and with `--dry-run`. It
-    exits 2 and prints the same `Error:` line. Before, the prompt came first,
-    and `--dry-run` printed `Would abandon` for the blank reason.
-  - `firecube chunks runs abandon --all-stale --reason "" --yes-i-really-mean-it`
-    with one stale run: before, it exited 0 and abandoned the run. Now it exits 2,
-    prints the same `Error:` line and writes nothing.
-  - Pass a reason that holds a character other than whitespace.
-- `p.zarr.multires()` returns a frozen `MultiresResult`, or a frozen
-  `MultiresPlan` with `dry_run=True`. Before, it returned a `dict`.
-  - Both have the attributes `product`, `group`, `store_uri` and `layers`. The
-    attribute `layers` is a tuple.
-  - A `MultiresPlan` also has `plan`. It is a tuple of entries with the
-    attributes `layer`, `lat_factor`, `lon_factor` and `replaces_existing`.
-  - `firecube zarr multires` prints the same JSON as before, with and without
-    `--dry-run`.
-- The mappings of `ZarrValidation` and `NodeDiff` are read-only. Assigning to an
-  item raises `TypeError`. `ZarrValidation` has the mappings `expected_chunks`,
-  `max_indices` and `absent_chunk_indices`, and the items of
-  `static_marker_failures`. `p.snapshot.diff()` returns the `NodeDiff` objects
-  inside a `SnapshotDiff`.
-  - `dataclasses.asdict`, `copy.deepcopy` and `pickle` of a `ZarrValidation` or a
-    `NodeDiff` raise `TypeError`. The same holds for a `SnapshotDiff` that
-    contains a `NodeDiff`. A `SnapshotDiff` of two identical snapshots has no
-    `NodeDiff`, and the three calls succeed on it.
-  - Call `to_dict()` to get a JSON-ready `dict` from these types. `NodeDiff` and
-    `SnapshotDiff` have a `to_dict()` method, as `ZarrValidation` does.
-    The JSON output of `firecube snapshot diff` is the result of
-    `SnapshotDiff.to_dict()`.
-  - `dataclasses.asdict` of a `ChunkDeletionPlan` raises `TypeError`, because
-    `bases` is read-only. `dataclasses.asdict` of a `SpanDeletionPlan` also
-    returns the private fields of the plan.
-  - `ChunkDeletionPlan` and `SpanDeletionPlan` have a `to_dict()` method. It
-    returns the public fields only. Serialise a plan with `to_dict()`.
-- Two methods refuse a bad argument, as the CLI does. Each raises
-  `ConfigurationError` before it does any work.
-  - `p.zarr.validate()` accepts `on_timeout="warn"` and `on_timeout="fail"`
-    only. Before, it accepted any string.
-  - `p.parquet.consolidate()` accepts a string for `codec`. Before, a `codec`
-    that is not a string raised `AttributeError`. The message for a valid or an
-    unknown codec string is unchanged.
-- The library text of `ExclusiveMaintenanceRefusedError` names
-  `p.chunks.runs.abandon` and the command `firecube chunks runs abandon`. Before,
-  it named the internal method `ChunkManager.abandon_run`. The CLI text does not
-  change.
-- `p.zarr.preallocate()` raises `firecube.errors.SlotWindowError` for a window
-  that does not fit the index. Before, it raised a class of the same name that
-  the ingestor defined. That class was no subclass of the core class, so an
-  `except` clause for the core class missed it. One class of that name exists
-  now. The exit code and the message of the CLI do not change.
-- A `run_id` under `[plugins.<name>]` in the config file is refused. The command
-  exits 2 and prints the reserved-key text. Before, it accepted the key. Take
-  the key out of the config file.
-- `firecube parquet consolidate --codec <unknown>` exits 2 and prints
-  `Unknown Parquet codec ...`. Before, it exited 1 with a DuckDB error. The
-  allowed codecs are `uncompressed`, `snappy`, `gzip`, `zstd`, `brotli`, `lz4`
-  and `lz4_raw`. The command refuses any other codec before any SQL runs.
-- `firecube ingest` with an input that is wrong twice now reports the
-  store fault or the preparation fault first. The second fault is a rule that
-  moved into `p.ingest`. The first fault is a store that fails to open, or a
-  fault of the CLI preparation. A command with one fault behaves as before.
-- Ten maintenance commands now follow one lifecycle. The commands are:
-  - `release create`, `snapshot restore` and `adopt`.
-  - `zarr metadata set`, `zarr metadata apply` and `zarr metadata consolidate`.
-  - `zarr upgrade` and `zarr rechunk`.
-  - `archive create` and `archive restore`.
-  - Each command checks the product before it does any work. A held claim, an
-    unfinished run or a damaged run refuses the command with exit 1. The
-    message names the claim owner or the run.
-  - A dry run makes the same check and exits with the same code as the real run.
-    It takes no claim and writes nothing.
-  - A command that has nothing to do reports it only after the check. Before,
-    some commands reported it while a claim or an unfinished run blocked the
-    product.
-  - If you press Ctrl-C while a real run works, the command attempts to record
-    the run as failed. It releases the claim and exits 130. Run the command
-    again. It needs no abandon.
-  - An interrupt after the run completed, during the final release of the
-    claims, can leave the run complete. The command still exits 130.
-  - An interrupt during the release of the claims repeats the release. The
-    command absorbs two such interrupts. A third interrupt ends the command. It
-    prints a warning for each claim it did not release and stops the heartbeat of
-    that claim, so the claim goes stale. Clear it with
-    `firecube chunks claims clear`, or abandon its run.
-  - If a storage error stops the write of a run record, the command exits 4
-    and attempts to release its claims. This holds for each of the ten commands,
-    `archive create` included. Such an error is an `OSError` with the error
-    number ENOSPC, EDQUOT, EFBIG, EROFS, EIO, ESTALE or ETIMEDOUT. A full disk
-    is one example. Every other command exits 4 for such an error too. An
-    `OSError` with no such number still exits 70. Before, a storage error of this
-    kind exited 70.
-  - A hard kill still leaves the run started and the claim held. A hard kill
-    during `archive create` leaves the claim held and no run record. Follow
-    "Recover Runs And Claims" in the operator documentation.
-  - `adopt` now takes the exclusive maintenance claim. A kill between its two
-    records therefore leaves a run that `chunks runs abandon` releases.
-  - A command that keeps a journal writes the start record first, then the
-    journal, then its first change to the store. This holds for
-    `snapshot restore`, `zarr metadata set`, `zarr metadata apply`,
-    `zarr upgrade` and `zarr rechunk`.
-  - `zarr metadata set` and `zarr metadata apply` record the start of a new plan
-    before they take the snapshot of the metadata documents. If the plan is
-    refused after the snapshot, the command records the run as failed.
-- If the completion record of `firecube release create` cannot be written, the
-  command now exits 70, or 4 for a storage error. It attempts to record the run
-  as failed. If another process abandoned the run, the command exits 1 instead.
-  The release is already current. Run the command again. It reports that the release is current.
-  Before, the command exited 0 and warned that the run stayed started.
-- `p.adopt()` now raises
-  `ExclusiveMaintenanceRefusedError` when a claim, an unfinished run or a
-  damaged run blocks the product. The error carries the claim ids in `claims`
-  and the run ids in `runs`. Before, the adopt call took no claim.
-- A store now has the layout `ledger-v1`. A writer of this version writes
-  `.firecube/schema.json` with `schema_version` `v3` and `layout` `ledger-v1`.
-  It writes run events with the `schema_version` `v3`, and it still reads `v2`
-  events.
-  - The ledger in `.firecube/ledger/` decides the state of every run. A run that
-    ends takes the next number through a create-if-absent write, so two writers
-    never share a number. The `run.json` of the run records the outcome for
-    information only.
-  - The checkpoint in `.firecube/checkpoint/` holds the stored fold of the
-    ledger. A reader starts from it and reads only the entries after it. A
-    writer writes a new checkpoint at every 10th entry.
-  - The ledger number sets the order of the history, not a time in `run.json`.
-    A clock that runs fast or slow no longer changes which run wins.
-  - The directory `.firecube/attempts/` holds one marker file for each attempt
-    that has not ended. It replaces `.firecube/active/`. A marker holds the
-    heartbeat of its attempt. The heartbeat goes stale after 120 s.
-  - A run keeps its directory `.firecube/runs/<run id>/`. A writer names its
-    event segments `events-<attempt>-<NNNNN>.jsonl`. It never overwrites the
-    segment of another attempt.
-  - A writer refuses a store whose `schema.json` names another layout. It exits
-    1 and writes nothing.
-  - A digest inventory leaves out `.firecube/schema.json`.
-- The first writer that meets a store of an earlier layout upgrades it. The
-  store is a v0.1.8 store, or a store with no `schema.json` that holds a run.
-  There is no migration command. A dry run does not upgrade the store.
-  - The upgrade reads the whole history of runs of the store. It numbers each run that
-    ended, in the order of `completed_at` and then run id. It writes an attempt
-    marker for each run that has not ended. It writes a checkpoint. It deletes
-    `.firecube/active/` and `.firecube/compact/`. Last, it replaces
-    `schema.json`.
-  - The upgrade also records the run `ledger-upgrade`, with the ledger token
-    `upgrade-fence`. If a run has that id already, the id is `ledger-upgrade-2`,
-    and so on. `firecube chunks runs list` shows this run.
-  - A kill during the upgrade leaves a store that the next writer upgrades
-    again. Every step is safe to repeat. Two writers can upgrade at once and
-    reach the same result.
-  - The first write after the upgrade scans the whole run history. For each run
-    that ended, it also lists the run directory, reads the event segments of a
-    complete run and writes its ledger entry. The write of the checkpoint adds
-    to this work.
-  - The cost of this first write grows with the number of old runs. The
-    second write costs far less.
-  - Every writer that starts before the swap of `schema.json` pays this cost.
-  - Run one ingest, or `firecube chunks compact rebuild`, on a v0.1.8 store
-    before many pods start. Then the pods do not all pay the upgrade.
-- A v0.1.8 writer is refused on an upgraded store. v0.1.8 refuses a run event
-  with another schema version. The upgrade records the run `ledger-upgrade`
-  with a `v3` event, so every store that the upgrade touched holds one.
-  - A v0.1.8 plain ingest, resume ingest and ingest with `force_reingest=true`
-    and no slot range read that run. Each is refused before any write. This holds
-    when every other run of this version failed.
-  - A parallel-pod ingest of v0.1.8, which is `force_reingest=true` with a slot
-    range, is not refused before it writes. It reads no run first. It can write a
-    run and a chunk before it fails.
-  - Stop every older writer of a store before the first writer of this version
-    starts. Going back to v0.1.8 on an upgraded store is not supported.
-- `firecube archive restore` now holds the exclusive maintenance claim and sets
-  the layout of the target.
-  - An ingest that starts during a restore is refused and takes no ledger
-    number.
-  - The restore never copies the attempt markers, `schema.json` or the
-    checkpoint of an archive. A writer writes a new checkpoint at the next 10th
-    entry. To write it at once, run `firecube chunks compact rebuild`.
-  - If the archive holds a ledger, the target gets the layout `ledger-v1`. If the
-    archive predates the ledger, the restore upgrades the restored history under
-    its claim. It does this before it records its own completion.
-  - If the upgrade inside a restore fails, `schema.json` keeps the old layout.
-    The restore run is recorded as failed and takes no ledger number. The next
-    writer finishes the upgrade.
-  - One case breaks this. If the record of that failure fails too, the restore
-    numbers a failed entry in the old-layout store. Every later upgrade stops at
-    that entry. No automatic recovery exists.
-  - The restore refuses an archive with a damaged ledger before it writes. The
-    dry run refuses it too. An example is a checkpoint with no ledger entry.
-  - A restore that the command refuses without `--overwrite` does not upgrade
-    the existing target. A dry run does not upgrade it either. A restore with
-    `--overwrite` upgrades an existing target of the old layout before its
-    admission checks.
-  - A Tensogram archive records the ledger number of each run. The restore
-    replays the runs in that order.
-- A maintenance command now checks the product by a listing of
-  `.firecube/attempts/`.
-  - Every marker refuses the command, except the marker of its own run. This
-    holds for a marker that an abandon marked, and for a stale marker.
-  - The command then reads the claims of a set of domains by key. The set is the same for every run. It does
-    not list `.firecube/claims/`.
-  - A refusal that names a run with a stale, ended or abandoned marker prints the
-    stale sweep, `firecube chunks runs abandon --all-stale`. An abandon by run id
-    leaves the marker. Only the sweep deletes it. A refusal for a live or damaged
-    run still prints the abandon by run id.
-  - Do not delete a marker by hand. The sweep deletes the marker of an attempt
-    only when its heartbeat is stale and its claims are retired.
-  - A check on a path that has no `.firecube/` directory writes nothing and
-    creates no directory. A command that the check refuses leaves the store as it
-    was. A refusal after the run started can leave a snapshot and a record of the
-    failed run.
-- `firecube chunks delete` and `firecube chunks delete-span` now check the
-  product the same way.
-  - They refuse while any attempt marker is present. They read claims by key.
-  - The check no longer reads the claim records that S3 keeps after a release.
-- The storage calls of four commands no longer grow with the number of prior
-  runs. The commands are `firecube ingest`, `firecube zarr slots`,
-  `firecube chunks list` and `firecube chunks delete`.
-  - The cost of `chunks list` grows with the number of stored slots.
-  - These commands read the whole history of runs by their job: `chunks runs
-    list`, `release list`, `snapshot list` and `archive create`.
-  - These commands read the whole history of runs until v0.2.0:
-    - `adopt`, `chunks delete-span`, `chunks claims list`, `chunks claims clear`
-      and `chunks runs abandon`.
-    - `chunks compact rebuild`, `chunks compact status`, `snapshot take`,
-      `snapshot restore`, `release create` and `release diff`.
-    - `zarr metadata apply`, `zarr metadata set`, `zarr metadata list`,
-      `zarr rechunk` and `zarr upgrade`.
-  - A refused plain ingest rerun reads the whole history when the checkpoint
-    counts a failed run that may hold spans. This is the one exception for
-    `firecube ingest`.
-  - The count never decreases. It stays when the same run id succeeds later. A
-    checkpoint rebuild does not lower it. The exception therefore does not end
-    when no failed run holds a span.
-  - A command that walks the payload keys costs in proportion to the payload.
-    One example is `release verify`.
-  - A test lists every command with its cost class. A new command that reads the
-    whole history of runs fails the test until its row is added.
-  - These paths now send far fewer requests on a store with many prior runs.
-    - An append resume, an ingest with a slot range and `force_reingest`.
-    - A refused plain rerun, `zarr slots`, `chunks list` and `chunks delete`.
-    - A GenericZarr append and the admission check of a maintenance command.
-  - With the number of stored slots constant, the request count of a path stays
-    flat as prior runs grow. A store with more stored slots reads more
-    checkpoint blocks.
-- A GenericZarr run now reuses its copy of the time coordinate across
-  batches and does not read it again for each batch. It reads the state chunks that a batch overlaps, and no others. A staged
-  run lists no payload-discovery key under `.firecube/` when it finds the Zarr
-  groups of a target.
-  - GenericZarr writes the attribute `firecube_tail_generation` on the time
-    array. It replaces the value with a new token each time it cuts the tail of
-    a failed batch back to the length before the batch. A store without the
-    attribute is at the first generation.
-  - A run compares the token before it reuses its copy of the time coordinate.
-    Therefore a tail that was cut and then appended back to the same length is
-    not reused.
-  - A tool that compares the attributes of the time array sees the new
-    attribute after a failed batch.
-- `ChunkManager` renames its read methods. This affects code that reaches it
-  through `firecube.core.controlplane`. Read through `product.records` instead.
-  - `list_chunks` is `list_spans`, and `ChunkInfo` is `SpanInfo`. The field
-    `slot_ranges` of a `SpanInfo` is half-open. The field `record` keeps the
-    inclusive `time_index_ranges`.
-  - `list_runs(non_terminal=True)` is `unfinished_runs`.
-  - `list_stale_runs` and `list_stale_claims` are `stale_runs` and `stale_claims`.
-  - `list_claims` is `held_claims`.
-  - `get_resolved_index` is `find_index_record`.
-  - `read_run_journal` is `find_run_journal`.
-  - `latest_run_producer` is `latest_producer`.
-  - `read_release(version=None)` is `current_release()`.
-  - `rebuild_compact` is `write_checkpoint`.
-  - `scan_runs` and `list_run_journals` are private. Call `list_runs` or
-    `find_run_journal`.
-  - `ensure_slot_index_model` no longer exists. No command called it.
-- `firecube plugins create` generates a plugin that imports only `firecube.plugin_sdk`.
-  The plugin requires `firecube>=0.1.9`. It carries the test
-  `tests/test_import_boundary.py`, which fails on any other Firecube import. An
-  existing plugin is not changed.
-- `typing_extensions>=4.5` is now a declared dependency of Firecube. It was
-  installed only as a dependency of another package. Firecube needs it for the
-  `deprecated` decorator in the stub files of the two deprecated modules.
-- `resolve_storage_config` no longer exports storage settings to the
-  environment by default. Pass `export_env=True` to export storage settings.
-  The CLI passes it. The function is a CLI helper in `firecube.cli._resolve`.
-- `firecube archive create --dry-run` and `firecube archive restore --dry-run`
-  now refuse four cases that only the real run refused before.
-  - A missing input, or a malformed archive or source structure.
-  - An existing destination without `--overwrite`.
-  - A held write claim.
-  - A label conflict.
-
-  Two checks remain real-run-only. One is the CRC check of the payload of a
-  standalone (full) zip archive. The dry run of an incremental backup chain
-  reads the whole chain, and so reads every member for its CRC. The other is the
-  refusal of a symlink at a kept target path under `--overwrite`.
-- `firecube archive create --archive-format zip` exits 2, not 1, when you pass
-  `--group`, `--start-date`, `--end-date` or `--variables`. The message is
-  unchanged.
-- The text of `MissingProductNameError` now reads `Option:  --product-name
-  <name>`. It read `CLI flag:  --product-name <name>`.
-- `firecube zarr index rebuild` records the canonical target URI in its run
-  record. It recorded the URI as the user typed it.
-- `firecube zarr multires` and `firecube zarr consolidate-time-coord` leave one
-  fewer temporary `firecube_chunks_*` directories.
-- Releasing a claim now raises `ClaimReleaseError` when its heartbeat write is
-  still in flight after `stale_threshold_s`. The claim goes stale. Clear it
-  with `firecube chunks claims clear` after its process has stopped.
-- Stop every older writer of a product before a writer of this version writes
-  to it. The older version can overwrite or delete the claim of a new writer.
-- A claim change now compares against the record that the writer read last. A
-  stale handle, `firecube chunks claims clear` and the stale-claim sweep no
-  longer delete the claim of a new owner.
-- A claim record gains the fields `state`, `incarnation` and `revision`. A
-  record of an older version reads as held.
-- A local product now holds the hidden file `.firecube/claims/.firecube-claims.lock`
-  beside its claim records. Do not delete it. NFS is not supported for the
-  claims of a local product.
-- On S3, releasing a claim now replaces its record with a `released` record.
-  Claim listings and admission checks ignore it. No action is needed.
-- On a storage protocol that cannot write conditionally, such as `gs` and
-  `memory`, claim acquire, renewal and record reads now raise
-  `ConfigurationError`.
-- A claim listing now raises the listing error when the claims directory cannot
-  be listed. Before, it returned no claims.
-- `firecube archive validate` on a zip archive now applies the marker checks of
-  restore. It reports INVALID for a marker that restore refuses, such as
-  `{"mode":"garbage"}`.
-- `firecube archive info` on a zip archive prints the marker, when the archive
-  has one. The `--format json` output of a zip archive gains the key `marker`,
-  which is `null` without a marker.
-- `firecube archive create` now writes a ZIP archive by default. It wrote a
-  Tensogram archive by default before. Pass `--archive-format tensogram` to keep
-  the old format. Name a `.zip` file in `--archive`. A script that names a `.tgm`
-  path without the flag now exits 2.
-- `firecube archive create --archive-format zip` without `--overwrite` now
-  publishes through a hard link, so a lost race cannot replace an archive that
-  appeared meanwhile. A filesystem that has no hard links, such as some FUSE
-  mounts, makes the command fail. Use `--overwrite` there.
-- `firecube_last_modifier` and `firecube_release` are now reserved root
-  attributes, so a plugin that declares either name as a root group attribute
-  is refused with a `ConfigurationError`. Rename the attribute in the
-  `ZarrGroupSpec` of the root group.
-- A first write of a GenericZarr product now refuses a dataset whose root
-  attributes hold a reserved name, as a DirectZarr product does. The names are
-  `firecube_slot_index_model`, `firecube_slot_index_model_identity_hash`,
-  `firecube_resolved_index`, `firecube_resolved_index_identity_hash`,
-  `firecube_last_modifier` and `firecube_release`. The refusal is a
-  `ConfigurationError`, exits 2 and comes before any payload write. The run is
-  recorded as failed. Drop these attributes from the dataset. An append does not
-  check them.
-- A command that reads the journal of a maintenance run now refuses three kinds
-  of journal. One records no `schema_version`. One records a `schema_version`
-  other than `v1`. One holds an entry with no digest. The command exits 1 and
-  names the run.
-  This applies to the journals of `zarr metadata set`, `zarr metadata apply`,
-  `snapshot restore`, `zarr upgrade` and `zarr rechunk`. No release wrote such a
-  journal. A build of this version from before the journal format settled did.
-- `firecube zarr multires` now refuses while another run holds the exclusive
-  maintenance claim. `firecube zarr consolidate-time-coord` does the same
-  unless you pass `--dry-run`. Both print the refusal and exit 1. Neither takes
-  a claim or records a run. Stop the maintenance run, or wait for it to end,
-  before you start either command.
-- `firecube chunks snapshots` is now `firecube chunks compact`. The commands
-  are `firecube chunks compact rebuild` and `firecube chunks compact status`.
-  The old name stays as a hidden alias for one release. Use the new name in
-  scripts.
-- The command `firecube chunks compact rebuild` now writes the checkpoint at
-  the head of the ledger. It reads every block that the checkpoint names and
-  rebuilds a damaged or missing one. It writes nothing for a ledger with no
-  entry. Run it after a long tail of entries or after damage to the checkpoint.
-  - `firecube chunks compact status` reports the checkpoint number, the ledger
-    head, the tail, the age and the manifest. The tail is the number of entries
-    after the checkpoint.
-  - The `--format json` output of both commands has new keys.
-  - The output of `rebuild` has the keys `product`, `checkpoint`, `head`,
-    `written`, `manifest` and `repaired`. Read `checkpoint` and `head` in place
-    of `generation`. Read `manifest` in place of `snapshot_path`. Stop reading
-    `records`, `locked` and `remote`.
-  - The output of `status` has the keys `exists`, `checkpoint`, `head`, `tail`,
-    `manifest`, `blocks`, `active_spans`, `written_at`, `age_seconds` and
-    `age_human`. Read `checkpoint` in place of `generation`. Stop reading
-    `records` and `completed_before`.
-  - The upgrade deletes the files of `.firecube/compact/` after it writes the
-    checkpoint. A directory that holds a permanent guard file stays with that
-    file. Firecube does not read the old contents. If the upgrade cannot write
-    the checkpoint, it warns and goes on, and readers replay the ledger.
-  - The manifest value `latest_pointer` and
-    `describe_control_plane()["latest_pointer"]` name the file
-    `.firecube/checkpoint/_hint.json`.
-  - Firecube ignores the old `.firecube/snapshots/` directory and
-    `.firecube/LATEST.json`. Delete these files if you no longer need them.
-  - The metric names do not change.
-  - The text output of `rebuild` now says "checkpoint", not "compact cache".
-    - A rebuild prints `Rebuilt checkpoint for <product>`.
-    - A dry run prints `Would rebuild checkpoint for product`.
-    - A refusal prints `Cannot rebuild checkpoint for <product>`.
-    - Change a script that matches the old text to match the new text.
-- `-t/--target` is now the one spelling of the product URI on every command
-  that takes one. `firecube zarr preallocate` and `firecube zarr slots` now take
-  `-t` as the short form.
-  - It replaces `-p/--product` on `firecube zarr validate`, `firecube parquet
-    validate`, `firecube parquet consolidate`, `firecube catalog intake` and
-    `firecube advise`.
-  - It replaces `-s/--source` on `firecube archive create`.
-  - It replaces `-n/--product-name` on `firecube chunks`.
-  - Update your scripts. An old flag fails with exit 2 and a hint that names the
-    new one.
-- The store records the product label once, in `.firecube/product.json`. Every
-  command that takes a target reads it back. The CLI never infers the label from
-  the URI path. A command that reads the label refuses a store without one. It
-  exits 2 and names `firecube adopt`. Run that command once on each
-  store that predates this version.
-- `firecube zarr index show`, `firecube zarr index verify`, `firecube zarr
-  multires` and `firecube zarr consolidate-time-coord` no longer take
-  `--product-name`. They read the label that the store records. Stop passing the
-  flag to these commands. `firecube zarr index rebuild` keeps `--product-name`,
-  with no short form.
-- A command that gets a label that differs from the recorded label exits 2.
-  This includes `firecube ingest --product-name`, `firecube zarr slots` and
-  `firecube zarr preallocate`. `--product-name` is optional on these write
-  commands. It sets the label only the first time a store records one. The order
-  is `--product-name`, then `default_product_name` in the config, then the
-  plugin `PRODUCT_NAME`.
-- `firecube archive restore` keeps the label that the archive records. It no
-  longer takes the label from the name of the target. If the archive records no
-  label, the command exits 2 unless you pass `--product-name <label>`. If you
-  pass a label that differs from the archive label, the command refuses it. If
-  the target store records another label, the command exits 2 without a write.
-  For an archive that records no label, add `--product-name` to your restore
-  scripts.
-  - The command checks the label of the target a second time, under its claim.
-    A writer can stamp another label after the first check. The command then
-    exits 2, records no run and writes nothing into the target.
-- `firecube chunks list`, `firecube chunks delete` and `firecube chunks claims
-  list` take either `--target` or `--all-products`. Without one of them they
-  exit 2. They no longer fall back to the `[storage]` base URI of the config
-  file. A scan of the base URI prints `[chunks] scanning base <uri>` on stderr
-  first.
-- Every command now ends with one exit code from a single table.
-  - 0: the command did what you asked.
-  - 1: a check found a problem or the library refused the operation.
-  - 2: the invocation or the configuration is wrong.
-  - 3: `firecube advise compliance --strict` found warnings and no errors. No
-    other `--strict` option uses it.
-  - 4: storage, a path or an optional dependency failed the command.
-  - 70: an unexpected error. It is a bug.
-  - 130: the operator interrupted or declined the command.
-  - `firecube advise compliance --strict` exits 3 for warnings or info, and 1
-    for errors. It exited 2 before.
-  - `firecube zarr index show` and `firecube zarr index verify` exit 1 when the
-    store has no index record. They exited 3 before.
-  - An unexpected error prints one `Error:` line and a hint to use `--debug`.
-    Check any script that tests for a code other than 0 or 1.
-- `-f/--format` takes `table`, `json` or `csv` on every command that has it.
-  `table` replaces `text` on `firecube advise compliance`. Use `-f table` or
-  leave the flag out.
-  - `firecube archive info` no longer offers `csv`.
-  - `firecube archive list` and `firecube archive validate` now offer `json`.
-  - `firecube zarr index show --json` is now `-f json`.
-- `firecube plugins list` prints the name, the module and the first line of the
-  description of each plugin in `table`, `csv` and `json`. The JSON output was a
-  list of names. It is now a list of objects with the keys `name`, `module` and
-  `description`. If one plugin cannot report its descriptor, the command fails.
-  Use `firecube plugins describe <name>` to see one plugin.
-- The plugin class owns the output format. `GenericParquetIngestor` and
-  `GenericTensogramIngestor` now record `parquet` and `tensogram` in the
-  manifest and in the run records. They recorded `zarr` before, unless you
-  passed `--output-format`.
-- `firecube ingest`, `firecube zarr slots` and `firecube zarr preallocate`
-  refuse seven keys: `write_mode`, `slot_start`, `slot_end`, `slot_size`,
-  `slot_group`, `suppress_static_emission_for_non_owner` and
-  `static_owner_slot_start`. The refusal applies to `--option` and to
-  `[plugins.<name>]` in the config file. Pass the matching flag, such as
-  `--write-mode`, instead.
-- A run from Python that sets no `write_mode` now uses `direct`. The default
-  was `staged`. The CLI still requires `--write-mode`. A run in `direct` mode
-  does not get the checks that only `staged` makes. These are the sparse-window
-  refusal, the incomplete-units and promotion checks, and the second
-  fresh-target check before upload. If you call the ingestor from Python and
-  need those checks, pass `ExecutionParams(write_mode="staged")` in the
-  context.
-- A data writer now refuses a store that holds Zarr v2 metadata. The writers are
-  `firecube ingest`, `zarr preallocate`, `zarr slots`, `zarr multires` and
-  `zarr consolidate-time-coord`. The refusal exits 2, names
-  `firecube zarr upgrade` and comes before any write. Run that command on a
-  Zarr v2 product before you write to it.
-  - The refusal covers a store that holds both formats, and a v3 root with a
-    child group that has v2 documents only.
-  - `firecube ingest --dry-run` makes the same refusal and exits 2.
-  - A path that does not exist and an empty directory pass.
-  - `firecube adopt`, `firecube release create` and `firecube snapshot`
-    keep working on a store with v2 metadata only.
-  - `firecube release create` refuses a store that holds both formats. It exits
-    1 and writes nothing.
-  - A store holds both formats only during `firecube zarr upgrade`. Run the same
-    command again to finish an interrupted upgrade.
-- A DirectZarr run with `resume_existing` now skips the slots that a finished
-  run wrote and writes the other slots. Before, it wrote every slot again and
-  left two spans over each slot. A run with `force_reingest` replaces the slots
-  and records the replacement. A run with neither option is refused, as before.
-  - A slot that only a failed or abandoned run touched is not skipped.
-  - A slot that a finished run wrote in part is skipped whole. To complete such a
-    slot, or to extend it with another variable, run with `force_reingest`.
-  - A resume over a slot window is no longer refused.
-  - A resume in staged write mode that writes a chunk only in part keeps the
-    stored slots of the chunk and completes.
-  - The promotion still refuses the resume when it cannot merge. Then complete
-    the chunk in direct write mode, or run with `force_reingest`. The cases
-    that stay refused are:
-    - A strided write into the chunk.
-    - A target driver without conditional writes.
-    - A unit above 1 GiB decoded.
-    - A target array that encodes its units otherwise than the workspace array.
-    - A clipped unit that the target outgrew.
-    - A target object that has no array metadata.
-    - A slot window that fills a stored unit only in part.
-  - A resume in direct write mode is refused when a one-dimensional
-    `WriteIntent` of the plugin has a negative time index. The refusal applies
-    while the skip is active: `resume_existing` without `force_reingest`, and
-    complete runs cover slots on the store. Use an absolute index or
-    `force_reingest`.
-  - A resume is refused on a store that has a damaged event segment of a
-    complete run.
-  - If your plugin or script relied on the overwrite, move it to `force_reingest`.
-- A GenericZarr run now fails with a `ConfigurationError` when the dataset of
-  `build_dataset` cannot be appended. Before, the run completed and wrote
-  nothing. The error has three causes. No data variable carries the time
-  dimension. The dataset lacks the time dimension. Or the dataset has the
-  dimension and no time coordinate variable. The run raises
-  `PipelineFailedBatchesError`, and its `first_failure` holds the
-  `ConfigurationError`. A dataset of length 0 on the time dimension, and a
-  `None` dataset, stay quiet. Change the `build_dataset` of the plugin. It must
-  return the declared time dimension, a time coordinate variable and at least
-  one data variable that carries the dimension.
-- The CLI commands now call the methods of `firecube.Product`. Their flags do
-  not change, and a command that has one error behaves as before. Where a
-  command has more than one error at once, the refusal that appears first can
-  differ. The command now checks the recorded product label before the
-  static-owner setting.
-  - A float `upload_workers` in a config file is now truncated to an integer.
-  - `firecube zarr preallocate`, `firecube zarr slots` and the `index` commands
-    hand the plugin the normalised product URI as its target. Before, they
-    handed it the raw `--target` text.
-- `resolve_product_name`, `resolve_slot_window` and `resolve_storage_config` are
-  CLI helpers now. They live in `firecube.cli._resolve` and left
-  `firecube.core.runtime` and `firecube.core.product.identity`. The library takes
-  the values as arguments: `product_name` and `driver` of `firecube.open_product`,
-  and `slot_window` of `p.ingest`. Pass them there instead of calling the helpers.
-- `StorageDriverConfig` can be constructed directly. Before, a construction from
-  code outside the tests raised `RuntimeError`, and only the two factories of
-  the CLI boundary could build one. `from_options()` is the documented way to
-  build one for `driver=`. The validation of the fields stays.
+- **Breaking:** `-t/--target` names the product URI on every command that
+  takes one. It replaces `-p/--product`, `-s/--source` on
+  `firecube archive create` and `-n/--product-name` on `firecube chunks`. An
+  old flag exits 2 with a hint. Update your scripts.
+- **Breaking:** A store records its product label once, in
+  `.firecube/product.json`. Commands read the label back and no longer infer
+  it from the URI path. A store whose records name no label is refused with
+  exit 2. Run `firecube adopt --target <uri> --product-name <label>` once on
+  such a store.
+- **Breaking:** A command that passes a `--product-name` other than the
+  recorded label exits 2. `firecube zarr index show`,
+  `firecube zarr index verify`, `firecube zarr multires` and
+  `firecube zarr consolidate-time-coord` no longer take the flag. Pass the
+  recorded label, or leave the flag out where it is optional.
+- **Breaking:** The control plane has a new layout. A ledger under
+  `.firecube/ledger/` decides the state of every run. The first writer of
+  this version upgrades a v0.1.8 store, and a v0.1.8 writer is refused on an
+  upgraded store. Stop every v0.1.8 writer of a product before the first
+  writer of this version starts. You cannot go back to v0.1.8 on that store.
+- **Breaking:** Every command ends with one of the exit codes 0, 1, 2, 3, 4,
+  70 and 130. Code 2 is a wrong invocation or configuration, 4 is a storage
+  failure and 70 is an unexpected error. `firecube advise compliance
+  --strict` exits 3 for warnings with no errors, not 2.
+  `firecube zarr index show` and `firecube zarr index verify` exit 1 when the
+  store has no index record, not 3. Check any script that tests for a code
+  other than 0 or 1.
+- **Breaking:** `firecube archive create` writes a zip archive by default. It
+  wrote a Tensogram archive. Name a `.zip` file in `--archive`, or pass
+  `--archive-format tensogram` to keep the old format.
+- **Breaking:** `firecube chunks list`, `firecube chunks delete` and
+  `firecube chunks claims list` need `--target` or `--all-products`. They no
+  longer fall back to the storage base of the config file. Pass one of the
+  two flags.
+- **Breaking:** `firecube chunks snapshots` is now `firecube chunks compact`.
+  Its JSON output has new keys. Use the new name, and read `checkpoint` and
+  `head` in place of `generation`. The old name works as a hidden alias for
+  one release.
+- **Breaking:** `firecube ingest`, `firecube zarr slots` and
+  `firecube zarr preallocate` refuse `write_mode`, `dry_run`, `run_id` and
+  the slot window keys in `--option` and under `[plugins.<name>]` in the
+  config file. Pass the matching flag, such as `--write-mode`.
+- **Breaking:** `-f/--format` on `firecube advise compliance` takes `table`
+  in place of `text`. `firecube zarr index show --json` is now `-f json`.
+  `firecube archive info` no longer offers `csv`. Update the flag values.
+- **Breaking:** `firecube plugins list -f json` prints a list of objects with
+  the keys `name`, `module` and `description`. It printed a list of names.
+  Read the `name` key.
+- **Breaking:** A `DirectZarrIngestor` run with `resume_existing` skips the
+  slots that a complete run wrote and writes the rest. Before, it wrote every
+  slot again. Use `force_reingest` to write the slots again.
+- **Breaking:** A `GenericZarrIngestor` run fails with a `ConfigurationError`
+  when the dataset of the plugin has no data variable on the time dimension
+  or no time coordinate. Before, the run completed and wrote nothing. Return
+  a dataset with both.
+- **Breaking:** The CLI no longer exports `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY` and the other `AWS_*` variables from the storage
+  settings of a command. In a plugin, read the `FIRECUBE_*` variables or
+  `ctx.storage.output.driver`.
+- **Breaking:** `firecube_last_modifier` and `firecube_release` are reserved
+  root attributes. A plugin that sets either one is refused with a
+  `ConfigurationError`. Rename the attribute.
+- **Breaking:** `GenericParquetIngestor` and `GenericTensogramIngestor`
+  record `parquet` and `tensogram` as the output format of a run. They
+  recorded `zarr` unless you passed `--output-format`. Update a reader that
+  filters the run records by format.
+- `firecube ingest`, `firecube zarr preallocate`, `firecube zarr slots`,
+  `firecube zarr multires` and `firecube zarr consolidate-time-coord` refuse
+  a store that holds Zarr v2 metadata. They exit 2 and name
+  `firecube zarr upgrade`.
+- `firecube archive restore` gives the restored product the label that the
+  archive records. Pass `--product-name` only for an archive that records
+  none.
+- `firecube chunks delete` and `firecube chunks delete-span` exit 1 when the
+  records changed after the command planned the deletion. Run the command
+  again.
+- A run that loses a write claim to another writer stops and is recorded as
+  `failed`.
+- A staged `DirectZarrIngestor` run that writes a stored chunk or shard only
+  in part now merges it with the stored data when the merge is safe. Before,
+  the run was refused.
+- Each unfinished attempt of a run has a marker file under
+  `.firecube/attempts/`. The directory replaces `.firecube/active/`.
+  `firecube chunks runs abandon --all-stale` removes stale markers.
+- A local product holds guard files named `.firecube-claims.lock` under
+  `.firecube/`. Do not delete them.
+- `firecube plugins create` generates a plugin that imports from
+  `firecube.plugin_sdk` only and requires `firecube>=0.1.9`.
+- `typing_extensions>=4.5` is a declared dependency.
+- The documentation is regrouped. Each Operations page covers one task and
+  each Concepts page one concept. Old URLs redirect to the new pages.
 
 ### Deprecated
 
-- Firecube deprecates the creation of Tensogram archives. `firecube archive
-  create --archive-format tensogram` still works and prints a warning. v0.2.0
-  ends the creation of `.tgm` archives. The restore of existing `.tgm` files
-  stays, and so does Tensogram as an ingest output format. Write ZIP archives
-  instead.
-- Firecube deprecates the modules `firecube.ingestor.api` and
-  `firecube.core.api`. Import from `firecube.plugin_sdk` instead.
-  - Every name stays importable until v0.2.0. That release will drop both modules.
-  - Each module emits one `DeprecationWarning` per process. It fires on the
-    first attribute access of any name of the module. The warning names
-    `firecube.plugin_sdk` and v0.2.0.
-  - If that name is not in `firecube.plugin_sdk`, the warning says so. Keep the old
-    import for that name and open an issue.
-  - A type checker flags a call to a deprecated function. It does not flag a
-    class or a constant.
-- Firecube deprecates a plugin read of `self.engine_config.<field>` for the eight
-  fields that moved to `ExecutionParams`: `write_mode`, `dry_run`,
-  `slot_start`, `slot_end`, `slot_size`, `slot_group`,
-  `static_owner_slot_start` and `suppress_static_emission_for_non_owner`.
-  - During a run, the read still returns the value of the run. It emits a
-    `DeprecationWarning` that names `ctx.execution.<field>`.
-  - Firecube will remove the forward in v0.2.0. Read `ctx.execution.<field>`
-    instead.
-  - `EngineConfig(<field>=...)` raises `ConfigurationError`. The message names
-    `ExecutionParams(<field>=...)`. Pass the value in `ExecutionParams`.
-  - A read on an `EngineConfig` built outside a run raises `ConfigurationError`.
+- The modules `firecube.ingestor.api` and `firecube.core.api` are
+  deprecated. Each warns once per process. v0.2.0 removes them. Import from
+  `firecube.plugin_sdk`.
+- Creating a Tensogram archive with `firecube archive create
+  --archive-format tensogram` is deprecated and prints a warning. v0.2.0
+  removes it. Restore of existing `.tgm` archives stays.
+- A plugin read of `self.engine_config.write_mode`, `dry_run` or a slot
+  window field is deprecated and warns. v0.2.0 removes it. Read
+  `ctx.execution` instead.
 
 ### Removed
 
-- `firecube.Product` has no `session` and no `manager`. The keyword
-  `product_class` of the core `open_product` is gone. Read the control plane
-  through `p.records`. Change state through the families, such as `p.chunks`.
-- The top-level `firecube` no longer exports six names that a build of the
-  development branch exported. This changes only code built from that branch.
-  - `ZarrMultiresBuilder` and `MultiresConfig`: call `p.zarr.multires()`. It
-    takes the settings as keywords.
-  - `ReleaseVerification`: no public call returns it, so it has no successor.
-    `p.release.verify()` returns a `ReleaseCheck`.
-  - `PreallocateHost`: no public call takes or returns it, so it has no
-    successor.
-  - `StoredLayout` and `LayoutDifference`: import them from
-    `firecube.plugin_sdk`.
-- Firecube removes the `--output-format` option of `firecube ingest`. The plugin
-  declares its output format. Run `firecube plugins describe <name>` to see it.
-- Firecube removes `--option dry_run=true`. The old option wrote data. Use
-  `firecube ingest --dry-run`.
-- Firecube removes the `--quiet` option of `firecube chunks`. Remove it from your
-  scripts.
-- Firecube removes the short options `-n`, `-p` and `-s`, and does not reuse
-  them. Use `--target`, or `--product-name` where the command records a label.
-- Firecube removes the result fields `ZarrMetadataRevisionResult.release`,
-  `ZarrMetadataRevisionResult.after_snapshot` and `UpgradeResult.after_snapshot`.
-  A Zarr metadata revision creates no release and takes no snapshot after its
-  write. Stop reading these fields.
-- Firecube removes the options `--archive`, `--archive-full` and `--inventory`
-  of `release create`. See the entry for `release create` under Added.
-- A release record is schema `v2`. It has no `previous`, `runs_since_previous`,
-  `producer`, `producer_status` or `retention` key. Firecube refuses a `v1`
-  release record and reads no earlier one. Create a release again with
-  `release create`.
-- Firecube removes the module `firecube.operations` and has no module
-  `firecube.sdk`. No release shipped either name, so only code built from the
-  development branch is affected. Import the plugin names from
-  `firecube.plugin_sdk`, which has no alias for the old name. Call the method of
-  the product instead of the function of `firecube.operations`. The common
-  cases are:
-  - `adopt_product` is `p.adopt()`, and `create_archive` is `p.archive.create()`.
-  - `restore_archive` is `firecube.restore_archive(archive, target, ...)`.
-  - `create_release_for_product` is `p.release.create()`, and the other
-    release functions are `p.release.verify()`, `.diff()`, `.export()` and
-    `.open_store()`.
-  - `take_snapshot_for_product` is `p.snapshot.take()`, and
-    `restore_snapshot_for_product` is `p.snapshot.restore()`.
-  - `preallocate_product` is `p.zarr.preallocate()`, and `plan_slots` is
-    `p.zarr.slots()`.
-  - `upgrade_product` is `p.zarr.upgrade()`, and `rechunk_product` is
-    `p.zarr.rechunk()`.
-  - `apply_zarr_metadata_revision` is `p.zarr.metadata.apply()`, and
-    `consolidate_zarr_metadata` is `p.zarr.metadata.consolidate()`.
-  - `rebuild_index_record` is `p.zarr.index.rebuild()`, and `ZarrMultiresBuilder`
-    is `p.zarr.multires()`.
-  - `create_ingestor` has no public successor. The methods build the plugin
-    instance themselves.
-- The CLI no longer exports `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-  `AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL` and `AWS_S3_ADDRESSING_STYLE` from the
-  storage settings of a command. In a plugin, read the corresponding `FIRECUBE_*`
-  variables or `ctx.storage.output.driver` instead. A variable
-  that you set yourself in the environment stays.
+- The `--output-format` option of `firecube ingest`. The plugin declares its
+  output format. `firecube plugins describe <name>` shows it.
+- The `--quiet` option of `firecube chunks`.
+- The run statuses `orphaned` and `unknown`. A run is `started`, `complete`,
+  `failed`, `abandoned` or `damaged`.
 
 ### Fixed
 
-- A GenericZarr first write to an existing root group now keeps the stored
-  attributes that the dataset does not set. Before, the write replaced the
-  stored attributes with those of the dataset.
-  - For a key in both, the value of the plugin wins. A value that
-    `firecube zarr metadata set` wrote is therefore replaced on a first write.
-  - A stored key that the plugin does not set stays.
-  - If the write raises an exception, the stored keys that the plugin does not
-    set stay. A key that the plugin sets can already hold its value. The write
-    does not roll it back. A retry ends with the retry's value for every key it
-    sets.
-  - An append is unchanged. It restores the stored attributes as a whole and
-    adds no key of the dataset.
-  - A first write to a group other than the root is unchanged.
-- Every command that starts observability now shuts it down when its Click
-  context closes. Before, a later command in the same process kept the log
-  stream of the first command. This affects a caller that runs several commands
-  in one process, such as a test runner.
-- A second `configure_tracing` after `shutdown_tracing` in one process now
-  installs a live tracer provider. Before, it kept the shut-down provider and
-  logged an already-shutdown warning.
-  - A tracer that your code requested before `shutdown_tracing` stays bound to
-    the shut-down provider. It exports no later span. Call
-    `opentelemetry.trace.get_tracer` again after the reconfigure.
-- Firecube no longer takes over or shuts down a tracer provider that it did
-  not create. Before, Firecube added its processors to the provider that your
-  application had installed, and `shutdown_tracing` shut that provider down.
-  - If your application installed an OpenTelemetry `TracerProvider`, Firecube
-    leaves it as it is. Your provider exports the Firecube spans.
-  - `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_DEBUG` add no Firecube exporter to
-    your provider. Configure the exporter on your provider.
-  - A provider that Firecube created stays its own. If `configure_tracing` runs
-    again while that provider is live, Firecube reuses it and adds no second
-    processor. It does not treat the provider as one that your application
-    installed.
-- `firecube zarr metadata apply` ignores the root attribute
-  `firecube_last_modifier` when it compares a document with the result of a
-  run. It now agrees with `list`. Take a snapshot while an earlier run of the
-  same metadata revision is in effect, then run `snapshot restore`. Both
-  commands now report the metadata revision applied.
-- `firecube snapshot restore` refuses while a claim is held on the product or a
-  run is unfinished or damaged. This holds when the documents are already in
-  place, and for a rerun of an interrupted restore. The message names the claim
-  and the run, and prints `firecube chunks claims clear` and
-  `firecube chunks runs abandon`. A dry run refuses alike and exits 1. Before,
-  the command printed that nothing is written.
-- `firecube zarr metadata list` and `apply` refuse a journaled run whose run
-  record is damaged, and name the run. A journal whose run was never recorded,
-  with no `run.json` and no segments, is still read as a journaled run.
-- `firecube zarr metadata apply` compares every Zarr metadata document as
-  canonical JSON when it resumes an interrupted run. Key order and whitespace
-  do not count. Before, only the root document ignored them, and a
-  document below the root had to match byte for byte.
-- A Zarr metadata revision whose `AttributePatch` sets a value that JSON cannot
-  carry is refused at plan time. Examples are NaN, Infinity, a NumPy scalar and
-  a NumPy array. A subclass of `float` or `str` from NumPy counts too. The
-  command exits 1 and names the key. It writes no Zarr document and no plan
-  journal. The snapshot and the record of the failed run can remain.
-- The JSON log formatter writes `asctime` in UTC. Before, it wrote the local
-  time of the process followed by the letter `Z`.
-- A command no longer exits 70 for a run record that it cannot read. It exits 1
-  and names the run. See the entry on damaged runs under Added.
+- An Intake catalog of an S3 product now resolves its storage options from
+  the `FIRECUBE_*` environment variables when you open it. Earlier catalogs
+  held placeholders that Intake did not expand. Generate the catalog again.
+- A `force_reingest` from a `stac://` source now replaces the earlier spans
+  of the same slots. Before, both spans stayed active.
+- A `force_reingest` of one group no longer replaces the spans of another
+  group that covers the same slots.
+- A `GenericZarrIngestor` first write to an existing root group keeps the
+  stored attributes that the dataset does not set.
+- An ingest reads a child group from its own documents. Before, a stale
+  consolidated metadata image could hide the group.
+- A resume refuses a group that has stored keys and no readable metadata.
+  Before, the run started the group again over the stored keys.
+- `firecube zarr validate` reads the chunk indices of a store that sits
+  below a directory named `c`.
+- `firecube zarr multires` writes a layer whose time values hold a block of
+  only NaT values. Before, the command failed.
+- `firecube zarr consolidate-time-coord` exits 1 when no group has a time
+  coordinate. It exited 0.
+- `firecube parquet validate` exits 1 when a file is invalid or no file is
+  found. It exited 0.
+- `firecube archive restore` of a zip archive refuses a directory that holds
+  other files. Before, it refused only a directory with a root `zarr.json`.
+- A run that another process abandoned stays abandoned. Before, a late
+  completion of its owner could record the run as `complete` again.
+- The order of the run history no longer depends on the clocks of the
+  writers.
 - Firecube refuses to continue when it cannot list the runs of a product.
-  Before, a failed listing of `.firecube/runs/` read as no runs, and a writer
-  went ahead.
-- `firecube release verify` and a rerun of a pinned release report
-  `lifecycle: changed` in two cases only. The first is a lifecycle that cannot
-  be read. The second is a rule that now expires noncurrent versions of the
-  product. Before, any other change of the lifecycle gave `changed`, and the
-  rerun refused.
-- The stale-run sweep skips a maintenance run whose exclusive maintenance claim
-  is fresh, so `firecube chunks runs abandon --all-stale` no longer abandons a
-  live run. `firecube chunks runs list` can still mark that run stale.
-- A completion or failure record raises `RunAlreadyTerminalError` and writes
-  nothing, if another writer recorded the run as terminal. Before, the record
-  could replace the `run.json` of a run that another process had abandoned. The
-  writer that ended a run can still continue it.
-- `firecube release create` exits 1 and says that another process abandoned the
-  run, if that happens before the completion record. If the work itself failed,
-  the command keeps the original exit code and prints a warning.
-- `firecube release create --retain-versions` runs the checks of the lifecycle
-  and the versioning under the claim. The checks run before the command records
-  the start of the run and takes the snapshot. A refusal leaves no run and no
-  snapshot.
-- `firecube release create` records its run as started before it takes the
-  snapshot and the inventory. After a kill in those steps, run
-  `firecube chunks runs abandon` to free the claim, then create the release
-  again. The inventory leaves out the records of the run that takes it.
-- A claim heartbeat no longer truncates the claim file. A concurrent claim
-  listing could fail with `ControlPlaneCorruptionError`.
-- A late heartbeat no longer recreates a claim that was cleared or released.
-- A claim record that is `null`, a list, an empty object or has a non-numeric
-  heartbeat now raises `ControlPlaneCorruptionError`.
-- The `fsspec` storage driver listed a local file whose name holds `#`, `?`, a
-  tab or a newline under a wrong key, or raised `ValueError`. The listing now
-  returns the literal name. Commands that list a local product, such as zip
-  archive creation and metadata snapshots, no longer fail on such a name.
-- `firecube archive restore` of a backup chain now applies the deleted keys of
-  each incremental backup before its objects. The restore also deletes the empty
-  directories that those deletions leave. A Zarr array whose rank changed
-  between two releases restores.
-- `firecube chunks compact status` exits 1 and names the file when the
-  checkpoint hint is damaged. It does the same when the manifest that the hint
-  names is missing or damaged. Run `firecube chunks compact rebuild` to write
-  the checkpoint again. The hidden alias `firecube chunks snapshots status` does
-  the same.
-- A deletion that spans several products left the claims of the earlier
-  products in place when the claim of a later product conflicted. It now
-  releases every claim it acquired before it refuses.
-- The heartbeat of a deletion claim could write the claim file again after the
-  cleanup deleted it. The cleanup now releases the claim and stops the
-  heartbeat.
-- A claim listing no longer fails with `ControlPlaneCorruptionError` on the
-  in-flight temporary of a local atomic write. If a killed older version left a
-  `.firecube-atomic-*.tmp` file in `.firecube/claims/`, delete that file by hand.
-- `firecube parquet validate` now exits 1 when a file is invalid or no file is
-  found. It exits 4 when the target does not exist. It exited 0 in both cases.
-- `firecube zarr consolidate-time-coord` now exits 1 when no group has a time
-  coordinate. It exited 0 and printed no error.
-- The refusal of half of a set of S3 credentials now names the variables
-  `FIRECUBE_ACCESS_KEY` and `FIRECUBE_SECRET_KEY` and the config keys
-  `access_key` and `secret_key`. Set both of the pair.
-- `firecube archive restore` of a backup chain copies no attempt marker and no
-  key under `.firecube/active/`. Before, it could copy the markers and the store
-  mark of the archived product. The restored store holds no marker of the
-  archive.
-- `firecube adopt` adopts a store whose only runs are failed or abandoned
-  `adopt` runs. Before, the command reported that the store has a control plane
-  and adopted nothing. A run that is not a failed or abandoned `adopt` run still
-  makes the store a product.
-- `firecube chunks runs abandon --all-stale` lists a stale claim as left when its
-  owner id names both a finished run and a started run. Before, the sweep left
-  such a claim out of its report.
-- `firecube chunks runs abandon --all-stale` skips a run whose record turns
-  damaged during its abandon. It lists the run as skipped and keeps the bytes of
-  the record. Before, the abandon could replace them.
-- The run summary field `storage_client_errors` and the metric
-  `firecube_storage_client_errors_total` no longer count a storage call that
-  answers not found. Before, each such answer counted as an error.
-- On the `obstore` driver, a probe for a directory now asks for the immediate
-  children only. Before, it listed every key below the directory. This affects
-  `isdir` and so `exists` of a directory on a remote store.
-  - A staged ingest on S3 now lists a fixed set of names under `.firecube/`,
-    whatever the number of claim records. Before, the listing grew with the
-    number of claim records.
-  - The probe still pages through a directory with more than 1,000 immediate
-    children. It reads no key below them.
-- On the `fsspec` driver with S3, `ls` of a directory that does not exist no
-  longer lists the parent directory. Before, s3fs fell back to the parent.
-  - A resume or a plain rerun on a product with many runs listed the parent
-    directory page by page. Now an `ls` of a missing directory does not depend on
-    the number of sibling names.
-  - An ingest with a slot range now looks up `product.json` directly. Before, a
-    cached listing answered the lookup.
-- A conditional write that Ceph answers with HTTP 409 now counts as a refused
-  write, as HTTP 412 does. This holds for `fsspec` and `obstore`. Before, a claim
-  takeover that lost a race raised an I/O error. It now raises
-  `ClaimConflictError`.
-- A `force_reingest` of one group no longer replaces the spans of another group
-  that covers the same slots.
-- A run that another process abandoned stays abandoned. If its owner completes
-  it afterwards, the completion is void. `run.json` records `abandoned`. The
-  command exits 1 and names the abandon and the command to run again. Before,
-  the completion could undo the abandon, and the spans of the run showed again.
-- The order of the history follows the ledger number, not `completed_at`. A span
-  of a run that completed with a fast clock no longer reappears after a delete.
-- A `force_reingest` whose commit is refused no longer records its run as
-  `complete`. The run is `failed`. Before, the run was `complete` for a short
-  time before it became `failed`.
-- A delete changes no span when its payload removal fails. Before, the delete
-  could record the change for its target and for collateral spans.
-- A delete keeps the slots of a collateral span that lie outside the removed
-  chunks. A collateral span is a span that shares a chunk with the deleted span.
-  The delete replaces it whole only when all its slots lie in removed chunks.
-  Before, the delete always replaced it whole.
-- An obstore storage error from a read of a run record now exits 4. The errors
-  are denied, unauthenticated, not found and generic. Before, they exited 70.
-- A run whose first failed batch holds a configuration error now exits 2. A
-  reserved root attribute in a GenericZarr ingest is one example.
-- `archive restore` exits 0 when only the maintenance record of a complete
-  restore fails to write. The command prints `Warning: run <run-id> is complete,
-  but its maintenance record is not written: <error>`. The run stays `complete`
-  and Firecube frees its claims. Before, the same failure made the command exit with
-  a non-zero code, although the restore was complete. Any error of that write
-  becomes the warning, a storage client error of the obstore driver included.
-  An interrupt still stops the command (decision of 2026-11-23).
-- A restart can replace the attempt of a run that another process still holds.
-  Once Firecube detects the replacement, that process records nothing more for
-  the run. Firecube detects it when it refuses the completion of that process.
-  - The process records the run again only if it starts the run again.
-  - A failure record or a span event of the old process no longer reaches the
-    new attempt after that refusal. Before, the failure record numbered a
-    failed entry for the new attempt.
-  - Before the detection, the old process can still write an event segment of
-    its own attempt.
-  - The new attempt completes the run as usual.
-- A restart of a run that the upgrade carried over now abandons the legacy
-  attempt of that run first, as any restart does. After the run completes, the
-  stale sweep removes the legacy marker and leaves the run `complete`.
-  - Two such runs that restart at the same time each abandon their own legacy
-    attempt.
-- The refusal after an interrupted upgrade now names the cause. It says that the
-  upgrade stopped after its fence. It names the run of an older release that
-  ended after that. It says that `schema.json` still names the old layout.
-  - The message no longer tells you to run the command again. Do not run it
-    again.
-  - It names the recovery "An upgrade interrupted while an older writer ran" on
-    the page `docs/operations/chunk-manager/recover.md`. Follow that recovery
-    with every writer stopped.
-  - The error class does not change.
-- `firecube chunks runs abandon --all-stale` no longer lists a run as abandoned
-  when a newer attempt of that run is already running. The sweep checks this when
-  it lists the markers. It lists the run under "Skipped fresh". Before, it listed
-  the run under the abandoned runs. A restart that starts after that listing
-  can still appear as abandoned.
-- A writer that joins a run that the control-plane upgrade carried over is no
-  longer refused. Before, the refusal read the absent attempt of such a run as
-  different from the attempt of the upgrade.
-- The checkpoint no longer answers wrongly when two spans share one key. Once a
-  checkpoint covers the collision, a question about overlapping spans or slot
-  coverage returns the answer of a full replay of the ledger. A checkpoint that
-  an earlier build of this release wrote is rebuilt from the ledger at the next
-  checkpoint write. Until that write, `spans_overlapping` can still return no
-  span for such a collision. The replay that filters by footprint also misses
-  it. Stores of v0.1.8 hold no checkpoint, so they need no action.
-- A staged DirectZarr run that writes a chunk or shard only in part now
-  completes. Before, the promotion refused it with `written only in part`. The
-  run reads the stored cells of the target for the cells that it did not write.
-  It promotes the merged unit with a conditional write. A resume over a
-  chunk that a direct run wrote in part keeps the stored slots.
-  - If the target object changed after the run read it, the promotion is
-    refused and the target keeps the changed object. Run again.
-  - A conflict on a later merged unit leaves the earlier merged units
-    published. The run is recorded as failed.
-  - The merge needs a target driver with conditional writes, and a unit of at
-    most 1 GiB decoded. Otherwise the refusal stays. Use `--write-mode direct`.
-  - A merged shard with absent inner chunks is larger than the shard of the
-    target. Every decoded cell is the same.
-  - On a local target, the conditional write leaves `.firecube-claims.lock` in
-    the directory of each merged unit. The inventory, snapshot, release and
-    archive commands skip the file.
-- `p.zarr.preallocate()` and a direct `p.ingest` on S3 write the arrays to the
-  endpoint of `driver=`, with the keys of `driver=`. Before, a store that these
-  calls opened for the array writes did not carry the settings of the product.
-  The `fsspec` driver then took the endpoint of the environment or of a cached
-  client. The calls now write to no other endpoint.
-- On the `obstore` driver, an S3 endpoint with the scheme `http` no longer
-  panics with `Expected config prefix to start with aws_`. Before, a read of a
-  dataset, or the pickle of a store, raised it.
-  `list_products` still finds nothing on S3 with `obstore`. So
-  `firecube chunks --all-products` finds no product there.
+  Before, it read the failed listing as a product with no runs.
+- A claim listing no longer fails while another process writes a claim.
+  Before, a heartbeat truncated the claim file for a moment, and the listing
+  also read the temporary file of a write. A late heartbeat no longer creates
+  a released claim again.
+- A claim record that is `null`, a list, an empty object or has a
+  non-numeric heartbeat raises `ControlPlaneCorruptionError`.
+- `firecube chunks delete` over several products releases the claims that it
+  already took when a later product refuses.
+- A delete records no change when the removal of its data fails.
+- A delete keeps the slots of a neighbouring span that lie outside the
+  removed range. Before, it replaced that span whole.
+- A conditional write that Ceph answers with HTTP 409 counts as a refused
+  write, as HTTP 412 does. A lost race for a claim raises
+  `ClaimConflictError`. Before, it raised an I/O error.
+- The `fsspec` driver lists a local file whose name holds `#` or `?` under
+  its literal name. Before, it used a wrong key or raised `ValueError`.
+- A directory probe on the `obstore` driver no longer lists every key below
+  the directory. On S3 with the `fsspec` driver, a listing of a missing
+  directory no longer lists its parent.
+- The run summary field `storage_client_errors` no longer counts a not-found
+  answer as an error.
+- Every command that starts observability shuts it down when it ends.
+  Before, only `firecube ingest` did.
+- Firecube no longer takes over or shuts down an OpenTelemetry tracer
+  provider that your application installed.
+- The JSON log format writes the time in UTC. Before, it wrote the local
+  time with a `Z` suffix.
 
 ## [0.1.8] - 2026-11-02
 
@@ -3300,7 +1880,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 - Removed unused legacy unversioned Tensogram `.tgm` restore handling and the obsolete archive restore `--group` path. Tensogram archives now require the `v1` archive layout.
 
-[Unreleased]: https://github.com/eumetsat/firecube/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/eumetsat/firecube/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/eumetsat/firecube/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/eumetsat/firecube/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/eumetsat/firecube/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/eumetsat/firecube/compare/v0.1.5...v0.1.6
