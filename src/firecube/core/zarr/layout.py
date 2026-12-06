@@ -198,8 +198,8 @@ class ArrayLayout:
 
     Attributes:
         chunks: Chunk size per dimension, or `STORED`.
-        shards: Shard size per dimension, `STORED`, or ``None`` for unsharded.
-            Each shard size must be a multiple of the chunk size.
+        shards: Shard size per dimension, `STORED` (the default), or ``None`` for
+            unsharded. Each shard size must be a multiple of the chunk size.
         codecs: Codec chains by dtype pattern, the first match wins, or `STORED`.
         chunk_key_encoding: The key encoding, or ``None`` for the format's own:
             ``default`` with ``/`` in format 3, ``v2`` with ``.`` in format 2.
@@ -219,7 +219,7 @@ class ArrayLayout:
     """
 
     chunks: Mapping[str, Size] | Stored
-    shards: Mapping[str, Size] | Stored | None = None
+    shards: Mapping[str, Size] | Stored | None = STORED
     codecs: tuple[DtypeCodecs, ...] | Stored = STORED
     chunk_key_encoding: KeyEncoding | None = None
     zarr_format: int = 3

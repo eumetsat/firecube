@@ -1577,3 +1577,25 @@ def test_s3_rechunk_refuses_a_pinned_release_whose_snapshot_record_is_missing(bu
     out = _cli(f"zarr rechunk -t {uri} --output s3://rechunk/no-record-out --shards none", env=env, code=1)  # fmt: skip
     assert snapshot in out.output
     assert client.list_objects_v2(Bucket="rechunk", Prefix="no-record-out/")["KeyCount"] == 0
+
+
+def _python_rechunk(src: Path, dst: Path, layout: ArrayLayout) -> None:
+    """The library call with one layout for every array."""
+    profile = LayoutProfile("p", (LayoutRule(layout, array="*"),))
+    with open_product(src.as_uri(), format="zarr") as product:
+        product.zarr.rechunk(target=dst.as_uri(), profile=profile, memory_budget=1 << 20)
+
+
+def test_python_rechunk_with_chunks_only_keeps_the_stored_shards(cubes, tmp_path):
+    out = tmp_path / "t.zarr"
+    _python_rechunk(cubes("fsspec", True), out, ArrayLayout(chunks={"time": 1, "lat": 3, "lon": 3}))
+    temp = zarr.open_array(out / "temp", mode="r")
+    assert (temp.chunks, temp.shards) == ((1, 3, 3), (4, 6, 6))
+
+
+def test_python_rechunk_with_shards_none_unshards(cubes, tmp_path):
+    out = tmp_path / "t.zarr"
+    layout = ArrayLayout(chunks={"time": 1, "lat": 3, "lon": 3}, shards=None)
+    _python_rechunk(cubes("fsspec", True), out, layout)
+    temp = zarr.open_array(out / "temp", mode="r")
+    assert (temp.chunks, temp.shards) == ((1, 3, 3), None)
