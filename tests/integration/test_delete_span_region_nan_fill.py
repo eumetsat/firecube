@@ -1119,8 +1119,12 @@ def _seed_two_spans_over_one_slot_range(
     y_arrays: Sequence[str],
     *,
     with_state: bool = False,
+    x_state: str | None = None,
 ) -> None:
-    """Group ``default`` with arrays ``a``, ``b``, a managed time coordinate; spans run-x/run-y-full-id on slots 0-3."""
+    """Group ``default`` with arrays ``a``, ``b``, a managed time coordinate; spans run-x/run-y-full-id on slots 0-3.
+
+    *x_state* names a state array inside the group that only run-x records.
+    """
     root = zarr.open_group(store=str(_store_root(tmp_path)), mode="w", zarr_format=3)
     group = root.require_group(GROUP)
     for name, value in (("a", 1.0), ("b", 2.0)):
@@ -1147,6 +1151,14 @@ def _seed_two_spans_over_one_slot_range(
             fill_value=0,
             dimension_names=(TIME_DIM,),
         )
+    if x_state:
+        group.create_array(
+            x_state,
+            data=np.ones(12, dtype="u1"),
+            chunks=(4,),
+            fill_value=0,
+            dimension_names=(TIME_DIM,),
+        )
     manager = _manager(tmp_path)
     try:
         for run, arrays in (("x", x_arrays), ("y", y_arrays)):
@@ -1157,6 +1169,7 @@ def _seed_two_spans_over_one_slot_range(
                 start=0,
                 end=3,
                 append_store=with_state,
+                state_array_path=f"{GROUP}/{x_state}" if x_state and run == "x" else None,
                 arrays=arrays,
                 arrays_as_given=True,
                 aligned=True,
@@ -1221,6 +1234,20 @@ def test_delete_span_shared_paths_still_refuses_what_would_erase_the_other_spans
             assert result.exit_code != 0, result.output
             assert "run-y-full-id" in result.output
             assert _hash_files(_store_root(workdir) / GROUP) == before
+
+
+def test_delete_span_shared_paths_refuses_a_root_spelling_that_a_region_fill_reads_in_the_group(
+    tmp_path: Path,
+) -> None:
+    """A region fill reads ``/a`` inside the group, so it would fill the ``a`` of the other span."""
+    _seed_two_spans_over_one_slot_range(tmp_path, ["/a"], ["a"], x_state="custom_state")
+    before = _hash_files(_store_root(tmp_path) / GROUP)
+
+    result = _delete_span_x_with_cli(tmp_path)
+
+    assert result.exit_code != 0, result.output
+    assert "run-y-full-id" in result.output
+    assert _hash_files(_store_root(tmp_path) / GROUP) == before
 
 
 def test_delete_span_shared_paths_refusal_does_not_promise_a_replacement_with_one_span(
