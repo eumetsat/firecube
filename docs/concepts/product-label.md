@@ -31,7 +31,7 @@ The first control-plane write of a store creates the stamp. These commands make 
 
 The command takes the label from the first source that names one. The sources, in order, are `--product-name`, the key `default_product_name` of the configuration file and the `PRODUCT_NAME` of the plugin. If no source names a label, the command fails. `firecube adopt` requires `--product-name`.
 
-A store without a stamp takes the label that all its run records and held claims agree on. If they name more than one label, Firecube refuses to guess. `firecube adopt --product-name` with one of those labels records it.
+A store without a stamp takes the label that all its run records and held claims agree on. If they name more than one label, Firecube refuses to guess. `firecube adopt --product-name` with one of those labels records it, unless a run or a claim blocks it.
 
 ## The Check On The Label
 
