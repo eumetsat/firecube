@@ -109,7 +109,7 @@ firecube.ingestor.config.engine EngineConfig config_keys
 firecube.ingestor.contracts.interfaces DatasetProducer Ingestor PipelineHost SourceFile
 firecube.ingestor.contracts.interfaces is_dataset_producer
 firecube.core.zarr.metadata_documents ABSENT NodeView
-firecube.core.zarr.migration AttributePatch MetadataPlan MigrationStep ReleaseRecord StoreView
+firecube.core.zarr.migration AttributePatch ReleaseRecord StoreView ZarrMetadataPlan ZarrMetadataRevision
 firecube.ingestor.errors ConfigurationError IngestorError ManifestError RangeOverlapError
 firecube.ingestor.errors ResumeConflictError SchemaDriftError SchemaSizeMismatchError StorageError
 firecube.ingestor.errors UnboundedAxisError WriteIntentRangeError
@@ -191,10 +191,10 @@ def _old_door_warning_ignored(door: str) -> Iterator[None]:
             message=(
                 re.escape(
                     f"{door} is deprecated and will be removed in v0.2.0. "
-                    "Import from firecube.sdk instead."
+                    "Import from firecube.plugin_sdk instead."
                 )
                 + "(?:"
-                + re.escape(" firecube.sdk does not carry ")
+                + re.escape(" firecube.plugin_sdk does not carry ")
                 + r"\S+"
                 + re.escape("; open an issue if your plugin needs it.")
                 + ")?$"
@@ -236,7 +236,9 @@ _SDK_MIGRATION_NAMES = [
 ]
 
 
-@pytest.mark.parametrize("name", ["AttributePatch", "MigrationStep", "ReleaseRecord", "StoreView"])
+@pytest.mark.parametrize(
+    "name", ["AttributePatch", "ZarrMetadataRevision", "ReleaseRecord", "StoreView"]
+)
 def test_migration_contract_defining_module(name: str) -> None:
     module = importlib.import_module(_MIGRATION_CONTRACT)
 
@@ -245,7 +247,7 @@ def test_migration_contract_defining_module(name: str) -> None:
 
 @pytest.mark.parametrize(("name", "defining"), _SDK_MIGRATION_NAMES)
 def test_sdk_migration_names_are_the_defining_objects(name: str, defining: str) -> None:
-    sdk = importlib.import_module("firecube.sdk")
+    sdk = importlib.import_module("firecube.plugin_sdk")
 
     assert getattr(sdk, name) is getattr(importlib.import_module(defining), name)
 

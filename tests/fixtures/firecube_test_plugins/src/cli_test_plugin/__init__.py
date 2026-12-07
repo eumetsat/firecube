@@ -19,10 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AttributePatch,
     BaseIngestor,
-    MetadataPlan,
     OutputPaths,
     PipelineBatch,
     PipelineResult,
@@ -31,6 +30,7 @@ from firecube.sdk import (
     PluginContext,
     RuntimeIngestContext,
     StoreView,
+    ZarrMetadataPlan,
     register_ingestor,
 )
 
@@ -60,19 +60,24 @@ class CliTestIngestor(BaseIngestor):
         return self.default_aggregate_metrics(ctx, state)
 
 
+@register_ingestor("cli_test_versioned")
+class CliTestVersionedIngestor(CliTestIngestor):
+    """A plugin that names the root attribute holding the dataset version; the release tests find it by name."""
+
+    VERSION_ATTRIBUTE: ClassVar[str | None] = "dataset_version"
+
+
 class _FixtureStep:
-    """Base of the migration steps that the migrate tests install under `firecube.migrations`."""
+    """Base of the Zarr metadata revisions that the metadata tests install under `firecube.zarr.metadata.revisions`."""
 
     id: str = ""
     depends_on: tuple[str, ...] = ()
-    from_release: str | None = None
-    to_release: str | None = None
     descriptive_keys: frozenset[str] = frozenset()
 
     def __init__(self, options: Mapping[str, Any]) -> None:
         self.options = options
 
-    def plan(self, view: StoreView) -> MetadataPlan:
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
         raise NotImplementedError
 
 
@@ -84,7 +89,7 @@ class RetitleStep(_FixtureStep):
 
     id = "cli-test:retitle"
 
-    def plan(self, view: StoreView) -> MetadataPlan:
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
         if REPLAN_FORBIDDEN:
             raise AssertionError("plan() was called again after the migration was interrupted")
         return (
@@ -93,14 +98,15 @@ class RetitleStep(_FixtureStep):
         )
 
 
-class ReleaseStep(_FixtureStep):
-    """Set one root attribute and cut release 0.1.1 inside the run."""
+class SetAttrStep(_FixtureStep):
+    """Set one attribute of one node, chosen by the options `node`, `key` and `value`."""
 
-    id = "cli-test:release"
-    to_release = "0.1.1"
+    id = "cli-test:set-attr"
 
-    def plan(self, view: StoreView) -> MetadataPlan:
-        return (AttributePatch("", set={"product_version": "0.1.1"}),)
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
+        node = str(self.options.get("node", ""))
+        key = str(self.options.get("key", "title"))
+        return (AttributePatch(node, set={key: str(self.options.get("value", "Titled"))}),)
 
 
 class NeedsRetitleStep(_FixtureStep):
@@ -109,15 +115,5 @@ class NeedsRetitleStep(_FixtureStep):
     id = "cli-test:needs-retitle"
     depends_on = ("cli-test:retitle",)
 
-    def plan(self, view: StoreView) -> MetadataPlan:
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
         return (AttributePatch("", set={"comment": "after retitle"}),)
-
-
-class FromReleaseStep(_FixtureStep):
-    """Set a root comment, but only on a store at release 9.9.9."""
-
-    id = "cli-test:from-release"
-    from_release = "9.9.9"
-
-    def plan(self, view: StoreView) -> MetadataPlan:
-        return (AttributePatch("", set={"comment": "from 9.9.9"}),)

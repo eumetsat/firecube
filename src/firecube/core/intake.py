@@ -40,7 +40,7 @@ from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
-from firecube.core.uris import is_remote_target, storage_uri_from_target
+from firecube.core.uris import storage_uri_from_target
 from firecube.core.zarr.validation import discover_groups
 
 log = logging.getLogger(__name__)
@@ -216,16 +216,14 @@ def _resolve_dataset_store_handle(
     storage_config: Any | None,
     storage_session: StorageSession | None = None,
 ) -> ZarrStoreHandle:
-    """Build a uniform zarr-store handle for ``target_uri``.
+    """Build a read-only zarr-store handle for ``target_uri`` through the session Zarr API.
 
-    Routes remote targets through the session Zarr API so the configured
-    endpoint and credentials are honored on every zarr open. Local targets and
-    config-less calls short-circuit to a plain ``ZarrStoreHandle`` with the URI
-    as the store and ``storage_options=None`` (mirrors the converter's
-    ``_resolve_source_store`` pattern).
+    The handle's store carries the configured driver, endpoint and credentials,
+    for a local target too.
+
+    Raises:
+        ValueError: Neither ``storage_config`` nor ``storage_session`` is given.
     """
-    if not is_remote_target(target_uri) or storage_config is None:
-        return ZarrStoreHandle(store=target_uri, storage_options=None, target_uri=target_uri)
     return _session_for_target(target_uri, storage_config, storage_session).zarr.create_store(
         uri=storage_uri_from_target(target_uri),
         mode="r",
@@ -474,12 +472,17 @@ def _catalog_entry_driver(spec: CatalogSourceSpec) -> str:
     return "zarr"
 
 
-def _default_storage_options(store_uri: str, *, anonymous: bool = False) -> dict[str, Any]:
+def _default_storage_options(
+    store_uri: str, *, anonymous: bool = False, custom_endpoint: bool = False
+) -> dict[str, Any]:
     """Build a generic storage_options block for Intake.
 
     To keep the catalog portable and avoid embedding secrets, this helper
-    uses environment placeholders. Users are expected to export the matching
-    FIRECUBE_* variables in their environment when opening the catalog.
+    writes Intake ``{{ env("NAME") }}`` templates. Intake resolves them from the
+    environment when it opens the catalog, so export the matching FIRECUBE_*
+    variables first. Intake does not expand ``${NAME}``. The endpoint template
+    is written only when ``custom_endpoint`` is true, so a catalog for AWS S3
+    carries no empty endpoint.
 
     Canonical variables (mirrors `export_storage_config_to_env`):
       - FIRECUBE_ENDPOINT_URL
@@ -491,18 +494,16 @@ def _default_storage_options(store_uri: str, *, anonymous: bool = False) -> dict
         # Local/other backends rely on fsspec/xarray defaults and env.
         return {}
 
-    options: dict[str, Any] = {
-        "client_kwargs": {
-            "endpoint_url": "${FIRECUBE_ENDPOINT_URL}",
-        },
-    }
+    options: dict[str, Any] = {}
+    if custom_endpoint:
+        options["client_kwargs"] = {"endpoint_url": '{{ env("FIRECUBE_ENDPOINT_URL") }}'}
     if anonymous:
         options["anon"] = True
     else:
         options["anon"] = False
-        options["key"] = "${FIRECUBE_ACCESS_KEY}"
+        options["key"] = '{{ env("FIRECUBE_ACCESS_KEY") }}'
         # env-var template placeholder rendered downstream, not a credential value
-        options["secret"] = "${FIRECUBE_SECRET_KEY}"  # nosec B105
+        options["secret"] = '{{ env("FIRECUBE_SECRET_KEY") }}'  # nosec B105
     return options
 
 
@@ -515,6 +516,7 @@ def build_intake_catalog(
     sources: list[CatalogSourceSpec],
     include_storage_options: bool = True,
     anonymous: bool = False,
+    custom_endpoint: bool = False,
 ) -> dict[str, Any]:
     """Construct an Intake catalog dictionary for the given product store.
 
@@ -526,6 +528,9 @@ def build_intake_catalog(
         sources: List of CatalogSourceSpec entries describing which groups to expose.
         include_storage_options: When True, attach a generic ``storage_options``
             block for S3 stores based on FIRECUBE_* environment placeholders.
+        anonymous: Write ``anon: true`` and no keys.
+        custom_endpoint: Add the endpoint placeholder. Set it when the product's
+            storage configuration names an endpoint.
     """
     catalog: dict[str, Any] = {
         "metadata": {
@@ -538,7 +543,9 @@ def build_intake_catalog(
     }
 
     storage_opts = (
-        _default_storage_options(store_uri, anonymous=anonymous) if include_storage_options else {}
+        _default_storage_options(store_uri, anonymous=anonymous, custom_endpoint=custom_endpoint)
+        if include_storage_options
+        else {}
     )
 
     for spec in sources:

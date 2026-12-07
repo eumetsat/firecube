@@ -54,6 +54,8 @@ def seed_staged_metadata_for_batch(
     With ``authority``, the workspace ``zarr.json`` documents are written
     under it, and its refusal propagates like ``StagedMetadataError``.
 
+    Every seeding error propagates, so a batch never writes over a workspace seeded in part.
+
     Returns:
         The ``group/array`` paths of the coordinate arrays whose chunks the
         workspace holds after seeding; empty when seeding was skipped.
@@ -61,11 +63,7 @@ def seed_staged_metadata_for_batch(
     if not write_mode_policy(write_mode).seeds_staged_metadata or final_target_uri is None:
         return frozenset()
 
-    from firecube.core.zarr.guard.metadata_authority import MetadataAuthorityError
-    from firecube.ingestor.runtime.zarr.staged_metadata import (
-        StagedMetadataError,
-        seed_staged_store_metadata,
-    )
+    from firecube.ingestor.runtime.zarr.staged_metadata import seed_staged_store_metadata
 
     strict = bool(resume_existing and not force_reingest)
     storage = getattr(ctx, "storage", None)
@@ -74,21 +72,15 @@ def seed_staged_metadata_for_batch(
         logger.debug("Staged metadata seeding skipped: no output session")
         return frozenset()
 
-    try:
-        results = seed_staged_store_metadata(
-            temp_store_uri=store_uri,
-            final_target_uri=final_target_uri,
-            groups=groups,
-            session=output_session,
-            strict=strict,
-            coordinate_arrays=coordinate_arrays,
-            authority=authority,
-        )
-    except (StagedMetadataError, MetadataAuthorityError):
-        raise
-    except Exception as seed_exc:
-        logger.debug("Staged metadata seeding skipped: %s", seed_exc)
-        return frozenset()
+    results = seed_staged_store_metadata(
+        temp_store_uri=store_uri,
+        final_target_uri=final_target_uri,
+        groups=groups,
+        session=output_session,
+        strict=strict,
+        coordinate_arrays=coordinate_arrays,
+        authority=authority,
+    )
     return frozenset(path for entry in results.values() for path in entry["coordinates"])
 
 
@@ -109,18 +101,18 @@ def seed_staged_metadata_pre_batch(
 
     Returns:
         The workspace URI and the coordinate paths `seed_staged_metadata_for_batch`
-        returns; ``None`` when the write mode does not seed or the target is unresolved.
+        returns; ``None`` when the write mode does not seed.
+
+    Raises:
+        Exception: The resolution of the direct target URI, or the seeding, failed; the
+            error propagates unchanged.
     """
     write_mode = ctx.execution.write_mode
     if not write_mode_policy(write_mode).seeds_staged_metadata:
         return None
 
     store_uri = host.resolve_output_uri(ctx, write_mode=write_mode)
-    try:
-        final_target_uri = host.resolve_output_uri(ctx, write_mode="direct")
-    except Exception as uri_exc:
-        logger.debug("Could not resolve direct URI for staged metadata seeding: %s", uri_exc)
-        return None
+    final_target_uri = host.resolve_output_uri(ctx, write_mode="direct")
 
     coordinates = seed_staged_metadata_for_batch(
         ctx=ctx,

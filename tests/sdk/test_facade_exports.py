@@ -12,7 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import builtins
+import importlib
+import inspect
 import json
+import pkgutil
+import re
 import subprocess
 import sys
 import warnings
@@ -21,10 +26,12 @@ from types import ModuleType
 
 import pytest
 
+import firecube
+
 _P2_MESSAGE = (
     r"firecube\.(?:core|ingestor)\.api is deprecated and will be removed in v0\.2\.0\. "
-    r"Import from firecube\.sdk instead\."
-    r"(?: firecube\.sdk does not carry \S+; open an issue if your plugin needs it\.)?$"
+    r"Import from firecube\.plugin_sdk instead\."
+    r"(?: firecube\.plugin_sdk does not carry \S+; open an issue if your plugin needs it\.)?$"
 )
 
 
@@ -106,7 +113,7 @@ def test_resolve_index_spec_reexported_from_ingestor_api(old_doors) -> None:
 @pytest.mark.contract
 def test_sdk_import_loads_no_cli_module_and_no_click() -> None:
     code = (
-        "import sys, firecube.sdk\n"
+        "import sys, firecube.plugin_sdk\n"
         "bad = sorted(m for m in sys.modules if m == 'click' or m.startswith(('click.', 'firecube.cli')))\n"
         "print(bad)\n"
     )
@@ -116,8 +123,8 @@ def test_sdk_import_loads_no_cli_module_and_no_click() -> None:
     assert result.stdout.strip() == "[]"
 
 
-# The names the external plugin repositories import from the two old doors
-# (.ultron/evidence/2026-11-08/sdk-split.md); frozen here so a trim of the sdk fails.
+# The names the external plugin repositories import from the two old doors;
+# frozen here so a trim of the sdk fails.
 _EXTERNAL_NAMES_TEXT = """
     BatchResourceRegistry ConfigurationError DirectZarrIngestor EngineConfig
     GenericZarrIngestor IndexSpec IndexedWrite IngestContext ItemInfo PipelineBatch
@@ -132,15 +139,15 @@ _EXTERNALLY_IMPORTED_NAMES = frozenset(_EXTERNAL_NAMES_TEXT.split())
 
 @pytest.mark.contract
 def test_sdk_carries_every_externally_imported_name() -> None:
-    import firecube.sdk as sdk
+    import firecube.plugin_sdk as sdk
 
     assert len(_EXTERNALLY_IMPORTED_NAMES) == 32
     assert not _EXTERNALLY_IMPORTED_NAMES - set(sdk.__all__)
 
 
 _OLD = "firecube.ingestor.api"
-_TEXT = "DeprecationWarning: {} is deprecated and will be removed in v0.2.0. Import from firecube.sdk instead."
-_NOT_CARRIED = " firecube.sdk does not carry {}; open an issue if your plugin needs it."
+_TEXT = "DeprecationWarning: {} is deprecated and will be removed in v0.2.0. Import from firecube.plugin_sdk instead."
+_NOT_CARRIED = " firecube.plugin_sdk does not carry {}; open an issue if your plugin needs it."
 
 
 def _run(tmp_path, *body: str) -> tuple[list[list], dict, str]:
@@ -213,5 +220,112 @@ def test_star_import_binds_the_real_objects_and_warns_once(tmp_path) -> None:
 
 @pytest.mark.contract
 def test_same_names_from_sdk_warn_nothing(tmp_path) -> None:
-    body = ("from firecube.sdk import register_ingestor, TimeAxis", "from firecube.sdk import *")
+    body = (
+        "from firecube.plugin_sdk import register_ingestor, TimeAxis",
+        "from firecube.plugin_sdk import *",
+    )
     assert _run(tmp_path, *body)[0] == []
+
+
+def _firecube_errors() -> ModuleType:
+    return importlib.import_module("firecube.errors")
+
+
+def _raised_classes() -> dict[str, type]:
+    """Map each non-builtin name in a Raises section of the public surface to its defining class.
+
+    The surface is the five functions, ``firecube.Product`` and every ``Product*`` in
+    ``firecube.__all__``, public members only. A name resolves in the defining module first,
+    else to the one firecube exception class of that name.
+    """
+    documented: list[tuple[str, str]] = []  # (docstring, defining module)
+    for name in ("open_product", "list_products", "restore_archive", "discover"):
+        fn = inspect.unwrap(getattr(firecube, name))
+        documented.append((fn.__doc__ or "", fn.__module__))
+    fn = inspect.unwrap(firecube.load_zarr_metadata_revisions)
+    documented.append((fn.__doc__ or "", fn.__module__))
+    for name in sorted(n for n in firecube.__all__ if n.startswith("Product")):
+        cls = getattr(firecube, name)
+        documented.append((cls.__dict__.get("__doc__") or "", cls.__module__))
+        for member in dir(cls):
+            raw = inspect.getattr_static(cls, member)
+            raw = raw.__func__ if isinstance(raw, (staticmethod, classmethod)) else raw
+            raw = raw.fget if isinstance(raw, property) else raw
+            if not member.startswith("_") and inspect.isfunction(raw):
+                documented.append((inspect.unwrap(raw).__doc__ or "", raw.__module__))
+
+    index: dict[str, set[type]] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for info in pkgutil.walk_packages(firecube.__path__, "firecube."):
+            if info.name == "firecube.errors":
+                continue
+            for obj in vars(importlib.import_module(info.name)).values():
+                if (
+                    isinstance(obj, type)
+                    and issubclass(obj, BaseException)
+                    and obj.__module__.startswith("firecube")
+                ):
+                    index.setdefault(obj.__name__, set()).add(obj)
+
+    found: dict[str, type] = {}
+    for doc, module in documented:
+        block = re.findall(
+            r"^( *)Raises:\n((?:\1 .*\n|\s*\n)+)", inspect.cleandoc(doc) + "\n", re.M
+        )
+        for _, body in block:
+            for entry in re.findall(r"^ {4}(\w[\w., |]*):", body, re.M):
+                for name in re.split(r"\s*(?:,|\||\bor\b)\s*", entry):
+                    if hasattr(builtins, name):
+                        continue
+                    here = getattr(sys.modules[module], name, None)
+                    candidates = {here} if isinstance(here, type) else index[name]
+                    assert len(candidates) == 1, f"{name} in {module} names {candidates}"
+                    found[name] = next(iter(candidates))
+    return found
+
+
+@pytest.mark.contract
+def test_errors_every_raised_name_resolves_to_the_defining_class() -> None:
+    from firecube.ingestor.errors import RemovedConfigKeyError
+
+    errors = _firecube_errors()
+    raised = _raised_classes()
+
+    assert len(raised) == 57
+    wrong = {n: c for n, c in raised.items() if getattr(errors, n, None) is not c}
+    assert not wrong, f"firecube.errors lacks or re-defines: {sorted(wrong)}"
+    assert getattr(errors, "RemovedConfigKeyError", None) is RemovedConfigKeyError
+
+
+@pytest.mark.contract
+def test_errors_all_is_the_raised_names_plus_firecube_error() -> None:
+    errors = _firecube_errors()
+
+    assert sorted(errors.__all__) == sorted({*_raised_classes(), "FirecubeError"})
+    assert len(errors.__all__) == 58
+    assert "RemovedConfigKeyError" in errors.__all__
+
+
+@pytest.mark.contract
+def test_errors_import_loads_no_maintenance_or_ingestor_module() -> None:
+    code = (
+        "import sys, firecube.errors\n"
+        "print(sorted(m for m in sys.modules if m.startswith(('firecube.maintenance', 'firecube.ingestor'))))\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr.strip().splitlines()[-1]
+    assert result.stdout.strip() == "[]"
+
+
+@pytest.mark.contract
+def test_errors_every_class_is_a_firecube_error_and_keeps_its_builtin_base() -> None:
+    from firecube.core.errors import FirecubeError
+
+    errors = _firecube_errors()
+
+    assert errors.FirecubeError is FirecubeError
+    assert [n for n in errors.__all__ if not issubclass(getattr(errors, n), FirecubeError)] == []
+    assert issubclass(errors.GroupNotFoundError, KeyError)
+    assert issubclass(errors.NotAGroupError, ValueError)

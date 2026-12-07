@@ -42,9 +42,9 @@ def _write_config(tmp_path: Path, *, target_path: Path) -> Path:
     return config_file
 
 
-def _stub_list_chunks(monkeypatch) -> None:
+def _stub_list_spans(monkeypatch) -> None:
     monkeypatch.setattr(
-        "firecube.core.controlplane.manager.ChunkManager.list_chunks",
+        "firecube.core.controlplane.manager.ChunkManager.list_spans",
         lambda self, **kwargs: [],
     )
 
@@ -59,7 +59,7 @@ def test_chunks_list_no_info_before_table(
     monkeypatch.delenv("FIRECUBE_STORAGE_TYPE", raising=False)
     monkeypatch.delenv("FIRECUBE_BUCKET", raising=False)
     monkeypatch.setenv("FIRECUBE_CONFIG", str(config_file))
-    _stub_list_chunks(monkeypatch)
+    _stub_list_spans(monkeypatch)
     manager = ChunkManager(binding=make_test_binding(tmp_path, product="product.zarr"))
     manager.record_run_started(
         product="product.zarr", run_id="r1", output_path="", output_format="zarr", size=0, meta={}

@@ -812,15 +812,15 @@ def group_exists(
         return False
 
 
-def _extract_indices_from_key(full_path: str) -> list[int]:
+def _extract_indices_from_key(full_path: str, array_path: str) -> list[int]:
     """Extract integer indices from a Zarr V3 chunk key path.
 
-    Expects keys like ".../c/0", ".../c/10/2/6". Returns the list of
-    indices after the 'c/' prefix. Non-integer segments are ignored.
+    Reads the indices below the array's own ``c`` directory, ``<array_path>/c/``,
+    and ignores any ``c`` directory above the store. Pass the normalized array path. Returns an empty list for other keys.
     """
-    try:
-        _, tail = full_path.split("/c/", 1)
-    except ValueError:
+    marker = f"/{array_path.strip('/')}/c/" if array_path.strip("/") else "/c/"
+    _, found, tail = full_path.rpartition(marker)
+    if not found:
         return []
     parts = tail.strip("/").split("/")
     indices: list[int] = []
@@ -1142,7 +1142,7 @@ def _scan_array_chunks_with_fs(
                     budget_exceeded = True
                     break
 
-            indices = _extract_indices_from_key(path)
+            indices = _extract_indices_from_key(path, group_uri.path)
             if not indices:
                 continue
             chunks_processed += 1

@@ -24,7 +24,13 @@ from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.runtime.engine import PipelineExecutor
 from firecube.ingestor.types.context import RuntimeIdentity, RuntimeIngestContext, StorageContext
-from firecube.sdk import ExecutionParams, IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
+from firecube.plugin_sdk import (
+    ExecutionParams,
+    IngestResult,
+    OutputPaths,
+    PipelineMetrics,
+    ResultMetrics,
+)
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration

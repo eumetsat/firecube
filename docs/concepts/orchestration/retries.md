@@ -1,71 +1,60 @@
-# Retries And Recovery
+# Retries
 
-External retries are normal. The external orchestrator decides whether to start
-another command after a failure. Firecube checks ChunkManager before writing so
-a retry does not blindly overwrite or overlap product state.
+Operators whose orchestrator retries a failed `firecube ingest` learn here what Firecube does with each retry. After this page, you can predict whether a retry runs or Firecube refuses it.
 
-## Retry Flow
+The orchestrator decides whether to start the command again. Firecube reads the [control plane](../control-plane.md) before it writes. It refuses a retry that conflicts with the records of an earlier run.
 
-1. The external orchestrator starts `firecube ingest`.
-2. If the command succeeds, the external orchestrator can continue to the next
-   step.
-3. If the command exits non-zero, the external orchestrator may retry according
-   to its own policy.
-4. On retry, Firecube checks ChunkManager before writing.
-5. If a previous run is still active, a claim is stale, or the requested work
-   conflicts with existing records, Firecube fails closed.
+## A Retry Is A New Run
 
-At that point, inspect the product before retrying again:
+Every command gets its own run ID, of the form `<plugin>-<host>-<32 hex digits>`. The part `<host>` is the value of `HOSTNAME`, or `host` if the variable is unset. Firecube generates the ID. The option `--option run_id=<id>` exits with code 2. A run with a slot range appends `__slot=<start>-<end>`. It adds `__group=<name>` before that when it names a slot group.
+
+A failed run keeps its ID and its status `failed`. A retry refused by resume checks starts no ingest run. After the first failed batch, Firecube stops and leaves every pending batch unstarted.
+
+The example uses a source with one corrupt file and the option `pipeline_batch_size=2`. The first run fails. Firecube refuses the second run, which has no option. The third run, with `resume_existing=true`, succeeds after the repair of the file. The list shows two runs: the failed first run and the complete third run.
 
 ```bash
-firecube chunks runs list \
-  --target file:///data/products/MY_PRODUCT.zarr
+firecube chunks runs list --target "file://${PWD}/out/retry.zarr"
 ```
 
-Use [Recover Runs And Claims](../../operations/chunk-manager/recover.md) when a
-failed command leaves a stuck run or stale claim.
-
-## Make Retry Intent Explicit
-
-Use `resume_existing=true` when the retry should continue work that has already
-started:
-
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target file:///data/products/MY_PRODUCT.zarr \
-  --product-name MY_PRODUCT \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode staged \
-  --option resume_existing=true
+```text
+Run ID                               Status     State    Parts Events
+--------------------------------------------------------------------------------
+quickstart_plugin-host-fbf76f9a675f4c539c5cce7561907402 failed     active   2     4     
+quickstart_plugin-host-c449d28e207946248b20d31b99c8ae7a complete   active   2     4     
 ```
 
-Use force or deletion workflows only when the operation page tells you to. They
-are recovery actions, not generic retry flags.
+To join a Firecube run to the job of the orchestrator, set `KFP_RUN_ID`. [Run Correlation](../observability/traces.md#run-correlation) lists the spans that carry it.
 
-## Correlate Runs
+## Retry Outcomes
 
-Pass a stable `--option run_id=...` when you need Firecube run records to line up
-with the external orchestrator job:
+The figure follows the three retries of the example. Firecube refuses a plain retry. Each option starts a new run.
 
-```bash
-firecube ingest <plugin> \
-  --input-data file:///data/source \
-  --target file:///data/products/MY_PRODUCT.zarr \
-  --product-name MY_PRODUCT \
-  --storage-type local \
-  --storage-driver fsspec \
-  --write-mode staged \
-  --option run_id="$RUN_ID"
-```
+<figure markdown="span">
+  ![A failed run stored batch 0 and failed batch 1. Firecube refuses a plain retry. Retries with resume_existing or force_reingest start a new run.](../../assets/images/firecube-retry-runs-light.svg#only-light){ width="860" }
+  ![A failed run stored batch 0 and failed batch 1. Firecube refuses a plain retry. Retries with resume_existing or force_reingest start a new run.](../../assets/images/firecube-retry-runs-dark.svg#only-dark){ width="860" }
+  <figcaption markdown="span">A refused retry starts no ingest run. An option that lifts the refusal starts a new run beside the failed one.</figcaption>
+</figure>
 
-Metrics, logs, and traces have their own configuration. See
-[Observability](../observability/index.md) for correlation details.
+The state of the earlier run decides what a plain retry meets.
 
-## Next Steps
+| Earlier run | Plain retry | Exit code |
+|---|---|---|
+| Complete, same data | Refused: the store holds entries for the product. | 1 |
+| Failed, with a stored batch | Refused: spans of a failed run exist. | 1 |
+| Failed, with no stored batch | Starts a new run. | 0 if the run succeeds |
+| Started, process killed | Refused: an unfinished run exists. | 1 |
 
-- **[Recover Runs And Claims](../../operations/chunk-manager/recover.md)** — recover a stuck run or stale claim
-- **[Inspect ChunkManager State](../../operations/chunk-manager/inspect.md)** — inspect runs, claims, spans, or the compact cache
-- **[Observability](../observability/index.md)** — connect metrics, logs, and traces to external orchestrator jobs
-- **[Production Guide](../production-guide.md)** — choose reliable production defaults
+A refusal repeats until the state or the command changes. The options `resume_existing` and `force_reingest` lift the first two refusals. [Re-Running A Product](../output-formats/zarr/rerun.md) states what each option keeps and writes.
+
+The option `force_reingest` lifts the fourth refusal too. The fourth refusal persists under `resume_existing`. An abandon ends a killed run. [The Marker After An Abandon](../staleness.md#the-marker-after-an-abandon) states when the refusal then lifts. [Concurrent Runs](../parallel-writes/concurrent-runs.md) states every case.
+
+!!! note "Limits"
+    [`GenericParquetIngestor`][firecube.plugin_sdk.GenericParquetIngestor] refuses a target that holds an earlier run. The refusal persists under both options. Write the retry to a new target.
+
+## What's Next
+
+- **Task:** [Resume After A Failed Batch](../../operations/recover/resume-after-a-failed-batch.md) retries a failed run.
+- **Task:** [Abandon A Stuck Run](../../operations/recover/abandon-a-stuck-run.md) ends a run that a killed process left.
+- **Next concept:** [Re-Running A Product](../output-formats/zarr/rerun.md) states what each option keeps and writes.
+- **Next concept:** [Concurrent Runs](../parallel-writes/concurrent-runs.md) states which runs Firecube admits beside an unfinished run.
+- **Reference:** [Exit Codes](../../reference/cli-conventions.md#exit-codes) lists every exit code.

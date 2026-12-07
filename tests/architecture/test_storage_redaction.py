@@ -18,7 +18,7 @@ These tests assert that sentinel credentials placed in ``StorageBinding`` never
 appear in serialized artifacts emitted by:
   1. ``PipelineExecutor.complete_output`` (the ``IngestManifest`` dict)
   2. WAL events under ``.firecube/runs/<run_id>/events-*.jsonl``
-  3. Compact cache files under ``.firecube/compact/`` (after ``rebuild_compact``)
+  3. Ledger and checkpoint files under ``.firecube/`` (after ``write_checkpoint``)
   4. Telemetry ``emit()`` calls captured during a ``complete_output`` cycle
 
 After flat-uri T17/T19, credentials live on ``StorageBinding.driver.credentials``
@@ -30,13 +30,14 @@ not be redacted globally (see ``src/firecube/core/controlplane/repo.py``).
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
 from pathlib import Path
 from typing import Any, Literal
 
 import pytest
 
-from firecube.core.controlplane import ChunkManager
+from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.credentials import Credentials
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage import StorageWriteResult
@@ -51,7 +52,7 @@ from firecube.ingestor.types.context import (
     RuntimeIngestContext,
     StorageContext,
 )
-from firecube.sdk import IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
+from firecube.plugin_sdk import IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
 
 SENTINEL_ACCESS_KEY = "SENTINEL_ACCESS_KEY_DO_NOT_USE"
 SENTINEL_SECRET_KEY = "SENTINEL_SECRET_KEY_DO_NOT_USE"
@@ -198,12 +199,13 @@ def test_credentials_do_not_leak_into_wal_events(tmp_path: Path) -> None:
         )
 
 
-def test_credentials_do_not_leak_into_snapshot(tmp_path: Path) -> None:
-    """T4b/3: Snapshot files projected from WAL must not persist credentials.
+def test_credentials_do_not_leak_into_checkpoint(tmp_path: Path) -> None:
+    """T4b/3: Checkpoint files projected from the ledger must not persist credentials.
 
-    Builds a complete run lifecycle then explicitly compacts the WAL via
-    ``rebuild_compact``. Scans every byte under ``.firecube/compact/``
-    plus the ``LATEST.json`` pointer for sentinel strings.
+    Builds a complete run lifecycle then writes a checkpoint via
+    ``write_checkpoint``. Scans every byte under ``.firecube/ledger/`` and
+    ``.firecube/checkpoint/`` (a gzip block as stored and as decompressed)
+    for sentinel strings.
     """
     product = "snapshot_redaction_product.zarr"
     run_id = "snapshot-redaction-run"
@@ -220,6 +222,15 @@ def test_credentials_do_not_leak_into_snapshot(tmp_path: Path) -> None:
             size=0,
             meta={"plugin": "test"},
         )
+        manager.record_span(
+            product,
+            run_id,
+            "batch-0",
+            "G",
+            "active",
+            coverage=SpanCoverage(group="G", arrays=["G/v"], time_index_ranges=[[0, 1]]),
+            meta={"group": "G", "plugin": "test"},
+        )
         manager.record_run_terminal(
             product=product,
             run_id=run_id,
@@ -229,35 +240,28 @@ def test_credentials_do_not_leak_into_snapshot(tmp_path: Path) -> None:
             meta={"plugin": "test"},
             status="complete",
         )
-        rebuild = manager.rebuild_compact(product)
+        manager.write_checkpoint(product)
     finally:
         manager.close()
 
-    assert rebuild["records"] >= 1, "rebuild_compact should compact at least the run record"
-
     control_root = tmp_path / product / ".firecube"
-    compact_root = control_root / "compact"
-    assert compact_root.exists(), f"expected compact dir at {compact_root}"
+    hint = control_root / "checkpoint" / "_hint.json"
+    assert hint.exists(), "write_checkpoint should write the checkpoint hint"
+    assert list((control_root / "checkpoint" / "blocks").glob("*/*/*.json.gz")), "no span block"
 
-    scanned_any = False
-    for path in compact_root.rglob("*"):
-        if not path.is_file():
-            continue
-        scanned_any = True
-        content = path.read_bytes()
-        assert SENTINEL_ACCESS_KEY.encode() not in content, (
-            f"snapshot file leaked access_key: {path}"
-        )
-        assert SENTINEL_SECRET_KEY.encode() not in content, (
-            f"snapshot file leaked secret_key: {path}"
-        )
-    assert scanned_any, f"expected at least one compact file under {compact_root}"
-
-    latest_pointer = control_root / "compact" / "LATEST.json"
-    assert latest_pointer.exists(), "rebuild_compact should write LATEST.json pointer"
-    pointer_text = latest_pointer.read_text(encoding="utf-8")
-    assert SENTINEL_ACCESS_KEY not in pointer_text, "LATEST.json leaked access_key"
-    assert SENTINEL_SECRET_KEY not in pointer_text, "LATEST.json leaked secret_key"
+    scanned = [
+        path
+        for root in ("ledger", "checkpoint")
+        for path in (control_root / root).rglob("*")
+        if path.is_file()
+    ]
+    assert hint in scanned and any(p.is_relative_to(control_root / "ledger") for p in scanned)
+    for path in scanned:
+        raw = path.read_bytes()
+        contents = [raw, gzip.decompress(raw)] if path.name.endswith(".gz") else [raw]
+        for content in contents:
+            assert SENTINEL_ACCESS_KEY.encode() not in content, f"leaked access_key: {path}"
+            assert SENTINEL_SECRET_KEY.encode() not in content, f"leaked secret_key: {path}"
 
 
 def test_credentials_do_not_leak_into_telemetry(

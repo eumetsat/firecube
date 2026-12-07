@@ -63,7 +63,7 @@ def _read_values(target: Path) -> np.ndarray:
 
 
 @pytest.mark.gate
-def test_p12_parallel_writers_on_fresh_managed_shell_zero_loss(tmp_path: Path) -> None:
+def test_parallel_writers_on_fresh_managed_shell_zero_loss(tmp_path: Path) -> None:
     target = tmp_path / "cube.zarr"
     _prepare_fresh_managed_shell(target)
 

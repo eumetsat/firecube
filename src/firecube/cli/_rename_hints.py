@@ -42,7 +42,6 @@ _LABEL_WRITERS: Final[tuple[tuple[str, ...], ...]] = (
     ("zarr", "preallocate"),
     ("zarr", "slots"),
     ("zarr", "index", "rebuild"),
-    ("migrate", "adopt"),
     ("archive", "restore"),
 )
 # The commands that took the product URI as -p/--product.
@@ -54,8 +53,6 @@ _PRODUCT_URI_READERS: Final[tuple[tuple[str, ...], ...]] = (
 )
 # The commands that took the product label as --product-name and now read it from the store.
 _LABEL_READERS: Final[tuple[tuple[str, ...], ...]] = (
-    ("migrate", "run"),
-    ("migrate", "status"),
     ("release",),
     ("snapshot",),
     ("zarr", "consolidate-time-coord"),

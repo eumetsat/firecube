@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 340" width="1720" height="680" role="img" aria-labelledby="t d"><title id="t">Write mode</title><desc id="d">Two rows. Direct: workers write to the final target. Staged: workers write to a local workspace, and an upload then copies the result to the final target.</desc><style>
+:root{--bg:#fff;--alt:#f6f7f9;--fg:#1f2328;--muted:#5b6470;--line:#dfe2e6;--card:#fff;--cap:#c43e00;--hl:#ffe8d6;--acc:#fa5a00}
+svg{background:var(--card)}
+text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:var(--fg);font-size:16px}
+.m{font-family:"DejaVu Sans Mono",ui-monospace,monospace}
+.d{fill:var(--muted)}.b{font-weight:700}
+.card{fill:var(--card);stroke:var(--line);stroke-width:1.5}.win{fill:var(--hl);stroke:var(--acc);stroke-width:1.5}.alt{fill:var(--alt);stroke:var(--line);stroke-width:1.5}
+.wire{fill:none;stroke:var(--muted);stroke-width:1.8}.dash{stroke-dasharray:7 5}
+.ah{fill:var(--muted)}
+.halo{paint-order:stroke;stroke:var(--card);stroke-width:3px;stroke-linejoin:round}
+.sep{stroke:var(--line);stroke-width:1;stroke-dasharray:3 4}
+</style><defs><marker id="ah" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect width="860" height="340" fill="var(--card)"/>
+
+<!-- shared end box -->
+<rect x="620" y="24" width="220" height="292" rx="12" class="win"/>
+<text x="730" y="146" text-anchor="middle" class="b" style="font-size:18px">Final target</text>
+<text x="730" y="176" text-anchor="middle" class="d"><tspan class="m">file://</tspan> or <tspan class="m">s3://</tspan>,</text>
+<text x="730" y="198" text-anchor="middle" class="d">holds the data store</text>
+<text x="730" y="220" text-anchor="middle" class="d">and <tspan class="m">.firecube/</tspan></text>
+
+<!-- direct -->
+<text x="20" y="40" class="m b">--write-mode direct</text>
+<rect x="20" y="58" width="140" height="56" rx="10" class="card"/>
+<text x="90" y="92" text-anchor="middle" class="b">Workers</text>
+<path class="wire" d="M162 86 H618" marker-end="url(#ah)"/>
+<text x="390" y="76" text-anchor="middle" class="d halo">write</text>
+
+<line x1="20" y1="150" x2="600" y2="150" class="sep"/>
+
+<!-- staged -->
+<text x="20" y="188" class="m b">--write-mode staged</text>
+<rect x="20" y="206" width="140" height="56" rx="10" class="card"/>
+<text x="90" y="240" text-anchor="middle" class="b">Workers</text>
+<path class="wire" d="M162 234 H258" marker-end="url(#ah)"/>
+<text x="210" y="224" text-anchor="middle" class="d halo">write</text>
+<rect x="260" y="206" width="160" height="56" rx="10" class="card"/>
+<text x="340" y="240" text-anchor="middle" class="b">Local workspace</text>
+<path class="wire dash" d="M422 234 H618" marker-end="url(#ah)"/>
+<text x="520" y="214" text-anchor="middle" class="d halo">upload after</text>
+<text x="520" y="256" text-anchor="middle" class="d halo">the pipeline ends</text>
+<rect x="248" y="272" width="184" height="54" rx="8" class="alt"/>
+<text x="340" y="295" text-anchor="middle" class="m">workspace</text>
+<text x="340" y="316" text-anchor="middle" class="m">cleanup_workspace</text>
+</svg>

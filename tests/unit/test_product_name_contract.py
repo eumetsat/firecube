@@ -43,6 +43,29 @@ def test_subclass_with_valid_product_name_succeeds() -> None:
     assert GoodPlugin.PRODUCT_NAME == "good_product"
 
 
+@pytest.mark.parametrize("declared", ["", 3, ["dataset_version"], b"dataset_version"])
+def test_version_attribute_that_is_not_a_nonempty_string_fails_at_class_definition(
+    declared: object,
+) -> None:
+    with pytest.raises(TypeError, match="VERSION_ATTRIBUTE"):
+
+        class BadVersioned(BaseIngestor):
+            PRODUCT_NAME = "bad_versioned"
+            VERSION_ATTRIBUTE = declared  # type: ignore[assignment]
+
+
+@pytest.mark.parametrize("declared", [None, "dataset_version"])
+def test_version_attribute_none_or_a_nonempty_string_is_kept_as_declared(
+    declared: str | None,
+) -> None:
+    class GoodVersioned(BaseIngestor):
+        PRODUCT_NAME = "good_versioned"
+        VERSION_ATTRIBUTE = declared
+
+    assert declared == GoodVersioned.VERSION_ATTRIBUTE
+    assert BaseIngestor.VERSION_ATTRIBUTE is None
+
+
 def test_abstract_intermediate_class_does_not_require_product_name() -> None:
     """Intermediate abstract classes should not need PRODUCT_NAME yet."""
 

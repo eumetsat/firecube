@@ -49,7 +49,7 @@ from firecube.core.zarr.region_writer import RegionZarrWriter
 from firecube.ingestor.runtime.zarr.strategies.indexed_region import IndexedRegionStrategy
 from firecube.ingestor.templates.direct_zarr import WriteIntent, ZarrGroupSpec
 from firecube.ingestor.types.context import PipelineBatch
-from firecube.sdk import PluginContext
+from firecube.plugin_sdk import PluginContext
 
 pytestmark = pytest.mark.integration
 

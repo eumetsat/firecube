@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, ClassVar
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexSpec,
     ItemInfo,

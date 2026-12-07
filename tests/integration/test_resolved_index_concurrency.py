@@ -78,4 +78,4 @@ def test_two_workers_with_identical_resolved_index_converge(tmp_path: Path) -> N
     assert len(results) == 2
     assert {record.identity_hash for record, _outcome in results} == {declared.identity_hash}
     assert {outcome for _record, outcome in results} <= {"created", "matched_existing"}
-    assert _manager(tmp_path).get_resolved_index(product="prod1") == declared
+    assert _manager(tmp_path).find_index_record(product="prod1") == declared

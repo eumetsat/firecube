@@ -42,7 +42,13 @@ from firecube.ingestor.types.context import (
     RuntimeIngestContext,
     StorageContext,
 )
-from firecube.sdk import BaseIngestor, IngestResult, OutputPaths, PipelineMetrics, ResultMetrics
+from firecube.plugin_sdk import (
+    BaseIngestor,
+    IngestResult,
+    OutputPaths,
+    PipelineMetrics,
+    ResultMetrics,
+)
 
 
 class _FakeHost:
@@ -513,9 +519,9 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
 
     import zarr
 
-    from firecube.ingestor.runtime.archive import restore_archive
-    from firecube.ingestor.runtime.migrate import adopt_product
-    from firecube.ingestor.runtime.release import create_release_for_product
+    from firecube.maintenance.archive import create_archive, restore_archive
+    from firecube.maintenance.release import create_release_for_product
+    from firecube.maintenance.zarr.metadata import adopt_product
 
     root = tmp_path / "products"
     root.mkdir()
@@ -535,7 +541,7 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
     ) as product:
         adopt_product(product)
         create_release_for_product(
-            product, version="1.0", archive=StorageUri.from_local_path(archives[0])
+            product, version="1.0", output=StorageUri.from_local_path(archives[0])
         )
         shutil.rmtree(source / "gone")
         (source / "counts" / "c" / "0").write_bytes(b"changed chunk")
@@ -545,14 +551,16 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
         group = zarr.open_group(str(source), mode="a")
         group.create_array("grow", data=np.ones((3, 2)))
         group.create_array("shrink", data=np.arange(3.0))
-        second = create_release_for_product(
-            product, version="1.1", archive=StorageUri.from_local_path(archives[1])
-        ).release
-    assert second.retention is not None and second.retention["mode"] == "incremental"
+        second = create_archive(
+            product,
+            archive=archives[1].as_uri(),
+            archive_path=str(archives[1]),
+            archive_format="zip",
+            since="1.0",
+        )
+    assert second.predecessor == archives[0].as_uri() and second.inventory is not None
     inventory = json.loads(
-        (
-            source / f".firecube/releases/inventories/{second.retention['inventory']}.json"
-        ).read_text()
+        (source / f".firecube/releases/inventories/{second.inventory}.json").read_text()
     )
     target = tmp_path / "restored.zarr"
     with open_product(
@@ -574,13 +582,29 @@ def test_incremental_backup_chain_restore_equals_the_second_release_inventory(
         return {
             f.relative_to(p).as_posix(): f"sha256:{hashlib.sha256(f.read_bytes()).hexdigest()}"
             for f in p.rglob("*")
-            if f.is_file() and not f.relative_to(p).as_posix().startswith(skipped)
+            if f.is_file()
+            and f.name != ".firecube-claims.lock"  # the permanent guard of a conditional write
+            and not f.relative_to(p).as_posix().startswith(skipped)
         }
 
+    # The restore numbers its own run, so ledger/ and checkpoint/ hold more than the inventory
+    # names: the entries of the archive stay byte for byte, and no attempt marker is restored.
+    own = (".firecube/ledger/", ".firecube/checkpoint/", ".firecube/attempts/")
     expected = {o["key"]: o["digest"] for o in inventory["objects"]}
     assert "gone/zarr.json" not in expected and "new/zarr.json" in expected
     assert {"grow/c/0/0", "shrink/c/0"} <= set(expected)
-    assert digests(target) == expected
+    stamp = ".firecube/product.json"  # restore stamps the label under its claim: new stamped_at
+    labels = {json.loads((root / stamp).read_text())["product"] for root in (target, source)}
+    assert labels == {"p.zarr"}
+    restored = digests(target)
+    assert not [key for key in restored if key.startswith(".firecube/attempts/")]
+    hint = ".firecube/checkpoint/_hint.json"  # the restore's own commit may advance it
+    archived_control = {k: v for k, v in expected.items() if k.startswith(own) and k != hint}
+    assert archived_control.items() <= restored.items()
+    schema = ".firecube/schema.json"  # inventories skip it (the layout is not product data)
+    kept = {k: v for k, v in restored.items() if not k.startswith(own) and k != schema}
+    expected_restored = {k: v for k, v in expected.items() if not k.startswith(own)}
+    assert {**kept, stamp: expected[stamp]} == expected_restored
 
 
 @pytest.mark.parametrize("entry", ["zip_to_zarr", "tgm_to_zarr"])
@@ -638,7 +662,7 @@ def test_bt2_poison_delete_flow(tmp_path: Path, driver: Literal["fsspec", "obsto
             meta={"plugin": "test"},
         )
 
-        non_terminal_before = manager.list_runs(product=product, non_terminal=True)
+        non_terminal_before = manager.unfinished_runs(product=product).runs
         assert [run.run_id for run in non_terminal_before] == [run_id]
         assert non_terminal_before[0].status == "started"
 
@@ -662,7 +686,10 @@ def test_bt2_poison_delete_flow(tmp_path: Path, driver: Literal["fsspec", "obsto
         statuses = {run.run_id: run.status for run in runs_after}
         assert statuses == {run_id: "abandoned"}
 
-        assert manager.list_runs(product=product, non_terminal=True) == []
+        # The abandon leaves its marker as a tombstone, so the run stays in the
+        # unfinished answer, as abandoned, until the stale sweep removes the marker.
+        unfinished = manager.unfinished_runs(product=product).runs
+        assert [(run.run_id, run.status) for run in unfinished] == [(run_id, "abandoned")]
     finally:
         manager.close()
 

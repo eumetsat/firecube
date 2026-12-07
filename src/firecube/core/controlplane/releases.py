@@ -14,8 +14,9 @@
 
 """Named releases of a product, kept under .firecube/releases/.
 
-A release binds a version string to one coherent metadata snapshot. Layout
-below .firecube/releases/:
+A release binds a version string to one coherent metadata snapshot and one
+inventory. A copied release names its artifact, a pinned one pins object
+versions. Layout below .firecube/releases/:
 
   <key>.json          one release record, created once and never rewritten
   refs/current.json   the version of the current release, published last
@@ -23,7 +24,8 @@ below .firecube/releases/:
 <key> is the version with `%` written `%25`, `/` written `%2F` and a leading
 `.` written `%2E`; the empty version is the key `%`. The record keeps the
 version verbatim. `check_storable` refuses a version whose record the
-storage drivers cannot write, list or read. Only the ChunkManager facade
+storage drivers cannot write, list or read. `artifact_documents` gives the
+bytes an artifact holds beyond its inventory. Only the ChunkManager facade
 calls the I/O functions here.
 """
 
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -41,19 +44,24 @@ from firecube.core.controlplane._content_addressed import publish as _publish
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     EVENT_RUN_STARTED,
+    INVENTORIES_DIRNAME,
     RELEASES_DIRNAME,
+    Inventory,
     canonical_json_bytes,
 )
 from firecube.core.errors import ConfigurationError, ControlPlaneCorruptionError, ManifestError
 from firecube.core.filesystem.protocol import StorageFilesystemFull
 from firecube.core.storage.uri import StorageUri
+from firecube.core.zarr.migration import AppliedMetadataRevision
 
-RELEASE_SCHEMA_VERSION: Final = "v1"
+RELEASE_SCHEMA_VERSION: Final = "v2"
 REFS_DIRNAME: Final = "refs"
 CURRENT_REF_FILENAME: Final = "current.json"
 EMPTY_VERSION_KEY: Final = "%"
-PRODUCER_RECORDED: Final = "recorded"
-PRODUCER_UNKNOWN: Final = "unknown"
+RELEASE_KIND_COPIED: Final = "copied"
+RELEASE_KIND_PINNED: Final = "pinned"
+ReleaseKind = Literal["copied", "pinned"]
+"""How a release keeps its bytes: in a copied artifact, or as pinned object versions."""
 
 _RECORD_SUFFIX: Final = ".json"
 # The obstore local writer first creates `<name>#<n>`, where <n> is a decimal counter
@@ -70,14 +78,19 @@ _S3FS_VERSION_QUERY: Final = "?versionId="
 _RECORD_FIELDS: Final = (
     "version",
     "created_at",
-    "previous",
+    "kind",
     "snapshot",
-    "runs_since_previous",
-    "producer",
-    "producer_status",
+    "inventory",
+    "artifact",
+    "metadata_revisions",
     "note",
     "created_by_run",
 )
+_REVISION_FIELDS: Final = ("id", "distribution", "version", "run")
+CURRENT_REF_KEY: Final = posixpath.join(
+    CONTROL_DIRNAME, RELEASES_DIRNAME, REFS_DIRNAME, CURRENT_REF_FILENAME
+)
+"""The product-relative key of `refs/current.json`."""
 
 
 class ReleaseNotFoundError(ManifestError):
@@ -126,28 +139,25 @@ class StoredRelease:
 
     Attributes:
         version: The release name, verbatim.
-        created_at: Unix time in seconds when the record was written.
-        previous: The version that was current when the record was written, or `None`.
+        created_at: Unix time in seconds when the release run built the record.
+        kind: `"copied"` or `"pinned"`.
         snapshot: The id of the coherent metadata snapshot the release names.
-        runs_since_previous: The ids of the runs that started after the previous release.
-        producer: The `run_started` producer of the latest run that records one, or `None`.
-        producer_status: `"recorded"` when `producer` is set, else `"unknown"`.
+        inventory: The id of the digest inventory, or of the version inventory when pinned.
+        artifact: The URI of the artifact of a copied release; `None` when pinned.
+        metadata_revisions: The metadata revisions completed runs applied, oldest first.
         note: The free text given at creation, or `None`.
         created_by_run: The id of the maintenance run that wrote the record.
-        retention: The retention object (a JSON object), or `None` when the release
-            retains nothing. An absent key reads as `None`.
     """
 
     version: str
     created_at: float
-    previous: str | None
+    kind: ReleaseKind
     snapshot: str
-    runs_since_previous: tuple[str, ...]
-    producer: Mapping[str, Any] | None
-    producer_status: Literal["recorded", "unknown"]
+    inventory: str
+    artifact: str | None
+    metadata_revisions: tuple[AppliedMetadataRevision, ...]
     note: str | None
     created_by_run: str
-    retention: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -286,35 +296,73 @@ def _current_uri(root: StorageUri) -> StorageUri:
     return root.join(REFS_DIRNAME, CURRENT_REF_FILENAME)
 
 
-def _thaw(value: Any) -> Any:
-    """Return `value` with every mapping a dict and every sequence a list, as `json` writes them."""
-    if isinstance(value, Mapping):
-        return {key: _thaw(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_thaw(item) for item in value]
-    return value
-
-
 def record_payload(release: StoredRelease) -> dict[str, Any]:
-    """Return the JSON object stored for a release record.
-
-    The `retention` key is written only when the release has retention.
-    """
-    payload: dict[str, Any] = {
+    """Return the JSON object stored for a release record."""
+    return {
         "schema_version": RELEASE_SCHEMA_VERSION,
         "version": release.version,
         "created_at": release.created_at,
-        "previous": release.previous,
+        "kind": release.kind,
         "snapshot": release.snapshot,
-        "runs_since_previous": list(release.runs_since_previous),
-        "producer": None if release.producer is None else dict(release.producer),
-        "producer_status": release.producer_status,
+        "inventory": release.inventory,
+        "artifact": release.artifact,
+        "metadata_revisions": [
+            {
+                "id": item.id,
+                "distribution": item.distribution,
+                "version": item.version,
+                "run": item.run,
+            }
+            for item in release.metadata_revisions
+        ],
         "note": release.note,
         "created_by_run": release.created_by_run,
     }
-    if release.retention is not None:
-        payload["retention"] = _thaw(release.retention)
-    return payload
+
+
+def record_bytes(release: StoredRelease) -> bytes:
+    """Return the bytes of a release's record file, as `create_record` writes them."""
+    return canonical_json_bytes(record_payload(release))
+
+
+def current_ref_bytes(version: str) -> bytes:
+    """Return the bytes of a `refs/current.json` that names `version`."""
+    return canonical_json_bytes({"schema_version": RELEASE_SCHEMA_VERSION, "version": version})
+
+
+def record_key(version: str) -> str:
+    """Return the product-relative key of the record of `version`."""
+    return posixpath.join(
+        CONTROL_DIRNAME, RELEASES_DIRNAME, f"{release_key(version)}{_RECORD_SUFFIX}"
+    )
+
+
+def artifact_documents(release: StoredRelease, inventory: Inventory) -> dict[str, bytes]:
+    """Return the objects a copied release's artifact holds beyond its inventory, by key.
+
+    They are the release's record, its inventory file and a `refs/current.json` naming
+    it. The ref replaces the one the inventory lists, if any.
+
+    Raises:
+        ControlPlaneCorruptionError: `inventory` does not serialise to the id the record names.
+    """
+    from firecube.core.controlplane._content_addressed import sha256_hex
+    from firecube.core.controlplane.inventories import inventory_payload
+
+    data = canonical_json_bytes(inventory_payload(inventory))
+    if sha256_hex(data) != release.inventory:
+        raise ControlPlaneCorruptionError(
+            f"the inventory of release {release.version!r} does not serialise to the id "
+            f"{release.inventory} its record names"
+        )
+    inventory_key = posixpath.join(
+        CONTROL_DIRNAME, RELEASES_DIRNAME, INVENTORIES_DIRNAME, f"{release.inventory}.json"
+    )
+    return {
+        record_key(release.version): record_bytes(release),
+        inventory_key: data,
+        CURRENT_REF_KEY: current_ref_bytes(release.version),
+    }
 
 
 def _load_json(data: bytes, uri: StorageUri) -> dict[str, Any]:
@@ -338,37 +386,49 @@ def _optional_str(value: Any, name: str) -> str | None:
     return value
 
 
+def _metadata_revision(item: Any) -> AppliedMetadataRevision:
+    if not isinstance(item, dict) or set(item) != set(_REVISION_FIELDS):
+        raise TypeError(f"a metadata revision entry holds exactly {', '.join(_REVISION_FIELDS)}")
+    if not all(isinstance(item[name], str) for name in _REVISION_FIELDS):
+        raise TypeError("a metadata revision entry holds strings only")
+    return AppliedMetadataRevision(
+        id=item["id"], distribution=item["distribution"], version=item["version"], run=item["run"]
+    )
+
+
 def _release_from_payload(content: Mapping[str, Any], uri: StorageUri) -> StoredRelease:
     try:
         missing = [name for name in _RECORD_FIELDS if name not in content]
         if missing:
             raise KeyError(", ".join(missing))
         version, snapshot, run = content["version"], content["snapshot"], content["created_by_run"]
-        if not all(isinstance(value, str) for value in (version, snapshot, run)):
-            raise TypeError("version, snapshot and created_by_run must be strings")
-        runs = content["runs_since_previous"]
-        if not isinstance(runs, list) or not all(isinstance(item, str) for item in runs):
-            raise TypeError("runs_since_previous is not a list of run ids")
-        producer = content["producer"]
-        if producer is not None and not isinstance(producer, dict):
-            raise TypeError("producer is not an object or null")
-        status = content["producer_status"]
-        if status != (PRODUCER_UNKNOWN if producer is None else PRODUCER_RECORDED):
-            raise ValueError(f"producer_status {status!r} does not fit the producer")
-        retention = content.get("retention")
-        if "retention" in content and not isinstance(retention, dict):
-            raise TypeError("retention is not an object")
+        inventory = content["inventory"]
+        if not all(isinstance(value, str) for value in (version, snapshot, run, inventory)):
+            raise TypeError("version, snapshot, inventory and created_by_run must be strings")
+        kind, artifact = content["kind"], content["artifact"]
+        if kind == RELEASE_KIND_COPIED:
+            if not isinstance(artifact, str) or not artifact:
+                raise TypeError("a copied release names its artifact")
+        elif kind == RELEASE_KIND_PINNED:
+            if artifact is not None:
+                raise TypeError("a pinned release names no artifact")
+        else:
+            raise ValueError(
+                f"kind {kind!r} is not {RELEASE_KIND_COPIED!r} or {RELEASE_KIND_PINNED!r}"
+            )
+        revisions = content["metadata_revisions"]
+        if not isinstance(revisions, list):
+            raise TypeError("metadata_revisions is not a list")
         return StoredRelease(
             version=version,
             created_at=float(content["created_at"]),
-            previous=_optional_str(content["previous"], "previous"),
+            kind=kind,
             snapshot=snapshot,
-            runs_since_previous=tuple(runs),
-            producer=producer,
-            producer_status=status,
+            inventory=inventory,
+            artifact=artifact,
+            metadata_revisions=tuple(_metadata_revision(item) for item in revisions),
             note=_optional_str(content["note"], "note"),
             created_by_run=run,
-            retention=retention,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ControlPlaneCorruptionError(f"{uri.to_str()} is not a release record: {exc}") from exc
@@ -402,7 +462,7 @@ def create_record(fs: StorageFilesystemFull, root: StorageUri, release: StoredRe
     uri = _record_uri(root, release.version)
     _makedirs(fs, uri.parent())
     try:
-        fs.atomic_writer.write_atomic(uri, canonical_json_bytes(record_payload(release)))
+        fs.atomic_writer.write_atomic(uri, record_bytes(release))
     except FileExistsError:
         existing = find_release(fs, root, release.version)
         raise ReleaseExistsError(
@@ -430,10 +490,20 @@ def read_current_version(fs: StorageFilesystemFull, root: StorageUri) -> str | N
     return version
 
 
+def require_current(release: StoredRelease | None, product: str) -> StoredRelease:
+    """Return the current release `release`; refuse when the product has none.
+
+    Raises:
+        ReleaseNotFoundError: `release` is `None`.
+    """
+    if release is None:
+        raise ReleaseNotFoundError(f"product {product} has no current release", version=None)
+    return release
+
+
 def publish_current(fs: StorageFilesystemFull, root: StorageUri, version: str) -> None:
     """Replace `refs/current.json` so it names `version`; a reader sees the old or the new ref."""
-    payload = {"schema_version": RELEASE_SCHEMA_VERSION, "version": version}
-    _publish(fs, _current_uri(root), canonical_json_bytes(payload))
+    _publish(fs, _current_uri(root), current_ref_bytes(version))
 
 
 def list_records(fs: StorageFilesystemFull, root: StorageUri) -> list[StoredRelease]:
@@ -465,14 +535,6 @@ def list_records(fs: StorageFilesystemFull, root: StorageUri) -> list[StoredRele
             )
         releases.append(release)
     return sorted(releases, key=lambda release: (release.created_at, release.version))
-
-
-def runs_since(runs: Iterable[tuple[str, float]], since: float | None) -> tuple[str, ...]:
-    """Return the ids of `(run_id, started_at)` pairs started after `since`, oldest first."""
-    kept = sorted(
-        (started_at, run_id) for run_id, started_at in runs if since is None or started_at > since
-    )
-    return tuple(run_id for _started_at, run_id in kept)
 
 
 def latest_producer(

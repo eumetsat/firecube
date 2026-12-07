@@ -168,9 +168,8 @@ def test_is_precondition_failed_false_for_plain_oserror() -> None:
 # Plain ``open(path, "xb")`` on local disk is atomic only for the *name*: the
 # file is created empty and filled incrementally, so a concurrent reader can
 # observe a 0-byte file mid-write (surfacing as a JSON "char 0" ManifestError
-# in ``ChunkManager.ensure_slot_index_model`` losers that read outside the
-# claim). These tests pin the temp-file + ``os.link`` publish that closes the
-# window while preserving the create-if-not-exists ``FileExistsError`` contract.
+# in a loser that reads a record outside the claim). These tests pin the
+# temp-file + ``os.link`` publish that closes the window while preserving the create-if-not-exists ``FileExistsError`` contract.
 # ---------------------------------------------------------------------------
 
 
@@ -498,10 +497,10 @@ def test_in_flight_atomic_write_is_not_listed(
 
 
 @pytest.mark.integration
-def test_list_claims_survives_an_in_flight_claims_write(
+def test_held_claims_survives_an_in_flight_claims_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``list_claims`` returns the held claims while a peer is mid-write in ``claims/``."""
+    """``held_claims`` returns the held claims while a peer is mid-write in ``claims/``."""
     from firecube.core.controlplane import ChunkManager
     from firecube.core.controlplane.types import WriteDomain
     from tests.helpers.storage import make_test_binding
@@ -520,7 +519,7 @@ def test_list_claims_survives_an_in_flight_claims_write(
             manager.acquire_claim(product=product, domain=domain, owner_id="holder"),
             _writer_paused(monkeypatch, "created", peer, "write_atomic"),
         ):
-            owners = [claim.owner_id for claim in manager.list_claims(product=product)]
+            owners = [claim.owner_id for claim in manager.held_claims(product=product)]
     finally:
         manager.close()
 

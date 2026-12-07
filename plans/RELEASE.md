@@ -11,7 +11,9 @@ Firecube package versions use PEP 440-compatible SemVer. Valid examples include
 
 `pyproject.toml` `[project].version` is the package-version source of truth.
 Runtime code, docs examples, package metadata, and release artifacts must derive
-from or agree with that value.
+from or agree with that value. `tests/unit/test_version_consistency.py` checks
+that `firecube.__version__`, `firecube.ingestor.__version__`, the installed
+package metadata and the CLI version output agree with it.
 
 ## Contract Versions
 
@@ -19,25 +21,25 @@ Contract/schema versions are separate namespaces from the Firecube package
 version. They only change when that specific persisted format or machine-readable
 output contract changes.
 
-Current contract versions:
-
-- `.firecube` control-plane schema: `v2`
-- Zarr slot-plan output schema: `v1`
-- Ingest result manifest schema: `v1`
-- Legacy chunk manifest contract: `v1` (migration-only)
-- Tensogram control-plane payload schema: `v1`
-- Tensogram archive layout: `v1`
-- Metadata snapshot manifests, records and ref: `v1`
-- Release records and the release ref: `v1`
-- Migration journal: `v1`
-- Inventory manifests: `v1`
+The versions of the persisted control-plane formats are in
+`docs/reference/control-plane-spec.md`, which
+`tests/sdk/test_control_plane_spec_consistency.py` checks against the code. The
+other versioned outputs keep their number in the code: `PLAN_SCHEMA_VERSION`
+in `src/firecube/cli/zarr/_slots.py` for the slot-plan output and
+`ARCHIVE_VERSION` in `src/firecube/core/archive/tensogram/schema.py` for the
+Tensogram archive layout, `IngestManifest.schema_version` in
+`src/firecube/ingestor/types/manifest.py` for the ingest result manifest, and
+`serialize_controlplane` in
+`src/firecube/core/archive/tensogram/controlplane_codec.py` for the Tensogram
+control-plane payload. This file states no contract version number.
 
 ## Git Tags
 
 Release tags use a leading `v`, for example `v0.1.1`.
 
-Package metadata never includes the `v` prefix. For a tag pipeline,
-`CI_COMMIT_TAG` should equal `v` plus the package version.
+Package metadata never includes the `v` prefix. The publish workflow
+(`.github/workflows/publish.yml`) fails unless the release tag equals `v` plus
+the package version.
 
 The GitHub project should protect `v*` tags so only maintainers can create
 release tags.
@@ -53,7 +55,8 @@ make release VERSION=0.1.1
 
 The Makefile checks that `VERSION` matches `pyproject.toml`, the working tree is
 clean, the current branch is `main`, local `main` matches `origin/main`, and the
-release tag does not already exist.
+release tag exists neither locally nor on the remote. `make release` then
+creates the annotated tag and pushes it.
 
 ## Pre-1.0 SemVer
 
@@ -73,7 +76,10 @@ The SemVer compatibility surface includes:
 - Plugin contract types and attributes, including `BaseIngestor`,
   `PipelineResult`, `OutputPaths`, `ResultMetrics`, `PRODUCT_NAME`, and
   `firecube_core_min_version`.
-- Public Python imports from `firecube.ingestor.api` and `firecube.core.api`.
+- Public Python imports from `firecube`, `firecube.plugin_sdk` and
+  `firecube.errors`, and from the optional `firecube.ingestor.extensions`. The
+  modules `firecube.ingestor.api` and `firecube.core.api` are deprecated, warn,
+  and are removed in v0.2.0 (`plans/TODO.md`, "Remove firecube.ingestor.api and firecube.core.api").
 - `firecube.__version__` and `firecube.ingestor.__version__`.
 - Config keys consumed by the CLI, runtime, and plugins.
 - Manifest and control-plane schemas, which also carry their own schema versions.
@@ -85,12 +91,10 @@ Internal modules remain internal unless exported through those public surfaces.
 
 Tool versions are not Firecube product versions.
 
-- Python compatibility is controlled by `requires-python`, local interpreter
-  setup, CI images, and container base images.
+- Python compatibility is controlled by `requires-python` in `pyproject.toml`
+  and the Python version of the CI workflows.
 - uv, Ruff, pytest, MkDocs, and related tools are controlled by dependency
-  constraints, CI images, and `uv.lock`.
-- OCI image tags and labels describe a built artifact. They must not become a
-  second source of truth for the Firecube package version.
+  constraints and `uv.lock`.
 
 ## Release Checks
 
@@ -98,7 +102,7 @@ At minimum, a release must verify:
 
 - `uv sync --locked --extra test --group docs`
 - `uv run ruff check .`
-- `uv run ruff format --check`
+- `uv run ruff format --check .`
 - `uv run pyright`
 - `uv run pytest --strict-deps -q --tb=short -W error::DeprecationWarning`
 - `uv run pytest --strict-deps -m "not slow and not s3 and not race" --cov=firecube --cov-report=term-missing --cov-report=xml -q`
@@ -107,9 +111,9 @@ At minimum, a release must verify:
 - `uv build`
 - `uv run --with twine twine check dist/*`
 
-Container release builds should receive the bare package version as
-`--build-arg PACKAGE_VERSION=<version>`. The image tag may be `v<version>`, but the OCI
-`org.opencontainers.image.version` label should use the bare package version.
+The lane commands are stated in `plans/TEST.md`. The coverage command uses the
+`-m` filter of the quality gate in `.github/workflows/publish.yml`; unlike the CI
+`test` job, that filter also selects the `docs_static` and `snapshot` tests.
 
 Before tagging, scan for stale hardcoded package-version references and audit
 schema/contract version constants. Contract versions must change only when their
@@ -117,26 +121,27 @@ own persisted format or machine-readable output contract changes.
 
 ## Changelog
 
-Maintain `CHANGELOG.md` using Keep a Changelog format.
+Maintain `CHANGELOG.md` in the Keep a Changelog format that
+`.prompts/docs-policy.md`, section 8, states: its headings, their order, and
+what an entry may not hold.
 
-Each release entry should be placed below `[Unreleased]` with a dated header,
-for example `## [0.1.1] - 2026-06-10`. Draft it from `git log
-<previous-tag>..HEAD --oneline`, grouped into Added, Changed, Fixed, Removed,
-Migration Notes, and Stats sections as applicable.
+Each release entry is placed below `[Unreleased]` with a dated header, for
+example `## [0.1.1] - 2026-06-10`. Draft it from
+`git log <previous-tag>..HEAD --oneline`.
 
-The Stats section should use measured release-check output, including pytest
-test counts, coverage percentage, docs build result, and package/container build
-result when available. Do not invent missing stats.
+The check results (pytest test counts, coverage percentage, docs build result,
+and package build result when available) belong in the release report and the
+release notes, not in `CHANGELOG.md`. Do not invent missing results.
 
-## Tag Pipeline
+## Publishing
 
-Tag pipelines validate that `CI_COMMIT_TAG` equals `v` plus the package version.
-They build, scan, patch, smoke-test, and push the container image tagged as
-`v<version>`.
-
-GitHub Releases are created manually from the matching `CHANGELOG.md` entry for
-now. Include the pushed container image reference in the release notes.
+No workflow creates the GitHub Release. Create it from the matching
+`CHANGELOG.md` entry after the tag is pushed. Publishing the release starts
+`.github/workflows/publish.yml`, which runs the quality gate, checks the tag
+against the package version, builds the distributions, runs `twine check` and
+publishes to PyPI. It also starts `.github/workflows/docs-deploy.yml`.
 
 ## Tag Signing
 
-Signed release tags are encouraged. CI does not require signed tags.
+Signed release tags are encouraged. `make tag` creates an annotated tag that is
+not signed, and CI does not require signed tags.

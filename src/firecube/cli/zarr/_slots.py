@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import click
 
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._command_schemas import resolve_product_name
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import exit_with_error, render
@@ -42,22 +43,19 @@ from firecube.cli._uri_policy import (
     apply_smart_default,
     parse_and_validate_uri,
 )
-from firecube.cli.zarr._common import _configure_ingestor_for_cli
+from firecube.cli.zarr._common import plugin_options, removed_key_as_usage_error
 from firecube.core.errors import Message, Operation, Placeholder
 from firecube.ingestor.registry import loader as ingestor_loader
 from firecube.ingestor.registry.loader import discover_ingestors
 from firecube.ingestor.runtime import slot_plan
 from firecube.ingestor.templates.direct_zarr import DirectZarrIngestor
-from firecube.operations import StorageDriverConfig, open_product, plan_slots
-from firecube.sdk import ExecutionParams
 
 if TYPE_CHECKING:
-    from firecube.core.config import StorageConfig
+    from firecube import GroupSlotPlan
     from firecube.ingestor.runtime.slot_plan import (
         SlotPlanBlockedError,
         SlotPlanCeilingError,
     )
-    from firecube.operations import GroupSlotPlan
 
 #: Plan JSON schema version. Independent of control-plane SCHEMA_VERSION.
 PLAN_SCHEMA_VERSION = "v1"
@@ -271,53 +269,30 @@ def slots(
         )
     )
     identity = product.identity
-    chunk_manager = product.manager
 
-    ingestor = ingestor_cls(chunk_manager=chunk_manager) if sources else ingestor_cls()
-
-    if not isinstance(ingestor, DirectZarrIngestor):
+    if not issubclass(ingestor_cls, DirectZarrIngestor):
         raise click.ClickException(
             f"Plugin '{plugin}' does not support slot-range planning. "
             "This command is available for plugins that write Zarr stores in parallel."
         )
     with _suppress_logger_warnings("firecube.registry"):
-        plugin_ctx = _configure_ingestor_for_cli(
-            ingestor,
-            target=target,
-            options=option,
-            input_filters=input_filters,
-            stac_search=stac_search,
-            sources=sources,
-            run_id="zarr-slots",
-            execution=ExecutionParams(write_mode=write_mode, slot_size=slot_size),
-        )
-
-    def coverage_storage_config() -> StorageConfig:
-        # Built as before the move: no `anonymous` override, unlike `storage_config`.
-        return get_storage_config(
-            ctx,
-            overrides={
-                "storage_type": storage_type,
-                "storage_driver": resolved_storage_driver,
-            },
-            cache=False,
-        )
+        options = plugin_options(ingestor_cls, option)
 
     try:
-        plans = plan_slots(
-            product,
-            ingestor,
-            plugin_ctx=plugin_ctx,
-            plugin_name=plugin,
-            storage_config=storage_config,
-            coverage_storage_config=coverage_storage_config,
-            input_data=sources or None,
-            slot_size=slot_size,
-            resume=not no_resume,
-            allow_above_ceiling=yes_i_really_mean_it,
-            alignment_warnings=output_format != "json",
-            warn=_warn_stderr,
-        )
+        with removed_key_as_usage_error():
+            plans = product.zarr.slots(
+                plugin,
+                write_mode=write_mode,
+                options=options,
+                input_data=sources,
+                input_filters=input_filters,
+                stac_search=stac_search,
+                slot_size=slot_size,
+                resume=not no_resume,
+                allow_above_ceiling=yes_i_really_mean_it,
+                alignment_warnings=output_format != "json",
+                warn=_warn_stderr,
+            )
     except slot_plan.SlotPlanBlockedError as exc:
         exit_with_error(render(_blocked_refusal(exc, target)), ExitCode.CHECK_FAILED)
     except slot_plan.SlotPlanCeilingError as exc:
@@ -369,7 +344,7 @@ def _blocked_refusal(exc: SlotPlanBlockedError, target: str) -> Message:
         "Remediation: preview with "
         "`{preview}`, "
         "then commit with `--yes-i-really-mean-it` and re-ingest using `firecube ingest ... --option force_reingest=true`. "
-        "See docs/operations/parallel-zarr-writes.md#recover-a-blocked-plan.",
+        "See docs/operations/parallel-writes/fix-refused-slot-range.md.",
         details=details,
         preview=Operation(
             "delete_span",

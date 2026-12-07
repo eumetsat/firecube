@@ -33,6 +33,9 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.core.archive.tensogram.converter import zarr_to_tgm
+from firecube.core.controlplane import ChunkManager
+from tests.helpers.ledger import ledger_entries
+from tests.helpers.storage import make_test_binding
 
 
 def _local_env(tmp_path: str) -> dict[str, str]:
@@ -40,6 +43,7 @@ def _local_env(tmp_path: str) -> dict[str, str]:
 
 
 _LOCAL_STORAGE_FLAGS = ["--storage-type", "local", "--storage-driver", "fsspec"]
+_TGM_CREATE_FLAGS = [*_LOCAL_STORAGE_FLAGS, "--archive-format", "tensogram"]  # zip is the default
 _RESTORE_FLAGS = [*_LOCAL_STORAGE_FLAGS, "--product-name", "restored.zarr"]  # label-less archives
 
 
@@ -114,7 +118,7 @@ def test_full_archive_restore_cycle(tmp_path):
     tgm_uri = f"file://{tgm}"
     result = runner.invoke(
         cli,
-        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert result.exit_code == 0, f"archive create failed: {result.output}"
@@ -195,6 +199,8 @@ def test_archive_time_range_subsetting(tmp_path):
             *_LOCAL_STORAGE_FLAGS,
             "--start-date",
             "2024-01-04",
+            "--archive-format",
+            "tensogram",
             "--end-date",
             "2024-01-07",
         ],
@@ -236,7 +242,7 @@ def test_archive_variable_selection(tmp_path):
             src_uri,
             "--archive",
             f"file://{tgm}",
-            *_LOCAL_STORAGE_FLAGS,
+            *_TGM_CREATE_FLAGS,
             "--variables",
             "FWI",
         ],
@@ -271,7 +277,7 @@ def test_multigroup_archive_restore_cycle(tmp_path):
     tgm_uri = f"file://{tgm}"
     result = runner.invoke(
         cli,
-        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert result.exit_code == 0, result.output
@@ -320,7 +326,7 @@ def test_group_filter_archives_single_group(tmp_path):
             src_uri,
             "--archive",
             f"file://{tgm}",
-            *_LOCAL_STORAGE_FLAGS,
+            *_TGM_CREATE_FLAGS,
             "--group",
             "GroupA",
         ],
@@ -368,7 +374,7 @@ def test_chunk_fidelity_preserved_on_restore(tmp_path):
     tgm_uri = f"file://{tgm}"
     create_result = runner.invoke(
         cli,
-        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert create_result.exit_code == 0, create_result.output
@@ -386,7 +392,7 @@ def test_chunk_fidelity_preserved_on_restore(tmp_path):
 
 
 def _archive_cli(tmp_path, *args):
-    flags = _RESTORE_FLAGS if args[0] == "restore" else _LOCAL_STORAGE_FLAGS
+    flags = _RESTORE_FLAGS if args[0] == "restore" else _TGM_CREATE_FLAGS
     result = CliRunner().invoke(cli, ["archive", *args, *flags], env=_local_env(tmp_path))
     assert result.exit_code == 0, result.output
 
@@ -425,13 +431,21 @@ def test_remote_grouped_restore_refreshes_existing_root_snapshot(tmp_path):
 
 
 @pytest.mark.integration
-def test_archive_without_controlplane_warns_and_succeeds(
-    tmp_path,
-    caplog: pytest.LogCaptureFixture,
-):
+def test_archive_without_controlplane_warns_and_succeeds(tmp_path):
     import zarr
 
-    caplog.set_level(logging.WARNING, logger="firecube.core.archive.tensogram.converter")
+    # The command rebuilds the root handlers (observability/logging.py), which
+    # removes pytest's caplog handler. Attach a handler to the converter's own
+    # logger instead; a logger's handlers survive a root reconfiguration.
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    converter_logger = logging.getLogger("firecube.core.archive.tensogram.converter")
+    collector = _Collect(level=logging.WARNING)
+    converter_logger.addHandler(collector)
     src = str(tmp_path / "nocp.zarr")
     src_uri = f"file://{src}"
     store = zarr.open_group(src, mode="w")
@@ -441,26 +455,29 @@ def test_archive_without_controlplane_warns_and_succeeds(
     tgm = str(tmp_path / "nocp.tgm")
     runner = CliRunner()
     env = _local_env(tmp_path)
-    result = runner.invoke(
-        cli,
-        [
-            "archive",
-            "create",
-            "--target",
-            src_uri,
-            "--archive",
-            f"file://{tgm}",
-            *_LOCAL_STORAGE_FLAGS,
-        ],
-        env=env,
-    )
+    try:
+        result = runner.invoke(
+            cli,
+            [
+                "archive",
+                "create",
+                "--target",
+                src_uri,
+                "--archive",
+                f"file://{tgm}",
+                *_TGM_CREATE_FLAGS,
+            ],
+            env=env,
+        )
+    finally:
+        converter_logger.removeHandler(collector)
 
     assert result.exit_code == 0, result.output
     assert (tmp_path / "nocp.tgm").exists()
     assert any(
         "No .firecube/ found" in record.getMessage()
         and "archiving data only" in record.getMessage()
-        for record in caplog.records
+        for record in records
     )
 
     info = runner.invoke(cli, ["archive", "info", "--archive", f"file://{tgm}"], env=env)
@@ -488,7 +505,7 @@ def test_archive_info_shows_groups(tmp_path):
     tgm_uri = f"file://{tgm}"
     create_result = runner.invoke(
         cli,
-        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src_uri, "--archive", tgm_uri, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert create_result.exit_code == 0, create_result.output
@@ -532,7 +549,7 @@ def test_repro_tgm_root_label(tmp_path):
 
     created = runner.invoke(
         cli,
-        ["archive", "create", "--target", src.as_uri(), "--archive", tgm, *_LOCAL_STORAGE_FLAGS],
+        ["archive", "create", "--target", src.as_uri(), "--archive", tgm, *_TGM_CREATE_FLAGS],
         env=env,
     )
     assert created.exit_code == 0, created.output
@@ -560,3 +577,64 @@ def test_repro_tgm_explicit_root_restore_keeps_control_plane(tmp_path):
 
     assert claim.exists()
     assert (rest / "zarr.json").exists()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("clock_skew", [False, True], ids=["clock-in-order", "clock-reversed"])
+def test_tensogram_order_restore_folds_the_history_as_the_source_did(
+    tmp_path, monkeypatch, clock_skew
+):
+    """A restore replays the runs of a history with a force_reingest and a delete in number order.
+
+    The ids sort against the order of the runs, so a restore that replays them in key order
+    numbers `aa-third` before `zz-first`. With `clock_skew` the `completed_at` of the three
+    runs is reversed (hosts with skewed clocks), so a restore that replays by time numbers
+    `aa-third` before `zz-first` as well.
+    """
+    plugin, src, rest = (
+        "direct_zarr_capable_test_plugin",
+        tmp_path / "src.zarr",
+        tmp_path / "rest.zarr",
+    )
+    store = [*_LOCAL_STORAGE_FLAGS, "--write-mode", "direct"]
+    target = ["--target", src.as_uri(), "--product-name", "p"]
+    runner = CliRunner()
+
+    def run(*args):
+        assert runner.invoke(cli, list(args), env=_local_env(tmp_path)).exit_code == 0
+
+    run("zarr", "preallocate", plugin, *target, *store)
+    ids = iter(["zz-first", "mm-second", "aa-third"])
+    monkeypatch.setattr("firecube._api.ingest.ensure_run_id", lambda **_: next(ids))
+    ingest = ["ingest", plugin, "--input-data", "file:///tmp", "--option", "no_progress=true"]
+    for first, last, options in ((0, 100, []), (100, 200, []), (100, 200, ["force_reingest=true"])):
+        flags = [a for option in options for a in ("--option", option)]
+        run(*ingest, *flags, *target, "--slot-start", str(first), "--slot-end", str(last), *store)
+    deleted = _spans(src)[0].key
+    run(
+        "chunks", "delete", "--target", src.as_uri(), "--pattern", deleted, "--yes-i-really-mean-it"
+    )
+    if clock_skew:
+        for rank, run_id in enumerate(["zz-first__slot=0-100", "mm-second__slot=100-200", "aa-third__slot=100-200"]):  # fmt: skip
+            meta_path = src / ".firecube" / "runs" / run_id / "run.json"
+            meta = json.loads(meta_path.read_text())
+            meta_path.write_text(json.dumps({**meta, "completed_at": 2e9 - 100 * rank}))
+    tgm = (tmp_path / "a.tgm").as_uri()
+    _archive_cli(tmp_path, "create", "--target", src.as_uri(), "--archive", tgm)
+    run("archive", "restore", "--archive", tgm, "--target", rest.as_uri(), *_LOCAL_STORAGE_FLAGS)
+
+    def order(path):
+        return [e["run_id"] for e in ledger_entries(path) if e["kind"] == "complete"]
+
+    folded = [sorted(((s.meta or {})["run_id"], s.slot_ranges) for s in _spans(p)) for p in (src, rest)]  # fmt: skip
+    assert folded[1] == folded[0]
+    active = ["zz-first__slot=0-100", "aa-third__slot=100-200"]
+    assert {run_id for run_id, _ in folded[0]} == set(active)
+    assert [i for i in order(src) if i in active] == active
+    assert [i for i in order(rest) if i in active] == active
+
+
+def _spans(path):
+    binding = make_test_binding(path.parent, product=path.name, label="p")
+    manager = ChunkManager(binding=binding, workspace=path.parent / f"ws-{path.name}")
+    return manager.list_spans(product="p", chunk_type="span")

@@ -46,10 +46,14 @@ import boto3
 import numpy as np
 import pytest
 import xarray as xr
+import zarr
 from moto.server import ThreadedMotoServer
 
 from firecube.core.config import StorageConfig
 from firecube.core.credentials import Credentials
+from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
+from firecube.core.filesystem.obstore_backend import ObstoreFilesystem
+from firecube.core.filesystem.protocol import PreconditionFailed
 from firecube.core.filesystem.store_factory import create_zarr_store
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
@@ -57,7 +61,11 @@ from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
 from tests.integration._staged_helpers import (
+    after_merge_read,
+    check_staged_resume_keeps_stored_slots,
     generate_days,
+    probe_ingest,
+    record_compare_replace,
     run_staged_ingest,
     s3_env,
 )
@@ -244,3 +252,64 @@ def test_staged_seed_publish_preserves_s3_target(
         f"Staged workspace residue leaked into promoted S3 target: "
         f"{[k for k in found if '.firecube/staged/' in k][:5]}"
     )
+
+
+# The CLI runs in this process and s3fs caches listings: each test uses a product key of its own.
+
+
+def test_s3_staged_resume_over_partly_stored_chunk_keeps_stored_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, moto_s3_endpoint: str, s3_bucket: Any
+) -> None:
+    del s3_bucket
+    target_uri = f"s3://{_BUCKET}/{tmp_path.name}.zarr"
+
+    def open_values() -> zarr.Array:
+        handle = create_zarr_store(
+            uri=target_uri, storage_config=_s3_storage_config(moto_s3_endpoint), mode="r"
+        )
+        return zarr.open_array(path="data/values", mode="r", zarr_format=3, **handle.zarr_kwargs())
+
+    records_driver = StorageDriverConfig.from_storage_config(_s3_storage_config(moto_s3_endpoint))
+    check_staged_resume_keeps_stored_slots(
+        monkeypatch,
+        target_uri,
+        open_values,
+        records_driver,
+        env=_s3_env(moto_s3_endpoint),
+    )
+
+
+@pytest.mark.parametrize("driver", ["fsspec", "obstore"])
+def test_s3_promotion_refuses_a_merged_chunk_changed_after_the_merge_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    moto_s3_endpoint: str,
+    s3_bucket: Any,
+    driver: str,
+) -> None:
+    """A peer overwrites the chunk after the merge read it; the store's answer is the refusal."""
+    product_key = f"{tmp_path.name}.zarr"
+    target_uri = f"s3://{_BUCKET}/{product_key}"
+    cli = {"driver": driver, "env": _s3_env(moto_s3_endpoint)}
+    stored = {slot: 10.0 + slot for slot in range(24)}
+    first = probe_ingest(monkeypatch, target_uri, stored, write_mode="direct", **cli)
+    assert first.exit_code == 0, f"{first.output[-700:]}{first.exception!r}"
+    chunk = "data/values/c/0/0"
+
+    def interleave() -> None:
+        s3_bucket.put_object(Bucket=_BUCKET, Key=f"{product_key}/{chunk}", Body=b"interleaved")
+
+    filesystem = {"fsspec": FsspecFilesystem, "obstore": ObstoreFilesystem}[driver]
+    fired = after_merge_read(monkeypatch, filesystem, chunk, interleave)
+    puts = record_compare_replace(monkeypatch, filesystem, chunk)
+    resumed = {slot: 100.0 + slot for slot in range(48)}
+    result = probe_ingest(monkeypatch, target_uri, resumed, write_mode="staged", resume=True, **cli)
+
+    text = f"{result.output}{result.exception}"
+    refused_in_part = "written only in part" in text
+    assert not refused_in_part, f"refused for the wrong reason: {text[-700:]}"
+    assert chunk in text, text[-700:]
+    assert len(fired) == 1, "the merge never read the chunk through read_snapshot"
+    assert puts[-1:] == [PreconditionFailed], "the chunk's conditional replace was not refused"
+    stored_chunk = s3_bucket.get_object(Bucket=_BUCKET, Key=f"{product_key}/{chunk}")
+    assert stored_chunk["Body"].read() == b"interleaved"

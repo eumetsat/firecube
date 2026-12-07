@@ -208,7 +208,7 @@ class _RelayIngestor(_mixed_plugin_module.MixedBoundedUnboundedTestIngestor):
     PRODUCT_NAME = "mixed_later_bounded_test"
 
     def index_spec(self, ctx: Any) -> Any:
-        from firecube.sdk import IndexSpec, RegularTimeAxis
+        from firecube.plugin_sdk import IndexSpec, RegularTimeAxis
 
         return IndexSpec(
             name="mixed_later_bounded_v1",

@@ -4,7 +4,7 @@ Validation strategy. The rules below are blocking — a change that violates the
 
 This file defines how tests are invoked, skipped, and marked. Test quality
 standards live in [TESTING_STANDARDS.md](TESTING_STANDARDS.md): behavior-first
-test design, static-test limits, snapshot policy, and the suite overhaul plan.
+test design, static-test limits, and snapshot policy.
 Known high-risk coverage gaps are tracked in [TEST_GAPS.md](TEST_GAPS.md).
 
 ## Test Policy
@@ -26,6 +26,7 @@ Each mechanism has a specific purpose. Use the right one, and always supply a re
 - **Platform-specific**: test only runs on Linux, macOS, or Windows.
 - **Hardware-specific**: requires GPU, specific CPU features, or a particular filesystem.
 - **External service unavailable**: live S3 or network endpoint not reachable in the current environment.
+- **Operator opt-in to an external endpoint**: `FIRECUBE_OBJSTORE_URL` names the endpoint the operator chose. A test that needs that endpoint skips when the variable is unset, for example `test_remote_open_time` in `tests/integration/test_open_time_default_reader.py`. When the variable is set, `tests/conftest.py` leaves `AWS_ENDPOINT_URL` untouched, and `test_suite_runs_with_a_dead_ambient_aws_endpoint` skips because it asserts the dead endpoint.
 
 **Missing optional Python packages is NOT a legitimate skip reason.** Install them via `uv sync --extra test` and run with `--strict-deps` in CI. A silent skip on a missing dep is a hidden regression.
 
@@ -39,33 +40,36 @@ them; when a command changes here, change those copies and
 `.github/workflows/` with it. Run from the repository root after
 `uv sync --extra test` and `uv pip install -e tests/fixtures/firecube_test_plugins`.
 
-| Lane | Command | Collected |
-|---|---|---|
-| Fast behavior (primary gate; CI `test` job adds `-n auto` and coverage) | `uv run pytest --strict-deps -m "not slow and not s3 and not docs_static and not snapshot and not race" -q --tb=short` | 3634 |
-| Docs/static drift (CI `docs` job first runs `uv run mkdocs build --strict --site-dir /tmp/firecube-mkdocs-check`) | `uv run pytest --strict-deps -m "docs_static or snapshot" -q --tb=short` | 38 |
-| Extended storage (S3) | `uv run pytest --strict-deps -m "s3 and not race" -q --tb=short` | 37 |
-| Slow | `uv run pytest --strict-deps -m "slow and not race" -q --tb=short` | 3 |
-| Full run before merge or release | `uv run pytest --strict-deps -q --tb=short -W error::DeprecationWarning` | 3711 |
-| Race (red by design, explicit only) | `uv run pytest -m race` | 30 |
+| Lane | Command |
+|---|---|
+| Fast behavior (primary gate; the CI `test` job adds `-n auto` and coverage) | `uv run pytest --strict-deps -m "not slow and not s3 and not docs_static and not snapshot and not race" -q --tb=short` |
+| Docs/static drift (the CI `docs` job first runs `uv run mkdocs build --strict --site-dir /tmp/firecube-mkdocs-check`) | `uv run pytest --strict-deps -m "docs_static or snapshot" -q --tb=short` |
+| Extended storage (S3) | `uv run pytest --strict-deps -m "s3 and not race" -q --tb=short` |
+| Slow | `uv run pytest --strict-deps -m "slow and not race" -q --tb=short` |
+| Full run before merge or release | `uv run pytest --strict-deps -q --tb=short -W error::DeprecationWarning` |
+| Race (red by design, explicit only) | `uv run pytest -m race` |
 
-Counts are `--collect-only` totals at the time of writing and move with the
-suite; the commands do not.
+The table holds no test counts, because they change with every commit. To
+count a lane, run its command with `--collect-only` added and read the last
+line, for example `uv run pytest --strict-deps -m "slow and not race" --collect-only`.
+
+`tests/conftest.py` sets `AWS_ENDPOINT_URL` to the unreachable local address `http://127.0.0.1:9` for every run. A client that ignores the settings of a product then fails instead of finding a server. A test that needs the default endpoint requests the fixture `uses_default_aws_endpoint`. If `FIRECUBE_OBJSTORE_URL` is set, `tests/conftest.py` leaves `AWS_ENDPOINT_URL` untouched (see the skip reasons above).
 
 The `--strict-deps` flag (registered in `tests/conftest.py`) causes pytest collection to **FAIL** with `pytest.UsageError` if a required test-extra package is missing. This catches dependency drift at collection time instead of producing silent skips. This is the canonical list; it mirrors the guard in `tests/conftest.py`: `trollsift`, `tensogram`, `obstore`, `moto`, `healpix-geo`, `griffe` (installed by the `griffelib` package) and `pystac-client`, plus `moto.server` (the `moto[server]` extra, which provides `ThreadedMotoServer`).
 
 `pyproject.toml` sets `addopts = "-ra -q --strict-markers -m 'not race'"`. A CLI
 `-m` expression REPLACES that `-m 'not race'` filter, so every explicit `-m`
 invocation other than the race lane must carry `and not race` itself wherever a
-race test could match the expression; omitting it there runs the red-by-design
-race characterization and fails the lane. An explicit `-m` filter replaces the
-default exclusion and can select race tests: a negative expression such as
-`not slow` matches the race tests, because they carry neither `s3` nor
-`slow`. Invocations
-without `-m` (the full run, `uv run pytest -q`) keep the `addopts` filter.
+race test could match the expression. A negative expression such as `not slow`
+matches the race tests, because they carry neither `s3` nor `slow`; omitting
+`and not race` runs the red-by-design race characterization and fails the lane.
+Invocations without `-m` (the full run, `uv run pytest -q`) keep the `addopts`
+filter.
 
-The fast lane is the primary behavior gate for agentic workloads. The docs/static
-lane runs separately so its failures do not drown out behavioral regressions.
-CI also runs `uv run pyright` before the tests.
+The fast lane is the primary behavior gate. The docs/static lane runs
+separately so its failures do not drown out behavioral regressions. CI runs
+`uv run ruff check .` and `uv run ruff format --check .` in a `lint` job and
+`uv run pyright` in a `typecheck` job.
 
 ## Local Dev Invocation
 
@@ -96,15 +100,15 @@ uv run pytest tests/unit/test_chunk_manager.py -q
 | `race` | Red-by-design characterization of a known legacy race; excluded from the default lane and all CI lanes. Run explicitly via `-m race`. |
 | `gate` | Deterministic concurrency-invariant gates (e.g. coordinate-materialization serialization). Run in the default lane; use `-m gate` to run them alone. |
 | `concurrency` | Tests parallel/concurrent behaviour |
-| `benchmark` | Remote-reader timing check: the one test carrying it, `test_remote_open_time` in `tests/integration/test_open_time_default_reader.py`, opens the store at `FIRECUBE_OBJSTORE_URL` with default reader settings and asserts elapsed time within a budget; it skips when `FIRECUBE_OBJSTORE_URL` is unset, so it skips in the fast lane unless that variable is set |
+| `benchmark` | Remote-reader timing check; skips unless `FIRECUBE_OBJSTORE_URL` is set |
 
-`pyproject.toml` registers these 13 markers. `--strict-markers` is on, so an unregistered marker is a collection error.
+`pyproject.toml` registers the markers. `--strict-markers` is on, so an unregistered marker is a collection error.
 
 Mark tests at definition time. Unmarked tests are still collected; markers exist to let you filter, not to gate collection.
 
 ## Red-by-Design Tests
 
-Tests marked `race` are intentionally RED: they characterize the legacy per-slot write path losing updates in dense coordinate chunks, as an executable record of why the managed-coordinate path exists. They are excluded from the default lane via the `addopts` `-m 'not race'` filter in `pyproject.toml` and from the CI/publish `-m` filters (see [Lanes](#lanes)); run them explicitly with `uv run pytest -m race`, and do not "fix" them to green. `gate` tests are the opposite: always green, run in the default lane, and assert the invariants the fix guarantees (e.g. no overlapping materialization-run intervals).
+Tests marked `race` are intentionally RED: they characterize the legacy per-slot write path losing updates in dense coordinate chunks. They are excluded from the default lane via the `addopts` `-m 'not race'` filter in `pyproject.toml` and from the CI and publish `-m` filters (see [Lanes](#lanes)); run them explicitly with `uv run pytest -m race`, and do not "fix" them to green. `gate` tests are the opposite: always green, run in the default lane, and assert the invariants the fix guarantees (e.g. no overlapping materialization-run intervals).
 
 ## Integration Test Fixture Plugins
 
@@ -139,7 +143,7 @@ contract. Do not weaken these tests to unblock unrelated work.
 Current invariant suites include:
 
 - `tests/architecture/` — repository-wide architecture and storage-flow rules.
-- `tests/architecture/test_cli_boundary.py` — CLI boundary: no Click, `firecube.cli` or CLI command text below `cli/`, no private module imported by `cli/`, a 500-line ceiling per `cli/` module. Tagged allowlists; a stale row fails.
+- `tests/architecture/test_cli_boundary.py` — CLI boundary: no Click, `firecube.cli` or CLI command text outside `cli/`, no private module imported by `cli/`, a line ceiling per `cli/` module (`CLI_MODULE_LINE_CEILING`), and `cli/` imports only the public surface. Tagged allowlists; a stale row fails.
 - `tests/sdk/test_plugin_contract.py` — public plugin import-surface contract.
 - `tests/unit/test_no_raw_fsspec_usage.py` — write-domain storage boundary, and live metadata reads (`test_zarr_metadata_opens_read_live_metadata`: Zarr opens pass `use_consolidated=False` or `consolidated=False`; tagged rows, a stale row fails).
 - `tests/unit/test_observability_boundaries.py` — OpenTelemetry, Prometheus, and logging boundaries.
@@ -147,12 +151,6 @@ Current invariant suites include:
 Use `@pytest.mark.architecture` for new repository-boundary tests and
 `@pytest.mark.contract` for public SDK, plugin, CLI, or persisted-format
 contracts.
-
-## Historical Evidence
-
-`plans/DONE.md` is an evidence log. Do not rewrite old verification commands to
-match current policy. New DONE entries should use the current checks, but old
-entries must remain historically accurate unless they are factually wrong.
 
 ## Pre-merge Checklist
 
@@ -163,6 +161,5 @@ Before marking a change done:
 - [ ] The full run (`-W error::DeprecationWarning`) passes
 - [ ] No new `pytest.skip(...)` calls without a legitimate reason (platform, hardware, or external service)
 - [ ] No new raw `fsspec.filesystem(...)` calls outside the allowlist in `tests/unit/test_no_raw_fsspec_usage.py`
-- [ ] `uv run ruff check .` clean
+- [ ] `uv run ruff check .` and `uv run ruff format --check .` clean
 - [ ] `uv run pyright` clean
-- [ ] LSP diagnostics clean on changed files

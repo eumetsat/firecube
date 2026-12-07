@@ -1,6 +1,5 @@
 ---
 description: Audit Firecube error paths and make failures actionable
-agent: build
 ---
 
 # Improve Error Handling
@@ -61,7 +60,7 @@ Perform a comprehensive error-handling audit across the requested Firecube area.
 3. Classify each issue: crash, silent failure, poor message, leaked secret, wrong exception type, missing test, or docs drift.
 4. Fix only if the user requested implementation; otherwise produce a plan.
 5. Add focused tests for changed error paths.
-6. Run focused tests, then `uv run ruff check .` and `uv run pyright`.
+6. Run focused tests, then `uv run ruff check .`, `uv run ruff format --check .` and `uv run pyright`.
 
 ## Report Format
 

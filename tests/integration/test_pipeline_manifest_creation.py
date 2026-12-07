@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +22,12 @@ import xarray as xr
 
 from firecube.core.controlplane import ChunkManager
 from firecube.core.storage.uri import StorageUri
-from firecube.sdk import ExecutionParams, GenericZarrIngestor, PluginContext, register_ingestor
+from firecube.plugin_sdk import (
+    ExecutionParams,
+    GenericZarrIngestor,
+    PluginContext,
+    register_ingestor,
+)
 from tests.helpers.storage import make_test_binding, make_test_context
 
 
@@ -74,7 +80,7 @@ def test_pipeline_manifest_creation(tmp_path, pipeline_workers):
     control_root = output_path / ".firecube"
     assert control_root.exists(), f"Control root not found at {control_root}"
     assert (control_root / "schema.json").exists()
-    assert not (control_root / "compact" / "LATEST.json").exists()
+    assert not (control_root / "checkpoint" / "_hint.json").exists()
 
     runs_dir = control_root / "runs"
     assert any(runs_dir.iterdir()), "Expected at least one run WAL directory"
@@ -82,8 +88,9 @@ def test_pipeline_manifest_creation(tmp_path, pipeline_workers):
     manager = ChunkManager(
         binding=make_test_binding(target_dir.parent), workspace=tmp_path / "cm-work"
     )
-    rebuild = manager.rebuild_compact(target_dir.name)
+    manager.write_checkpoint(target_dir.name)
 
-    assert rebuild["records"] >= 1
-    assert (control_root / "compact" / "LATEST.json").exists()
-    assert any((control_root / "compact").glob("compact-*.jsonl"))
+    numbers = [int(p.stem) for p in (control_root / "ledger").glob("*/*.json")]
+    hint = json.loads((control_root / "checkpoint" / "_hint.json").read_text(encoding="utf-8"))
+    assert numbers and hint["N"] == max(numbers)
+    assert not (control_root / "compact").exists()

@@ -23,7 +23,7 @@ import zarr
 
 from firecube.ingestor.errors import SchemaSizeMismatchError
 from firecube.ingestor.templates.direct_zarr import _setup_global_zarr_schema
-from firecube.sdk import ZarrArraySpec, ZarrGroupSpec
+from firecube.plugin_sdk import ZarrArraySpec, ZarrGroupSpec
 
 
 def _strategy(store_uri: str) -> SimpleNamespace:

@@ -1,0 +1,81 @@
+/*
+ * Copyright 2025-2026 EUMETSAT
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+:root > *,
+[data-md-color-primary="custom"] {
+  --md-primary-fg-color: #ff5722;
+  --md-primary-fg-color--light: #ff8a65;
+  --md-primary-fg-color--dark: #e64a19;
+  --md-primary-bg-color: #fff;
+  --md-primary-bg-color--light: #ffffffb3;
+  --md-typeset-a-color: #ff5722;
+  --md-footer-bg-color: var(--md-default-bg-color);
+  --md-footer-bg-color--dark: var(--md-default-bg-color);
+  --md-footer-fg-color: var(--md-default-fg-color--light);
+  --md-footer-fg-color--light: var(--md-default-fg-color--light);
+  --md-footer-fg-color--lighter: var(--md-default-fg-color--light);
+}
+
+/* Footer: thin top border, card background, muted text, links on the right. */
+.md-footer {
+  border-top: 0.05rem solid var(--md-default-fg-color--lightest);
+}
+
+.md-footer-meta {
+  background-color: var(--md-footer-bg-color--dark);
+}
+
+.md-footer .md-copyright {
+  flex: 1 1 auto;
+  width: 100%;
+  margin: 0;
+  padding: 0.6rem 0;
+  font-size: 0.675rem;
+  color: var(--md-footer-fg-color--light);
+}
+
+.md-footer .md-copyright__highlight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+  width: 100%;
+  color: var(--md-footer-fg-color--light);
+}
+
+.md-footer .md-copyright nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+
+.md-footer .md-copyright a {
+  color: var(--md-footer-fg-color--light);
+  text-decoration: none;
+}
+
+html .md-footer .md-copyright a:hover,
+html .md-footer .md-copyright a:focus {
+  color: var(--md-primary-fg-color);
+}
+
+@media screen and (max-width: 44.9375em) {
+  .md-footer .md-copyright__highlight {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

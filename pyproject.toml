@@ -1,6 +1,6 @@
 [project]
 name = "firecube"
-version = "0.1.8"
+version = "0.1.9"
 description = "A plugin-driven batch ingestion engine for building and maintaining operational analysis-ready data cubes."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -52,6 +52,9 @@ test = [
     # (tests/sdk/test_api_docs_coverage.py). Also ships with the docs group.
     "griffelib>=2.0",
     "pystac-client>=0.9.0,<0.10",
+    # Opens the generated catalog (tests/integration/test_catalog_intake_anonymous.py).
+    "intake>=2.0.9,<3",
+    "intake-xarray",
 ]
 
 [project.urls]
@@ -64,9 +67,6 @@ Organization = "https://www.eumetsat.int/"
 
 [project.scripts]
 firecube = "firecube.cli.main:cli"
-
-[project.entry-points."firecube.migrations"]
-"firecube:set-attrs" = "firecube.ingestor.runtime.migrations.set_attrs:SetAttrs"
 
 [build-system]
 requires = ["hatchling"]
@@ -92,6 +92,7 @@ docs = [
     "mkdocs-macros-plugin>=1.0,<2.0",
     "mike>=2.1",
     "mkdocs-jupyter>=0.26.3",
+    "mkdocs-redirects>=1.2.3",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -124,6 +125,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # IPython defines _exit_code after a `!command` cell line; ruff cannot see it.
 "docs/showcase/*.ipynb" = ["F821"]
+"docs/getting-started/*.ipynb" = ["F821"]
 
 [tool.ruff.format]
 quote-style = "double"

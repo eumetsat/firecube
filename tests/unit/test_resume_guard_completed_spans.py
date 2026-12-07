@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from firecube.core.controlplane.types import UnfinishedRuns
 from firecube.ingestor.errors import ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
 
@@ -39,8 +40,8 @@ def _make_span(*, ranges=None, group: str | None = None, key: str = "span-1"):
 
 def _make_guard(spans):
     chunk_manager = MagicMock()
-    chunk_manager.list_runs.return_value = []
-    chunk_manager.list_chunks.return_value = spans
+    chunk_manager.unfinished_runs.return_value = UnfinishedRuns(runs=(), unreadable=())
+    chunk_manager.list_spans.return_value = spans
     return ResumeGuard(
         plugin_name="test_product",
         chunk_manager=chunk_manager,
@@ -91,12 +92,11 @@ def test_force_reingest_bypasses_completed_span_check():
 
 
 @pytest.mark.unit
-def test_resume_existing_does_not_bypass_completed_span_check():
+def test_resume_existing_window_over_completed_span_is_not_refused():
     guard = _make_guard([_make_span(ranges=[[0, 99]])])
-    with pytest.raises(ResumeConflictError):
-        guard.enforce(
-            ctx=_make_ctx(resume_existing=True), product="P", slot_range=(0, 100), slot_group=None
-        )
+    guard.enforce(
+        ctx=_make_ctx(resume_existing=True), product="P", slot_range=(0, 100), slot_group=None
+    )
 
 
 @pytest.mark.unit

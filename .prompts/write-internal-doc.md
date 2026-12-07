@@ -1,6 +1,5 @@
 ---
 description: Create or rewrite Firecube internal architecture documentation
-agent: build
 ---
 
 # Write Internal Documentation

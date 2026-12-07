@@ -25,10 +25,14 @@ leaving the store with zarr's implicit default codec pipeline.
 Every test drives the full CLI (no direct ``ZarrTemplateConfig``
 construction, no in-process ``run()`` calls) and inspects
 ``arr.metadata.codecs`` on the resulting store.
+
+The stale consolidated image test also lives here: it needs the same CLI helper and
+fixture plugin, and no other DirectZarr integration module drives ``firecube ingest``.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, cast
 
@@ -158,3 +162,46 @@ def test_malformed_zarr_codecs_fails_clean(tmp_path: Path) -> None:
     assert result.exit_code != 0, result.output
     assert "zarr_codecs" in result.output, result.output
     assert "Traceback" not in result.output, result.output
+
+
+@pytest.mark.parametrize(
+    ("shrunk_to", "warnings"),
+    [(150, 1), (None, 0)],
+    ids=["array-grew", "nothing-grew"],
+)
+def test_ingest_warns_once_about_a_consolidated_image_only_when_an_array_grew(
+    tmp_path: Path, shrunk_to: int | None, warnings: int
+) -> None:
+    """A DirectZarr run that grows an array under a root consolidated image warns once.
+
+    The image in the root ``zarr.json`` keeps the old shape, so a reader that trusts it
+    sees too few slots. A rerun that writes within the stored extent leaves the image
+    true and must stay silent.
+    """
+    store = tmp_path / "out.zarr"
+    first = CliRunner().invoke(cli, _ingest_args(tmp_path))
+    assert first.exit_code == 0, first.output
+    full_rows = zarr.open_array(str(store), path="data/data", mode="r").shape[0]
+    if shrunk_to is not None:
+        zarr.open_array(str(store), path="data/data", mode="r+").resize((shrunk_to, 10))
+    zarr.consolidate_metadata(str(store))
+
+    def image_rows() -> int:
+        image = json.loads((store / "zarr.json").read_text())["consolidated_metadata"]
+        return image["metadata"]["data/data"]["shape"][0]
+
+    rows_in_image = image_rows()
+    rerun = CliRunner().invoke(cli, _ingest_args(tmp_path, ["--option", "force_reingest=true"]))
+    assert rerun.exit_code == 0, rerun.output
+
+    # The CLI reconfigures logging per invocation, so caplog cannot see its records.
+    records = [json.loads(line) for line in rerun.output.splitlines() if line.startswith('{"')]
+    refresh_warnings = [
+        r
+        for r in records
+        if r["level"] == "WARNING" and "zarr metadata consolidate" in r["message"]
+    ]
+    assert len(refresh_warnings) == warnings
+    live = zarr.open_array(str(store), path="data/data", mode="r", use_consolidated=False)
+    assert live.shape[0] == full_rows
+    assert image_rows() == rows_in_image  # the run never refreshed the image

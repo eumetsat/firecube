@@ -32,7 +32,7 @@ from firecube.core.index_spec import (
 )
 from firecube.ingestor.registry import loader as _loader
 from firecube.ingestor.registry.loader import register_ingestor
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     PipelineBatch,
     PluginContext,

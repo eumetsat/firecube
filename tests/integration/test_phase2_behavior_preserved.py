@@ -263,6 +263,6 @@ def test_single_pod_ingest_releases_write_claims(
         workspace=tmp_path,
     )
     try:
-        assert manager.list_claims() == []
+        assert manager.held_claims(product=target_path.name) == ()
     finally:
         manager.close()

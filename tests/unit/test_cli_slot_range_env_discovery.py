@@ -20,9 +20,9 @@ import os
 import pytest
 from click.testing import CliRunner
 
+from firecube.cli._resolve import resolve_slot_window
 from firecube.cli.main import cli
 from firecube.core.errors import SlotWindowError
-from firecube.core.runtime import resolve_slot_window
 
 
 def test_cli_overrides_env() -> None:

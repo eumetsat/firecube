@@ -21,7 +21,7 @@ import pytest
 
 from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.runtime.configure import TierConfigurator
-from firecube.sdk import EngineConfig, IngestContext, discover_input_files
+from firecube.plugin_sdk import EngineConfig, IngestContext, discover_input_files
 
 
 @pytest.fixture

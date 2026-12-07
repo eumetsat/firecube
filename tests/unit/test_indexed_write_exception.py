@@ -50,7 +50,7 @@ def test_indexed_write_compilation_error_contract(subtests: Any, tmp_path: Path)
         assert issubclass(IndexedWriteCompilationError, ValueError)
 
     with table_row(subtests, "exported_from_sdk", tmp_path):
-        from firecube.sdk import IndexedWriteCompilationError as SdkError
+        from firecube.plugin_sdk import IndexedWriteCompilationError as SdkError
 
         assert SdkError is IndexedWriteCompilationError
 

@@ -35,7 +35,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, ClassVar
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     BaseIngestor,
     OutputPaths,
     PipelineBatch,

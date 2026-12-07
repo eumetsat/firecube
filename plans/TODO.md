@@ -1,1052 +1,1828 @@
 # TODO
 
-Accepted work only. Speculative ideas go to [IDEAS.md](IDEAS.md) until a design discussion promotes them.
-New decisions are recorded in [DONE.md](DONE.md) with a date.
-
-## Active Work
-
-### Due in v0.2.0
-
-- **Remove the `EngineConfig` moved-field forward in v0.2.0 (accepted, 2026-11-08).** Remove the forward in `_refuse_moved_fields` and the read of the attached `ExecutionParams`. Keep the `ConfigurationError` for construction. Remove the attach in `TierConfigurator.configure` (`src/firecube/ingestor/runtime/configure.py`). Decide whether `_MOVED_TO_EXECUTION_PARAMS` (`src/firecube/ingestor/config/engine.py`) stays for the construction refusal. Move the `CHANGELOG.md` entry to `Removed`. Reason: `plans/DONE.md`, 2026-11-08.
-- **Remove the modules `firecube.ingestor.api` and `firecube.core.api` in v0.2.0 (accepted, 2026-11-08).** Remove `src/firecube/ingestor/api.py` and `src/firecube/core/api.py`. Remove the four stub files `src/firecube/ingestor/api.pyi`, `src/firecube/ingestor/_api_deprecated.pyi`, `src/firecube/core/api.pyi` and `src/firecube/core/_api_deprecated.pyi`. Move the `CHANGELOG.md` entry to `Removed`. Update `CONTRIBUTING.md` and `plans/RELEASE.md`, which still name the old modules. Reason: `plans/DONE.md`, 2026-11-08.
-
-### Open after the metadata snapshots and migrate plan (2026-11-04)
-
-Internal contributor material. The plan landed the metadata snapshot store, release records, the migrate executor and the `snapshot`, `migrate` and `release` command groups (`plans/DONE.md`, 2026-11-04). Each item is recorded, not scheduled. The label names the evidence.
-
-- **`ensure_slot_index_model` has no production caller and no exclusive check (recorded, read).** The method is in `src/firecube/core/controlplane/manager.py`. Add the check before a caller appears.
-- **Snapshots have no retention (recorded, read).** No pin, no expiry and no garbage collection exist, and nothing deletes a blob. A future expiry must make an expired snapshot say what it can no longer restore. No command restores a snapshot today.
-- **A failed migrate run cannot be abandoned or superseded (found, not fixed, ran).** `abandon_run` (`src/firecube/core/controlplane/_wal_writer.py:397`) skips terminal runs, and a failed migrate run is terminal. `_prior_runs` (`src/firecube/ingestor/runtime/migrate.py`, near line 1366) replays the journal of the latest failed run and checks it for third states first. After a failed run, three changes refuse the step: a later change of a planned document, an unplanned drift and a new distribution version. The operator must restore the documents by hand. A fix needs an explicit abandon of a failed migrate run that keeps the earlier events and the journal and lets `_prior_runs` skip the run. It needs a decision on the operator command.
-- **The per-write maintenance check accepts an absent claim (found, not fixed, ran).** `ChunkManager.check_exclusive_maintenance` (`src/firecube/core/controlplane/manager.py:415`) passes when no claim exists, which suits ordinary writers. `apply_metadata_plan` (`migrate.py:879`) calls it before every document write, so a migration whose claim `chunks runs abandon` cleared keeps publishing documents. Only the coherent after-snapshot, the release record and the ref then refuse. A fix needs a check that the claim is held by the owner, for the maintenance writers only.
-- **A step runs once per step id per store (recorded, ran).** The identity of an applied step is `(step id, distribution, version)`. A second `firecube migrate run firecube:set-attrs` with other options prints `already applied`, writes nothing and does not say that it ignored the options. Rerunning an earlier step after a later step changed the same documents refuses as a third state, because the later `firecube_last_modifier` stamp changes the after-set. A fix adds a digest of the options to the identity, or documents the limit.
-- **`firecube zarr consolidate-time-coord --dry-run` on a missing target creates `zarr.json` (found, not fixed, read).** The writable open at `src/firecube/core/zarr/coord_consolidation.py:169` creates root metadata. A dry run needs a read-only open.
-- **`migrate.py` has 1874 lines (recorded, ran).** A split of the classifier, the journal and the image planning changes no behaviour.
-- **A hard-killed `release create` leaves its run `started` (recorded, ran).** The next create uses a new run id and is refused until `chunks runs abandon` retires the old run and `chunks claims clear` clears the claim. A resumable release run id, as migrate has, would drop the step.
-- **`runs_since_previous` of a release record lists every run started after the previous release (recorded, ran).** The list includes the creating run and the adopt run. Decide whether the field lists writer runs only.
-- **`ChunkManager.latest_run_producer` reads every run when none records a producer (recorded, read).** It reads the WAL events newest first until a producer is found. The cost grows with the run count. Reuse the first scan of run entries.
-- **`firecube_last_modifier.run_id` of a replayed failed migrate run names the run of the journal (recorded, ran).** The `resumed_from` key links it to the run that completed.
-
-### Open after the release chunk retention plan (2026-11-04)
-
-Internal contributor material. The plan added `release create --archive` and `--retain-versions` (`plans/DONE.md`, 2026-11-04, issue 135). Each item is recorded, not scheduled. The label names the evidence.
-
-- **`release create --retain-versions` refuses the obstore driver (recorded, ran).** obstore 0.11.0 has no version listing: `dir(obstore)` and `dir(obstore.store.S3Store)` hold no such call. `ObstoreFilesystem.capabilities()` (`src/firecube/core/filesystem/obstore_backend.py:276`) does not report `ObjectVersions`. Add the capability when obstore lists versions.
-- **A release as a Zarr store at its own version cannot be read (deferred, recorded).** The deferred read is the third step of the handoff for issue 135. A retained archive or a version list holds the bytes, but no command opens them as a store. The maintainer deferred it to v0.2.x, after VirtualiZarr output. Revisit when VirtualiZarr output lands.
-- **Archive publication fails on a filesystem without hard links (found, not fixed, read).** `zarr_to_zip` (`src/firecube/core/archive/zip/archive.py:163`) publishes without `overwrite` through `os.link`. On a mount that refuses hard links the call raises an `OSError`. A review reproduced a `PermissionError` on an unprivileged fuse.rclone mount. Another filesystem can raise another `OSError`. The same refusal is inferred, not run, for vfat and some SMB shares. A fallback to check-then-replace keeps the old race on those mounts.
-- **The digest inventory sees a rewritten S3 key only by its effect (found, not fixed, read).** A listing rewrites a key with an empty, `.` or `..` segment (`//`, `./`, `../`). `build_digest_inventory` (`src/firecube/core/controlplane/inventories.py:170`) refuses the product when it finds a duplicate key, a missing object or a name shaped like a publication temporary. It cannot compare the raw key. The tests ran against moto only. A real RGW or AWS listing of such a key is not checked.
-- **A local product with a file named `<name>#<digits>` cannot be retained (recorded, ran).** obstore 0.11.0 does not list such a file. The fsspec driver lists it, and `excluded_from_inventory` refuses it. `build_digest_inventory` walks a local product once and refuses a regular file that the listing lacks, so `release create --archive` fails on both drivers and writes nothing. The operator renames the file. A driver that lists the name would lift the limit.
-- **A failed backup chain restore leaves a partial target (recorded, read).** `restore_backup_chain` (`src/firecube/core/archive/zip/backup_chain.py:582`) puts the full backup, then applies each incremental backup. A failure in the middle stops there with no rollback, and the run is recorded failed. A fix needs a staged restore or a record of the keys already put.
-- **`archive list` ignores the marker (found, not fixed, ran).** A zip with a root `zarr.json` and the marker `{"mode":"garbage"}` gets a normal listing from `archive list`. `archive validate` now reports it INVALID through `marker_problem`, and `archive restore` refuses it. Call `marker_problem` from `list_zip` too.
-- **A local file whose name holds a backslash is accepted into a full archive and refused by `archive restore` (found, not fixed, ran).** Creation and `archive validate` of a full archive exit 0 and report VALID for a product with the file `back\slash`. `archive restore` exits 1 with `Unsafe entry 'back\\slash'` and restores nothing. Refuse the name at creation, as `deleted_key_problem` does for a control character, or let restore accept it.
-- **`release.py` breaks the rule "If a module is growing, split it before adding more" (`plans/STYLE.md`) (recorded, ran).** `wc -l` gives 756 lines for `src/firecube/ingestor/runtime/release.py`. The plan of the `core/archive/` move (2026-11-04) leaves it unsplit. The version retention already moved to `release_versions.py` (310 lines), and `release_retention.py` has 498 lines. A split of `release.py` changes no behaviour.
-- **The exact key `.firecube/claims` passes the deleted-key admission (found, not fixed, ran).** `deleted_key_problem` refuses the prefix `.firecube/claims/`, so its descendants are refused and the exact name returns `None`. Refuse the exact name too.
-- **`zip_info` skips the hierarchy walk for any archive without a root `zarr.json` (found, not fixed, read).** The skip at `src/firecube/core/archive/zip/archive.py:381` holds for an unmarked or full archive too, and the result has a synthetic root. Restrict it to an archive with an admitted incremental backup marker.
-- **With `--archive`, a Zarr v2 product is refused only after the release stamps and the snapshot are written (found, not fixed, read).** `create_release_for_product` stamps and takes the snapshot (`_checkpoints` in `src/firecube/ingestor/runtime/release.py:222-224`). `zip_retention` then checks for a root `zarr.json` (`src/firecube/ingestor/runtime/release_retention.py:317`). The refused run changes the root attributes, publishes a snapshot, records a failed run and writes no release record. Move the format admission before the stamps.
-- **An inventory counts the Zarr leftovers `<stem>.<hex>.partial` as content (found, not fixed, read).** `inventories.py` has no filter for that name. Decide the leftover policy.
-- **The inventory maps `FileNotFoundError` only (recorded, read).** The `NotFoundError` of obstore escapes the handler at `src/firecube/core/controlplane/inventories.py:151` and `:307`. The gap existed before this plan.
-- **The symlink refusal of backup chain restore gives a wrong reason (found, not fixed, read).** `_symlink_reason` (`src/firecube/core/archive/zip/backup_chain.py:443`) says the restore would follow the link outside the product. `_refuse_symlink` refuses every symlink component, including one inside the product. Change the text, or admit a link that stays inside the product.
-
-### Open after the maintenance foundations (2026-11-03)
-
-Internal contributor material. The foundations plan (`plans/DONE.md`, 2026-11-03) left these open. Each is recorded, not scheduled. The label names the evidence.
-
-- **A compact pointer with an empty `snapshot_meta_path` still reports `records: 0` (found, kept, ran).** `ChunkManager.compact_status` reads the meta file only when the pointer names it. A pointer that lacks the path gives no error. Raise `ManifestError` when the pointer lacks the path. The fix for a missing or unreadable meta file landed in 1bb7449.
-- **A plugin that returns `OutputPaths(primary=Path(ctx.target))` fails over a local `file://` target (found, not fixed, ran).** The run ends with `ValueError: Malformed URI 'file:/tmp/...'` at `engine.py:918`, in the `is_remote_target` call. The fixture `cli_test_plugin/__init__.py:50` returns that path. `tests/integration/test_ingest_stac_options.py:171-181` works around it. It reproduced on the tree before the producer change. The maintainer decided that it gets its own plan off `main`, later.
-- **`stac_discovery` in `slice_meta` probably breaks force-reingest replacement over `stac://` sources (inferred, not reproduced).** `base.py:597-602` adds `meta["stac_discovery"]` to the dict that `register_run` copies into span records. The replacement query compares the non-excluded keys of that dict. The same defect with `producer` was reproduced and fixed in 72e7a4c. Needs a repro with a `stac://` source.
-- **`archive restore` by the holder stays refused, and no CLI command passes `holder_run_id` (recorded, read).** Archive create and chunk deletion pass for the holder when a library caller names its run id (07d3fbc). The migrate executor needs neither restore nor a CLI option, so the holder case stays a library feature.
-- **A `zarr preallocate` whose only time axis is irregular materializes its coordinate with no materialization claim (found, not fixed, inferred, not run).** The path is `preallocate.py:600-608` at ed45b92. Reproduce it with two concurrent preallocates before a fix.
-- **A run marked abandoned while its process still writes is not excluded (recorded, read).** The exclusive claim is checked at a run start and at an index ensure. A stale but live writer can continue after `chunks runs abandon`. The migrate and release executors repeat the check before every write, and the operator pages say that the maintenance owner stops the writers first.
-- **`docs/operations/parallel-zarr-writes.md` tells the operator to abandon a run only when the run is stale (found, not fixed, read).** A stale run can have a live process, and that process can continue to write after the abandon. Change the sentence to say that the process must have stopped. The page is at line 269 of the troubleshooting table. This is a docs fix.
-- **`zarr multires` and `zarr consolidate-time-coord` take no claim and record no run (recorded, read).** Both now refuse while another run holds the exclusive claim, but a run that starts while one of them writes is not stopped. They rewrite consolidated root documents (`layers.py:203-219`, `coord_consolidation.py`), so a coherent snapshot taken during either is not guaranteed.
-- **A coordinate-free `zarr preallocate` blocks peer slot-range ingests (found, accepted, ran).** Since a5fc159 such a preallocate records its `run_started` before the first write. `ResumeGuard` sees a live serial run for the whole span and refuses peer slot-range ingests. Review accepted it. To restore the concurrency, add explicit safe-preallocate rules to `ResumeGuard` (`resume_guard.py:550`).
-- **Writers the exclusive claim does not cover (recorded, read).** Plugin CLI commands and anything outside Firecube record no run start, make no check and take no claim. `zarr multires` and `zarr consolidate-time-coord` check once at their start. A writer that makes no check writes under an exclusive claim. The second run that `chunks delete` opens through `mark_chunks_replaced` stays outside the check on purpose, because delete holds its own claim.
-- **A symlink loop in the documents walk does not reproduce (checked, no change, ran).** The earlier note inferred that `enumerate_metadata_documents` never returns on a loop. The fsspec local driver types a symlinked directory `other`, so the walk never follows it. The obstore driver raises an error and does not hang (probe of 2026-11-03). Add a visited set only if a layout is found that loops.
-- **Test gaps in `tests/unit/test_zarr_metadata_documents.py` (found, not fixed, read).** Review notes of n6 round 1 and 2 stay open. N1, N6 and N8 closed in 5a64213.
-    - N2: the patch test has no explicit null attributes row.
-    - N4: the no-array-listing assertion runs on format 2 only. Parametrise it over both formats.
-    - N5: the noise fixture holds no compact-cache file.
-    - N7: no node-free directory that holds a nested node.
-    - N9: v2 parsing does not pin absent, null and present for the fill value and the attributes.
-- **Review notes of the exclusive-claim tests (found, not fixed, inferred).** The live-preallocate test at `tests/integration/test_maintenance_claims.py:918` detects the missing start call but does not pin the concurrent admission. Place the competing acquisition at a write boundary that both versions reach. The `index_spec_integer_test` row at line 888 passes without a5fc159, so it is no fail-first evidence.
-- **Test budget (ran, accepted).** The foundations added 1044 test lines against a budget of 450. The maintainer accepted it (`plans/DONE.md`, 2026-11-03).
-- **Cache tests not shown failing first (recorded).** The cases of cde4628 and 02c4a8d have no fail-first run, because the old reader was gone. The mutation runs of n5 round 2 caught eight substitutions.
+Accepted work only. Speculative ideas go to IDEAS.md until a design discussion promotes them. New decisions are recorded in DONE.md with a date.
+
+Every entry has three parts: what, why, done when. Entries are grouped by area. "Before 0.1.9" holds the decided fixes of the release. "Next" holds what is due in v0.2.0 and the other work that blocks the 0.1.9 release. A fixed entry is deleted and the decision goes to `plans/DONE.md`.
+
+## Before 0.1.9
+
+These are decided fixes for the release. Each entry leaves this file when its fix lands.
+
+## Next
+
+### Remove the EngineConfig moved-field forward
+**What.** Remove the forward in `_refuse_moved_fields` (`src/firecube/ingestor/config/engine.py`), the read of the attached `ExecutionParams`, and the attach in `TierConfigurator.configure` (`src/firecube/ingestor/runtime/configure.py`). Keep the `ConfigurationError` for construction. Decide whether `_MOVED_TO_EXECUTION_PARAMS` stays for it.
+**Why.** v0.2.0 ends the deprecation of the moved fields.
+**Done when.** A read of a moved field on `EngineConfig` raises with no `_execution` attached, and `CHANGELOG.md` lists it under `Removed`.
+
+### Remove firecube.ingestor.api and firecube.core.api
+**What.** Delete `src/firecube/ingestor/api.py`, `src/firecube/core/api.py` and the four stubs `api.pyi` and `_api_deprecated.pyi` in both packages. Update `CONTRIBUTING.md` and the section "Public Surface" of `plans/RELEASE.md`, which still name the modules.
+**Why.** v0.2.0 removes the deprecated import paths.
+**Done when.** The six files are gone, the two docs name only `firecube.plugin_sdk`, and `CHANGELOG.md` lists the removal under `Removed`.
+
+### Remove the creation of tgm archives
+**What.** Remove `--archive-format tensogram` from `archive create` (`src/firecube/cli/archive/_create.py`) and its deprecation warning in `src/firecube/_api/archive.py`. Keep the restore of existing `.tgm` files.
+**Why.** v0.2.0 ends Tensogram creation.
+**Done when.** `firecube archive create --help` offers `zip` only, `restore` still reads a `.tgm`, and `CHANGELOG.md` lists it under `Removed`.
+
+### Move the DEFERRED_V020 commands onto the ledger
+**What.** The 18 commands in `DEFERRED_V020` of `tests/architecture/test_command_cost_rows.py` read the whole run history through a collection method or a full scan. Answer each from a question method of `ChunkManager`, then move its row to `COST_TESTED` with a cost test. `chunks delete-span` is the measured case: `delete_span_plan` lists every span.
+**Why.** Storage requests of these commands grow with the number of prior runs.
+**Done when.** `DEFERRED_V020` is empty and each command has a flat-cost test.
+
+### Prune terminal run directories, checkpoint manifests and block versions
+**What.** v0.1.9 prunes nothing under `.firecube/runs/` or `.firecube/checkpoint/`. A pruning job must cover both and bumps the layout version. The design question is in `plans/IDEAS.md`, "Prune terminal runs and checkpoint versions".
+**Why.** The control plane grows without bound.
+**Done when.** A prune command removes terminal runs past a cutoff with their manifests and block versions, and a test shows a pruned store still reads.
+
+### GenericZarr append reads the whole time coordinate
+**What.** A GenericZarr run reads the whole time coordinate once (`time_arr[:]` in `src/firecube/ingestor/runtime/zarr/append_services.py`). v0.2.0 reads only the tail.
+**Why.** The read grows with the age of the product.
+**Done when.** A test shows an append reading only the last chunk of the time coordinate.
+
+### Released claim records stay under .firecube/claims
+**What.** A claim that a run releases stays as a `released` record (`FilesystemClaimService` in `src/firecube/core/controlplane/claims.py`). Listings read every record and drop the released ones. v0.2.0 removes released records.
+**Why.** On S3 the claim listing grows with every run.
+**Done when.** After a run ends, `.firecube/claims/` holds no released record, and a test checks it.
+
+### chunks list --type help lists chunk and meta only
+**What.** The help of `--type` in `src/firecube/cli/chunks/_list.py` says "chunk, meta". The option also accepts `span` and `run`.
+**Why.** The help of a shipped command is wrong.
+**Done when.** The help lists every accepted value, or the option refuses the others.
+
+### Control-plane specification gives the wrong manifest summary version
+**What.** `docs/reference/control-plane-spec.md` says the `summary` value is `3`, and `SUMMARY_VERSION` in `src/firecube/core/controlplane/_checkpoint.py` is 4.
+**Why.** The normative spec of a shipped format is wrong.
+**Done when.** The spec says `4` and `tests/sdk/test_control_plane_spec_consistency.py` pins it.
+
+### zarr index show --derived help is wrong for non-Gregorian axes
+**What.** The help in `src/firecube/cli/index.py` says "No-op for IrregularTimeAxis and IntegerAxis groups". `_derived_coordinates_for_group` returns decoded timestamps for a non-Gregorian `irregular_time` group.
+**Why.** The help of a shipped option is wrong.
+**Done when.** The help names the Gregorian case only.
+
+### The CLI reference renders Sentinel.UNSET as a default
+**What.** The generated `docs/reference/cli.md` (`mkdocs-click`) prints `Sentinel.UNSET` as the default of `--target`, `--pattern`, `--end-date` and other unset options.
+**Why.** The shipped CLI reference shows a wrong default.
+**Done when.** A docs build shows no `Sentinel.UNSET`, with a check in the docs lane.
+
+### `archive restore` of an existing store names a Python argument instead of `--overwrite`
+**What.** The refusal prints "Use overwrite=True to replace it". The sources are `src/firecube/core/archive/zip/archive.py` and `src/firecube/core/archive/tensogram/restore.py`, and the flag is `--overwrite`.
+**Why.** A CLI user is told to pass an argument that does not exist.
+**Done when.** The CLI refusal names `--overwrite` and a test pins the text.
+
+### A root-group-only store exports to ZIP and `archive restore` refuses it
+**What.** `archive create` of a store holding only a root group writes a zip, and `archive restore` of that zip stops with "Archive restore produced no output" (`src/firecube/maintenance/archive/restore.py`).
+**Why.** An archive the command itself created cannot be restored.
+**Done when.** The restore recreates the root group, or `archive create` refuses such a store.
+
+### Control-plane metrics and summary keys still say snapshot rebuild
+**What.** `src/firecube/core/observability/metrics.py` still names `firecube_control_plane_snapshot_rebuild_*` and the summary keys `wal_snapshot_rebuild_*`. They are documented output. Rename them with a Deprecated and a Changed entry in one minor release.
+**Why.** The commands say checkpoint; the metrics say snapshot.
+**Done when.** The metrics and summary keys carry the checkpoint names, `docs/_macros.py` and `RELEASE.md` follow, and `CHANGELOG.md` has both entries.
+
+### The hidden `chunks snapshots` alias is still registered
+**What.** `src/firecube/cli/chunks/_compact.py` registers `snapshots_alias_group`, the hidden alias of `chunks compact` that `--help` calls "kept for one release". Drop the group and its rows in `_audience.py` and `tests/cli/_command_contracts.py`.
+**Why.** The alias was promised for one release.
+**Done when.** `firecube chunks snapshots --help` fails as an unknown command and the contract tests carry no row for it.
+
+### The `zarr_multi_res` refusal names a positional `<target>` the command lacks
+**What.** `ZARR_MULTI_RES_REMOVED_MESSAGE` in `src/firecube/ingestor/templates/config.py` says "run '{multires} <target>'", while `firecube zarr multires --help` takes `-t/--target`.
+**Why.** The advice shown to the user does not run.
+**Done when.** The message shows the command with `-t/--target`, and a test renders it.
+
+### `delete-span --dry-run` skips the pre-flight of a region-fill span
+**What.** `_delete_span_by_region_fill` in `src/firecube/core/controlplane/deletion.py` returns before `delete_span_via_region_nan_fill` when `dry_run` is set.
+**Why.** The dry run can report success for a span that execution refuses, and it omits the skipped-static-array warning.
+**Done when.** The pre-flight runs in dry-run mode and its refusals and warnings are returned, with a test for a missing array.
+
+## Ingest
+
+### Ingest with pipeline_batch_size=1 fails on the second batch
+**What.** `--option pipeline_batch_size=1` with the example plugin stops on the second batch with "incoming dates cannot be represented by the stored time encoding" (`src/firecube/ingestor/runtime/zarr/schema.py`). The cause is not investigated.
+**Why.** A valid option value makes a run fail after it has written data.
+**Done when.** The same run with `pipeline_batch_size=1` completes, or refuses at the start with a message that names the option.
+
+### Tensogram ingest output
+**What.** `open_product(<uri>.tgm, format="tensogram")` then `product.ingest(...)` with a `GenericTensogramIngestor` subclass ends in `IsADirectoryError` and the run is recorded `failed`. The control plane creates `<target>.tgm/` as a directory and `TensogramWriteStrategy` in `src/firecube/ingestor/runtime/tensogram/strategy.py` unlinks the target. `GenericTensogramIngestor` and `TensogramTemplateConfig` are left out of the reference pages (`tests/sdk/test_api_docs_coverage.py`).
+**Why.** A shipped template cannot produce its output.
+**Done when.** The three-step ingest writes a `.tgm` file, or the template is refused with a clear message, and the exclusions in `tests/sdk/test_api_docs_coverage.py` are removed.
+
+### Staged resume of GenericZarrIngestor rewrites every slot
+**What.** A second identical `--write-mode staged --option resume_existing=true` ingest re-encodes and re-uploads every slot and commits a new span with `timestamps_skipped: 0`. The skip in `src/firecube/ingestor/runtime/zarr/append.py` needs `resume_svc.mode == "a"`, and `append_services.py` sets mode `"w"` when the staged temp store has no group.
+**Why.** A resume costs full I/O and replaces stored values when the source changed. Direct mode skips present timestamps.
+**Done when.** A test in `tests/integration/test_staged_write_resume.py` shows the staged resume skipping present timestamps and writing no data file.
+
+### Interrupted ingest leaves the run started
+**What.** Ctrl-C exits 130 and SIGTERM exits 143, and the run stays `started` with its attempt marker. `except Exception` in `src/firecube/ingestor/runtime/base.py` does not catch `KeyboardInterrupt`, so `register_run_failure` never runs. No SIGTERM handler exists. Maintenance commands record `failed` on Ctrl-C (`src/firecube/maintenance/_run.py`). Decide whether ingest records `failed` and releases its claims on SIGTERM.
+**Why.** The next ingest is refused with "Non-terminal run(s) ... exist".
+**Done when.** An interrupted ingest ends the run `failed` and releases its claims, or `plans/DESIGN.md` states the limit and its recovery.
+
+### zarr_consolidate option docstring promises a write that ingest does not make
+**What.** The docstring of `zarr_consolidate` in `src/firecube/ingestor/templates/config.py` says "Consolidate Zarr metadata after writes". An ingest writes no consolidated image with the pinned `zarr`. `docs/operations/zarr/consolidate-metadata.md` describes the consolidation command.
+**Why.** The option text is wrong.
+**Done when.** The docstring states what the option does, or the option is removed.
+
+### Direct resume is refused for a legacy 1d WriteIntent with a negative index
+**What.** `_drop_written_slots` in `src/firecube/ingestor/templates/direct_zarr.py` raises `ConfigurationError` for a negative time index while the resume skip is active.
+**Why.** A plugin that works on a first resume fails on the next.
+**Done when.** The index resolves before the skip in direct mode, with a test.
+
+### A first write in mode `w` removes the other children of a group that lacks `zarr.json`
+**What.** A GenericZarr first write to a non-root group whose directory holds no `zarr.json` removes the other children of that group.
+**Why.** A malformed store loses data. A valid store refuses before any write.
+**Done when.** A test with such a group directory shows the write refuses or leaves the other children in place.
+
+### Staged promotion drops curator keys of a named group
+**What.** `_merge_promoted_document` in `src/firecube/ingestor/runtime/zarr/write_session.py` merges array documents only. For a group document it returns the promoted payload, so keys that a curator added to the target group are lost in a staged slot-window promotion.
+**Why.** Curated group attributes disappear after a staged run.
+**Done when.** A test promotes a staged window over a group that holds `{title: revision, curator_only: retain}` and finds `curator_only` kept.
+
+### A failure after growth still pays one read of the root `zarr.json`
+**What.** `run_left_consolidated_image_stale` runs after the failed-batch check in `src/firecube/ingestor/runtime/engine.py`, so a failure in completion or in the run record still pays the read. Only a failed batch pays none.
+**Why.** One avoidable read on a failing run.
+**Done when.** The check runs only on terminal success, with a request-counting test.
+
+### Per-variable attribute drift on append is not detected
+**What.** On append xarray keeps the attributes of the first batch and drops those of later batches. A later batch that changes `units` or `long_name` changes nothing in the store and nothing warns. `_decode_packed` in `src/firecube/ingestor/runtime/zarr/schema.py` compares the CF packing keys only.
+**Why.** A change of meaning goes unnoticed.
+**Done when.** An append whose later batch changes a non-packing attribute warns or refuses, pinned by a test.
+
+### A CF packing outside the float64 bound is written by the create path
+**What.** An append and a region write refuse such a packing with `ConfigurationError` through `_inexact_packing_reason` in `src/firecube/ingestor/runtime/zarr/schema.py`. The create path never calls it.
+**Why.** A cube can hold a first batch that no later batch can extend.
+**Done when.** The create path applies the same check, pinned by a test.
+
+### A coordinate with CF keys in its attrs still fails on append
+**What.** `decode_cf_packed_payload` in `src/firecube/ingestor/runtime/zarr/schema.py` covers time-indexed data variables only. A coordinate with a CF packing key in its attrs still fails.
+**Why.** Packed coordinates cannot be appended.
+**Done when.** A packed coordinate appends, or the refusal names the coordinate, pinned by a test.
+
+### A CF value too large for a float raises `OverflowError`
+**What.** `_inexact_packing_reason` converts each CF value with `float(...)`, so a `scale_factor` or `missing_value` such as `10**400` raises `OverflowError` instead of `ConfigurationError`. The call writes nothing.
+**Why.** The error is not a configuration refusal.
+**Done when.** The call raises `ConfigurationError` for such a value, pinned by a test.
+
+### The keys of a drift message are unsorted when `dtype` drifts with a CF key
+**What.** `_decode_packed` in `src/firecube/ingestor/runtime/zarr/schema.py` sorts the differing CF keys, then appends `dtype`, so a `scale_factor` drift with a `dtype` drift lists `scale_factor, dtype`.
+**Why.** The message order is not stable by key.
+**Done when.** The keys are sorted together, pinned by a test.
+
+### `_Unsigned` of "false" on an unsigned integer fails inside xarray on append
+**What.** When the fill of an unsigned integer array with `_Unsigned` of "false" lies outside the signed range, the append fails inside xarray itself. `_inexact_packing_reason` in `src/firecube/ingestor/runtime/zarr/schema.py` does not catch the case.
+**Why.** The failure carries no Firecube message.
+**Done when.** The case raises `ConfigurationError` or appends, pinned by a test.
+
+### `ZarrWriteContext` leaks its async-concurrency setting
+**What.** `ZarrWriteContext.__enter__` in `src/firecube/ingestor/runtime/zarr/write_context.py` calls `zarr.config.set({"async.concurrency": ...})` bare, and `__exit__` does not restore it.
+**Why.** The setting stays changed for every later zarr operation in the process.
+**Done when.** The setting is a scoped config entered on the exit stack, and a test shows `zarr.config.get("async.concurrency")` is restored after the context exits.
+
+### A slot-window ingest is accepted on an unmarked time coordinate
+**What.** A coordinate with neither `firecube_preallocated` nor `firecube_coord_managed` is written through `RegionZarrWriter._write_legacy_timestamp` (`src/firecube/core/zarr/region_writer.py`) under an in-process lock only, and `is_pod_written_slot_array` (`src/firecube/core/zarr/guard/engine_owned.py`) skips it at startup.
+**Why.** Two processes with windows in one coordinate chunk can both exit 0 and lose a timestamp.
+**Done when.** A slot-window ingest refuses an absent or unmarked time coordinate and names `firecube zarr preallocate`, with a test.
+
+### Staged runs do not enforce static write-once
+**What.** Seeding strips `firecube_static_written` from the workspace (`src/firecube/ingestor/runtime/zarr/staged_metadata.py`), so the check in `IndexedRegionStrategy` (`src/firecube/ingestor/runtime/zarr/strategies/indexed_region.py`) never sees the earlier run's values. Promotion keeps the target marker but does not consult it.
+**Why.** A later staged run with another static payload exits 0 and overwrites the static array, although `WriteIntent.static` documents `SchemaDriftError`.
+**Done when.** A second staged run with a different static payload raises `SchemaDriftError` and leaves the target values, with a test.
+
+### A static array's write transaction is not serialised between processes
+**What.** `IndexedRegionStrategy._write_groups` dispatches static intents outside the slot claims. The whole-array lock is held in one process only, and `suppress_static_emission_for_non_owner` defaults to false.
+**Why.** Two slot-window processes that emit the same unmarked static array with different payloads can both pass the marker check, and the later write replaces the earlier.
+**Done when.** Only the owner of the range that starts at slot 0 emits a static array, or the array is claimed across processes, with a two-process test.
+
+### Staged seeding and promotion walk and read every object of the target
+**What.** `staged_metadata.py` copies every coordinate chunk of a target that holds data and walks the final target twice per batch (`_discover_zarr_groups`, the group `find`). `list_workspace_objects` in `src/firecube/core/zarr/guard/promotion_plan.py` lists the whole workspace, and `_is_unchanged` in `src/firecube/core/storage/session.py` reads each unclaimed object twice.
+**Why.** Start-up and promotion cost grow with the number of coordinate chunks of the target, not with what the run writes.
+**Done when.** Seeding copies only the chunks of the pod's window, discovery runs once per run, and promotion lists only the prefixes the run wrote, shown by an operation-count test.
+
+### The irregular-axis index record hashes every axis value
+**What.** `canonical_index_payload` in `src/firecube/core/index_resolve.py` formats each value of an `IrregularTimeAxis` with explicit values, serialises the list and hashes it, once for the record and once for the identity hash.
+**Why.** Start-up cost grows linearly with the axis length, twice per run.
+**Done when.** The axis array bytes are hashed once, or a length and digest of the source are recorded, with a test that the identity hash is unchanged.
+
+### Four places encode a unit store key
+**What.** `unit_store_key` in `src/firecube/core/zarr/guard/guarded_write.py`, `_unit_object_key` in `guard/unit_ownership.py`, `_write_unit_store_key` in `src/firecube/ingestor/runtime/zarr/staged_metadata.py` and the key built by hand in `_delete_span_by_chunk_keys` (`src/firecube/core/controlplane/deletion.py`) each compute the key of a chunk.
+**Why.** A change of key layout, such as a root array, must be made four times.
+**Done when.** One helper computes the key and the other three call it.
+
+### `_read_existing_append_values` has no caller in `src`
+**What.** `_read_existing_append_values` in `src/firecube/ingestor/runtime/zarr/append.py` is referenced only by `tests/unit/test_zarr_append_engine.py`.
+**Why.** Dead code with a test that keeps it alive.
+**Done when.** The function and its test are removed, or a caller in `src/` is added.
+
+### An `http(s)://` source download has no timeout setting
+**What.** `download_http_source` in `src/firecube/core/filesystem/ops.py` passes no timeout, so the aiohttp default total of 300 seconds applies.
+**Why.** A transfer that takes longer fails.
+**Done when.** A timeout setting exists and a test with a stalled read fails after it.
+
+### The `item_ids` list of the `stac_discovery` record is unbounded
+**What.** `BaseIngestor.stac_discovery_record` in `src/firecube/ingestor/runtime/base.py` writes every discovered `collection/item_id`.
+**Why.** The run record grows with the item count.
+**Done when.** The record holds a bounded summary such as a count and a digest.
+
+### The fallback materializer has no `file://`, `SourceItem` or `http(s)://` branch
+**What.** `RuntimeIngestContext.materialize` in `src/firecube/ingestor/types/context.py` resolves an existing path or `local_path`, else raises `RuntimeError`.
+**Why.** A plugin test without a workspace materializer cannot materialize those sources.
+**Done when.** The fallback handles those three or refuses them with a typed error.
+
+### STAC search paging has no limit on the number of pages
+**What.** `src/firecube/core/discovery/_stac.py` stops on a repeated request and on `MAX_CONSECUTIVE_EMPTY_PAGES`, not on a page total.
+**Why.** An API that returns new non-empty pages without end keeps the run paging.
+**Done when.** A page cap exists and a test with an endless API raises.
+
+### The STAC paging request key ignores a `request_modifier`
+**What.** `_request_key` in `src/firecube/core/discovery/_stac.py` hashes the href, method, body and the headers of the session and link.
+**Why.** Two requests that differ only in headers set by a `request_modifier` count as a repeat.
+**Done when.** A test with a modifier-set header pages past the second request.
+
+### A walk href and a STAC asset with the same href are not deduplicated
+**What.** Discovery in `src/firecube/core/discovery/` deduplicates on `SourceItem` identity, which differs for a walk href and a `collection/item_id/asset_key`.
+**Why.** A plugin without `SOURCE_ITEMS` can receive the same href twice.
+**Done when.** A test with both sources reaching one href yields it once.
+
+### `tensogram_message_granularity` has no effect
+**What.** `TensogramTemplateConfig.tensogram_message_granularity` in `src/firecube/ingestor/templates/config.py` is read nowhere else in `src/`.
+**Why.** The key passes strict validation but changes no output.
+**Done when.** The field is implemented, or deleted together with its default test in `tests/unit/test_tensogram_ingest.py`.
+
+### Parquet template fields that change no output
+**What.** `ParquetTemplateConfig` in `src/firecube/ingestor/templates/config.py` declares `parquet_partition_by` and `parquet_row_group_size`, and `GenericParquetIngestor.write_parquet` applies neither.
+**Why.** Both keys pass strict validation and have no effect on the persisted output.
+**Done when.** `parquet_row_group_size` is applied and checked from real Parquet metadata (local and remote driver), `parquet_partition_by` is removed from the accepted config until a dataset layout exists, and `docs/reference/config.md` and `docs/reference/templates.md` match.
+
+### Parquet slice identity and replay
+**What.** `GenericParquetIngestor` accepts a fresh target only, and `tests/integration/test_parquet_target_safety.py` covers the guard. Resume and force-reingest need a stable, plugin-declared logical slice identity independent of batching and temporary paths.
+**Why.** Without it a Parquet product cannot be resumed or replaced by slice, and the guard must stay.
+**Done when.** Identity, part ownership, replay deduplication, exact-slice replacement and failure-safe promotion through `ChunkManager` are specified, with tests over disjoint runs, repeated inputs, changed batch sizes, partial replacement and failed promotion.
+
+### Template-level codec drift is not checked on resume
+**What.** `verify_array_spec` in `src/firecube/core/zarr/region_writer.py` compares stored codecs only with codecs a `ZarrArraySpec` declares, so codecs from the template's `zarr_codecs` escape it.
+**Why.** A resume with a changed template codec raises nothing and the stored array keeps the old codec.
+**Done when.** Decision: a changed template codec on resume is drift and raises `SchemaDriftError`, or it is allowed and documented. A plugin that declares no codec still appends to an existing store.
+
+### GenericZarr discards the filters and serializer of `zarr_codecs`
+**What.** `_build_zarr_encoding` in `src/firecube/ingestor/runtime/zarr/write.py` passes only the compressors of the validated pipeline to xarray. DirectZarr forwards all three.
+**Why.** A config with `bytes(endian=big)` is written as little-endian.
+**Done when.** `GenericZarrIngestor` forwards filters, serializer and compressors, and a test reads the stored codecs back.
+
+### The repair of a failed append batch runs after its claim is released
+**What.** `append_time_groups` in `src/firecube/ingestor/runtime/zarr/append.py` takes the claim of a group with `with claim_ctx:` and handles a failed batch in the `except` clause after that block. `_failed_batch` there calls `repair_failed_group`, which truncates or deletes the tail the batch touched. Only a lost claim (`claim_lost`) skips the repair.
+**Why.** Between the release and the repair another writer can take the claim and append to the same group. The repair then cuts the tail of that writer.
+**Done when.** The repair runs while the group's claim is held, or it is skipped when the claim is not held, and a test lets a second writer take the claim between the failure and the repair and shows its rows survive.
+
+### A failed span record leaves a complete run with no span for the written batch
+**What.** `_handle_completed_batch` in `src/firecube/ingestor/runtime/engine.py` catches any error of `on_batch_success`, logs it, counts a hook failure and keeps the batch as a success. That hook reaches `SpanRecorder.record_batch_success` and `_record_active_spans` in `src/firecube/ingestor/runtime/recording.py`, which do not catch. A failed `record_span` therefore ends as a logged hook failure.
+**Why.** The data of the batch is in the store and the run ends `complete`, but no span names it. `chunks delete-span`, coverage questions and resume then cannot see those slots.
+**Done when.** A failed span record fails the batch or the run, or is retried and reported, and a test with a failing `record_span` shows the run is not recorded `complete`.
+
+### Repeated staged seeding replaces a root attribute set in the workspace
+**What.** `_seed_root_metadata` in `src/firecube/ingestor/runtime/zarr/staged_metadata.py` is called by `seed_staged_store_metadata` whenever `coordinate_arrays` is given, which `seed_staged_metadata_pre_batch` does before every batch. It rewrites the workspace root `zarr.json` with the target's whenever the bytes differ (`_write_document` with `replace=True`).
+**Why.** A root attribute that a plugin group spec for the root group or a schema step stamps in the workspace is gone after the next seed. Two seeds with an attribute added between them left the target's attributes only. The workspace root that promotion publishes then lacks the attribute.
+**Done when.** A staged run of two batches whose first batch stamps an attribute on the root group promotes a target root that carries it, in a test that fails on the present code. Or the seed keeps workspace-only attributes and the test shows it.
+
+### A failure inside a plugin call or a read is reported as a missing coordinate or index spec
+**What.** `_discover_auto_irregular_axis` in `src/firecube/ingestor/runtime/index_binding.py` turns any exception of `inspect_item` into `MissingIrregularCoordinateError`. `plan_slots` in `src/firecube/ingestor/runtime/slot_plan.py` turns any exception of `resolved_index` into "Plugin ... returned no index_spec". The original error stays only as the cause.
+**Why.** A storage or network failure reads as a plugin that lacks a coordinate or an index spec, and the operator edits the plugin instead of retrying.
+**Done when.** The message names the original error type and text, or only the domain error is relabelled, with a test that makes the plugin call raise `OSError` and checks the refusal names it.
+
+### The overlap refusal of a slot window mixes inclusive and half-open bounds
+**What.** `_check_completed_spans_for_slot_overlap` in `src/firecube/ingestor/runtime/resume_guard.py` prints `slot_range` as the half-open window (for example `(0, 3)`) and lists the overlapping spans with their recorded `time_index_ranges`, which are inclusive (for example `[0, 2]`). The comparison itself is right (`_ranges_overlap_inclusive_vs_halfopen`). The text does not say which bound is which. Read by code, not run.
+**Why.** An operator who reads `(0, 3)` against `[0, 2]` can believe the spans end before the window does, and pick the wrong disjoint range.
+**Done when.** The message names both conventions, or prints both ranges in one, and a test asserts the text for a window of `(0, 3)` over a span `[0, 2]`.
+
+### A staged ingest leaves per-pod working directories after it succeeds
+**What.** A staged run of four slots leaves four per-pod working directories under the temporary directory, 2.7 GB in total (measured). A direct run leaves none. The cause is not traced: the code that creates and removes these directories was not read.
+**Why.** Repeated runs fill the temporary volume.
+**Done when.** A successful staged run leaves no per-pod working directory, and a test lists the temporary directory before and after the run.
+
+### An append drops the consolidated image of a group it grew without a warning
+**What.** An append that grows a group leaves that group's `zarr.json` without `consolidated_metadata`, exits 0 and prints no warning. `run_left_consolidated_image_stale` in `src/firecube/ingestor/runtime/zarr/stale_image.py` finds no image to report after the drop, while the image of the root gets the warning. The cause is not traced: the path that rewrites the group document was not traced.
+**Why.** `docs/concepts/zarr-products/zarr-metadata.md` says the warning covers the images of the root and of the written groups. A reader of the group loses its image unannounced.
+**Done when.** An append either keeps the image of a grown group or prints the warning for it, with a test on a store whose group carries an image.
+
+### `resume_existing` over a hand-deleted array `zarr.json` drops the Firecube markers of the time coordinate
+**What.** With `resume_existing=true` or `force_reingest=true`, a group whose array `zarr.json` files were deleted by hand exits 0. The run writes the metadata again without `firecube_coord_managed`, `firecube_group_identity_hash` and `firecube_static_written`. `_refuse_keys_under_absent_group` in `src/firecube/ingestor/runtime/zarr/append_services.py` refuses a group that reads as absent and holds keys, and this run does not reach it. The cause is not traced: the path taken was not traced. A garbage group `zarr.json` exits 70 with a raw `JSONDecodeError` that names no group.
+**Why.** A later run treats the time coordinate as unmanaged, and no message says that markers were lost.
+**Done when.** A run over a group that holds keys and no readable array metadata refuses and names the group, with a test that deletes the `zarr.json` of the time coordinate. A garbage group document is refused with the group named.
+
+## Zarr layout and rechunk
+
+### Growth diagnostic is shadowed for a clipped unit written in part
+**What.** `verify_promotion` in `src/firecube/ingestor/runtime/zarr/write_session.py` runs the coverage refusal before `require_target_within_clipped_units`. A target that outgrew the workspace gets "written only in part" and not "staged promotion refused, target untouched".
+**Why.** The target stays untouched but the message does not name both extents.
+**Done when.** A test with workspace shape (3, 4), target shape (4, 4) and chunks (4, 4) shows the growth message.
+
+### `zarr rechunk` resets the shard index options even without layout flags
+**What.** A source with `index_location` `start` and `index_codecs` `[bytes]` comes out with `end` and `[bytes, crc32c]`, and the run prints `verified`. `_resolve_array` in `src/firecube/core/zarr/layout.py` writes the constant `end` and `_SHARD_INDEX_CODECS`. `docs/operations/zarr/rechunk/plan-and-run.md` documents the reset.
+**Why.** An omitted option keeps the stored value for every other layout field, so this one surprises.
+**Done when.** A rechunk with no layout flag keeps the stored shard index options and the page says so, or the reset is a recorded decision.
+
+### `zarr rechunk` raises a raw `TypeError` for a malformed codec entry
+**What.** A bare string such as `"crc32c"` in the codec list of a source array makes `zarr rechunk` exit 70 with "TypeError: Expected dict, got str". `_handle_dtype` runs before `_stored_layout_of` in `src/firecube/maintenance/zarr/rechunk/source.py`, so the string reaches zarr before the layout check.
+**Why.** The command should refuse with `RechunkRefusedError` and exit 1, not crash.
+**Done when.** The malformed source is refused with `RechunkRefusedError` naming the array, with a test.
+
+### Two rechunk codec choices wait for a decision
+**What.** `zarr rechunk --shards none` on a source with codecs after `sharding_indexed` exits 2, and `--codec` replaces those outer codecs too. The alternatives are to append the outer codecs to the flat chain or to drop them.
+**Why.** `docs/operations/zarr/rechunk/plan-and-run.md` documents the refusal as it is. Either choice can be reversed later, so the refusal stays until one is chosen.
+**Done when.** One alternative is chosen, `src/firecube/core/zarr/layout.py` and the page follow it, and a rechunk test pins the result.
+
+### An interrupted rechunk leaves staging files outside the target data
+**What.** The `StagedUploads` cleanup in `src/firecube/maintenance/zarr/rechunk/publish.py` removes `<name>#<digits>` staging files from the data of the target only. It does not clean `.firecube/` or the scratch directory of a two-stage copy.
+**Why.** A hard kill leaves staging files there. The empty directories that the obstore driver cannot remove are a documented limit in `docs/operations/zarr/rechunk/resume.md`.
+**Done when.** A rechunk resumed after a kill leaves no staging file under `.firecube/` or the scratch location.
+
+### A v2 source with a non-null integer fill fails verification when exported with `--zarr-format 2`
+**What.** `firecube zarr rechunk --zarr-format 2` of a v2 source whose integer array has fill 7 writes the fill as `null`, then exits 1 with "The fill of 'count' differs in its bytes: 7 and null" and records no completeness. The operator page promises v3 to v2 only.
+**Why.** A v2 source cannot be exported to v2.
+**Done when.** A decision is made between a crosswalk row for this case and a plan-time refusal, and a rechunk test with a non-null integer fill pins it.
+
+### A completed rechunk copy stops being a source after later maintenance
+**What.** The rechunk journal in `src/firecube/maintenance/zarr/rechunk/journal.py` ties a copy to the digests of its Zarr documents. A later ingest or `zarr metadata` revision changes a document and makes the copy unusable as a source, even after a new release.
+**Why.** A finished product that later maintenance changed is treated like an unfinished copy.
+**Done when.** The completeness record separates an unfinished copy from a finished product that later maintenance changed, and a test shows the second still usable as a source.
+
+### An external rechunk scratch on obstore S3 is removed through the source session
+**What.** `_remove` in `src/firecube/maintenance/zarr/rechunk/copy.py` removes the scratch through `source.session`, which addresses keys under the source prefix.
+**Why.** A scratch outside the source prefix is removed through a session not bound to it.
+**Done when.** The removal uses a session bound to the scratch location, and a test with an external scratch shows it removed.
+
+### The strict null-fill check builds the set of every expected chunk key
+**What.** `_missing_chunks` in `src/firecube/core/zarr/strict_compare.py` materialises every expected chunk key of a v2 array with a null fill before it lists the store.
+**Why.** Memory grows with the chunk grid.
+**Done when.** The check streams the expected keys or compares by count, and a test with a large grid stays small.
+
+### Seven sites parse a v3 codec chain on their own
+**What.** `read_codec_chain` in `src/firecube/core/zarr/codec_pipeline.py` serves `strict_compare.py` and the rechunk source. Seven sites keep their own parse: `read_chunk_grid_with_shards` and its handle variant in `validation.py`, `_codec_is_lossless` and `_chunk_shape` in `guard/unit_buffer.py`, and `_has_shards`, `_is_big_endian` and the v3 to v2 chain conversion in `crosswalk.py`.
+**Why.** A divergence between readers caused a past blocker.
+**Done when.** Each site agrees with `read_codec_chain` on a sharded chain, or carries a note on why it differs, with a test that feeds one chain to all of them.
+
+### Slot-coverage lookup builds its own manager
+**What.** `_query_slots_coverage` in `src/firecube/ingestor/runtime/slot_plan.py` constructs a `ChunkManager` from a storage configuration instead of using the open product.
+**Why.** A second manager repeats storage setup and bypasses the product door.
+**Done when.** `rg 'ChunkManager\(' src/firecube/ingestor/runtime/slot_plan.py` finds nothing and `zarr slots` resume coverage still passes its tests.
+
+### `zarr rechunk --dry-run` is refused while another rechunk holds the source claim
+**What.** `Zarr.rechunk` in `src/firecube/_api/zarr.py` and `docs/operations/zarr/rechunk/plan-and-run.md` say a dry run takes no claim. With a rechunk running, `--dry-run` exits 1 with "active write claim(s) exist". `docs/operations/zarr/rechunk/resume.md` says the dry run refuses the same way. `run.admit(upgrade=not dry_run)` in `src/firecube/maintenance/zarr/rechunk/run.py` runs for a dry run too.
+**Why.** The docstring and two pages disagree, and a plan cannot be previewed while a run is active.
+**Done when.** A dry run is not refused by a claim held by another rechunk, or the docstring, the help and `plan-and-run.md` say that it is. A test pins it.
+
+### `zarr rechunk --zarr-format 2` refuses a cube with fixed-width string arrays
+**What.** A cube that holds `fixed_length_utf32` and `null_terminated_bytes` arrays exits 2 with "cannot cross v3_to_v2" and names the arrays. `CHANGELOG.md` says a rechunk handles fixed-width string arrays, and `docs/operations/zarr/export-zarr-v2.md` does not list these dtypes among the refusals.
+**Why.** A cube of both shipped plugin kinds cannot be exported to v2, and the page gives no reason.
+**Done when.** The crosswalk in `src/firecube/core/zarr/crosswalk.py` carries these dtypes, or `export-zarr-v2.md` lists them as a refusal. A test pins the outcome.
+
+### A v3 to v2 export followed by `zarr upgrade` turns an integer fill of 65535 into 0
+**What.** After `zarr rechunk --zarr-format 2` and `zarr upgrade` of the export, `zarr compare --strict` against the source exits 1: "The fill of 'counts' differs in its bytes: 65535 and 0". The cause is not traced: a v2 integer array records a null fill and the upgrade may map null to 0. The values are equal.
+**Why.** A round trip changes the fill of an integer array without a message.
+**Done when.** The round trip keeps the fill, or the export refuses at plan time, or the operator page states the loss. A test pins it.
+
+### `ingest --dry-run` into a rechunked store passes where the real run fails
+**What.** On a rechunked store, `ingest --dry-run` reports the resume guard as `pass` and exits 0. The real run exits 1 with "Cannot overwrite N timestamp(s)" for a slot already stored, or with `SchemaDriftError` on `chunks` for an aligned window. The cause is not traced: a rechunk output carries no span records, so the guard may enumerate none, and the dry run may skip the schema check.
+**Why.** `firecube ingest --help` says `--dry-run` exits 1 when a check would block. The real run leaves a failed run.
+**Done when.** The dry run and the real run agree on both cases, with a test on a rechunked store.
+
+### A rechunk resume over an undecodable source chunk exits 70 with a bare `RuntimeError`
+**What.** A source chunk with damaged compressed bytes ends the rechunk with exit 70 and "RuntimeError: Zstd decompression error". No object is named, the run stays failed and no completeness record is written. The cause is not traced.
+**Why.** The post-copy check names the object of a changed chunk. This error does not.
+**Done when.** The error names the source object and the array, with a test that corrupts one source chunk.
+
+### `zarr rechunk --chunks` accepts a dimension name that no array has
+**What.** `--chunks foo=3` with no array on dimension `foo` exits 0 and the plan equals the plan without it. The check in `src/firecube/core/zarr/layout.py` lists dimensions with no size and does not look for names that no array uses.
+**Why.** `docs/operations/zarr/rechunk/plan-and-run.md` asks for every dimension of every array. A misspelt name is lost without a message, and a typo that replaces a real name is refused.
+**Done when.** A size for an unknown dimension is refused or warned, with a test.
+
+### A rechunk resumed after SIGINT finishes under a new run id
+**What.** After SIGINT the resume prints the id of the interrupted run, then finishes in a different id. After SIGKILL and a claim clear the resume keeps the id. The output is equal in both cases. The cause is not traced.
+**Why.** `docs/operations/zarr/rechunk/resume.md` shows the resumed run id on the final line.
+**Done when.** A resume keeps the id of the run it resumes after either signal, or the page says when the id changes. A test pins it.
+
+## Zarr metadata and coordinates
+
+### Static-marker check of zarr validate depends on the group path
+**What.** `zarr validate --group default/latitude` reports `static_marker_failures` for a static coordinate, and `-g G` does not list a static array that has no marker while `-g G/lat` does (`_collect_static_marker_failures` in `src/firecube/core/zarr/validation.py`). Whether the first behaviour is intended is not decided.
+**Why.** The same array is valid or invalid depending on how the group is spelled.
+**Done when.** `zarr validate` reports the same result for `-g G` and `-g G/lat`, or `docs/operations/zarr/validate.md` and the command help state the difference.
+
+### adopt accepts a store that holds Zarr v3 and v2 metadata
+**What.** `adopt_product` in `src/firecube/maintenance/zarr/metadata/adopt.py` exits 0 and prints "Zarr format 3" for a store with both `zarr.json` and v2 documents. `zarr rechunk` refuses it later. The helper `_mixed_formats` in `documents.py` is not called on the adopt path.
+**Why.** The store gets a label and then fails later commands.
+**Done when.** `firecube adopt` refuses a mixed store before it writes a label, and a test pins it.
+
+### Attrs-drift message of zarr index verify skips the identity check
+**What.** `_render_verification` in `src/firecube/cli/index.py` tells the reader to remove the root attrs and run `zarr index rebuild`. A same-name plugin with another declaration then replaces the identity. The message must route through `docs/operations/zarr/resolved-index/recover-from-attrs-drift.md` and `recover-a-missing-record-with-a-root-hash.md`.
+**Why.** The printed recovery can change the product identity.
+**Done when.** The message names the saved root hash check, with a test of its text.
+
+### zarr index rebuild on an adopted Zarr v2 root writes a v3 zarr.json
+**What.** `rebuild_index_record` (`src/firecube/ingestor/runtime/index_record.py`) has no Zarr v2 handling. A rebuild of an adopted v2 root writes a v3 `zarr.json` beside the v2 documents.
+**Why.** The store ends with both formats.
+**Done when.** The rebuild refuses a v2 root or writes v2 documents, with a test.
+
+### `firecube_tail_generation` is not a reserved array attribute
+**What.** `RESERVED_ARRAY_ATTRS` in `src/firecube/core/zarr/_reserved_attrs.py` omits `firecube_tail_generation` (`TAIL_GENERATION_ATTR` in `src/firecube/ingestor/runtime/zarr/append_failure.py`). A plugin spec or `zarr metadata set` can therefore write it.
+**Why.** A GenericZarr run trusts it to decide whether its cached time coordinate is valid, so a written value can make a stale cache pass.
+**Done when.** The name is in the set and a test refuses it in `assert_attrs_safe`.
+
+### `AttributePatch` accepts a huge int and a lone surrogate
+**What.** `_non_json_type` in `src/firecube/core/zarr/migration.py` accepts every `int` and every `str`. `10**5000` and `"\ud800"` pass, and `json.dumps` of `10**5000` then fails with the Python text "Exceeds the limit (4300 digits)".
+**Why.** The refusal comes late and names no attribute.
+**Done when.** Both values are refused at plan time with a text that names the attribute.
+
+### The metadata format scan of the writer guard is serial
+**What.** `refuse_v2_metadata` in `src/firecube/core/zarr/metadata_documents.py` reads up to five candidate documents for each node, one after the other, before a data writer writes.
+**Why.** On a large remote cube the scan costs one request per candidate once per run.
+**Done when.** One listing for each group replaces the per-node reads, and a request-counting test shows fewer reads.
+
+### The array-spec check accepts declared shards for a stored unsharded array
+**What.** `verify_array_spec` in `src/firecube/core/zarr/region_writer.py` compares declared `shards` only when the stored array is sharded. A spec with shards `(4, 3, 2)` passes against a stored array whose shards are `None`.
+**Why.** The opposite direction refuses, so the check is lopsided.
+**Done when.** A declared shard shape against an unsharded stored array raises `SchemaDriftError`, pinned in `tests/unit/test_verify_array_spec.py`.
+
+### A consolidate after a failed metadata revision run can strand its resume
+**What.** `consolidate_zarr_metadata` in `src/firecube/maintenance/zarr/metadata/apply.py` writes no journal and does not consult one. It rewrites an image that an interrupted revision planned, and the resume then refuses with "neither before nor after".
+**Why.** The tree stays as it is and nothing is lost, but the resume needs manual work.
+**Done when.** `zarr metadata consolidate` refuses while an image intersects an unresolved partial journal, and a test pins it.
+
+### `zarr consolidate-time-coord --dry-run` on a missing target creates `zarr.json`
+**What.** `consolidate_time_coords` in `src/firecube/core/zarr/coord_consolidation.py` opens the root group with `mode="a"` even for a dry run, which creates root metadata on a store that lacks it.
+**Why.** A dry run writes.
+**Done when.** A dry run on a missing target leaves the target unchanged, pinned by a test.
+
+### Floor-mode placement on a non-Gregorian calendar axis
+**What.** `RegularTimeAxis(mode="floor")` with a non-Gregorian `calendar` is refused in `src/firecube/core/index_spec.py`. xarray decodes the fill value of a `float64` non-Gregorian coordinate to a valid-looking date, and an `int64` fill value fails to open the store.
+**Why.** A non-Gregorian coordinate must be complete before a reader opens it, and floor mode cannot keep that rule. The refusal stays until an upstream fill-masking fix exists.
+**Done when.** A test builds a floor-mode axis with a non-Gregorian calendar and reads back a store whose unwritten slots do not decode to dates.
+
+### `end_date` on a non-Gregorian calendar axis
+**What.** `RegularTimeAxis` refuses `end_date` together with a non-Gregorian `calendar` (`src/firecube/core/index_spec.py`: "use slot_count instead").
+**Why.** For a fixed cadence `end_date` equals `slot_count`, so the refusal costs plugin authors a conversion. The coordinate must still be complete up front.
+**Done when.** An `end_date` string is parsed on the axis calendar and resolves to the same extent as the equivalent `slot_count`, with a unit test.
+
+### Comparison of control-plane time bounds in the span calendar
+**What.** A `360_day` span can record a bound such as 2049-02-30 that has no Gregorian date. `chunks list --time-range` and `chunks delete --time-range` refuse such a span with `UnparseableSpanBoundsError` (opt-in `refuse_unparseable`).
+**Why.** These queries cannot select a span of a calendar store. The calendar must be recorded with the bounds, and the filter in `src/firecube/core/controlplane/_projection.py` must compare through it.
+**Done when.** `chunks list --time-range` selects a `360_day` span without refusing.
+
+### Appending a Gregorian batch to a `360_day` store names no calendar
+**What.** `src/firecube/ingestor/runtime/zarr/append_services.py` and `append_order.py` hold no check that the batch calendar equals the stored calendar.
+**Why.** The batch fails, the run is recorded failed, and the message is a library comparison error (`cannot compare cftime...`) that does not name both calendars.
+**Done when.** The append refuses the mismatch with a `ConfigurationError` that names both calendars, with a test.
+
+### `months since` units pass axis declaration and fail at encode time
+**What.** No module under `src/firecube/core/time/` or `core/index_spec.py` refuses `months since` units on a calendar axis.
+**Why.** A month has no fixed length in seconds, so the axis is accepted and then fails when the coordinate is encoded.
+**Done when.** Declaring a calendar axis with `months since` units raises a `ConfigurationError` at declaration, with a test.
+
+### A marked group at a calendar coordinate path passes startup and then fails
+**What.** `_verify_calendar_axes_preallocated_at_startup` in `src/firecube/ingestor/templates/direct_zarr.py` reads `root[path]` and accepts any node whose attrs carry `firecube_preallocated`, a group included. `write_timestamp` then reads `dtype` from the group and raises `AttributeError`.
+**Why.** No supported producer makes such a group, so the failure is a confusing crash in a damaged store.
+**Done when.** The startup check requires an array before it accepts the marker and refuses a group with a clear error, with a test.
+
+### A refused `zarr preallocate` leaves earlier arrays behind
+**What.** `_refuse_ownership_change` in `src/firecube/ingestor/runtime/preallocate.py` fires per array inside the per-group loop of `preallocate_product`. Arrays declared before the refused one are already created, and earlier groups are materialized completely. Preallocate also rewrites the `zarr.json` of an existing regular coordinate in `materialize_regular_coord_array` (`src/firecube/core/zarr/coord_materialization.py`).
+**Why.** A refused run exits 1 but changes files outside `.firecube/`.
+**Done when.** Ownership refusals are decided for the whole plan before any array is created, and a test checks the target is byte-identical after a refused run.
+
+### A `zarr preallocate` of an irregular axis is not refused while an ingest is live
+**What.** `preallocate_product` in `src/firecube/ingestor/runtime/preallocate.py` takes no coordinate-materialization claim for a product whose only time axis is irregular, because `coord_chunk_sizes` and `whole_extent_groups` are empty. A full-extent preallocate of a regular axis is refused with exit 2 while a ranged ingest of the same product is live ("touches coordinate chunk(s) owned by run"). For the irregular axis it succeeds with exit 0.
+**Why.** The peer check differs between the two axes. No data hazard was found: two concurrent preallocates were safe in 40 attempts, because the group setup claim covers the coordinate write.
+**Done when.** A preallocate is refused while an ingest is live, for an irregular axis as for a regular one, shown by a test for each.
+
+### `group_exists` ignores `group` in its fallback
+**What.** `group_exists` in `src/firecube/core/zarr/validation.py` falls back to `zarr.open_group(store=store_target, ...)` without the group name and returns True when the store root opens.
+**Why.** A missing group reads as present.
+**Done when.** The fallback opens the named group and a test shows False for a missing group.
+
+### A GenericZarr cube at `/` records span paths with a double slash
+**What.** `src/firecube/ingestor/runtime/coverage.py` builds `state_array` as `f"{group}/{name}"`, giving `//name` for group `/`.
+**Why.** Spans list `//<name>` array paths.
+**Done when.** A root cube records `<name>` paths and a test pins them.
+
+### CF005 reading of an undated `datetime64` time coordinate
+**What.** `_check_cf005` in `src/firecube/core/cf/validator.py` reads the `units` attribute only, so a `datetime64` coordinate without `units` reports units `''`.
+**Why.** The advisor flags a coordinate whose dtype carries the time encoding.
+**Done when.** Decision recorded: the advisor reads the dtype, or flags it as now with a clearer message.
+
+### A serial rerun resets a group attribute that `zarr metadata set` changed
+**What.** `_setup_global_zarr_schema` in `src/firecube/ingestor/templates/direct_zarr.py` calls `RegionZarrWriter.set_group_attrs` for each declared group in every batch of a serial DirectZarr ingest, so 20 batches write the group `zarr.json` 20 times with the same bytes. A `resume_existing` rerun that skipped everything and a `force_reingest` rerun both reset a value set with `zarr metadata set` to the declared one, with exit 0. A windowed ingest on a preallocated cube writes none. `zarr metadata set` (`src/firecube/cli/zarr/metadata/_apply.py`, `apply_ad_hoc_zarr_metadata_revision` in `src/firecube/maintenance/zarr/metadata/adhoc.py`) warns when the attribute is one the plugin declares for that group, and needs an explicit flag to proceed.
+**Why.** A curated attribute does not survive a serial ingest. The repeated write alone is harmless: one read and one write per batch and group.
+**Done when.** `zarr metadata set` of a key that the plugin declares for the group warns that the next serial ingest resets it and refuses without the flag. A test sets such a key and finds the refusal without the flag and the revision with it. Another key is set without a flag.
+
+### `zarr metadata consolidate` rewrites an image that equals the live documents
+**What.** For an image written by zarr-python, `--dry-run` says "would write zarr.json" and the run writes it. The parsed document is equal before and after, the byte length is equal and one offset differs by key order. A second run says the image is current. The cause is not traced.
+**Why.** The check for a current image compares bytes, not parsed documents, or the writer orders keys differently.
+**Done when.** A parse-equal image is reported current and nothing is written, with a test on an image from zarr-python.
+
+### A refused `zarr metadata set` leaves a failed run and a snapshot
+**What.** Each refusal by class (a units change without `--allow`, `_FillValue`, a `firecube_` name, a reserved root attribute, removal of `firecube_static_written`, an unknown name without `--allow`) records a failed run and a `zarr-metadata-revision-before` snapshot. A refusal of an unknown node, an empty change or a missing confirmation records none. The cause is not traced: `_apply_step` in `src/firecube/maintenance/zarr/metadata/run.py` may start the run and take the snapshot before the plan is checked.
+**Why.** Six refusals leave six failed runs and six snapshots, and the data stays unchanged.
+**Done when.** A refusal by class writes no run and no snapshot, or the operator page says it does. A test counts runs and snapshots around a refusal.
+
+### The `Product.zarr.metadata.set` docstring promises `MigrationPlanError` for a call that changes nothing
+**What.** `src/firecube/_api/zarr.py` lists `MigrationPlanError: The call changes nothing`. A call whose values already hold, or that removes an absent attribute, returns outcome `adopted` and records a run and snapshots. Only a call with nothing to set or remove raises.
+**Why.** The docstring says the call raises and it returns.
+**Done when.** The docstring names the cases that raise and says that a call whose values already hold returns `adopted`.
+
+## Control plane and claims
+
+### The stale-image warning misses a batch that creates a static array and grows another group
+**What.** `_grown_groups` in `src/firecube/ingestor/runtime/zarr/stale_image.py` reads the groups from `metrics["coverage"]`. A group that only gets a static array is not in the coverage.
+**Why.** A batch that creates `side/lat` and grows `obs/value` prints no warning, and the image of `side` lacks `lat`. The docstrings of the module say "each group the run grew".
+**Done when.** The run records the groups it grew beside `arrays_grew`, the check reads that list, and a test pins this case, a covered group and a nested parent.
+
+### delete-span lets a doubled slash in an array name past the shared-paths guard
+**What.** `_span_data_paths` in `src/firecube/core/controlplane/deletion.py` keeps a recorded name `default//a` as its own path, and the Zarr lookup reads it as `default/a`.
+**Why.** A record that someone edited by hand can make `chunks delete-span` fill the array of another span. The engine writes no such name.
+**Done when.** Both path sets drop empty path components, and a test refuses the case.
+
+### delete-span does not guard two groups that record one root array
+**What.** The shared-paths guard compares the spans of one group. Two groups that both record `/shared` over the same slots pass it.
+**Why.** An aligned deletion in one group removes the data of the other.
+**Done when.** The guard compares store paths across the groups of the product, with a test.
+
+### delete-span raises KeyError when an active span outside the selection has no group
+**What.** `_slots_held_by_active_spans` in `src/firecube/core/controlplane/deletion.py` reads the group of every active span. The refusal for a missing group covers the selected spans only.
+**Why.** One damaged record of another run ends every `chunks delete-span` in a traceback.
+**Done when.** The command names the damaged record and refuses, with a test.
+
+### chunks list --include-replaced pairs a span with the span of a failed run
+**What.** With `--include-replaced` the duplicate sweep of `list_spans_with_duplicates` pairs a complete span with the active-status span of a failed run.
+**Why.** The duplicate warning names a failed run.
+**Done when.** The sweep leaves out the spans of failed runs, or the warning says the run failed. A test pins it.
+
+### No command frees a two-label store that has a started run or a held claim
+**What.** On a store without `product.json` whose records name two labels, `chunks runs abandon` and `chunks claims clear` refuse with the label conflict, as every `chunks` command does. The label is checked at four places: the open, `open_for_writing` with the ledger upgrade, `_claim_path_for`, and the stamp of the run writer.
+**Why.** The only way out is to remove a claim record and a run directory by hand.
+**Done when.** `chunks runs abandon --run-id` and `chunks claims clear --domain` act under the label that the named record carries, on such a store only. They write no stamp and run no upgrade, `--all-stale` stays refused, and the label of the run record is unchanged after the abandon.
+
+### chunks list hides one of two spans that share a slice and write different arrays
+**What.** `_slice_dedupe_key` in `src/firecube/core/controlplane/manager.py` is the product, the group, the time bounds and the slot ranges. It does not hold the arrays.
+**Why.** Two active spans of one slice that write different arrays show as one in `chunks list`, although each holds its own data.
+**Done when.** The listing shows both spans, or the key holds the arrays.
+
+### chunks runs list omits the run that a killed ingest left
+**What.** After a killed ingest, `firecube chunks runs list` prints "No runs found" although the run exists in the store (`src/firecube/cli/chunks/_runs.py`, `ProductRecords.list_runs`).
+**Why.** The operator cannot see the run that blocks the next ingest.
+**Done when.** `chunks runs list` shows the killed run as `started` or `stale`, with a test that kills an ingest and lists.
+
+### Refusal of an interrupted ingest ends with an incomplete abandon hint
+**What.** The message "Abandon them first" (`src/firecube/ingestor/runtime/resume_guard.py`) leads to `chunks runs abandon --run-id`, which writes a tombstone marker. A tombstone keeps the run counted unfinished until `chunks runs abandon --all-stale` removes it after its stale age (`src/firecube/core/controlplane/repo.py`). The next ingest is refused again.
+**Why.** The printed recovery does not work at once.
+**Done when.** The message names the wait and the sweep, or `abandon --run-id` removes its own tombstone, with a test of the next ingest.
+
+### OPERATION_FUNCTIONS names ChunkManager methods
+**What.** The entries `clear_claim`, `write_checkpoint` and `delete_span` in `src/firecube/core/errors.py` name `ChunkManager` methods. A library refusal therefore tells a user to call an internal method.
+**Why.** The advice is not callable through the public `firecube.Product`.
+**Done when.** Each entry names the public method of `firecube.Product`.
+
+### OPERATION_FUNCTIONS docstrings promise a dotted path
+**What.** The docstrings of `OPERATION_FUNCTIONS` and `Operation` in `src/firecube/core/errors.py` call the value a dotted path. The value of `abandon_run` is a sentence.
+**Why.** The docstrings are wrong.
+**Done when.** Both docstrings say the value is the text a library caller reads.
+
+### Library and CLI abandon check a damaged run differently
+**What.** `p.chunks.runs.abandon` in `src/firecube/_api/chunks.py` refuses without `yes_i_really_mean_it` when `run.is_damaged` is true or `run.error` is a damage text. The command in `src/firecube/cli/chunks/_runs.py` tests `run.is_damaged` only, then passes `yes_i_really_mean_it=True`. Decide whether the CLI takes the same test and shows the warning.
+**Why.** The CLI prompt does not warn for a run that the library refuses.
+**Done when.** Both entries use one test, and a CLI test shows the warning.
+
+### A deletion plan can be forged through ChunkDeletionPlan._records
+**What.** `object.__setattr__` on `_records` of a `ChunkDeletionPlan` (`src/firecube/_api/chunks.py`) works. A forged plan removes a chunk that no record covers, and a deletion whose key falls outside the product still counts it in `deleted_chunks`. Every public route is closed. The fix keeps the records outside the plan object.
+**Why.** The guard relies on a private field staying unwritten.
+**Done when.** A test that forges `_records` is refused, and an outside key does not count in `deleted_chunks`.
+
+### Footprint-filtered replay misses a span-key collision
+**What.** `_replay_ledger_state` in `src/firecube/core/controlplane/_projection.py` and `_effective_run_entries` in `src/firecube/core/controlplane/repo.py` filter by footprint. For two spans with one key, the overlap question answers an empty list. Keep a span that shares a key with a span in the footprint.
+**Why.** An overlap check misses a span.
+**Done when.** A test with two spans of one key returns the overlap in the filtered replay.
+
+### A damaged frozen segment of a complete run has no recovery path
+**What.** One `events-*.jsonl` of a complete run holds a garbage line. `chunks runs abandon --run-id` exits 0 and leaves the run `complete`. The abandon command the refusal prints is a dead end, and `force_reingest` on the store is refused too.
+**Why.** The store cannot be ingested into again, and no command repairs it.
+**Done when.** A recovery for a damaged complete run is decided and built, and the strict `xfail` on `test_abandon_by_id_recovers_a_damaged_run_and_ingest_then_succeeds[segment_garbage_line]` in `tests/integration/test_damaged_run_records.py` is removed and passes.
+
+### Two span calls can produce one span key
+**What.** The key is built as `span_<run_id>_<batch_id>_<group>` in `src/firecube/core/controlplane/types.py`, so run `a`, batch `b`, group `c_d` and run `a_b`, batch `c`, group `d` both give `span_a_b_c_d`.
+**Why.** Two spans collide on one key, so an overlap answer can be empty where a full replay returns the span.
+**Done when.** A test builds both calls and gets two distinct keys, or the separator is refused in a part.
+
+### A deletion admitted before an ingest starts keeps its claim while the ingest writes
+**What.** An ingest checks only the exclusive maintenance claim (`check_exclusive_maintenance` in `src/firecube/core/controlplane/manager.py`). A deletion holds a different claim, so both can write payload at once.
+**Why.** A deletion and an ingest can race on the same slots.
+**Done when.** A test that starts an ingest while a deletion holds its claim sees one of the two refused.
+
+### A resumed attempt that joins an earlier attempt loses the producer of its earlier segments
+**What.** `LedgerRunWriter._inherit_footprint` in `src/firecube/core/controlplane/_ledger.py` replays earlier segments through `_note_footprint`. Only `append` sets the producer, so the ledger entry carries the producer of the new events only, or none.
+**Why.** The ledger entry of a resumed run misstates who produced its spans.
+**Done when.** A test resumes a run and the entry names the producer of all segments.
+
+### A read scope on an absent control root can advance when a writer creates the store
+**What.** `ChunkManager.history_read_scope` uses `run_entries_cache_scope` in `src/firecube/core/controlplane/repo.py`. The first span question on a store with no control root returns before it caches an empty run listing. After a second manager creates the store, later questions in the scope read the new runs. A second thread can also bypass the pin because `_layout` reads `_layouts` before the fresh set.
+**Why.** Overlap and span-of-run answers change inside one scope.
+**Done when.** A test creates the store between two questions of one scope and both answer alike.
+
+### `list_runs` in a read scope is not pinned to the head of the span questions
+**What.** `ManifestRepository._list_run_entries` in `src/firecube/core/controlplane/repo.py` lists the run directory at the first call of the scope. A run completed between the head pin and that call appears in the listing while span questions still answer at the earlier head.
+**Why.** The scope has no single boundary for the run listing and the ledger view.
+**Done when.** A test completes a run between the pin and the first listing and `list_runs` omits it.
+
+### The stale sweep releases the claims of a run by run id, not by attempt
+**What.** `_retire_attempt_claims` in `src/firecube/core/controlplane/manager.py` goes by run id. After a restart the old attempt is stale and the new one is live under the same run id, so a claim of the live attempt could be released for the old one.
+**Why.** A live writer loses a claim. No test reaches it.
+**Done when.** A test with a stale old attempt and a live successor leaves the successor's claims held.
+
+### Two writers that join different upgraded runs share a commit token
+**What.** `_commit` in `src/firecube/core/controlplane/_ledger.py` builds the token `<kind>:<attempt>`, and every upgraded run has the attempt `LEGACY_ATTEMPT`. Two such runs that end at the same ledger head build one token, so `Ledger.append` hands the second writer the first entry.
+**Why.** The second completion raises `RunAlreadyTerminalError` and its `run.json` stays `started`.
+**Done when.** A test ends two upgraded runs at one head and both complete.
+
+### The upgrade refusals word a chronology the code cannot know
+**What.** `_diverged` in `src/firecube/core/controlplane/_upgrade.py` says a run "ended after that" (after the fence). Two competing upgraders reach it for a run that ended before the fence. The refusal for a changed `schema.json` still ends "Run the command again."
+**Why.** The message misleads the operator about what happened and what to do.
+**Done when.** The competing-scan refusal states no chronology, and a test pins the text of both refusals.
+
+### The sweep can report a run as abandoned when its successor started after the sweep listed the markers
+**What.** `_sweep_attempts` in `src/firecube/core/controlplane/manager.py` decides a run is live elsewhere from the marker listing it already holds. A process that restarts a stale run after that listing is not in it, so the sweep lists the run as `abandoned` while its successor is live. A fix reuses the run record the sweep already reads for the settled attempt.
+**Why.** The report names a live run as abandoned.
+**Done when.** A test restarts the run between the listing and the settle and the report does not list it as abandoned.
+
+### A renewed attempt keeps its old tombstone in the sweep
+**What.** The `RENEWED` branch of `_sweep_attempts` in `src/firecube/core/controlplane/manager.py` continues before it appends to `settled_runs`, so the old tombstone stays.
+**Why.** A renewed attempt leaves a tombstone behind that later sweeps meet again.
+**Done when.** A test renews an attempt during a sweep and no stale tombstone remains.
+
+### A writer that joins an attempt starts no marker heartbeat
+**What.** `LedgerRunWriter._join` in `src/firecube/core/controlplane/_ledger.py` starts no `AttemptHeartbeat`, unlike `_open`. A maintenance run that a new process resumes works under a stale marker; only its exclusive claim keeps the sweep away.
+**Why.** A resumed run without an exclusive claim can be swept as stale while it writes.
+**Done when.** A test joins an attempt and the marker `hb` stays fresh.
+
+### After a restore, no checkpoint exists until a later write
+**What.** The restore skips `checkpoint/`, so readers replay the whole ledger. `checkpoint_hook` in `src/firecube/core/controlplane/repo.py` writes one only at a multiple of `CHECKPOINT_INTERVAL` or after a long tail.
+**Why.** Every read of a restored store replays the ledger until some later write.
+**Done when.** A restore of a ledger longer than the checkpoint interval ends with a checkpoint, or the first read after a restore is bounded.
+
+### A writer kept after a failed `finalize` keeps its heartbeat thread
+**What.** `LedgerRunWriter.finalize` in `src/firecube/core/controlplane/_ledger.py` leaves the `AttemptHeartbeat` running when it fails and the writer is kept. A CLI run ends with its process; a Python caller keeps the writer.
+**Why.** In a long-lived process the marker of a dead attempt stays fresh and blocks the sweep.
+**Done when.** A test fails `finalize` on a kept writer and the marker goes stale.
+
+### The upgrade removes other manifests after its check that no one else finished
+**What.** `_remove_other_manifests` in `src/firecube/core/controlplane/_upgrade.py` runs after the check. A checkpoint another process publishes in between is removed while the hint still names it.
+**Why.** Answers stay right and read cost grows until the next checkpoint.
+**Done when.** A test publishes a checkpoint in that window and the upgrade keeps it or repairs the hint.
+
+### Maintenance code calls private run readers of `ChunkManager`
+**What.** `_scan_runs` and `_list_run_journals` are called from outside `manager.py` in `src/firecube/maintenance/` (11 call sites in `adopt.py`, `revision_history.py`, `rechunk/journal.py`, `rechunk/guarantee.py`, `upgrade/upgrade.py`, `_journal.py` and `archive/incremental.py`).
+**Why.** Maintenance depends on private methods, and a rename in the manager breaks them.
+**Done when.** A public question method on the manager replaces them and a search for the private names outside `manager.py` is empty.
+
+### Two tables of claim and admission categories are defined twice
+**What.** `_MARKER_COVERED_CATEGORIES` in `src/firecube/core/controlplane/repo.py` and `MARKER_COVERED_CATEGORIES` in `src/firecube/maintenance/_run.py` are one table. `_ADMISSION_CLAIM_DOMAINS` in `manager.py` and `ADMISSION_CLAIM_DOMAINS` in `_run.py` are the other. A gate in `tests/architecture/test_cli_boundary.py` checks each pair agrees.
+**Why.** Four definitions can drift between a change and the gate.
+**Done when.** Each table is defined once and the gate is removed.
+
+### The rename of `list_chunks` to `list_spans` stopped at the manager
+**What.** `list_chunks` still exists on the repository (`src/firecube/core/controlplane/repo.py`) and the projection, with callers in `manager.py`, `deletion.py`, `_wal_writer.py` and the replacement listing in `src/firecube/ingestor/runtime/recording.py`. Mapping that listing to `list_spans(include_replaced=True, group=...)` returns the span of a later failed run, not of the run that replaced it.
+**Why.** Two names for one listing, and the second cannot yet replace the first.
+**Done when.** The replacement listing is rebuilt from the ledger and no caller of `list_chunks` remains.
+
+### The public run writer accepts `''`, `'.'` and `'..'` as run ids
+**What.** `_validate_run_id` in `src/firecube/core/controlplane/_paths.py` rejects an empty id, `.`, `..` and an id with an empty segment, but `RunEventWriter` in `src/firecube/core/controlplane/events.py` joins `runs/<run_id>` without calling it first. An engine run that bypasses the two doors (`Product.ingest` and the CLI refuse `run_id`) accepted `.`, `..` and `a/b`. `..` wrote `run.json` and the event files into `.firecube/` itself, and a 300-character id failed with `File name too long` after the run had started.
+**Why.** A run record written outside its run directory corrupts the control plane. The decision keeps the refusal of an external run id and checks the id where the run record is written.
+**Done when.** `RunEventWriter` calls `_validate_run_id` before the upgrade and before any path is built, with a test for `''`, `.`, `..` and `a/b`.
+
+### `write_checkpoint` stamps `product.json` on a store without a label
+**What.** `ChunkManager.write_checkpoint` in `src/firecube/core/controlplane/manager.py` calls `_stamp_label` before `ManifestRepository.write_checkpoint` returns early for a store with no ledger.
+**Why.** A library call on an unlabelled store writes a label file though it has nothing to checkpoint.
+**Done when.** A test calls it on an unlabelled store with no ledger and no `product.json` appears.
+
+### `ClaimHandle` has no public method that stops its heartbeat
+**What.** `MaintenanceRun` stops the heartbeat of a claim it cannot release by setting the private event `ClaimHandle._stop` (`_stop_heartbeat` in `src/firecube/maintenance/_run.py`; `ClaimHandle` is in `src/firecube/core/controlplane/claims.py`).
+**Why.** Maintenance reaches a private field of another module.
+**Done when.** `ClaimHandle` has a public stop method and `_run.py` uses it.
+
+### The heartbeat stop of a maintenance run does not survive a second interrupt at its entry
+**What.** `MaintenanceRun._stop_heartbeats` in `src/firecube/maintenance/_run.py` repeats the stop up to `_RELEASE_ATTEMPTS` times after an interrupt inside the stop. An interrupt that arrives before the first attempt skips the stop.
+**Why.** In a long-lived host process the claim keeps its heartbeat and does not go stale.
+**Done when.** A test that interrupts at the entry still stops every heartbeat.
+
+### A multi-group direct refusal hides the committed group from the default listing
+**What.** A DirectZarr ingest that writes group a and is then refused on group b records the run `failed`. The span of group a is absent from the default projection; `include_replaced=True` shows it.
+**Why.** Committed data looks absent from `chunks list`.
+**Done when.** After such a run, a test finds the committed span of group a in the default listing.
+
+### On a store with the old layout a terminal record reads `run.json` and then replaces it without a condition
+**What.** On a driver with no conditional write, `_refuse_terminal_run` in `src/firecube/core/controlplane/_wal_writer.py` reads the status first and the old-layout replace carries no condition. A stalled process that reaches `record_maintenance_completed` or `record_maintenance_failed` after another process abandoned the run can win that window. The callers differ in what they do with `RunAlreadyTerminalError`.
+**Why.** The abandon is lost. On a ledger store the first terminal entry decides, so only the old layout is exposed.
+**Done when.** The old-layout replace is conditional, or the old layout is dropped, and a test with a second writer shows the abandon kept.
+
+### Ingest does not refuse a terminal record for a run that another process ended
+**What.** `ingest` and `zarr index rebuild` pass `refuse_ended=False` in `src/firecube/ingestor/runtime/recording.py` and `index_record.py`, so a stalled ingest that another process abandoned can overwrite the abandon.
+**Why.** The refusal was tried and reverted because it cost two storage requests more on fsspec and three on obstore against a budget of one.
+**Done when.** The refusal costs exactly one extra request on both drivers, measured with the command-cost harness, and a test shows the abandon kept.
+
+### The stale sweep skips the claim domains of `archive create` and `chunks delete`
+**What.** `ChunkManager.abandon_stale_runs` protects a run only through the product's exclusive maintenance claim. `archive create` runs with `exclusive=False` and `chunks delete` takes a claim domain named for its operation, so the sweep does not look at either.
+**Why.** A live run of that kind can be abandoned once its run record turns stale.
+**Done when.** The sweep skips a run that holds a fresh claim of either domain, and a test with a live `archive create` shows it skipped.
+
+### The ended-run memory of the control-plane run writer never shrinks
+**What.** `_ended` in `src/firecube/core/controlplane/_wal_writer.py` gains one entry for each terminal run the writer records and is never pruned.
+**Why.** A long-lived repository object keeps every entry.
+**Done when.** The memory is bounded or cleared when a run's writer is dropped, and a test records many runs and sees it stay bounded.
+
+### The held-claim check compares the owner id, not the claim incarnation
+**What.** `is_exclusive_maintenance_holder` in `src/firecube/core/controlplane/manager.py` compares the domain and `owner_id`. A claim that another process cleared and took again under the same owner id passes `require_exclusive_maintenance`.
+**Why.** A writer can continue under a claim it no longer holds.
+**Done when.** The check compares an incarnation or heartbeat token, and a test with a cleared and retaken claim refuses.
+
+### A kill between the claim and the start record of a maintenance run leaves a claim that `chunks runs abandon` cannot release
+**What.** `MaintenanceRun.claimed` in `src/firecube/maintenance/_run.py` acquires the claims before `start` records the run. A kill in between leaves a claim with no run to abandon. This holds for `release create` and `archive restore` among others. `chunks claims clear` releases it.
+**Why.** The recovery page for an abandoned run does not apply.
+**Done when.** A kill before the start record is recoverable with `chunks runs abandon`, or the recovery page names `chunks claims clear` for it, with a test that kills in the window.
+
+### Producer identity covers ingest and preallocate only
+**What.** Index rebuild, archive, delete, scrub, `consolidate-time-coord` and `multires` record no producer. The producer sits on the `run_started` event, and the completed event of an ingest keeps it out, so the projected run meta of a completed ingest has none.
+**Why.** `latest_producer` finds none for those runs.
+**Done when.** `register_run` takes a separate terminal meta in `recording.py` and a completed ingest has a producer in its projected run meta.
+
+### Canonical-JSON copies are not merged
+**What.** `src/firecube/core/controlplane/types.py`, `src/firecube/core/slot_index.py`, `src/firecube/core/index_resolve.py` and `src/firecube/ingestor/runtime/producer.py` each hold a copy of the canonical-JSON dump. They feed stored identity hashes.
+**Why.** Copies can drift apart and change a stored hash.
+**Done when.** One shared helper replaces them after a hash-stability test pins every current hash.
+
+### Sharded time coordinates are claimed by inner chunk, and their layout depends on the creator
+**What.** `ChunkManager.claim_coord_materialization_window` in `src/firecube/core/controlplane/manager.py` compares a sharded coordinate by its inner chunk (`chunk_axis_range`), so two windows in different inner chunks of one shard are admitted. An observed (`mode="floor"`) preallocate makes unsharded `min(256, slots)` chunks (`resolve_coord_chunks`), while grid or irregular preallocate and ingest use the largest divisor of the shard (`_divisor_chunks` in `src/firecube/core/zarr/guard/_layout.py`).
+**Why.** One coordinate declaration gets different layouts depending on who creates it, and a shard can be written by two owners.
+**Done when.** A sharded coordinate is claimed by its shard and every creator produces one layout, with a test for each.
+
+### A failed listing makes the next WAL segment index 0
+**What.** `_discover_next_part_index` in `src/firecube/core/controlplane/events.py` returns 0 on any listing error, and `_write_segment` opens the segment with mode `"w"`.
+**Why.** `flush` can then replace `events-00000.jsonl`, the first segment of the run. The readers in `_wal_reader.py` already raise `ControlPlaneCorruptionError` on a failed listing.
+**Done when.** A failed listing raises `ControlPlaneCorruptionError` and no segment is overwritten, with a test using a failing `ls`.
+
+### Run segment files sort lexically past 99999 segments
+**What.** `events.py` names segments `events-{index:05d}.jsonl`, and `_segment_paths` in `src/firecube/core/controlplane/_wal_reader.py` sorts them by URI string.
+**Why.** Replay goes out of order once a run has more than 99999 segments.
+**Done when.** Segments sort by their numeric index, with a test across the 99999 to 100000 boundary.
+
+### Two time-coordinate consolidations share one run id
+**What.** `TIME_COORD_CONSOLIDATION_RUN_ID` (`time-coord-consolidation`, in `src/firecube/core/controlplane/types.py`) is the run id of every consolidation, recorded from `src/firecube/core/controlplane/manager.py`.
+**Why.** Two consolidations of one product can lose events of one another.
+**Done when.** Each consolidation records under its own run id, or a second one is refused, with a test.
+
+### The delete `--pattern` glob does not escape regex characters
+**What.** `ManifestRepository._matches_pattern` in `src/firecube/core/controlplane/repo.py` replaces `*` and `?` in the pattern and uses the rest as a regular expression, so `.` matches any character.
+**Why.** A pattern selects more runs than it names.
+**Done when.** A pattern with a literal `.` matches only that character, with a test.
+
+### The lost-response heartbeat has only a fake as test
+**What.** `_CasFilesystem` in `tests/unit/test_claim_heartbeat_warning.py` checks validators and keeps the writes that commit. No test drives a real driver through a write that commits and loses its response.
+**Why.** The reconciliation of a lost response is untested on a real driver.
+**Done when.** A test against the local fsspec and obstore drivers injects a lost response after a committed write and asserts the handle state.
+
+### Archive restore of a missing `.tgm` file names no missing file
+**What.** `tgm_product_label` in `src/firecube/core/archive/tensogram/restore.py` returns `None` when the file cannot be opened.
+**Why.** `archive restore` without `--product-name` then says the archive records no label instead of saying the file is missing.
+**Done when.** Restoring a nonexistent `.tgm` without `--product-name` names the missing file.
+
+### An unparsable claim record lets a foreign label through
+**What.** `_read_json` in `src/firecube/core/controlplane/product_label.py` returns `None` for text that is not JSON, so `_label_from_records` skips that record.
+**Why.** An unlabelled store with a damaged claim record accepts a label that the record would have refused.
+**Done when.** A damaged claim record raises a corruption error in the label check, shown by a test.
+
+### Cached run-event writers outlive a deleted store
+**What.** `ManifestRepository._writers` in `src/firecube/core/controlplane/repo.py` caches a writer per product and run, and `_wal_writer.py` reuses it.
+**Why.** A store deleted and created again can receive a stale writer.
+**Done when.** A test deletes and recreates a store in one process and the next run writes through a fresh writer.
+
+### Label stamp runs before argument and compaction checks
+**What.** `ChunkManager.take_snapshot` stamps an observation snapshot before `_check_take` validates, and `write_checkpoint` stamps before `_assert_compaction_allowed` refuses.
+**Why.** A refused call can leave a new `product.json` in a store that had none.
+**Done when.** A refused observation snapshot and a refused checkpoint leave an unlabelled store without `product.json`.
+
+### A base run id containing `__group=` reads as a pod run id
+**What.** `parse_pod_run_id_slot` in `src/firecube/core/controlplane/repo_utils.py` decodes the group with a regular expression.
+**Why.** Recovery can attribute a base run to a group.
+**Done when.** A base run id with `__group=` is not parsed as a pod run id, shown by a test.
+
+### Index-mirror and schema claims can lose a root-document edit
+**What.** `ChunkManager._write_root_mirror` and `set_group_attrs` in `src/firecube/core/zarr/region_writer.py` each edit the root `zarr.json` under their own authority.
+**Why.** Two processes with different claims can interleave and drop an edit.
+**Done when.** A test interleaves both writers or a document names the guarded order.
+
+### Two group comparisons read the group raw
+**What.** `_slice_dedupe_key` in `src/firecube/core/controlplane/manager.py` compares `span_meta["group"]` as recorded, and the slot-group check in `src/firecube/ingestor/runtime/resume_guard.py` does not normalise `""` against `"/"`.
+**Why.** The spellings `""` and `"/"` name the root group and compare as different.
+**Done when.** Both normalise the group before comparing and a test covers `""` and `"/"`.
+
+### A DirectZarr span records a `state_array` DirectZarr never creates
+**What.** `src/firecube/ingestor/runtime/coverage.py` sets `<group>/firecube_timestamp_state` for every span and `recording.py` persists it.
+**Why.** The record names an array that does not exist.
+**Done when.** Decision recorded: stop recording it for DirectZarr, or make the field optional.
+
+### An upgraded store reads the whole run history on each refused plain rerun
+**What.** `failed_with_spans` in `src/firecube/core/controlplane/_checkpoint.py` counts a failed run when its footprint names a group or when the entry came from the upgrade (`_UPGRADE_OP_PREFIX`), whatever its segments hold, and the count never decreases. `ResumeGuard._active_failed_run_spans` then asks `ChunkManager.failed_runs_may_hold_spans` and lists every run. `LegacyUpgrade` in `src/firecube/core/controlplane/_upgrade.py` already scans each run directory once, so at upgrade count only a failed run that wrote a span. A store that was already upgraded keeps its count.
+**Why.** Measured: a refused plain rerun costs about 5 storage calls per prior run on an upgraded store with one old failed run (1062 calls at 200 runs, 41 with no failed run). A store born in the ledger layout is flat when its failed run wrote nothing (44 calls at 10, 50 and 200 runs). An admitted ingest and `resume_existing` are flat. Only the refusal pays.
+**Done when.** A flat-cost test passes for an upgraded store with one failed run: a refused plain rerun makes the same number of calls at 10 and at 200 prior runs. The case has a row in `tests/architecture/test_command_cost_rows.py`.
+
+### A claim taken over after the last confirmation read is not seen before the terminal record
+**What.** `ClaimLossLatch.confirm_held_claims` in `src/firecube/core/controlplane/claims.py`, called by `BaseIngestor.run` in `src/firecube/ingestor/runtime/base.py`, and `MaintenanceRun.check_claims` in `src/firecube/maintenance/_run.py`, called by `MaintenanceRun.complete`, read each held claim once and write nothing. The terminal record follows (`register_run`, `record_maintenance_completed`). That write is conditional on the run state (`RunAlreadyTerminalError`), not on the claim. A claim that another process clears and takes between the read and the write is not seen.
+**Why.** A run can record `complete` for work whose claim another writer already holds. The claim protocol fences claim records only, so the final read is the last check.
+**Done when.** A test that clears and retakes a claim between the last confirmation read and the terminal record write ends with the run recorded `failed` with `ClaimLostError`, for an ingest run and for a `MaintenanceRun`.
+
+### A marker-covered claim is created before its attempt marker is read
+**What.** `ManifestRepository.acquire_claim` in `src/firecube/core/controlplane/repo.py` calls `claims.acquire` first. For a region, Parquet path, append or schema claim it then reads the attempt marker through `LedgerRunWriter.refuse_ended_marker`, and only for a writer that the same `ChunkManager` holds (`self._writers`). A manager that holds no writer for the owner id reads no marker.
+**Why.** Between the create and the refusal, the claim of an ended attempt exists and a reader of the claim sees it held. A sweep that tombstoned the marker before it listed the claims is outrun only for a writer of the same manager.
+**Done when.** `acquire_claim` refuses an attempt whose marker is a tombstone or gone before it writes the claim, and a test that tombstones the marker first finds no claim record written.
+
+### A failed read of a claim record during acquire reads as corruption
+**What.** `FilesystemClaimService._read_record` in `src/firecube/core/controlplane/claims.py` maps any `OSError` of the read to `ControlPlaneCorruptionError`. `_take_over_released` calls it when the create finds a record, so `acquire` raises that error for a read that failed and not for a record that is corrupt. The convergence loops catch `ClaimConflictError` only.
+**Why.** A transient read error stops a loop that would retry on a conflict, and the operator reads "Unable to read claim file" as damage in the control plane.
+**Done when.** A failed read raises an error of its own that the convergence loops treat as retryable, or `acquire` raises `ClaimConflictError` for it, and a test with a failing read during acquire shows the loop retries.
+
+### `list_spans(include_replaced=True)` hides one of two duplicate active spans
+**What.** `ChunkManager._deduped` in `src/firecube/core/controlplane/manager.py` runs `_dedupe_active_spans` on every listing, and `include_replaced=True` is no exception. Two active spans of one slice then show as one, although the option is documented as every recorded span.
+**Why.** A listing that names itself complete leaves out a span.
+**Done when.** A listing with `include_replaced=True` returns every recorded span, with a test that records two active spans of one slice.
+
+### `SpanInfo` has no `replaced_by` attribute
+**What.** `_event_processor.py` and `_checkpoint.py` in `src/firecube/core/controlplane/` write `replaced_by` into the span record. `SpanInfo` in `src/firecube/core/controlplane/types.py` has `replaces` and `replaced_at` and no `replaced_by`, so the replacing run is visible only in the raw record.
+**Why.** A caller of `list_spans` cannot name the run that replaced a span without reading the record.
+**Done when.** `SpanInfo` carries `replaced_by`, with a test on a replaced span.
+
+### `list_spans()` returns schema verification records with no group and no slots
+**What.** A record written by `record_schema_verification_event` in `src/firecube/core/controlplane/_wal_writer.py` has the key `<run id>:schema_verification:<group>`. `list_spans()` returns such records beside the spans, with no group, no slots and a `status` of `None`.
+**Why.** A caller that reads every row of the listing as a span meets rows that are not spans.
+**Done when.** The listing leaves them out, or marks them by a documented `chunk_type`. A test pins it.
+
+### The duplicate warning of `chunks list` advises a `force_reingest` that can add another duplicate
+**What.** `_duplicate_spans_warning` in `src/firecube/cli/chunks/_list.py` says "Ingest these slots again with --option force_reingest=true". `_list_prior_active_spans_for_replacement` in `src/firecube/ingestor/runtime/recording.py` looks up the span to replace by the whole slice meta except the run id and the time bounds. A plugin option that is part of the slice meta and differs between the runs leaves the old span active, so the advised run adds a third span.
+**Why.** The advice makes the state it warns of worse when the slice identity differs.
+**Done when.** The warning names the condition for the advice, which is the same slice meta and the same option values, or states how to remove a span. A test pins the text.
+
+### The control-plane specification says a damaged run blocks writers, and a complete run with a damaged `run.json` blocks nothing
+**What.** `docs/reference/control-plane-spec.md` says a `damaged` run blocks writers and that a reader of the spans refuses it. For a run that is complete in the ledger with an emptied or truncated `run.json`, `chunks runs list` shows `damaged: unreadable_run_meta`, the status column reads `complete`, and ingest, `chunks list`, `chunks delete-span --dry-run` and `chunks compact rebuild` run on. The cause is not traced: admission may read the ledger status and ignore `run.json`.
+**Why.** The normative text and the behaviour differ for one state.
+**Done when.** Either a damaged `run.json` of a complete run blocks writers and readers as the specification says, or the specification names this case and its effects. A test pins the chosen rule.
+
+### `chunks compact status` reports a healthy checkpoint when a block is missing or corrupt
+**What.** With one missing and one corrupt block, `status` exits 0 with a normal report. `chunks list` falls back to the ledger with a warning, and `rebuild` reports two repaired blocks. Only a damaged `_hint.json` makes `status` exit 1. The cause is not traced: `status` may read only the hint and the manifest.
+**Why.** The docs tell an operator to use `status` to find a damaged checkpoint.
+**Done when.** `status` checks the blocks and exits 1 when one is missing or corrupt, with a test for each case.
+
+### `adopt` and `snapshot take` upgrade the layout silently, and `chunks compact rebuild --dry-run` does not say it would
+**What.** `snapshot take` is documented as an observation that takes no claim, and on an old-layout store it upgrades the ledger. `adopt` leaves schema v3 and a ledger-upgrade run. The dry run of `rebuild` prints the same text as a rebuild that does not upgrade. The cause is not traced.
+**Why.** The docs say the first writer upgrades and `rebuild` is the explicit upgrade. A store changes format without a line of output.
+**Done when.** A command that upgrades says so in its output and in the dry run, or `snapshot take` does not upgrade. A test pins it.
+
+### A slot-range `resume_existing` ingest refused by a live release is told to abandon the release run
+**What.** Without `force_reingest`, the guard in `src/firecube/ingestor/runtime/resume_guard.py` prints "Non-range run 'release-...' is active ... Abandon it first" and the abandon command. The maintenance admission, which names the exclusive maintenance and says to retry, comes later in `src/firecube/core/controlplane/manager.py` and is not reached.
+**Why.** `docs/concepts/maintenance-runs.md` gives the retry message. The guard sends the operator to abandon a live maintenance run.
+**Done when.** The guard leaves a maintenance run to the admission, with a test of the message for a live release.
+
+## Maintenance commands
+
+### A scrub lists the chunks of every product
+**What.** `run_scrub` in `src/firecube/core/zarr/scrub.py` calls `create_deletion_plan()` with no filter. The first call lists every span of the control plane, and the cost gate does not cover `run_scrub`.
+**Why.** A scrub reads the whole history before it replaces the chunks of its plan.
+**Done when.** The plan is filtered to the scrubbed scope, or a cost row covers `run_scrub`.
+
+### A span removal whose record fails still completes
+**What.** `delete_spans` and `execute_deletion` in `src/firecube/core/controlplane/deletion.py` collect a `ManifestError` of the span removal in a list, then record the maintenance run complete after the payload was filled. `ReplanLimitError` joins that list.
+**Why.** The run reads `complete` while its span records were not removed.
+**Done when.** A test makes the span removal record fail and the run is recorded failed.
+
+### `chunks delete` and `zarr scrub` keep a run lifecycle of their own
+**What.** `DeletionEngine.execute_deletion` in `src/firecube/core/controlplane/deletion.py` records start, completion and failure with its own methods and catches `Exception`, so Ctrl-C leaves the run `started`. `MaintenanceRun` records `failed` and exits 130, but `firecube.core` must not import `firecube.maintenance` (`tests/architecture/test_core_independence.py`).
+**Why.** The two commands end differently from every other maintenance command.
+**Done when.** The lifecycle sits in a module core can import, or the engine moves, and Ctrl-C on `chunks delete` records the run `failed` and exits 130.
+
+### A refusal can drop its abandon hint, and a failed run record can drop the maintenance failure record
+**What.** `MaintenanceRun._refusal` in `src/firecube/maintenance/_run.py` returns the refusal without the abandon commands when `get_product_root` raises. `MaintenanceRun._record_failure` writes no maintenance failure record when the run failure record raises.
+**Why.** An operator is left with no next command, or with a run that has no failure record.
+**Done when.** Each case has a test and either names the abandon command or records the failure.
+
+### The `zarr metadata apply` refusal for unplanned documents names no restore run
+**What.** The refusal in `src/firecube/maintenance/zarr/metadata/apply.py` for documents in neither the planned before nor after state says "stop the writer that changed them". After a killed restore it names no restore run.
+**Why.** The operator is told to stop a writer that is not running.
+**Done when.** The refusal names the interrupted restore run and its abandon command when a journaled restore explains the state.
+
+### `chunks runs abandon --run-id` fails on a legacy store with no label when a stray file sits under `runs/`
+**What.** The command exits 1 on both drivers. `open_product` in `src/firecube/core/product/open.py` takes the label from the records, and `_run_labels` in `src/firecube/core/controlplane/product_label.py` reads `runs/<name>/run.json` for every entry, which raises for a file at `runs/<name>`.
+**Why.** The abandon is meant to recover a damaged run, and this store is the exception. Skipping non-directory entries is not enough, because a store holding only a stray file then has no trustworthy label.
+**Done when.** An explicit recovery or adoption policy for such a store exists and the abandon follows it.
+
+### `maintenance/zarr/upgrade/upgrade.py` is over a thousand lines
+**What.** `src/firecube/maintenance/zarr/upgrade/upgrade.py` has 1110 lines. `plans/STYLE.md` says to split a growing module before adding more.
+**Why.** The rechunk, release, archive and metadata revision engines are split; this one is not.
+**Done when.** The module is split by responsibility with no behaviour change and the tests pass.
+
+### A DirectZarr append on an adopted store needs an index record
+**What.** `adopt` writes no index record, so the second run of `direct_zarr_capable_test_plugin` on an adopted store exits 1 with "zarr root attrs have resolved-index identity hash but no control-plane record".
+**Why.** An adopted store cannot be appended to by a DirectZarr plugin.
+**Done when.** A test adopts a store and appends twice, or the refusal names the command that writes the record.
+
+### A failed metadata revision run cannot be set aside
+**What.** `abandon_run` skips terminal runs, so a `failed` revision run stays. `_prior_runs` in `src/firecube/maintenance/zarr/metadata/resume.py` replays the journal of the latest failed run and refuses the step after a later change of a planned document, an unplanned drift or a new distribution version. The operator restores the documents by hand.
+**Why.** There is no command to retire the failed run. Its name and shape are undecided.
+**Done when.** An explicit abandon of a failed revision run keeps the earlier events and the journal and lets `_prior_runs` skip the run, with a test after a failed `zarr metadata apply`.
+
+### `zarr preallocate --dry-run` skips the exclusive maintenance claim check
+**What.** The dry-run branch of `preallocate_product` in `src/firecube/ingestor/runtime/preallocate.py` returns before any `check_exclusive_maintenance` call.
+**Why.** A held claim makes the real run exit 1 and the preview exit 0.
+**Done when.** A test holds a maintenance claim and the preview exits non-zero like the real run.
+
+### Glob characters in an S3 product name reach `rm` in `delete-span`
+**What.** `_delete_span_by_chunk_keys` in `src/firecube/core/controlplane/deletion.py` calls `fs.rm(uri, recursive=False)`, and non-recursive s3fs `rm` still expands glob characters.
+**Why.** A product name or key with a glob character can delete objects of another product. The chunk-record delete already uses a literal delete.
+**Done when.** `delete-span` deletes through the literal single-object delete, and a test on a key with `*` removes only that object.
+
+### `execute_deletion` drops manifest records after a failed storage delete
+**What.** In `execute_deletion` of `src/firecube/core/controlplane/deletion.py`, the manifest removal runs for every planned chunk even when `_delete_from_storage` returned `storage_errors`.
+**Why.** `chunks delete` prints `Storage errors: 1` and exits 0, and the control plane then has no record of the object that remains.
+**Done when.** Records of objects whose storage delete failed are kept, `--manifest-only` is unchanged, and a test with a failing delete shows the record still present.
+
+### `chunks delete-span` fails on a span with no recorded arrays
+**What.** `DeletionEngine` in `src/firecube/core/controlplane/deletion.py` appends the error `missing span.arrays` for a span whose `arrays` list is empty, and the command exits 1.
+**Why.** A span with no coverage holds nothing to delete, yet it makes the whole command fail while the populated spans are still removed.
+**Done when.** A span with no arrays is a no-op that exits 0, and a test with such a span passes.
+
+### Legacy spans without a recorded time dimension trust the default name
+**What.** `resolve_span_time_dims` in `src/firecube/core/controlplane/time_dim.py` falls back to `default` when a span records no `time_dim_name` and has no readable state array.
+**Why.** A spatial axis named like the default can be taken for time, and `delete-span` then deletes chunk keys along that axis.
+**Done when.** Such a span is refused, or resolved from the array metadata, and the refusal covers no more spans than the ambiguity needs.
+
+### `delete-span` zero-fills integer arrays that have no fill value
+**What.** `_fill_value_for_array_write` in `src/firecube/core/controlplane/deletion.py` returns `0` for an integer array with no zarr `fill_value` and no CF time units.
+**Why.** A deleted span of such a variable cannot be told from data.
+**Done when.** Decision: encode a `_FillValue` when such a variable is written, or make `delete-span` warn when it zero-fills an integer array with no declared fill.
+
+### A metadata change walks the store root seven times
+**What.** One `zarr metadata set` lists the store root 7 times (measured). Five are whole-hierarchy walks by `enumerate_metadata_documents` in `src/firecube/core/zarr/metadata_documents.py`: the plan in `apply_ad_hoc_zarr_metadata_revision`, the re-enumeration in `_apply_step` (`src/firecube/maintenance/zarr/metadata/run.py`), `take_snapshot_for_product` (`src/firecube/core/controlplane/metadata_snapshots.py`) and two in `apply_metadata_plan` (`src/firecube/maintenance/zarr/metadata/apply.py`). Two are top-level listings of the admission in `src/firecube/maintenance/_run.py`.
+**Why.** A change makes about 280 requests on local and S3 stores and the figure is flat in the number of chunk objects (7 against 97 objects). The walks list directories only, so the cost grows with groups and arrays. Most requests are control-plane reads (145 to 204).
+**Done when.** A metadata change walks the hierarchy once, proven by a cost test that pins the number of walks.
+
+### Failed multires build leaves a partial layer with no run record
+**What.** `zarr multires` (`ProductZarr.multires` in `src/firecube/_api/zarr.py`, `ZarrMultiresBuilder.build` in `src/firecube/core/zarr/multires.py`, `build_multires_layers` in `src/firecube/core/zarr/layers.py`) checks `check_exclusive_maintenance` once, takes no claim, records no run and does not remove a layer whose write failed.
+**Why.** A failure part way leaves a half-written layer. No run record names it, `zarr validate` still reports the group valid, and a writer that starts during the build is not stopped.
+**Done when.** `zarr multires` runs on `MaintenanceRun` like the other maintenance commands, and a forced failure of a layer write leaves a failed run record and no partial layer, or a record that names the layer.
+
+## Archive and release
+
+### snapshot take accepts a Parquet directory, release create and archive create refuse it
+**What.** `snapshot take` on a labelled Parquet directory exits 0 and prints `Documents: 0`. `release create` and `archive create` exit 1 with "No Zarr v3 root metadata found". All three open the product with `format="zarr"` (`src/firecube/cli/snapshot/_common.py`, `src/firecube/cli/release/_common.py`, `src/firecube/cli/archive/_create.py`) and check no format.
+**Why.** `snapshot take` records an empty snapshot of a product it cannot snapshot.
+**Done when.** All three commands refuse a non-Zarr product with the same message and exit code.
+
+### restore_preflight docstring contradicts the code
+**What.** `src/firecube/maintenance/archive/restore_preflight.py` says "The run records a refused run". The claim refusal records no run and writes nothing into the target.
+**Why.** The docstring is wrong.
+**Done when.** The docstring states what the code does.
+
+### The `s3-versions` inventory still lists `schema.json`
+**What.** `_version_inventory` in `src/firecube/maintenance/release/versions.py` skips only the keys `excluded_from_inventory` names, and that function does not name `schema.json`. The digest inventory skips it because the upgrade rewrites it.
+**Why.** An upgrade after the inventory makes the version inventory report a changed key.
+**Done when.** The version inventory leaves out `schema.json`, with a test.
+
+### A Tensogram restore into a target that holds only `.firecube/` keeps the old ledger
+**What.** `_prepare_target` in `src/firecube/core/archive/tensogram/restore.py` returns before `clear_target` when a local target holds nothing but `.firecube/`. The restore then replays its runs beside the old `ledger/` and `checkpoint/`.
+**Why.** The old checkpoint can give coverage the restored data does not have. No test covers this case.
+**Done when.** A test restores into such a target and the old ledger and checkpoint are gone, or the restore refuses.
+
+### An archive taken while writers run can lack an entry below the hint
+**What.** The archive then holds a ledger with a gap.
+**Why.** A restore of such an archive meets a ledger that is no prefix.
+**Done when.** A test takes an archive with a concurrent writer and the archive either holds every entry below the hint or is refused.
+
+### Local release documents are published with `os.link` outside the storage driver
+**What.** `_create_document` in `src/firecube/maintenance/archive/artifact.py` writes a reserved temporary file and links it with `os.link`. The driver's local create-if-absent leaves a permanent `.firecube-claims.lock`, which the exact-contents check would count as an added key. The alternative is to use the driver and exclude the guard file in `src/firecube/core/archive/store/check.py`, which reopens the rule that a hidden foreign guard file is reported.
+**Why.** The rule that all I/O goes through the chosen driver has an exception.
+**Done when.** The documents go through the driver, or the exception is recorded in `plans/DESIGN.md`.
+
+### A hard exit between the artifact and the release record leaves an orphan artifact
+**What.** `release create` writes the artifact (`src/firecube/maintenance/archive/artifact.py`) before the release record. A rerun refuses an occupied output location and no command removes the artifact. A zip staging file of the `release-partial` kind and empty directories of a failed local store artifact can also stay.
+**Why.** The output location stays occupied with no owner.
+**Done when.** A rerun after a hard exit either reuses or removes the orphan, with a test.
+
+### A hard exit during `release export` leaves partial objects
+**What.** The cleanup promise of `release export` excludes process death. The reserved temporary name is a uuid, not an exclusive reservation, so a forced collision overwrote a foreign `.firecube-publish-*.tmp`. Two concurrent exports to one store destination can remove each other's shared keys, because nothing fences writers.
+**Why.** An export can leave partial objects or damage a concurrent one.
+**Done when.** The temporary name is reserved exclusively and a second export to one destination is refused.
+
+### A restored pinned record fails `release verify`
+**What.** A product restored from an exported artifact has a release that still pins the version ids of the source (`src/firecube/maintenance/release/verify.py`). `release verify` there reports the pins lost, or refuses the driver.
+**Why.** A restored product cannot verify its own releases.
+**Done when.** `release verify` on a restored pinned release verifies against the restored store, or says the pins belong to the source.
+
+### `release diff` lists the `.firecube/` keys among the data objects
+**What.** The release inventory includes the control plane, and `_compare_inventories` in `src/firecube/maintenance/release/diff.py` does not filter those keys.
+**Why.** Control-plane churn reads as a change of data.
+**Done when.** The keys are filtered or grouped, with a test.
+
+### An incremental `archive create` does not check the health of the chain of its predecessor
+**What.** `src/firecube/maintenance/archive/create.py` takes an observation snapshot, not a coherent one, and does not check the chain of the predecessor archive. A user snapshot with an inventory but no recorded archive refuses and points to the snapshot id `archive create` printed.
+**Why.** An incremental archive can chain onto a broken base.
+**Done when.** A test chains onto a damaged predecessor and the create refuses.
+
+### A fresh pinned release lists the object versions three times instead of two
+**What.** The check under the claim, before the start record, in `src/firecube/maintenance/release/create.py` adds one listing through `preflight_version_inventory`. A settings-only check in `versions.py` that reads the versioning and the lifecycle would remove it.
+**Why.** One extra listing per pinned release on a large bucket.
+**Done when.** A request-counting test shows two listings for a fresh pinned release.
+
+### Archive publication fails on a filesystem without hard links
+**What.** `zarr_to_zip` in `src/firecube/core/archive/zip/archive.py` publishes without `overwrite` through `os.link`. On a mount that refuses hard links, such as fuse.rclone, it raises an `OSError`. A fallback to check-then-replace keeps the old race on those mounts.
+**Why.** `archive create` fails on such mounts.
+**Done when.** The behaviour on a mount without hard links is decided and tested with a monkeypatched `os.link` raising `PermissionError`.
+
+### The digest inventory sees a rewritten S3 key only by its effect
+**What.** A listing rewrites a key with an empty, `.` or `..` segment. `build_digest_inventory` in `src/firecube/core/controlplane/inventories.py` refuses the product on a duplicate key, a missing object or a publication-temporary name, but cannot compare the raw key. The tests ran against moto only.
+**Why.** A real RGW or AWS listing of such a key is not checked.
+**Done when.** A test or a documented run against a store that rewrites such keys shows the inventory refusing the product.
+
+### A local product with a file named `<name>#<digits>` cannot be retained
+**What.** `excluded_from_inventory` refuses a local key that ends in `#<digits>`, the name of an interrupted staged write. `build_digest_inventory` also refuses a regular file that the listing lacks, so `release create --output` and `archive create` fail and write nothing.
+**Why.** The operator must rename the file.
+**Done when.** The refusal names the file and the rename, pinned by a test, or a listing that shows the name lifts the limit.
+
+### A failed backup chain restore leaves a partial target
+**What.** `restore_backup_chain` in `src/firecube/core/archive/zip/backup_chain.py` puts the full backup, then applies each incremental backup. A failure in the middle stops there with no rollback, and the run is recorded failed.
+**Why.** The target holds a partial product.
+**Done when.** A staged restore or a record of the keys already put leaves the target restorable, with a test that fails the second backup.
+
+### `archive list` ignores a bad archive marker
+**What.** `list_zip` in `src/firecube/core/archive/zip/archive.py` does not call `marker_problem`. A zip with a root `zarr.json` and the marker `{"mode":"garbage"}` gets a normal listing, while `archive validate` reports it INVALID and `archive restore` refuses it.
+**Why.** The three commands disagree on one archive.
+**Done when.** `list_zip` refuses a marker that `marker_problem` rejects, pinned by a test.
+
+### A local file whose name holds a backslash is accepted into a full archive and refused by `archive restore`
+**What.** `_refuse_unsafe_entries` in `src/firecube/core/archive/zip/archive.py` runs at restore and validation of a chain, not at creation. `archive create` and `archive validate` of a full archive accept a product with the file `back\slash`, and `archive restore` then exits 1 with "Unsafe entry".
+**Why.** The archive is written and cannot be restored.
+**Done when.** Creation refuses the name, as `deleted_key_problem` does for a control character, or restore accepts it, with a test.
+
+### The exact key `.firecube/claims` passes the deleted-key admission
+**What.** `deleted_key_problem` in `src/firecube/core/archive/zip/marker.py` refuses the prefix `.firecube/claims/`, so descendants are refused and the exact name returns `None`.
+**Why.** A marker can name a claims entry as a deleted key.
+**Done when.** The exact name is refused too, pinned by a test.
+
+### `zip_info` skips the hierarchy walk for an archive without a root `zarr.json`
+**What.** `zip_info` in `src/firecube/core/archive/zip/archive.py` walks the hierarchy only when `zarr.json` is among the keys. The skip holds for an unmarked or full archive too, and the result then has a synthetic root.
+**Why.** An archive that lacks its root document reports a root that does not exist.
+**Done when.** The skip applies only to an archive with an admitted incremental backup marker, pinned by a test.
+
+### The inventory maps `FileNotFoundError` only
+**What.** The handlers in `src/firecube/core/controlplane/inventories.py` catch `FileNotFoundError`. The `NotFoundError` of obstore escapes them.
+**Why.** An object that vanishes during an inventory raises a raw driver error on obstore.
+**Done when.** Both errors map to the same refusal, pinned by an obstore test.
+
+### The symlink refusal of backup chain restore gives a wrong reason
+**What.** `_symlink_reason` in `src/firecube/core/archive/zip/backup_chain.py` says the restore would follow the link outside the product. `_refuse_symlink` refuses every symlink component, including one that stays inside the product.
+**Why.** The message misleads the operator.
+**Done when.** The text says what is refused, or a link that stays inside the product is admitted, pinned by a test.
+
+### `create_archive` closes the control plane without a guard
+**What.** The `finally` of `create_archive` in `src/firecube/maintenance/archive/create.py` calls `run.manager.close()` bare, while `restore_archive` guards the same call and warns.
+**Why.** A failing close replaces the archive error or the record error that is pending.
+**Done when.** `create_archive` guards the close and warns, as `restore_archive` does, with a test.
+
+### `validate_zip` does not check that a snapshot agrees with the documents
+**What.** `validate_zip` in `src/firecube/core/archive/zip/archive.py` parses every document and checks the marker, and compares no consolidated snapshot with the documents it summarises.
+**Why.** A stale but well-formed snapshot passes validation.
+**Done when.** `validate_zip` reports a snapshot that disagrees with a child document, with a test.
+
+### Coherent snapshots do not capture the label record
+**What.** `_CONTROL_DOCUMENTS` in `src/firecube/core/zarr/metadata_documents.py` lists the index and the slot index, not `.firecube/product.json`.
+**Why.** A restore from a snapshot cannot recover the product label.
+**Done when.** A coherent snapshot of a labelled store holds `product.json`, shown by a test that restores it.
+
+### Release preflight reads the snapshot ref outside `ChunkManager`
+**What.** `src/firecube/maintenance/release/create.py` calls `latest_snapshot_id` from `metadata_snapshots.py` with `session.fs()`.
+**Why.** The facade rule is bypassed for one read.
+**Done when.** The preflight reads the ref through a `ChunkManager` method.
+
+### A `.tgm` archive drops nested multires groups
+**What.** `zarr_to_tgm` in `src/firecube/core/archive/tensogram/converter.py` archives root arrays and the direct subgroups of the root only.
+**Why.** A cube at the root loses the groups below `multires/`.
+**Done when.** A root cube with `multires/` groups round-trips through `.tgm` with all groups.
+
+### Zip restore omits the `Groups:` line for a root cube
+**What.** `src/firecube/cli/archive/_restore.py` prints `Groups:` only when `result["groups"]` is non-empty.
+**Why.** A root cube restore prints no group line.
+**Done when.** The restore prints `Groups: (root)` for a root cube.
+
+### The `.tgm` restore drops the shard layout
+**What.** `src/firecube/core/archive/tensogram/restore.py` builds the write encoding from the base entries with chunks, compressors and fill value, and no sharding.
+**Why.** A restored cube keeps its codecs and loses the sharding wrapper of the source.
+**Done when.** A restore of a `.tgm` made from a sharded array yields the same shard shape, checked by a test.
+
+### `archive list` accepts a `.tgm` with no messages
+**What.** `open_tgm_listing` in `src/firecube/core/archive/tensogram/inspection.py` does not refuse `message_count == 0`, while the info reader and `archive validate` do.
+**Why.** `archive list` prints `Messages: 0` and exits 0 on a file that the other two commands call broken.
+**Done when.** `firecube archive list` on an empty `.tgm` exits non-zero with the same error as `archive info`.
+
+### Abandoning a killed `archive restore` unlocks a store whose ledger has a gap
+**What.** `restore_order` in `src/firecube/core/archive/_common.py` writes the ledger entries from the highest number down and entry 1 last, so a zip or backup chain restore killed in between leaves a suffix with no entry 1 (a Tensogram restore replays upward and leaves a prefix). The claim of the restore keeps writers out. After `chunks runs abandon` of the restore run and the 120 s stale sweep, `number_abandon` in `src/firecube/core/controlplane/_ledger.py` numbers the abandon from the head, an ingest completes with exit 0, and the restored runs stay `started` with no coverage. Only `archive restore --overwrite` rebuilds the history, and it drops what the ingest wrote. It takes two operator overrides.
+**Why.** The payload is complete when the ledger is written, so the coverage of the half-restored store is invisible without a refusal. No chunk data is lost. The multi-shard case was reproduced with a shard size of 3.
+**Done when.** Abandoning a killed restore must not unlock a store whose ledger has a gap. A test kills a restore in the middle of the ledger, abandons it, runs the stale sweep, and the next writer is still refused with the recovery command (`archive restore --overwrite`) named.
+
+### Zip archive validate and restore do not check the recorded digests
+**What.** `validate_zip` and `zip_to_zarr` in `src/firecube/core/archive/zip/archive.py` check the entry CRC (`ZipFile.testzip`) and the Zarr metadata only. They never hash an entry against the digest inventory the archive records, which `check_zip_artifact` in `src/firecube/maintenance/archive/artifact.py` does for `release verify`.
+**Why.** A chunk altered with a recomputed CRC passes `archive validate` and restores, so the restored cube differs from the archived one without any message.
+**Done when.** `archive validate` and `archive restore` refuse a zip whose entry was rewritten with a valid CRC and a changed byte, and name the key, in a test that fails on the present code. Or the command help and `docs/operations/` state that only the CRC is checked.
+
+### Release verify of a zip with a failing entry CRC names no key
+**What.** `_verify_artifact` in `src/firecube/maintenance/release/verify.py` catches `zipfile.BadZipFile` from `check_zip_artifact` and returns `archive="changed"` with an empty `changed_keys`. A flipped byte in a stored entry fails the CRC while `check_zip_artifact` reads it, before any digest is compared.
+**Why.** The command help and `docs/operations/releases/verify-a-release.md` show the changed key, and the operator gets only "archive: changed" for the commonest kind of damage.
+**Done when.** `release verify` on a zip with one flipped byte lists the key of the damaged entry in the table and in `--format json`, in a test that fails on the present code.
+
+### No command checks a live cube against a digest inventory
+**What.** `diff_release_for_product` in `src/firecube/maintenance/release/diff.py` gives the live side no inventory, so `release diff` of a release against the live cube reports `not compared: the live cube has no inventory`. `release verify` reads the artifact only and never the product.
+**Why.** An operator cannot tell whether the chunks of the live cube still equal the bytes a release or snapshot inventory recorded.
+**Done when.** One command hashes the live objects against a stored digest inventory and lists the changed, lost and added keys, in a test that alters one chunk of a live cube.
+
+### `archive restore` of a truncated zip says the archive records no product label
+**What.** A zip cut at the end exits 2 with "records no product label. Name the restored product with --product-name". With `--product-name` it exits 70 with `BadZipFile`. `zipfile.ZipFile(local_path)` in `src/firecube/maintenance/archive/restore_preflight.py` has no handler for `BadZipFile`. `archive validate` says "not a zip file" for the same file.
+**Why.** The message names the wrong problem, and the second exit is an unhandled error.
+**Done when.** A truncated zip is refused with "not a valid zip archive" and a nonzero exit in both cases, with a test.
+
+### `archive restore --dry-run` of an incremental chain onto an existing target hashes every predecessor before it refuses
+**What.** The refusal "Target Zarr already exists" came after 159 s on a cold cache and 4.9 s warm (measured under load). A restore of an archive that is not a chain refuses in about 1 s. The cause is not traced: the order of the checks in `restore_preflight.py` and `backup_chain.py` was not traced.
+**Why.** A refusal that needs no data should come first.
+**Done when.** The target check runs before the chain is hashed, with a test that counts the reads of a refused chain restore.
+
+### The unmet-version refusal of `release create` names a `zarr metadata apply` step that does not exist for the plugin
+**What.** The message in `src/firecube/maintenance/release/admission.py` says "Write it with firecube zarr metadata apply first". For a plugin with no installed metadata revision, `zarr metadata revisions` lists none, and `zarr metadata set` writes the attribute.
+**Why.** The operator is told to run a step that cannot run.
+**Done when.** The message names `zarr metadata set` when no revision is installed, with a test.
+
+## Storage and S3
+
+### A session token reaches part of the S3 requests only
+**What.** `Credentials` in `src/firecube/core/credentials.py` holds `session_token`. `StorageConfig` in `src/firecube/core/config.py` has no token field, and `storage_config_from_binding` in `src/firecube/core/storage/session.py` builds the Zarr stores from it. The store factories must take the binding.
+**Why.** Requests of Zarr stores go out without the token on temporary credentials.
+**Done when.** A test with a forced token shows every request carrying it on `fsspec` and `obstore`.
+
+### list_products on S3 with the obstore driver returns nothing
+**What.** `list_products("s3://bucket/")` returns `()` with `obstore`. The store is rooted at the product prefix and `_resolve_path` in `src/firecube/core/filesystem/obstore_backend.py` returns a URI outside the prefix unchanged. `chunks --all-products` calls it.
+**Why.** The CLI lists no product on an obstore bucket.
+**Done when.** `list_products` finds products on an obstore S3 store, with a moto test.
+
+### StorageCacheKey omits path_style and anonymous
+**What.** `StorageCacheKey` in `src/firecube/core/storage/cache_key.py` has `driver`, `protocol`, `authority`, `endpoint_url`, `region` and `credential_fingerprint`. Two bindings that differ in `path_style` or `anonymous` can share one cached filesystem.
+**Why.** A handle can use settings that another binding chose.
+**Done when.** Both fields are in the key, with a test of two bindings.
+
+### The global storage config has a setter and no reader
+**What.** `set_global_storage_config` is called in `src/firecube/cli/_resolve.py`. `get_global_storage_config` in `src/firecube/core/runtime.py` has no caller under `src/`.
+**Why.** Dead global state.
+**Done when.** The global is removed, or a reader is named.
+
+### Conditional put of a merged chunk-sized object has no Ceph run
+**What.** The `s3` test lane runs on moto only. No Ceph test covers the conditional put of a merged unit in a staged resume over a partly written chunk, with `fsspec` and with `obstore`.
+**Why.** Real `If-Match` behaviour is not tested.
+**Done when.** A Ceph-gated test (`FIRECUBE_OBJSTORE_URL`) runs the staged resume on both drivers.
+
+### Staged promotion can restore an older generation and length of the time coordinate
+**What.** A concurrent writer's cleanup truncates the tail and sets a new generation after the workspace was seeded. `StorageSession.upload_tree` in `src/firecube/core/storage/session.py` then publishes the workspace `zarr.json` unless `_should_skip_upload_tree_zarr_json` skips it.
+**Why.** A later resume run can trust a time coordinate that no longer exists. No test reproduces it.
+**Done when.** A test reproduces the interleaving and passes after a fix, or shows the path is safe.
+
+### An exclusive create of zero bytes through `s3fs` is unconditional
+**What.** `S3File.commit` calls `touch` for an empty buffer with no `IfNoneMatch` condition. `FsspecAtomicWriter.write_atomic` in `src/firecube/core/filesystem/fsspec_backend.py` opens with mode `xb`, so an empty create-if-absent on S3 replaces an existing object.
+**Why.** The create-if-absent promise fails for an empty object.
+**Done when.** A test on moto shows an empty exclusive create refusing an existing key, or no caller writes an empty object this way.
+
+### A staged ingest on the `obstore` driver lists `.firecube/` names it does not need
+**What.** `_ensure_product_control_root` in `src/firecube/core/controlplane/repo.py` probes `.firecube/` with `exists`, and the `obstore` `exists` falls back to a delimiter listing that returns `product.json` and `schema.json`. `obstore` has no max-keys option.
+**Why.** Every probe returns names the caller discards; the `fsspec` driver lists fewer.
+**Done when.** The preflight probes with a head request on a known key and the request-count row for `obstore` drops.
+
+### On `obstore`, an existence probe of a wide directory pages through all its children
+**What.** The `obstore` `exists` of a directory reads every page of the delimiter listing. Other readers probe a wide directory and then list it: `exists(runs_dir)` before `ls` in `src/firecube/core/controlplane/_wal_reader.py`, `exists(chunk_dir)` in `src/firecube/core/zarr/validation.py` and `exists(records_dir)` in `src/firecube/core/controlplane/metadata_snapshots.py`.
+**Why.** Above 1,000 children the probe doubles the pages of the listing.
+**Done when.** Each caller lists once and treats an absent directory as empty, and a moto row shows the page count.
+
+### `copy_file` cannot copy a local key that holds `#` or `?`
+**What.** `copy_file` in `src/firecube/core/storage/transfer.py` converts typed local URIs to strings and back (`local_path_from_target(src.to_str())`), and its local branches ignore the sessions. The `obstore` path also buffers a whole object. The store-to-store container copies through its own streaming copy.
+**Why.** A key with `#` or `?` is mangled or refused.
+**Done when.** A test copies a local key holding `#` and `?` through `copy_file`.
+
+### `_read_stamp` hides a denied read on obstore
+**What.** `_read_stamp` in `src/firecube/core/controlplane/product_label.py` calls `fs.exists` before it reads. On obstore the probe swallows a denied HEAD and reports no stamp.
+**Why.** A denied read looks like an unlabelled store.
+**Done when.** `_read_stamp` reads the stamp directly and maps only a missing object to `None`, and a test with a denied read raises.
+
+### `release create --retain-versions` refuses the obstore driver
+**What.** `ObstoreFilesystem.capabilities()` in `src/firecube/core/filesystem/obstore_backend.py` does not report `ObjectVersions`, because obstore has no version listing. A rechunk from an S3 version-id release needs the fsspec driver for the same reason.
+**Why.** Pinned releases and version-pinned reads work on fsspec only.
+**Done when.** The capability is added once obstore lists versions, and a pinned-release test runs on obstore.
+
+### An obstore write buffer saves a partial body after a failed copy
+**What.** `StreamingObstoreWriteBuffer.close()` in `src/firecube/core/filesystem/obstore_backend.py` always calls `store.put` with what it holds, also when the copy that fed it failed partway.
+**Why.** On S3 or GCS a failed copy can overwrite the object with a partial body.
+**Done when.** A failed copy through the obstore driver leaves the existing object unchanged, with a test.
+
+### `StorageSession.ls` raises on local fsspec targets
+**What.** `StorageSession.ls` in `src/firecube/core/storage/session.py` passes the bare paths that `FsspecFilesystem.ls` returns to `_storage_uri_from_path`, and `StorageUri.parse` rejects a bare path ("bare paths are not supported"). No caller in `src/` uses it.
+**Why.** The method is a latent failure for the first caller.
+**Done when.** `StorageSession.ls` lists a local `file://` directory in a test, or the method is removed.
+
+### Control-plane `ls` callers can read a stale s3fs listing
+**What.** With the fsspec driver on S3 a listing comes from a per-instance cache that never expires. `src/firecube/core/controlplane/_wal_reader.py` (run directory and runs directory listings), `_projection.py`, `events.py`, `claims.py` and `src/firecube/core/zarr/validation.py` call `ls` without `refresh`.
+**Why.** A listing taken once can stay stale for the process, and a write by another process does not invalidate it.
+**Done when.** Each caller either passes `refresh=True` or documents why a cached listing is safe, and a test lists after an out-of-process write.
+
+### `ls` is missing from the `StorageFilesystem` Protocol
+**What.** Both drivers define `ls(uri, detail, refresh)`, but `src/firecube/core/filesystem/protocol.py` declares none. Callers in `src/` reach it through `type: ignore` comments.
+**Why.** Pyright cannot check the callers or the test doubles that override `ls`.
+**Done when.** The Protocol declares `ls(uri, detail=False, refresh=False)` and `uv run pyright` passes with the test doubles updated.
+
+### `ObstoreFilesystem._absolute_key` treats a relative key as absolute
+**What.** `_absolute_key` in `src/firecube/core/filesystem/obstore_backend.py` returns a relative key unchanged when it equals or starts with the store prefix.
+**Why.** Two objects list as one URI and the wrong body is read.
+**Done when.** A key under a store whose prefix is also a relative directory name resolves to the right object, with a moto test.
+
+### Credential fingerprints collide on the `|` separator
+**What.** `Credentials.fingerprint` in `src/firecube/core/credentials.py` joins access key, secret key and token with `|` before hashing.
+**Why.** Two different credential triples can give one fingerprint, and the fingerprint is the cache identity.
+**Done when.** The hash input is unambiguous (length-prefixed or encoded), with a test of two colliding triples.
+
+### `_literal_delete` reaches into the private fields of both drivers
+**What.** `_literal_delete` in `src/firecube/core/storage/session.py` reads `_fs`, `_to_path`, `_store` and `_resolve_path` of the fsspec and obstore drivers.
+**Why.** A driver change breaks it silently. The single-object delete belongs in `src/firecube/core/filesystem/` as a capability.
+**Done when.** The drivers expose a literal delete and `session.py` reads no private driver field.
+
+### A `file://` path is literal and RFC 8089 does not read it so
+**What.** `file:///tmp/a%20b` names a directory `a%20b`; RFC 8089 and `url2pathname` read it as `a b`. Brackets from `Path.as_uri()` percent-encode the same way.
+**Why.** A URI built by `Path.as_uri()` can miss its store.
+**Done when.** Decision recorded: decode once in the local adapters and encode in `StorageUri.to_str`, or document the literal rule.
+
+### URI helpers match a lowercase `file://` only
+**What.** `local_path_from_target` and `storage_uri_from_target` in `src/firecube/core/uris.py` do not match `FILE://`, so `local_path_from_target("FILE:///tmp/x")` returns a path under the working directory.
+**Why.** A library caller that passes an uppercase scheme, and `ctx.materialize` through `LocalSourceFile`, get a wrong path.
+**Done when.** Both helpers match the scheme case-insensitively and a test covers `FILE:///x`.
+
+### `StorageUri.parse` keeps userinfo and port in the bucket name
+**What.** The authority of an `s3://` URI in `src/firecube/core/storage/uri.py` is the parsed network location.
+**Why.** A bucket name can hold `user@host:port`.
+**Done when.** Bucket-name validation refuses userinfo and port, or an entry records the policy.
+
+### `_delete_from_s3` passes `str` paths to the filesystem
+**What.** `DeletionEngine._delete_from_s3` in `src/firecube/core/controlplane/deletion.py` calls `fs.exists` and `fs.rm` with strings and silences pyright, marked `TODO(uri-refactor)`.
+**Why.** The path bypasses `StorageUri` and the typed filesystem.
+**Done when.** It builds `StorageUri` paths, the pyright ignores and the TODO are gone, and a deletion test passes.
+
+### Control-plane deletion imports a private name of the storage session
+**What.** `src/firecube/core/controlplane/deletion.py` imports `_literal_delete` from `src/firecube/core/storage/session.py`.
+**Why.** The import couples control-plane deletion to a private name of another subsystem.
+**Done when.** A public name in the storage or filesystem layer replaces the import, and no cross-subsystem private import of it remains.
+
+### A leftover temporary file of a killed writer is listed, inventoried and archived
+**What.** A write killed with SIGKILL leaves `<name>.<32 hex digits>.partial` beside the chunk, and an older writer left `.firecube/claims/.firecube-atomic-*.tmp`. `_is_hidden_path` in `src/firecube/core/filesystem/fsspec_backend.py` and `_is_hidden_key` in `src/firecube/core/filesystem/obstore_backend.py` hide neither. `.firecube-atomic-*.tmp` is already filtered from inventories, releases and archives (`_ATOMIC_WRITER_TEMP` in `src/firecube/core/controlplane/inventories.py`) and breaks only `chunks claims list`, which fails with "Corrupt claim file". `*.partial` is filtered nowhere.
+**Why.** A 1 MiB `.partial` grew a release and an archive from 0.05 MB to 1.05 MB (measured), appears in the inventory, and `zarr validate` calls the store valid. An artifact should equal the cube.
+**Done when.** Both predicates hide `*.partial` and `.firecube-atomic-*.tmp` from the listings of both drivers, so inventories, releases and archives skip them and `chunks claims list` succeeds. `zarr validate` reports the leftover paths. Nothing is deleted automatically. A test plants each file and finds the object counts of a clean store.
+
+## Python API
+
+### ChunkDeletionPlan pickling raises a raw TypeError
+**What.** `ChunkDeletionPlan` refuses pickling with a raw `TypeError` (`src/firecube/_api/chunks.py`). `SpanDeletionPlan` pickles and its use is refused with the intended message.
+**Why.** The two plans refuse differently.
+**Done when.** `ChunkDeletionPlan` gives the same refusal as `SpanDeletionPlan`, with a test.
+
+### Public FirecubeError subclasses are missing from firecube.errors
+**What.** About 50 of 107 `FirecubeError` subclasses, such as `CoordinateRelabelError` and `ReleaseExistsError`, are not in `firecube.errors.__all__`.
+**Why.** A caller cannot import the error that a public method raises.
+**Done when.** Every error that a public method documents is exported, and a test lists the exceptions.
+
+### cleanup_workspace removes the whole directory that workspace names
+**What.** `Product.ingest` with `workspace=` and `cleanup_workspace=True` removes the whole directory. The docstring in `src/firecube/_api/product.py` says only "Remove the workspace directory when the run ends".
+**Why.** A caller can delete a directory of other files.
+**Done when.** The docstring warns, or a non-empty workspace is refused.
+
+### A Product.ingest handle keeps a stale label when another handle stamps the store
+**What.** A handle opened on an unlabelled store keeps its URI label. If another handle stamps the store first, its next ingest raises `ProductLabelMismatchError` (`src/firecube/_api/ingest.py`).
+**Why.** The refusal is false. The caller must open a new handle.
+**Done when.** The handle reads the recorded label again before it refuses.
+
+### `AppliedMetadataRevision` is not exported from `firecube.plugin_sdk` or `firecube`
+**What.** `AppliedMetadataRevision` is defined in `src/firecube/maintenance/release/records.py` and `src/firecube/core/zarr/migration.py` and is in no facade. `ReleaseNotPinnedError` is exported from `firecube.errors` and from no other facade.
+**Why.** A caller of `Product.records` gets a type it cannot import from a public path.
+**Done when.** The decision is made, and the name is exported or documented as internal.
+
+### `SnapshotRestoreRefusedError` has no `__reduce__`
+**What.** `SnapshotRestoreRefusedError` in `src/firecube/maintenance/zarr/metadata/errors.py` takes a keyword-only `snapshot_id`. `pickle.loads(pickle.dumps(...))` raises `TypeError` for the missing `snapshot_id`. `MetadataStateError` has the same shape.
+**Why.** The error cannot cross a process boundary (Dask, multiprocessing).
+**Done when.** Both errors round-trip through `pickle` with their fields.
+
+### Result-record literal aliases are not exported from `firecube`
+**What.** `ReleaseOutcome`, `ArchiveState`, `RecordedState`, `InventoryState` and `CheckedScope` are defined in `src/firecube/maintenance/release/` and are in no `__all__`.
+**Why.** A caller cannot annotate the fields of a release or verify result without a deep import.
+**Done when.** The five names import from `firecube` and appear in `__all__`, or an entry records why they stay internal.
+
+### Refusals raised on the Python door name internal functions
+**What.** `ProductLabelMissingError` says to record a label with `firecube.maintenance.zarr.metadata.adopt_product`. `ArchiveRefusedError` says `create_archive`. `RechunkRefusedError` ends with `firecube.core.controlplane.metadata_snapshots.take_snapshot_for_product`. The `library=` spelling of `CommandName` in `src/firecube/maintenance/release/admission.py` is the internal function. The deprecation warning of `Product.archive.create` names the CLI flag `--archive-format`.
+**Why.** A caller of `firecube.Product` is told to call functions that are not its API.
+**Done when.** A refusal on the Python door names `Product.adopt`, `Product.snapshot.take` and `Product.archive.create`, with a test for each message.
+
+### Result types differ in `to_dict`, mutability and `dataclasses.asdict`
+**What.** Only `ChunkDeletionPlan`, `SpanDeletionPlan`, `ZarrValidation`, `NodeDiff` and `SnapshotDiff` have `to_dict`. `RunInfo` and `SpanInfo` in `src/firecube/core/controlplane/types.py`, `ClaimInfo` and `IngestResult` are not frozen. `dataclasses.asdict` raises on `ReleaseDiff` and `RechunkResult` (a `mappingproxy` field) and on `ArchiveRestorePlan` (bytes). `SpanListing` is frozen and has no `to_dict`.
+**Why.** The CLI prints JSON of data that the Python caller cannot serialise by a stdlib route.
+**Done when.** One rule is decided for results: frozen, with `to_dict`, or the reference page states which types offer which. A test checks every exported result type.
+
+### `Product.ingest(dry_run=True)` on a blocked plan returns normally
+**What.** `run_ingest` in `src/firecube/_api/ingest.py` returns the result without looking at the blocked checks of the plan. The CLI exits 1 for the same plan, and Python returns with `plan.blocked == ['resume_guard']`. Python accepts a bare local source path, and the CLI refuses it with exit 2.
+**Why.** A script that trusts a normal return runs a blocked ingest.
+**Done when.** The two doors give one verdict for a blocked dry run, or `docs/operations/ingest-from-python.md` says a caller must read `plan.blocked`. A test pins it.
+
+### `open_product` accepts a store in a format it does not hold and names a missing target as unlabelled
+**What.** A nonexistent target with `require_label=True` raises `ProductLabelMissingError` with "records no product label", not "does not exist". `open_product(zarr_store, format="parquet")` opens without error. With `require_label=False`, an unlabelled store takes its URI as label.
+**Why.** The message names the wrong cause, and the format argument is not checked against the store.
+**Done when.** A missing target is refused as missing, and a format that the store does not hold is refused. A test pins both.
+
+### Exceptions named in `Product.ingest` Raises are private to `firecube._api.ingest`
+**What.** `SourceNotFoundError`, `ReservedOptionError`, `UploadWorkersError` and `DryRunPluginError` are defined in `src/firecube/_api/ingest.py` and are not in `firecube.errors`. The first three subclass builtins.
+**Why.** A caller cannot import a class that the docstring names.
+**Done when.** Each class named in a Raises section imports from `firecube.errors` or is a builtin, and a test walks the Raises sections.
+
+## Plugin SDK
+
+### Export StorageConfig and coordinate helpers from plugin_sdk
+**What.** `StorageConfig`, `ATTR_CONSOLIDATED_AT` and `assert_coord_markers_consistent` are exported only from the deprecated `firecube.core.api`, and `docs/reference/config.md` and `docs/reference/core-utilities.md` target that module. `plans/DESIGN.md` still says `StorageConfig` stays internal.
+**Why.** Reference pages must target the public facade, and `firecube.core.api` goes in v0.2.0.
+**Done when.** The three names are importable from `firecube.plugin_sdk`, the reference directives target it, and `plans/DESIGN.md` states the export.
+
+### `reset_plugin_discovery_cache` followed by rediscovery finds no plugin
+**What.** `reset_plugin_discovery_cache` in `src/firecube/ingestor/registry/loader.py` clears the registry and `_LOADED`, but cached modules do not rerun their decorators. The version-attribute resolver then reports that no plugin resolved.
+**Why.** A long-lived process that resets discovery loses every plugin.
+**Done when.** A test resets and rediscovers an entry-point plugin and finds it.
+
+### `register_ingestor("firecube")` is not refused
+**What.** `register_ingestor` in `src/firecube/ingestor/registry/loader.py` accepts the name `firecube`.
+**Why.** A plugin can register under the product's own name.
+**Done when.** `register_ingestor("firecube")` raises, and a test pins it.
+
+### Importing `firecube.plugin_sdk` loads `xarray`
+**What.** `src/firecube/core/zarr/io.py` and `src/firecube/core/zarr/layers.py` import `xarray` at module level, and importing `firecube.plugin_sdk` pulls them in.
+**Why.** Every plugin pays the import cost even when it never uses Zarr I/O.
+**Done when.** `python -I -c "import sys, firecube.plugin_sdk; assert 'xarray' not in sys.modules"` exits 0.
+
+### Run id that plugin hooks see in `zarr preallocate`
+**What.** `_api/zarr.py` configures the plugin with run id `zarr-preallocate`, while the control plane records `preallocate:<hex>` (`src/firecube/ingestor/runtime/preallocate.py`).
+**Why.** A hook that correlates its run id with the control-plane record never matches.
+**Done when.** Decision recorded: hooks get the recorded id, or keep the fixed id; the code and docs agree.
+
+### Refusal message types are not exported from a facade
+**What.** `Message`, `Param`, `PluginOption`, `Operation`, `CommandName`, `Placeholder` and `RefusalContext` live in `firecube.core.errors` and are in no `__all__` of `firecube`, `firecube.errors` or `firecube.plugin_sdk`.
+**Why.** A plugin author cannot raise a refusal that carries facts without a deep import.
+**Done when.** The names import from `firecube.plugin_sdk` or `firecube.errors`, or an entry records why not.
+
+### A public typed writer for custom pipeline output
+**What.** `StorageContext.output` in `src/firecube/ingestor/types/context.py` is annotated with the concrete `StorageSession`, which `firecube.plugin_sdk` does not export.
+**Why.** A custom `BaseIngestor._process_batch` can use the bound session only through an internal import, duck typing or `Any`.
+**Done when.** A narrow writer `Protocol` exported from `firecube.plugin_sdk` types `StorageContext.output`, keeps the one-driver rule, has local and S3 behaviour tests, and the plugin docs name the protocol and not `StorageSession`.
+
+## CLI
+
+### Record times differ between Python and CLI output
+**What.** `ProductSnapshot` returns `taken_at` as Unix seconds. `snapshot` tables print ISO 8601 (`_iso` in `src/firecube/cli/snapshot/_render.py`) and its JSON prints Unix seconds. `release` JSON adds `created_at_iso`. `chunks runs list --format json` prints `started_at` with no ISO field.
+**Why.** A script that reads times from three commands needs three rules.
+**Done when.** One rule (Unix seconds plus an `_iso` field) holds on `snapshot`, `release` and `chunks runs list` JSON, and a test pins it.
+
+### chunks runs list order is not stable
+**What.** `src/firecube/cli/chunks/_runs.py` calls `product.records.list_runs(status=status, order="listing")`, which keeps the store's enumeration order.
+**Why.** The table can change its order between two calls.
+**Done when.** The rows are sorted by `started_at` (the default `order="oldest_first"`) and a test checks the order.
+
+### zarr multires and consolidate-time-coord skip the writable guard
+**What.** `src/firecube/cli/zarr/_multires.py` and `src/firecube/cli/zarr/_consolidate.py` build the storage settings themselves. They accept `--storage-anonymous`, which the helper in `src/firecube/cli/zarr/_common.py` refuses when `writable` is set.
+**Why.** An anonymous write fails late and unclearly.
+**Done when.** Both commands route through the helper with `writable` set and refuse `--storage-anonymous` with a usage error.
+
+### Exit codes of zarr multires and consolidate-time-coord differ for one cause
+**What.** `zarr multires` exits 1 for "Cannot open root dataset" and 2 for "Coordinate not in the dataset". `zarr consolidate-time-coord --chunk-size 0` raises `click.ClickException` (exit 1) in `src/firecube/cli/zarr/_consolidate.py`, while other bad option values exit 2.
+**Why.** Scripts cannot rely on the exit code.
+**Done when.** A bad `--chunk-size` raises `click.UsageError` (exit 2), and `zarr multires` maps its causes to one rule that `plans/DESIGN.md` states.
+
+### zarr validate has no format option
+**What.** `firecube zarr validate --format table` exits 2. The other read commands of the group offer `table` and `json`. Add the option, or record the single JSON format as a decision.
+**Why.** The command is the odd one in its group.
+**Done when.** `zarr validate --help` lists `--format`, or `docs/reference/cli-conventions.md` names `zarr validate` as JSON only.
+
+### Kill hint of zarr rechunk is incomplete
+**What.** The hint prints `chunks claims clear ... --force` (`_clear_operation` in `src/firecube/core/controlplane/manager.py`). Off a terminal the command also needs `--yes-i-really-mean-it`. An interrupted two-stage copy also leaves an empty `<output>.rechunk-scratch` (`SCRATCH_SUFFIX` in `src/firecube/maintenance/zarr/rechunk/places.py`) until a rerun completes.
+**Why.** The printed command fails when it is pasted into a script.
+**Done when.** The hint carries `--yes-i-really-mean-it`, and the scratch directory is removed on interruption or named in the message.
+
+### zarr multires branches on getattr(result, "plan", None)
+**What.** `src/firecube/cli/zarr/_multires.py` tests `getattr(result, "plan", None)`. It can use `isinstance(result, MultiresPlan)`.
+**Why.** The branch does not narrow the `MultiresResult | MultiresPlan` union.
+**Done when.** The branch uses `isinstance` and `pyright` passes.
+
+### `chunks runs list -f json` does not carry `ledger_number`
+**What.** `RunInfo.ledger_number` exists in `src/firecube/core/controlplane/types.py`. `src/firecube/cli/chunks/_runs.py` builds the JSON field by field and leaves it out.
+**Why.** A script that reads the JSON cannot see the ledger order of runs.
+**Done when.** The decision is made, and either the field appears in `-f json` output or the page for `chunks runs list` says it is absent.
+
+### A log line on standard output can precede the JSON of `snapshot diff -f json`
+**What.** A JSON log line stood ahead of the JSON document of `snapshot diff -f json` in the fast lane under `-W error::DeprecationWarning`, and the same line explains a second flake in `tests/integration/test_zarr_metadata_command.py`. The tests parse the whole output with `json.loads`.
+**Why.** A stdout contract that holds only without the log line makes the lane flaky.
+**Done when.** `snapshot diff -f json` and `zarr metadata apply -f json` print only the JSON document on standard output, with a test that sets the warning filter.
+
+### `_REQUIRED_OPTIONS` has no row for `release export`, `release diff` or `snapshot restore`
+**What.** `_REQUIRED_OPTIONS` in `src/firecube/cli/_groups.py` lists the Required option group per command and omits these three commands.
+**Why.** Their help does not show `--target` under Required like the others.
+**Done when.** The three commands have rows and `firecube <command> --help` shows a Required group.
+
+### Catalog source names collide for groups `g/a` and `g_a`
+**What.** `default_catalog_source_name` and `_normalize_source_suffix` in `src/firecube/core/intake.py` map every non-alphanumeric run to `_`.
+**Why.** Two groups of one product get one Intake source name.
+**Done when.** `g/a` and `g_a` give different source names, with a test.
+
+### Empty the CLI import allowlist
+**What.** `_SURFACE_PHASE_B` (10 rows) and `_SURFACE_UNSCHEDULED` (36 rows) in `tests/architecture/test_cli_boundary.py` allow CLI modules to import from outside the allowed list. The rows `chunks/_manager.py` and `index.py` need a `p.chunks` and `p.zarr.index` call behind them, and `archive/_inspect.py` needs a dispatch.
+**Why.** Each row is a CLI module that bypasses `firecube.Product`.
+**Done when.** Both tables are empty and `tests/architecture/test_cli_boundary.py` passes.
+
+### The all-products scan reads each store label twice
+**What.** `list_products` reads each label through `discover_products`, and `open_product` in `scan_products` (`src/firecube/cli/chunks/_manager.py`) reads it again.
+**Why.** Every store in a scan costs two label reads on remote storage.
+**Done when.** A scan reads each store label once, shown by a storage-call count in a test.
+
+### Library refusals that raise a plain `ValueError` exit 70
+**What.** The slot range checks, the reserved attribute check and the tensogram decode check raise `ValueError`; `src/firecube/ingestor/extensions/patterns.py` raises `ImportError` for a missing trollsift; `zarr multires` converts to `click.ClickException`.
+**Why.** The operator sees an internal error and the debug hint instead of a usage error (2) or a missing-extra error (4).
+**Done when.** Those sites raise `ConfigurationError` or `OptionalExtraMissingError` and a test pins exit 2 and exit 4.
+
+### Network errors from an HTTP or `stac://` source exit 70
+**What.** `classify` in `src/firecube/cli/_errors.py` sends an `OSError` to exit 4 only for an errno in `_STORAGE_ERRNOS` or a botocore or aiobotocore class (`_REMOTE_CLIENT_PACKAGES`). An S3 connection reset already exits 4, because botocore wraps it. The gap is the aiohttp errors of `download_http_source` (`src/firecube/core/filesystem/ops.py`), the requests and urllib3 errors of `stac://` discovery, and a bare `ConnectionError` or `TimeoutError`: all exit 70. Classify by exception family. Connection and timeout errors and the aiohttp, requests and urllib3 classes exit 4. `MemoryError`, ENOMEM and EMFILE stay 70.
+**Why.** A retry wrapper that retries on 4 only does not retry a flaky network on a source, and the on-call is paged for what looks like a bug.
+**Done when.** A parametrised test of `classify` pins exit 4 for those families and exit 70 for `MemoryError`, ENOMEM, EMFILE and EINVAL, and the exit 4 row of `docs/reference/cli-conventions.md` reads "storage or source".
+
+### `zarr validate` on a missing store reports a missing group
+**What.** `src/firecube/cli/zarr/_validate.py` turns `FileNotFoundError` into `click.ClickException` with "Group ... not found".
+**Why.** A nonexistent store looks like a wrong group name and exits 1.
+**Done when.** `zarr validate` on a nonexistent store exits 4 with a message naming the store.
+
+### Exit code of a configuration refusal inside a batch
+**What.** `PipelineFailedBatchesError` in `src/firecube/ingestor/runtime/engine.py` wraps the error, and the boundary classifies the wrapper as check-failed (1) instead of usage (2).
+**Why.** A moved-field refusal raised in the batch hook reports as a check failure.
+**Done when.** Decision recorded: batch aggregation preserves the configuration class (exit 2), or exit 1 is documented.
+
+### Two hint texts under `cli/` do not run
+**What.** `create_plugin` in `src/firecube/cli/plugins/commands.py` prints `cd` and `plugins install --editable` with the path unquoted, and the shared `--dry-run` help in `_shared_options.py` promises no changes while `chunks claims clear` refuses it without `--all-stale`.
+**Why.** A project path with a space splits into two arguments, and the help promises what one command refuses.
+**Done when.** The printed commands quote the path and `tests/cli/test_help_conformance.py` covers them; the claims-clear help names the `--all-stale` rule.
+
+### Some refusals reach the operator as a traceback
+**What.** `ZarrTemplateConfig.from_options` in `src/firecube/ingestor/templates/config.py` and `src/firecube/ingestor/runtime/configure.py` raise `ValueError` for `zarr_multi_res`, unknown options and the obstore driver with another storage type.
+**Why.** The operator sees a traceback ending in a library sentence.
+**Done when.** Those sites raise `ConfigurationError` subclasses that the boundary maps, shown by a CLI test.
+
+### Eight exception-text helpers do one job
+**What.** `exception_text`, `_error_text` (five modules), `_text_keeping_message` and `_cause_text` each return a `Message` when the exception carries one, else its text.
+**Why.** Eight copies drift apart.
+**Done when.** One helper sits beside `Message` in `src/firecube/core/errors.py` and `rg 'def _error_text' src` finds none.
+
+### `verify_index_record` flattens a `Message` into text
+**What.** `verify_index_record` in `src/firecube/ingestor/runtime/index_record.py` builds the unreadable-record detail with `str(exc)`.
+**Why.** A structured refusal loses its facts in that verdict.
+**Done when.** The detail keeps the `Message`, shown by a test.
+
+### Two refusals carry the repr of a `StorageUri`
+**What.** `src/firecube/core/duckdb/bridge.py` and `src/firecube/core/archive/tensogram/metadata.py` pass `str(StorageUri)` as the `product_uri` fact.
+**Why.** The text shows an object repr instead of the URI.
+**Done when.** Both pass `.to_str()`.
+
+### The multires removal advice names a positional `<target>`
+**What.** `ZARR_MULTI_RES_REMOVED_MESSAGE` in `src/firecube/ingestor/templates/config.py` says `run '{multires} <target>'` and `zarr multires` takes `--target`.
+**Why.** The advice cannot be run as printed.
+**Done when.** The message uses `Operation("multires")`, the `multires` entries are restored in `OPERATIONS`, and the sample in `tests/cli/test_click_error_boundary.py` passes.
+
+### The CLI URI rule does not check the `[storage]` config base URI
+**What.** `_storage_uri_from_base` in `src/firecube/cli/chunks/_manager.py` refuses only a value without `://`, and `derive_target_uri` in `src/firecube/core/config.py` returns `target_path` unchanged.
+**Why.** `FILE:///data` or `file://localhost/data` in a config file passes unchecked.
+**Done when.** The config base URI goes through the CLI URI rule and a test refuses those values.
+
+### The coherence refusal says "change --target" for every option
+**What.** `validate_uri_storage_coherence` in `src/firecube/cli/_uri_policy.py` ends with `change --target to ...` for `--source`, `A_URI` and `--target`.
+**Why.** The advice names the wrong option.
+**Done when.** The sentence names the option that was checked and the pinned tests carry the new text.
+
+### The `[database.duckdb]` options have no typed route to `DuckDbMixin`
+**What.** `get_plugin_defaults` in `src/firecube/core/config.py` does not merge `[database.duckdb]`, `TierConfigurator` allowlists the `duckdb_*` keys only when they already sit in `ctx.options`, and `_enumerate_all_valid_keys` in `src/firecube/cli/_typed_options.py` omits them.
+**Why.** `--show-options` hides the keys and typed `--option` rejects them, so `DuckDbMixin` has no coherent public route for its resource settings.
+**Done when.** Config-file and `--option` values reach `DuckDbMixin` typed, `--show-options` lists the keys only for plugins with the DuckDB capability, other plugins reject them, and the configuration docs describe the same surface.
+
+### The finding order of `advise compliance --profile cf-18` changes between runs
+**What.** `validate_cf18` in `src/firecube/core/cf/validator.py` appends the findings of each check in the order of the dataset variables, and `src/firecube/core/cf/report.py` does not sort them. On a throwaway cube of eight variables, four runs of `firecube advise compliance --profile cf-18 -f json` gave four different outputs: the `CF010` findings named `v3, v4, v7, v2, ...` in one run and `v4, v2, v3, v7, ...` in the next.
+**Why.** A diff or a stored report of two runs on one unchanged cube differs. A test of the output order cannot pin it.
+**Done when.** The findings come out in a fixed order (check id, then target), and a test runs the command twice on a cube of several variables and compares the JSON.
+
+### `chunks list` shows no status, so a replaced span looks active
+**What.** `src/firecube/cli/chunks/_list.py` builds the table, csv and json rows from the record without `status`, `replaces` or `replaced_at`. With `--include-replaced` a replaced span cannot be told from an active one. Only the Python view carries `status`. `docs/operations/` shows the flag and not how to read replacement.
+**Why.** The flag lists replaced spans and gives no way to tell them apart.
+**Done when.** Table, csv and json carry the status, and the page shows how to read it. A test lists a replaced span with the flag in each format.
+
+## Observability
+
+### Global --config-file does not set pushgateway_url
+**What.** `load_pushgateway_url` and `load_allowed_meta_keys` in `src/firecube/core/observability/telemetry/pushgateway.py` call `load_config_file()` with no path. `src/firecube/cli/main.py` passes `--config-file` to its own call only. Only `FIRECUBE_CONFIG` or `~/.config/firecube/config.toml` sets the value.
+**Why.** `firecube --config-file f.toml ingest ...` silently pushes no metrics.
+**Done when.** The explicit path reaches both loaders and a test shows `pushgateway_url` read from `--config-file`, or the pages state the limit.
+
+### run_id in the metrics label allowlist emits no sample
+**What.** With `FIRECUBE_METRICS_INCLUDE_RUN_ID_LABEL=true` and `run_id` in `FIRECUBE_METRICS_LABEL_ALLOWLIST`, `src/firecube/core/observability/telemetry/pushgateway.py` lists `run_id` twice in `_labelnames`, and the allowlisted key overwrites the injected run id.
+**Why.** The push emits no sample.
+**Done when.** A test with both settings pushes the sample with the real run id.
+
+### An override of a host tracer provider that is not an SDK `TracerProvider` is still attempted
+**What.** `configure_tracing` in `src/firecube/core/observability/tracing.py` leaves a host provider alone only when it is an SDK `TracerProvider`. For another provider, such as `NoOpTracerProvider`, it calls `set_tracer_provider`, and OpenTelemetry logs "Overriding of current TracerProvider is not allowed" on each command.
+**Why.** Every command logs a warning in a host that installed its own provider.
+**Done when.** The host provider is tested by its API type, and a test with a `NoOpTracerProvider` logs no override.
+
+### A second tracing configuration keeps the first service name
+**What.** `configure_tracing` in `src/firecube/core/observability/tracing.py` returns the provider it already holds, so two configurations with no `shutdown_tracing` between them keep the first `service.name`.
+**Why.** Spans of the second caller carry the wrong service identity.
+**Done when.** A test configures tracing twice with two names and shows the second name on the spans of the second call.
+
+### A tracer obtained before a reconfigure stops exporting
+**What.** A tracer taken from a provider that `shutdown_tracing` retired keeps its reference to the retired span processor and exports nothing after `configure_tracing` installs a new provider. `telemetry/sinks.py` and `telemetry/pushgateway.py` under `src/firecube/core/observability/` cache such a tracer in `self._tracer`.
+**Why.** A long-lived sink may drop its spans after a reconfigure.
+**Done when.** A test reconfigures tracing while a sink is alive and sees its spans exported. The fix resolves the provider on each span or resets cached tracers at shutdown.
+
+### `InstrumentedFilesystem` does not time `read_version`
+**What.** `read_version` is not in `_timed_methods` of `InstrumentedFilesystem` in `src/firecube/core/filesystem/instrumentation.py`, so the call passes through unrecorded.
+**Why.** Version-pinned reads are missing from the filesystem call metrics.
+**Done when.** A test shows `read_version` recorded through `record_fs_call`.
+
+### Direct-S3 completion reports zero byte and file counts
+**What.** `complete_s3_direct` in `src/firecube/core/storage/completion.py` returns a `storage_result` with zero counters.
+**Why.** The run summary of a direct S3 write shows no bytes or files.
+**Done when.** Per-run counters are wired into the completion path through filesystem instrumentation, and a test shows non-zero counts.
+
+## Documentation
+
+### Planned documentation pages that do not exist
+**What.** Twelve pages are planned and absent from `docs/` and the `mkdocs.yml` nav. Concepts: "Source Discovery And STAC Sources", "Adopting A Foreign Store", "Catalogs", "Validation And Comparison". Operations: "Ingest From The Command Line", "Re-Run Or Resume An Ingest", "Validate A Parquet Dataset", "Consolidate A Parquet Dataset", "Advise On Batch Size", "Check CF-1.8 Compliance", "Check The Health Of A Product". Getting Started: "Install For Production".
+**Why.** `firecube advise batch-size`, `advise compliance`, `parquet validate` and `parquet consolidate` have no task page, and the quickstart is the only page that shows `firecube ingest`.
+**Done when.** Each title is an H1 under `docs/` and an entry in the `mkdocs.yml` nav.
+
+### Reference page for re-applying a metadata revision
+**What.** No page in `docs/reference/` states when `firecube zarr metadata apply` runs a metadata revision again and when it refuses ("already applied by run", "undone" rows). `docs/operations/zarr/apply-a-metadata-revision.md` shows only the two table rows.
+**Why.** Operators cannot tell which option change makes a second apply run.
+**Done when.** A reference page states the rule and `mkdocs.yml` lists it.
+
+### Archive pages omit the Tensogram deprecation
+**What.** `archive create --archive-format tensogram` warns "deprecated" (`src/firecube/cli/archive/_create.py`, `src/firecube/_api/archive.py`) and `plans/DESIGN.md` says v0.2.0 ends the creation. `docs/operations/archive/create-a-full-archive.md` and `docs/concepts/versioning/tensogram.md` carry no deprecation notice.
+**Why.** A reader chooses a format that v0.2.0 removes.
+**Done when.** Both pages state the deprecation and the v0.2.0 removal.
+
+### OTEL_DEBUG accepted values are not documented
+**What.** `configure_tracing` in `src/firecube/core/observability/tracing.py` accepts `1`, `true` and `yes` in any case. `docs/operations/export-traces-over-otlp.md` names `true` only.
+**Why.** A reader does not know the other accepted values.
+**Done when.** The page lists the three values.
+
+### Concept page titles that start with How
+**What.** `docs/concepts/plugin-model.md` ("How A Plugin Runs") and `docs/concepts/parallel-writes/index.md` ("How Parallel Writes Stay Safe") are not noun phrases. `.prompts/docs-policy.md` bans "What" only and asks for a noun phrase. Decide: align the policy or the two titles.
+**Why.** The policy and the pages disagree.
+**Done when.** The policy and the titles agree.
+
+### memory-budget of zarr rechunk has three meanings
+**What.** `docs/operations/zarr/rechunk/plan-and-run.md` and the CLI help call `--memory-budget` a plan limit for all writers. The docstring of `memory_budget` in `src/firecube/_api/zarr.py` says "one array's copy". Decide one meaning, then align the texts.
+**Why.** The same word means different limits.
+**Done when.** The page, the CLI help and the docstring give one meaning.
+
+### The archive-create page has no section on recovery after a kill
+**What.** `docs/operations/archive/create-a-full-archive.md` has no "Recover After A Kill" section. `docs/operations/recover/recover-after-a-killed-maintenance-command.md` sends the reader of its `archive create` row to that page. A kill during the work leaves the claim `<label>:maintenance:archive_create` and no run, with no archive, a `.partial` file or a whole archive.
+**Why.** The stale sweep finds no run to abandon, so an operator has no stated way to free the product or to know whether the archive is whole.
+**Done when.** The page has the section, with one row for each state a kill can leave and the recovery of each, and its failure table links to it.
+
+### Three commands have no row in the recovery table
+**What.** `zarr index rebuild`, `zarr metadata consolidate` and `chunks compact rebuild` have no row in `docs/operations/recover/recover-after-a-killed-maintenance-command.md`. What a killed run leaves is not known.
+**Why.** An operator cannot recover after a kill.
+**Done when.** Each command is killed once, its leftovers are known, and the table has a row for it.
+
+### `replaces_index_ranges` is visible in span metadata and the specification does not name it
+**What.** `REPLACES_INDEX_RANGES` in `src/firecube/core/controlplane/_ledger.py` is written into span metadata, and `docs/reference/control-plane-spec.md` does not name the field.
+**Why.** A reader of the specification cannot account for a field they see in span records.
+**Done when.** The field is in the specification, or hidden from the metadata.
+
+### A docstring compares with nothing
+**What.** The docstring of `ManifestRepository.write_checkpoint` in `src/firecube/core/controlplane/repo.py` says "as the checkpoint did", which no longer compares anything.
+**Why.** The sentence misleads a reader.
+**Done when.** The clause is removed.
+
+### Three comments still say "compact cache"
+**What.** `tests/fixtures/stores/build_store.py`, `tests/integration/test_pipeline_manifest_creation.py` and `tests/integration/test_run_record_backward_compat.py` say "compact cache". Output, errors and pages say "checkpoint".
+**Why.** The old name remains in the tests.
+**Done when.** `rg 'compact cache' src tests` finds none of them.
+
+### The process-replaced entry of the changelog names the refused completion as the place of detection
+**What.** `CHANGELOG.md` says Firecube detects a replaced attempt "when it refuses the completion of that process". A failure record or a maintenance failure check can also detect it.
+**Why.** The entry is narrower than the code.
+**Done when.** The entry names every place of detection.
+
+### Docstrings describe the lifecycle check as a difference from the recorded rule
+**What.** The `lifecycle` attribute and class docstring in `src/firecube/maintenance/release/verify.py` and the `Raises` section of `_require_pins` in `create.py` say the lifecycle "differs from the recorded one". `_lifecycle_changed` in `versions.py` reports a change only when the lifecycle cannot be read or a rule expires noncurrent versions of the product.
+**Why.** The docstrings misstate what `release verify` and a resumed pinned release refuse on.
+**Done when.** The docstrings name the rule that `_lifecycle_changed` applies.
+
+### A comment in `staged_metadata.py` overstates when the root differs
+**What.** The comment in `_seed_root_metadata` of `src/firecube/ingestor/runtime/zarr/staged_metadata.py` says a root "the writer created empty differs". An empty-attrs target root can be byte-identical, and the seed then leaves it alone.
+**Why.** The comment states a case the code does not take.
+**Done when.** The comment says the root is replaced only when its bytes differ.
+
+### `RangeOverlapError` docstring prints a shell command
+**What.** The docstring in `src/firecube/ingestor/errors.py` says "firecube chunks runs abandon ..." and the exceptions reference page renders it.
+**Why.** The reference page carries CLI text that the library gate forbids elsewhere.
+**Done when.** The docstring names the operation without shell text and the page is regenerated.
+
+### The refusal to upload the home directory or `/` is undocumented
+**What.** `src/firecube/core/storage/completion.py` raises `StorageError` ("Critical Safety") when the staged upload source resolves to the home directory or `/`. No page under `docs/` names it.
+**Why.** An operator who hits the error has no page that explains it.
+**Done when.** The staged-run documentation names the refusal, or the refusal becomes configurable and the page says how.
+
+### Resume-time codec drift is not documented
+**What.** `docs/guides/plugins/configure-zarr-compression.md` and `docs/reference/config.md` do not say what a resume does when the codecs change.
+**Why.** A reader with an existing cube cannot tell that a changed declared codec raises `SchemaDriftError`, how to keep the codecs, or that no in-place codec migration exists.
+**Done when.** Both pages state the error, the two ways to keep codecs on append, and the re-ingest path, matching the decision of the template-level codec entry.
+
+### Operator pages do not say which array attribute change makes a slot ingest refuse with schema drift
+**What.** After `zarr metadata set` changes a spec attribute such as `units` on an array, the next slot ingest exits 1 with "Schema drift ... attrs['units']". An attribute that the plugin spec does not name, such as `calendar`, added the same way did not refuse. `docs/operations/zarr/change-metadata.md` mentions neither, and "Schema drift" is in `docs/concepts/zarr-products/zarr-metadata.md` only.
+**Why.** An operator changes metadata and finds the effect on the next ingest.
+**Done when.** The task page states which attribute changes drift and which do not, and links the concept page.
+
+### The recovery row for an undone ad-hoc metadata revision says to run the command again, and the apply refuses
+**What.** `docs/operations/zarr/apply-a-metadata-revision.md` says for a row marked `undone`: "Run the same command again". For an ad-hoc revision from `zarr metadata set`, `zarr metadata apply` exits 1 with "no installed Zarr metadata revision has the id".
+**Why.** The advice does not work for the ad-hoc case.
+**Done when.** The row says that an ad-hoc revision is set again with `zarr metadata set`, or the apply accepts the id. A test pins the chosen path.
+
+### `ingest-from-python.md` does not say that a script needs a `__main__` guard for a plugin that starts processes
+**What.** A script that calls `Product.ingest` of a plugin with a spawn-context process pool and no `if __name__ == "__main__":` guard fails with `BrokenProcessPool`, and a dry run fails the same way. With the guard the call succeeds. `docs/operations/ingest-from-python.md` shows no guard.
+**Why.** The documented pattern fails as written for such a plugin.
+**Done when.** The page shows the guard and states why a script needs it.
+
+### Two Python blocks in the docs do not parse alone
+**What.** Two blocks in the pages of the documentation are fragments with indented continuation lines that belong inside a function shown earlier. The other 72 blocks parse.
+**Why.** A reader who copies the block gets a syntax error.
+**Done when.** Every Python block parses, or a fragment is marked as one, and a test parses the blocks.
+
+## Tests and tooling
+
+### No test pins SpanListing
+**What.** `SpanListing` is checked only by the list of exported names.
+**Why.** A change of its fields or of its frozen state passes unseen.
+**Done when.** A test asserts the type, its two tuple fields and that it is frozen.
+
+### Two fixtures restore a plugin registry from before a reload
+**What.** The fixtures in `tests/integration/test_preallocate_regular_axis_dense.py` and `tests/integration/test_irregular_axis_pipeline.py` clear `AVAILABLE_INGESTORS`, reload the plugin modules and restore the snapshot taken before the reload.
+**Why.** The restored classes keep a config class that is no longer the module's, so a later test that resolves `regular_axis_calendar` or `irregular_axis_calendar` by name fails in `index_spec` with an empty message.
+**Done when.** The fixtures register the reloaded classes.
+
+### Comments and test helpers left stale by the 0.1.9 fixes
+**What.** `batch_runner.py` says "every seeding error propagates" while `staged_metadata.py` still suppresses with `strict=False`. `restore_preflight.py` says a zip restore counts a root `zarr.json`. `AppendResumeService._resume_existing` now means resume or force. Two docstrings in `tests/integration/test_force_reingest_state.py` are wrong. `tests/unit/test_zarr_staged_metadata.py` imports `data_objects` from an integration test. `tests/integration/test_zarr_rechunk_command.py` parses the dry-run manifest with a regular expression that fixes the member order.
+**Why.** A reader is told something the code does not do, and two tests depend on another test file and on JSON key order.
+**Done when.** The comments state what the code does, the helper lives in `tests/helpers`, and the test parses the manifest as JSON.
+
+### Deletion-plan tests miss the wrong-kind plan and accept any error
+**What.** No test passes a plan of the wrong type to a deletion method. The forging test accepts any `TypeError` or `ValueError`, so one row reaches its intended refusal.
+**Why.** A change of the refusal passes unseen.
+**Done when.** A wrong-kind row exists and each forging row asserts its exact message.
+
+### Tests import public names from firecube._api
+**What.** `tests/cli/test_zarr_multires_contract.py` imports `MultiresPlan` from `firecube._api.zarr`. `tests/integration/test_cli_advise_compliance.py` and `tests/unit/test_advise_cli.py` import `GroupNotFoundError` from `firecube._api.advise`. Both names are public.
+**Why.** The tests do not check the public path.
+**Done when.** The tests import the names from `firecube`.
+
+### Two library-call tests pin refusals that no public method accepts
+**What.** `test_upgrade_library_call_refuses_a_write_mode_or_execution_params` in `tests/integration/test_zarr_metadata_command.py` and `test_library_call_refuses_write_mode_execution_and_scratch_in_target` in `tests/integration/test_zarr_rechunk_command.py` call the maintenance functions with `write_mode` or `execution`, which `p.zarr.upgrade` and `p.zarr.rechunk` do not take.
+**Why.** The tests guard a call path no public door reaches, so they can break a refactor without protecting a user.
+**Done when.** The decision is made: each of the two tests is deleted, or kept with its docstring naming the caller it protects.
+
+### CI cost rows cannot see a cost that exists only on S3
+**What.** The cost rows in `tests/architecture/test_command_cost_rows.py` run on local disk, where listings do not page and no parent fallback exists. Only a request-count campaign on moto sees such a cost.
+**Why.** An S3-only cost regression passes CI.
+**Done when.** A moto row exists for every hot path, including one above 1,000 prior runs.
+
+### The remote mirror write route has no focused test
+**What.** `_open_store_for_mirror` in `src/firecube/core/controlplane/manager.py` has no row of its own that opens a remote store. No test names it.
+**Why.** A change to the remote mirror route passes the suite unnoticed.
+**Done when.** A moto-backed test opens a remote store through `_open_store_for_mirror`.
+
+### The cost gate has no check that its table only shrinks
+**What.** The docstring of `tests/architecture/test_command_cost_rows.py` says the table only shrinks. The test finds a row that matches nothing, but an added row in `DEFERRED_V020` or the caller allowlist is unchecked.
+**Why.** The table can grow without anyone deciding it.
+**Done when.** A test fails when a row is added to the table beyond a recorded base.
+
+### Two added test rows assert too little
+**What.** `test_bypass_flag_clears_existing_span_block` in `tests/unit/test_resume_guard.py` asserts nothing beyond "no exception". `test_the_admission_refuses_on_every_marker_while_it_stays` in `tests/unit/test_controlplane_ledger.py` matches the refusal with `match="a"`.
+**Why.** Neither test fails when the behaviour it names breaks.
+**Done when.** Each asserts the state or the message it names, and fails when its fix is reverted.
+
+### Two methods have no caller in `src/` and tests depend on them
+**What.** `ChunkManager.time_coverage_summary` in `src/firecube/core/controlplane/manager.py` and `read_run_segment` in `src/firecube/core/controlplane/_wal_reader.py` have no caller in `src/`. `tests/unit/test_chunk_manager.py` and `tests/integration/test_force_reingest_state.py` call `time_coverage_summary`.
+**Why.** Dead code keeps tests that pin it.
+**Done when.** Both methods and their tests are removed.
+
+### Plan-style labels remain in tests
+**What.** Five tests still carry task labels that the gate `tests/architecture/test_no_planning_notation_leaks.py` does not catch: `tests/architecture/test_storage_redaction.py`, `tests/integration/test_phase2_behavior_preserved.py`, `tests/unit/test_resume_guard_enforce_op_counts.py`, `tests/unit/test_chunk_manager.py` and `tests/unit/test_controlplane_checkpoint.py`.
+**Why.** A reader meets labels that name nothing in the repository.
+**Done when.** The labels are gone and the gate flags each of these forms.
+
+### A docstring names a class that no longer exists
+**What.** The docstring in `tests/architecture/test_cli_boundary.py` names `ClaimService._claim_path_for`. The class is `FilesystemClaimService` in `src/firecube/core/controlplane/claims.py`.
+**Why.** The docstring points at nothing.
+**Done when.** It says `FilesystemClaimService._claim_path_for`.
+
+### Unused re-exports in the metadata journal module
+**What.** `src/firecube/maintenance/zarr/metadata/journal.py` re-exports names from `src/firecube/maintenance/zarr/_journal.py` under `# noqa: F401`, and most have no importer through that module.
+**Why.** Dead re-exports hide real import paths.
+**Done when.** Each re-export has an importer through that module or is removed.
+
+### Tests missing for snapshot inventories, the store container and release export
+**What.** No test was found for: a check that `snapshot take --inventory` hands the flag to the inventory writer; mixed-root exclusion and foreign objects after the store-container copy; the container refusals for a protocol, S3 versions, a symlinked root and an alias; a real S3 or `obstore` run of `release export` (tests use moto only); a started ingest with a `zarr_region` claim refusing `snapshot restore`, two competing restores, and a restore over an inventoried snapshot.
+**Why.** Each path ships untested.
+**Done when.** Each of the listed cases has a test that asserts the state it names.
+
+### No test pins `title` and `history` across a metadata revision or a release followed by an ingest
+**What.** `tests/integration/test_e2e_zarr_ingest_preflight_wiring.py` covers attribute drift between two ingest batches only. No test ingests after a `zarr metadata` revision or a `release create` and checks that `title` and `history` survive.
+**Why.** A regression in the merge of group attributes would pass the suite.
+**Done when.** A test runs an ingest after each of the two operations and asserts both attributes.
+
+### No test refuses a child directory that holds only `.zattrs` or `.zmetadata` beneath a v3 group
+**What.** `tests/unit/test_zarr_metadata_documents.py` tests a root directory with only `.zattrs` or `.zmetadata`. No test covers such a directory below a v3 group, which the strict probe of `_enclosing_product` in `src/firecube/maintenance/zarr/rechunk/places.py` also reads.
+**Why.** The format refusal could regress for nested directories unnoticed.
+**Done when.** A test refuses a v3 group with a child directory that holds only one of the two documents.
+
+### Test gaps of the rechunk and export paths
+**What.** Three cases have no test. The `--product-name` override of `zarr rechunk` and the label it leaves on the target. `zarr compare --strict` exiting 2 on a dual-format store. A zarr-python 2.18 reader for the v2 export, because the v2 read test in `tests/integration/test_zarr_rechunk_command.py` runs with `zarr<3`, not 2.18.
+**Why.** These behaviours can regress unnoticed.
+**Done when.** Each case has a test, and the v2 read test pins `zarr==2.18`.
+
+### Test gaps in `tests/unit/test_zarr_metadata_documents.py`
+**What.** Four gaps remain. The patch test has no explicit null `attributes` row. The no-array-listing assertion in `test_walk_never_lists_array_directories` runs on format 2 only. The noise fixture holds no checkpoint file. No test covers a node-free directory that holds a nested node.
+**Why.** Each can regress without a failing test.
+**Done when.** Each gap has a test row, and the listing test is parametrised over both formats.
+
+### Gregorian integer array in time-coordinate consolidation has no test
+**What.** `_is_encoded_time_coord` in `src/firecube/core/zarr/coord_consolidation.py` treats an integer array as a calendar coordinate only when its `calendar` attr is not Gregorian-like. `tests/integration/test_consolidate_time_coord_command.py` has no case for a Gregorian integer array with `units` and `calendar`.
+**Why.** A later change of the predicate is not guarded.
+**Done when.** That test file holds a row that runs such an array and asserts the outcome.
+
+### Plugin discovery in tests depends on import order
+**What.** Fixture plugins are found through import side effects of `src/firecube/ingestor/registry/loader.py`, not only through entry points. `tests/integration/test_cli_input_data_presence.py::test_override_discovery_no_input_data_succeeds` fails in the full lane because a plugin-registry reload in `tests/integration/test_cli_zarr_preallocate_slot_index.py` leaves a stale class.
+**Why.** The suite result depends on test order.
+**Done when.** Running the two test files together, in either order, in one pytest process passes.
+
+### No test for a staged slot-window run on an unmarked coordinate
+**What.** Such a run is legitimate and writes the right values. The rule that publishes an unmarked coordinate's staged PUT depends on it. No test under `tests/` names the case.
+**Why.** A mutant that skips every coordinate chunk fails four other staged tests but no test for this case.
+**Done when.** A test runs a staged slot-window ingest on an unmarked coordinate and asserts the stored values.
+
+### Three Tensogram restore refusals have no persistent test
+**What.** `tests/integration/test_tensogram_archive.py` does not pin the remote root-group replacement (a remote target keeps mode `"w"`), the structural-check refusal, or the relative-target refusal of `tgm_to_zarr` in `src/firecube/core/archive/tensogram/restore.py`.
+**Why.** A change can drop a refusal unnoticed.
+**Done when.** One test per refusal asserts the refusal and that nothing is deleted.
+
+### Two `ValueError`s of the archive library have no test
+**What.** `create_archive` and `restore_archive` raise `ValueError` for an unknown `archive_format`, and `create_archive` for a zip archive given `group`, `start_date`, `end_date` or `variables`. No test under `tests/` matches the messages.
+**Why.** The commands cannot reach the refusals, so only a library-level test pins them.
+**Done when.** A test calls each library function with the bad argument and asserts the `ValueError`.
+
+### The live-metadata scanner misses indirect open spellings
+**What.** `test_zarr_metadata_opens_read_live_metadata` in `tests/unit/test_no_raw_fsspec_usage.py` does not flag `from zarr.api import synchronous as zs`, `getattr(zarr, "open_group")(p)` or an assigned callable `op = zarr.open_group`.
+**Why.** An open that reads a stale snapshot can pass the gate.
+**Done when.** The scanner flags each spelling, or rejects indirect open forms, with a case for each in the test.
+
+### The restore snapshot test covers one group only
+**What.** `test_remote_grouped_restore_refreshes_existing_root_snapshot` in `tests/integration/test_tensogram_archive.py` restores `--group g1` only.
+**Why.** A snapshot refresh after several groups is untested.
+**Done when.** The test restores several groups (for example `g1` to `g3`) and checks the refreshed snapshot.
+
+### The CLI boundary gate misses module constants and `warn` arguments
+**What.** `tests/architecture/test_cli_boundary.py` checks strings under `raise`, f-strings and logging calls only.
+**Why.** A module constant or a `warn` argument that names a CLI command passes the gate.
+**Done when.** The gate scans module-level string constants and `warn` arguments, and a test string with a flag fails it.
+
+### Fixed sleep in the maintenance claims test
+**What.** `tests/integration/test_maintenance_claims.py` calls `time.sleep(2.5)`.
+**Why.** The test is slow and timing-dependent.
+**Done when.** The test waits on a condition instead of a fixed sleep.
+
+### `cli_test_plugin` cannot complete a run against a `file://` target
+**What.** `_process_batch` of `cli_test_plugin` in `tests/fixtures/firecube_test_plugins/src/cli_test_plugin/__init__.py` returns `Path(ctx.target)`, which turns `file:///x` into `file:/x`.
+**Why.** The run fails with `Malformed URI`, and `tests/integration/test_ingest_stac_options.py` patches around it.
+**Done when.** The fixture returns a URI string and the `_keep_target_uri` workaround is removed.
+
+### Repo-wide test against cross-package private imports
+**What.** `tests/architecture/test_cli_no_private_cross_subsystem_imports.py` covers `cli/` only. `src/firecube/ingestor/runtime/telemetry.py` (`_to_number`) and `src/firecube/ingestor/runtime/tensogram/strategy.py` (`_find_time_dim`) import private names from `core`.
+**Why.** No test stops a new cross-subsystem underscore import outside the CLI.
+**Done when.** An architecture test scans `src/firecube/` for `ImportFrom` of an underscore name across first-level subpackages, with an allowlist that gives a reason per entry (pattern of `tests/unit/test_no_raw_fsspec_usage.py`), and each current import is promoted, accepted or listed.
+
+### The `plugin` pytest marker is applied in one module
+**What.** `pyproject.toml` registers the marker `plugin`, and only `tests/integration/test_slot_index_fixture_plugins.py` uses it.
+**Why.** A registered marker that selects one module misleads anyone who runs `-m plugin`.
+**Done when.** Decision: delete the registration, or apply the marker to the other plugin-specific suites.
 
-### Deferred by the compact rename (2026-11-03)
-
-Internal contributor material. The rename kept names that are documented output, so a user script does not break. Each item has a release to land in.
-
-- **Telemetry rename for the next minor (recorded, read).** The metrics `firecube_control_plane_snapshot_rebuild_*`, the summary keys `wal_snapshot_rebuild_*` and the `snapshot_path` key of the `--format json` output of `chunks compact` still say snapshot. They are documented (`docs/_macros.py:188-197`, `RELEASE.md:54-76`). Rename them with a Deprecated and a Changed entry in one minor release.
-- **Drop the hidden `chunks snapshots` alias (recorded, read).** `src/firecube/cli/chunks/_compact.py` registers the same two command objects under a hidden `snapshots` group for one release. Drop the group and its rows in `_audience.py` and `tests/cli/_command_contracts.py` in the release after the alias shipped.
-- **Pointer stores an absolute local path (found, not fixed, read).** `rebuild_compact` writes the absolute path of the cache file into `LATEST.json` (`repo.py:644-652` holds the pointer fields). `repo.py:621-624` builds the cache payload. A zip archive carries that path to another store. Needs a fail-first repro with an archive restored elsewhere.
-- **Pointer is written with `open("w")` (found, not fixed, read).** `repo.py:615-639` writes the pointer in place. A reader can see a truncated file. Needs a fail-first repro. Use `AtomicPublish` if the repro shows the tear.
-- **Two diagrams and one alt text still say snapshot (read).** `docs/assets/images/firecube-chunkmanager-records.svg` and `docs/assets/images/firecube-storage-chunkmanager-flow.svg` show the old word. The alt text at `docs/concepts/chunk-management.md:16` repeats it. Redraw the diagrams and update their `.ABOUT` files and the alt text together.
-- **The legacy files stay (recorded).** `.firecube/snapshots/snapshot-*` and the root `.firecube/LATEST.json` are ignored on read. No code deletes them. A cleanup tool needs its own command.
-- **Producer identity covers ingest and preallocate only (recorded, read).** Index rebuild, archive, delete, scrub, `consolidate-time-coord` and `multires` record no producer. A `run.json` projection of it does not exist. A completed ingest has no producer in its projected run meta. The latest event wins, and 72e7a4c keeps `producer` out of the completed event (`base.py`, `recording.py`). The producer sits on the `run_started` event of the WAL. A fix gives `register_run` a separate terminal meta in `recording.py`.
-- **Canonical-JSON copies are not merged (recorded).** `types.py:101`, `types.py:655`, `types.py:785` and `slot_index.py:108` each hold a copy. They feed stored identity hashes, so one shared helper needs a hash-stability test first.
-
----
-
-### Open after the CF-packed append fix (2026-11-01)
-
-Internal contributor material. The fix for #114 (`plans/DONE.md`, 2026-11-01) left these open on purpose. Each is recorded, not scheduled.
-
-- **Per-variable attribute drift on append (recorded, not scheduled, ran).** On append xarray keeps the attributes of the first batch and drops those of later batches. A later batch that changes `units` or `long_name` changes nothing in the store, and nothing warns. The fix compares the CF packing keys only.
-- **NaN cells of a float variable with `_FillValue` (recorded, not scheduled, ran).** An append and a region write store a NaN cell as the fill value. Both stores decode the cell to NaN. A reader of the raw values sees the fill.
-- **A packing outside the float64 bound (recorded, not scheduled, read).** An append and a region write refuse it with `ConfigurationError`. The create path still writes it. A cube can therefore hold a first batch that no later batch can extend.
-- **Raw integers without CF attrs appended into a packed array (recorded, not scheduled, ran).** xarray re-encodes them as physical values. A numpy batch raises. A dask batch stores wrong values. Nothing refuses them, because telling raw values from decoded values would be a guess.
-- **Coordinates with CF keys in their attrs (recorded, not scheduled, read).** The fix covers time-indexed data variables only. A coordinate with a CF key in its attrs still fails on append.
-- **A CF value too large for a float (recorded, not scheduled, ran).** A `scale_factor` or `missing_value` such as `10**400` raises `OverflowError` instead of `ConfigurationError`. The call writes nothing.
-- **The order of the keys in a drift message (recorded, not scheduled, ran).** If a `scale_factor` drift and a `dtype` drift occur together, the message lists the keys unsorted.
-- **`_Unsigned` of "false" on an unsigned integer (recorded, not scheduled, ran).** If the fill lies outside the signed range, the append fails inside xarray itself.
-
----
-
-### Calendar-declared time axes - follow-ups (2026-10-20)
-
-**Status**: OPEN. None started.
-
-The design is in [DONE.md](DONE.md), 2026-09-23. These cases are refused with a clear error. They are not half-supported:
-
-- `mode="floor"` (observed placement) with a non-Gregorian calendar.
-- `end_date` with a non-Gregorian calendar. Use `slot_count`.
-- Units other than the derived ones on a regular axis.
-- A non-Gregorian calendar on a serial-mode `DirectZarrIngestor` that declares no `index_spec`.
-
-Open items:
-
-- **`mode="floor"` with a non-Gregorian calendar.** Blocked. xarray decodes a fill value in a `float64` non-Gregorian coordinate to a valid-looking date. An `int64` fill value fails to open the store. Both defeat the rule that a non-Gregorian coordinate is complete before a reader opens it. This needs an upstream fill-masking fix.
-- **`end_date` with a non-Gregorian calendar.** Small. Parse an `end_date` string on the axis calendar. For a fixed cadence it is equal to `slot_count`, and it keeps the rule that the coordinate is complete up front.
-- **Serial-mode `DirectZarrIngestor` with a non-Gregorian calendar.** Not supported. A serial plugin has no axis to carry the calendar. The loud refusal stays. The documented path is to declare an `index_spec`.
-- An optional encoding unit that matches the source, on a fixed-cadence non-Gregorian axis. Today the unit is always derived from the reference point.
-- Consolidation of a complete encoded coordinate into a denser chunk layout. The command changes nothing on a calendar store today. A real use case, for example a legacy sparse layout, needs its own encode-aware path.
-- **Encoded storage for every calendar, Gregorian included.** See IDEAS.md §44. The stored `firecube_group_identity_hash` already includes the dtype string, so it needs no new field. The change moves the stored value of every existing Gregorian group. That needs a migration of the stored attribute and dual acceptance of the old and new value. The resolved-index record holds no dtype and no group hash. Adding the encoding identity to it is a proposed schema change and would need a version bump.
-- **Archive and restore lose the CF encoding of a time coordinate.** Folded into the Tensogram entry in this file ("Archive restore loses time-coordinate encoding").
-- **In-calendar comparison of control-plane time bounds.** A `360_day` span can record a bound such as 2049-02-30 that has no Gregorian date. `chunks list --time-range` and `chunks delete --time-range` refuse such a span with `UnparseableSpanBoundsError` and delete nothing. A comparison on the span calendar would let these queries select the span. It needs the calendar recorded with the bounds, and a filter in `_projection.py` that compares through it. The refusal is opt-in (`refuse_unparseable`) because force-reingest and resume record spans through the same filter.
-- **Appending a Gregorian batch to a `360_day` store fails without a clear refusal.** The batch fails and the run is recorded failed. The message is a library comparison error (`cannot compare cftime...`, or a numpy `isnan` error for numeric CF batches). It does not name both calendars. Add a check where the append batch decodes its time coordinate.
-- **Review items on encoded coordinates.** Found in the review of 77. Not fixed.
-    - `months since` units pass axis construction and fail at encode time. Refuse them at declaration, because a month has no fixed length in seconds.
-    - A numeric CF-encoded batch appended to a calendar append store fails with a `TypeError`. Decode it, or refuse it with a message that names the calendar.
-    - The minimum `int64`, the missing-value sentinel of an encoded coordinate, is accepted as an explicit coordinate value. Refuse it, so that a written slot cannot read as missing.
-    - A `float64` coordinate spec collapses values that differ by microseconds. The collapse is silent. It needs an explicit `float64` array spec.
-- **Archive of a region-written (DirectZarr) Zarr cube fails.** `firecube archive create` fails with `cannot convert datetime64 to CBOR` on a cube whose time coordinate the region writer materialized. The converter copies the raw zarr fill value of the coordinate (a `datetime64` NaT) into the archive metadata, and the archive encoder cannot serialise it. Cubes from the append template are not affected. xarray CF-encodes their time coordinate to integers with an integer fill value. It reproduces on v0.1.7. Fix: write a `NaT` or `NaN` fill value in a serialisable form in the archive metadata. Map it back on restore. Add a region-written cube to the archive tests. A strict xfail test, `test_archive_create_gregorian_direct_zarr_store`, pins this in the tree of 77 only. It is not in this branch, so no test pins the defect here. owner: unassigned
-- **The discovery of a Gregorian integer array in consolidation has no repository test.** `consolidate_time_coords` treats an integer array as a calendar coordinate only when its `calendar` attr is not Gregorian-like (`_is_encoded_time_coord` in `src/firecube/core/zarr/coord_consolidation.py`). No test in `tests/integration/test_consolidate_time_coord_command.py` runs a Gregorian integer array that carries `units` and `calendar`. A later change of the predicate is not guarded. Add a row to that test home.
-- **A marked group at a calendar coordinate path passes pod startup, then fails with `AttributeError`.** `_verify_calendar_axes_preallocated_at_startup` in `src/firecube/ingestor/templates/direct_zarr.py` accepts a group that carries `firecube_preallocated`. `write_timestamp` then reads `dtype` from the group and raises `AttributeError`. The case came from 77 and was not introduced by the landing. No supported producer makes such a group. Fix: require an array before the startup check accepts its marker.
-- **Eager `xarray` import on every plugin import path.** The core Zarr I/O module imports `xarray` when the module loads. The time-decode helper imports it lazily. Every plugin pays that cost, even when it never uses Zarr I/O. Fold it into a pass that makes imports lazy.
-
----
-
-### Generic numeric flag helpers (2026-09-12)
-
-**Status**: FUTURE; no implementation in the current core-readiness work.
-
-Explore domain-agnostic numeric flag construction only after agreeing concrete caller contracts. Thresholds, bit meanings, missing-value rules, and published metadata remain caller-owned. Require behavior tests against caller-supplied rules; do not embed product conventions or change aggregation counts.
-
-The same readiness scope defers `firecube.testing`, numeric aggregation counts, composite-source APIs, a new extraction lifecycle API, universal item-time filtering, new group/layout/slice hooks, and plugin-specific write ordering.
-
-### Pattern parser adoption (2026-09-12)
-
-**Status**: OPEN; intended first consumers are plugins that parse filename fields with their own code. No plugin migration is included in core readiness.
-
-Replace each plugin's explicit filename-field parser with `parse_pattern` after verifying its accepted names, field values, and failure behavior. Keep timestamp selection, timezone policy, and source filtering in the plugin. Adoption must remove the replaced parsing code; the two-consumer duplication-removal condition is not yet met, so this is an optional utility addition, not a completed promotion.
-
-### Typed Zarr codec entries (2026-09-14)
-
-**Status**: FUTURE; not part of the plugin scaffolding fixes.
-
-Zarr v3 codec objects are bare `dict` everywhere: `ZarrTemplateConfig.zarr_codecs` (`list[dict]`), `ZarrArraySpec.filters`/`serializer`/`compressors`, the codec pipeline, and the Zarr writer. Editors show their keys and values as `Unknown`. Validation already fixes the shape (`name` required, `configuration` an object when present, no other keys).
-
-Leaning: a public `ZarrCodec` `TypedDict` (`name: str`, `configuration: dict[str, Any]`) applied to every codec field and signature, exported from `firecube.ingestor.api` with a reference entry. A `TypedDict` keeps the plain-dict runtime shape that JSON, TOML, and `coerce_cli_value` produce; a dataclass would need conversion wherever codecs flow. Overturn it if a runtime-validation library is adopted for configuration first.
-
-Decide before implementing:
-- Whether `configuration` is required. Validation treats it as optional, but the writer fails every batch without it (confirmed in the 2026-09-14 plugin-guide validation). Either require it in validation and the type, or normalize entries before writing and type it `NotRequired`.
-- How the generated `ZarrStorageConfig` example names the type. An override must repeat the parent's exact type or pyright reports an incompatible override, and a live import is unused while the example stays commented.
-
----
-
-### §36 `ZarrWriteContext` async-concurrency leak — convert to scoped config
-
-**Status**: OPEN
-**Scope**: Zarr write configuration hygiene
-**Priority**: medium
-
-`src/firecube/ingestor/runtime/zarr/write_context.py` still calls
-`zarr.config.set({"async.concurrency": ...})` bare during `ZarrWriteContext.__enter__`.
-This pre-existing setting is outside the Wave C2 `zarr_write_empty_chunks` work,
-but it should be converted to a scoped context manager so async concurrency is
-restored when the write context exits.
-
----
-
-### §33 DirectZarr slot-range parallelism - roadmap
-
-- **Landed:** `IndexSpec` + `RegularTimeAxis` + `ResolvedIndex`; byte parity for the existing production parallel plugins; recursion defect fixed.
-- **Landed:** `IntegerAxis` + engine-owned `.firecube/index/current.json` record (`ResolvedIndexRecord`); `firecube zarr index show/verify/rebuild` CLI; atomic reader migration path documented.
-- **Landed:** `IrregularTimeAxis` + `AUTO` sentinel + content-addressed item manifest; `--dry-run` for preallocate; `--derived` for index show; closes #27 spirit. See DONE.md 2026-08-24.
-- **Landed:** `IndexedWrite` high-level abstraction, merged into a single `build_write_intents` contract accepting mixed `WriteIntent | IndexedWrite` lists; documented in `docs/guides/plugins/direct-zarr.md` and the API reference. See DONE.md 2026-08-24 and its 2026-09-02 amendment.
-- **Future deprecation pass:** `SlotIndexModel`, `SlotAxis`, and `as_legacy_slot_index_model()` are kept for byte-parity compatibility with cubes written before the new index model. Schedule a deprecation pass once all known production cubes have been migrated via `firecube zarr index rebuild`. The deprecation should add `DeprecationWarning` on construction, update the allowlist in `test_api_docs_coverage.py`, and remove the symbols in a subsequent major version.
-
----
-
-### Parallel chunk ownership follow-ups (2026-10-11)
-
-- **Sparse staged writes by seeding.** Staged runs that write only part of a chunk or shard are refused because promotion replaces whole objects. Supporting them means seeding the touched units of every pod-written array into the workspace (as `GenericZarrIngestor` appends already do) and relaxing the promotion check; needs a design for seeded engine-owned and unchanged objects so they are not re-uploaded.
-- **obstore partial write on copy failure (pre-existing; read in code, not run).** `StreamingObstoreWriteBuffer.close()` also runs when a copy fails partway and saves what it holds. Local targets now land that in the publication temporary, which is deleted; on S3/GCS it can still overwrite the object with a partial body.
-- **`StorageSession.ls` raises on local fsspec targets (latent; seen raising in a test run, no src caller by grep).** `FsspecFilesystem.ls` returns bare paths and `_storage_uri_from_path("file", ...)` passes them to `StorageUri.parse`, which rejects bare paths.
-- **Plugin discovery depends on import order in tests (pre-existing; seen once, not reproduced since).** Running the verify files of the chunk-ownership work together in one pytest process once failed 8 tests of a since-deleted pods test file with `Unknown plugin`: fixture plugins are found through import side effects, not only entry points. The combined files pass (345 tests) without that file, so the symptom is gone, but the cause (discovery by import side effect) is not fixed. Make discovery independent of test order.
-- **Refuse serial staged runs with partial chunk coverage earlier (optimisation; read, not run).** Slot-window staged runs are refused before any batch because `inspect_item` yields the planned slots; plain serial staged runs are refused only just before promotion, after workspace writes (target untouched, wasted compute only). Idea: when the plugin overrides `inspect_item` and has a resolved index, inspect the already-filtered batch items before the first batch and reuse `require_planned_slots_fill_units`. Estimate from review: four files (`engine.py`, `direct_zarr.py`, two test files), ~150-250 production and 300-500 test lines, 1-2 coder days plus two review rounds. Hazards: `ItemInfo` carries no group, array or row/channel footprint, so completeness of rows and channels cannot be proven early; a fresh serial run writing 6 slots into shape `(6,)` with chunks `(12,)` succeeds today and would be falsely refused if the declared 12-slot extent were used (serial creation derives the extent from the intents' `ts_index`, the `max_ts` computation in `IndexedRegionStrategy._write_groups`); discovery overcounts plugin resume-skipped writes and cannot prove force-reingest coverage; a second `inspect_item` call may cost or have side effects. The late ledger check (the `_IncompleteUnitsRefusal` call in the engine's post-pipeline lifecycle method) must stay either way.
-- **A refused `zarr preallocate` can leave files outside `.firecube/` changed (run on 2026-10-12; read in code).** The ownership refusals (`_refuse_ownership_change` in `src/firecube/ingestor/runtime/preallocate.py`) fire per array, inside the per-group loop of `preallocate_product`, after earlier work has already run. Arrays declared before the refused one in its group are created first (`_create_array`): a one-group run that adds two such arrays and then refuses exits 1 with their `zarr.json` files left behind, for both refusal kinds. Earlier groups are processed completely first, including observed coordinate values and engine-owned values (`_materialize_engine_owned_arrays`). What the order guarantees is only that the refused group's own coordinate and engine-owned materialization has not started. Separately, a preallocate that reaches an existing regular coordinate rewrites its `zarr.json`, refused or not (the `update_array_attrs` calls on an existing coordinate in `materialize_regular_coord_array`, `src/firecube/core/zarr/coord_materialization.py`): identical bytes with a new mtime when the coordinate's metadata is unchanged, new bytes when the spec's coordinate attrs changed. The adoption test watches only the engine-owned array for preallocate (`test_preallocate_then_pods_preserve_engine_arrays_and_layout` in `tests/integration/test_engine_owned_arrays.py`); its one-group scenario declares no earlier arrays, so watching the whole group passes there and would not catch any of these cases. Repair: check ownership for every group before the group loop creates or materializes anything.
-- **Sharded time coordinates are claimed by inner chunk, and their layout depends on who creates them (pre-existing on `c160535`; run on 2026-10-12).** The coordinate claim compares a sharded coordinate by its inner chunk, not by its shard, so two windows in different inner chunks of one shard are admitted (the `chunk_axis_range` comparison in `ChunkManager.claim_coord_materialization_window`, `src/firecube/core/controlplane/manager.py`). One coordinate declaration also gets different layouts depending on who creates it: an observed (`mode="floor"`) preallocate makes `min(256, slots)` chunks, unsharded (`resolve_coord_chunks` in `src/firecube/core/zarr/_coord_chunks.py`, called from `src/firecube/core/zarr/coord_materialization.py`); grid or irregular preallocate and ingest make the largest divisor of the shard as chunk, inside the declared shards (`_divisor_chunks` and `resolve_effective_layout` in `src/firecube/core/zarr/guard/_layout.py`). For a coordinate that preallocate marked, no lost update is reachable through these claims: only preallocate writes its values, under product-wide claims on which a second preallocate fails at once, and ingest workers only verify it. Not examined: `firecube zarr consolidate-time-coord`. Unmarked (legacy) coordinates, which ingest writes, are covered by the bullet on unmarked time coordinates below. Repair, if one is needed: claim a sharded coordinate by its shard, and create the coordinate with one layout whoever creates it.
-- **A slot-window ingest is accepted on an unmarked time coordinate, and two processes can lose a timestamp (pre-existing on `c160535`; run on 2026-10-12).** The group's time coordinate carries neither `firecube_preallocated` nor `firecube_coord_managed` when no preallocate ran or the store predates the markers. Pods then write it through the legacy path under an in-process lock only (`RegionZarrWriter._write_legacy_timestamp` in `src/firecube/core/zarr/region_writer.py`), and pod startup and the per-batch check skip the coordinate by name (`is_pod_written_slot_array` in `src/firecube/core/zarr/guard/engine_owned.py`, used by `DirectRegionAdapter.pod_written_specs` and `IndexedRegionStrategy._pod_written_paths`). Two processes with windows [0,1) and [1,2) in one coordinate chunk, held so that both read before either wrote, both exited 0 and slot 0's timestamp stayed NaT while its data was written (measured on `c160535`); unforced runs can lose a value, rarely (0 of 20 in the research sample; a review sample lost 2 of 20, not re-run); a control whose values were already stored lost nothing; a fresh target with concurrent pods was not tested. The unmarked store was simulated (markers stripped, values reset to NaT). Repair: refuse a slot-window ingest whose time coordinate is absent or unmarked, naming `firecube zarr preallocate`, as the engine-owned refusal does. Preallocate refuses an unmarked observed shell (`tests/unit/test_materialize_regular_coord_array.py::test_floor_mode_existing_unmarked_array_refuses_legacy_shell`), so an unmarked observed shell has no upgrade path today (grid and irregular coordinates were reported upgradable by a review probe; not run here).
-- **Staged runs do not enforce static write-once (pre-existing on `c160535`; run on 2026-10-12).** Staged runs write and check static data in the workspace copy, never in the final target, and seeding strips `firecube_static_written` from the workspace (`src/firecube/ingestor/runtime/zarr/staged_metadata.py`), so the write-once check never sees the previous run's values. Promotion publishes array metadata through the session's publisher (`update_document` in `src/firecube/core/zarr/guard/metadata_authority.py`: target attributes win, the workspace adds missing keys), so the marker does reach and stay on the target; it is not consulted. Reproduced after the guarded write layer on 2026-10-14: after a preallocate, or on a target a staged run created, two successful staged runs (the second with `resume_existing=true`) changed a static array from [0, 0] to [1, 1], with the marker on disk throughout. A later staged run with another static payload exits 0 and overwrites it (100 to 900) in every sequence run before the layer: staged then staged, and direct then staged, each with and without a preceding preallocate. A direct run after an unmarked staged overwrite stamps the marker over data it never compared; direct after direct refuses. The `WriteIntent.static` docstring promises `SchemaDriftError` on any later run (`src/firecube/ingestor/templates/direct_zarr.py:861-864`), and the `plans/DONE.md` entry "2026-06-25 — DirectZarr plugin parity — core fixes" (T3, staged-seed marker strip) claim that the final target keeps the marker describes retention only, not enforcement. Repair: verify a staged static payload against the final target (as engine-owned verification does), at promotion or at the first batch.
-- **A static array's write transaction is not serialised between processes (pre-existing on `c160535`; read in code on 2026-10-12, not reproduced).** `IndexedRegionStrategy` dispatches static intents outside the slot claims (the `static_intents` loops in `IndexedRegionStrategy._write_groups`, `src/firecube/ingestor/runtime/zarr/strategies/indexed_region.py`), and the whole-array lock that serialises a static array's marker check, write and stamp is held in one process only; non-owner suppression (`suppress_static_emission_for_non_owner`) defaults to false. Two slot-window processes that both emit the same unmarked static array can therefore both pass the marker check and write, the later replacing the earlier when their payloads differ. Identical payloads, the usual latitude and longitude grids, are harmless. Repair: let only the owner of the range that starts at slot 0 emit a static array, or claim the array across processes.
-- **`zarr slots --input-data` does not narrow the plan (2026-10-16; read in code, reproduced under a memory cap).** Discovery binds the index only: ranges always cover the whole remaining axis (`src/firecube/cli/zarr/_slots.py` uses `input_data` only to build the ingestor and its context), so two OLCI granules on the 44,180,640-slot grid axis plan 44,180,640 one-slot ranges. Idea: an opt-in flag that keeps only ranges holding at least one discovered item (`inspect_item` per item, mapped through the resolved index, then merged with resume coverage). Costs a discovery pass at planning time; needs a design for several groups, AUTO axes and items outside the axis.
-
----
-
-### Guard-check cost follow-ups (2026-10-17)
-
-Left over from the guard-check cost work. Per-file costs were measured on 3,000 chunks and the totals scaled, so the totals are calculated, not run.
-
-- **Staged seeding copies every coordinate chunk of a target that holds data (audit row 3; per-file cost ran, totals calculated).** `src/firecube/ingestor/runtime/zarr/staged_metadata.py` copies each file under the group whose path matches `<coord>/c/` into the workspace on the first staged batch (copy 36 us per file, existence test 7 us per file on later batches). On a target with 172,581 coordinate chunks that is 6.3 s for the first batch and 1.2 s for each later one; the same code at 1,725,807 chunks is calculated at 63 s and 12 s. A target that holds only metadata copies only `zarr.json` files. Repair: seed only the chunks of the pod's window, or none, since pods only verify the coordinate.
-- **Staged seeding walks the final target twice per batch (audit row 4; per walk ran, totals calculated).** `_discover_zarr_groups` and the group `find` in `staged_metadata.py` each walk every object under the final target, for every staged batch whose target exists, a metadata-only target included. One walk over 173,283 files took 1.67 s (9.6 us per file); four walks per run are 6.7 s, and the same walk over 1.73M files is calculated at 16.7 s each, 67 s per run, with data objects not counted. Repair: discover the groups once per run, or read the children of the root `zarr.json`.
-- **Promotion lists the whole workspace, which includes the seeded coordinate chunks (audit row 5; per listing ran on a stand-in, total calculated).** `list_workspace_objects` in `src/firecube/core/zarr/guard/promotion_plan.py` (called from `StorageSession.plan_promotion`) walks every file under the workspace once per staged delta promotion, a fresh target included. Over 173,283 files it took 5.3 s; at 1.73M files it is calculated at 52.8 s. The stand-in was `perf/new.zarr`, not a real seeded workspace. Repair: list only the prefixes the run wrote (the ledger arrays and the `zarr.json` documents), since seeded coordinate chunks are never written by the run.
-- **Promotion reads every unclaimed workspace object twice (audit row 8; per file ran, totals calculated).** `_is_unchanged` in `src/firecube/core/storage/session.py`, driven by `promotion_plan.py`, reads the target object and the workspace file for each workspace object that is not a written unit: always the `zarr.json` documents (17 in the measured cube), and, only when the target held data, every seeded coordinate chunk. 22 us per file gave 3.8 s over 172,581 files; the 1.73M-file total is calculated at 38 s. Repair: compare size and mtime first, or skip arrays the run did not touch. Rows 3, 4, 5 and 8 share a cause, so fixing the seeding in row 3 shrinks rows 5 and 8. Since 2026-10-18 promotion no longer compares the chunks of a managed time coordinate. Its final-target `zarr.json` marks it preallocated or coordinate-managed. Other arrays are not classified. The plan lists those chunks UNCHANGED without a call to `_is_unchanged`. A legacy coordinate, the `zarr.json` documents and every other unclaimed object are still compared.
-- **The irregular-axis index record hashes every axis value (audit row 31; per 1M values ran, totals calculated).** `canonical_index_payload` in `src/firecube/core/index_resolve.py` formats each axis value of an `IrregularTimeAxis` with explicit values, then `json.dumps(sort_keys=True)` and a hash of the whole list. It runs at startup, once for the record (`as_resolved_index_record`) and once for the identity hash, so up to twice per run. Cost is 1.22 s per 1M values plus 0.09 s for JSON and hash: 54 s per call at 44.18M values and about 540 s at 441.8M (calculated). The smoke-2 run did not exercise it, because its `time` axis is regular. The same code is in v0.1.7. Repair: hash the axis array bytes once, or record the axis length and a digest of its source.
-- **Control-plane `ls` callers can read a stale s3fs listing (inferred from s3fs code; not run against S3).** With the fsspec driver on S3, `ls` is served from a per-instance dircache that never expires (`use_listings_cache` defaults to true, `listings_expiry_time` to `None`), and firecube sets none of the options and passes no `refresh`. `find` without `maxdepth` always calls S3 but only adds missing cache keys; it never repairs an existing entry. A listing taken once in a process can therefore stay stale for the rest of that process, and a write by another process or pod invalidates nothing here. The callers that pass no `refresh` are in `src/firecube/core/controlplane/claims.py` (`ls` calls with `# type: ignore[attr-defined]`), `events.py`, `_wal_reader.py`, `_projection.py` and `src/firecube/core/zarr/validation.py`. Repair: decide per caller whether it needs a fresh listing, and pass `refresh=True` where it does.
-- **`ls` is missing from the `StorageFilesystem` Protocol (read; the pyright count ran).** Callers in `src/` reach `ls` without the Protocol declaring it, some through `type: ignore` comments. Declaring `ls(uri, detail=False, refresh=False)` makes pyright report 8 errors in 7 test files: `CountingFilesystem` subclasses that override `ls(uri, detail=False)` without `refresh` in `test_crash_recovery_bulk_sweep.py`, `test_bulk_abandon_stale_runs.py`, `test_bulk_clear_stale_claims.py`, `test_resume_guard_enforce_op_counts.py` and `test_time_coord_consolidations_scan.py`, and fakes with no `ls` in `test_driver_parity_deletion.py` and `test_parquet_cli.py`. Alternative not built: a capability Protocol, which the report notes would break `tests/unit/test_filesystem_capabilities.py:47`.
-- **`FsspecFilesystem.read_bytes` on s3fs can fail on an object another process wrote (ran on moto, one run per cell).** `cat_file` looks the object up in the listing cache before its GET (`_size` via the cached `_info`; inferred, `_info` was not read), so a read raises `FileNotFoundError` for an object written after this process listed its directory, with zero S3 operations issued; with nothing cached it costs one HEAD before the GET. Every `read_bytes` caller shares this. The obstore driver has no listing cache and was not affected. Repair: bypass the cache for reads that follow another process's write, or disable the listing cache for the control-plane filesystem.
-
----
-
-### Claim protocol and follow-up work after #86 (2026-10-18)
-
-Internal contributor material: this section is a maintenance inventory for people working on firecube, not user or plugin documentation. Recorded when the abandon fix for #86 was planned. The first entry is a known limitation of the claim protocol, not scheduled. The second and third name the plans that follow #86, in order. The data-loss plan it lists first has landed (2026-10-18), so the second plan is next. The fourth lists reproduced findings that no plan schedules yet. The last list gives every other finding of the same review its disposition. Findings marked reproduced were run against real code during the review; the rest were read in code unless an entry marks them inferred or unverified, and those marks stand. Nothing was re-run when this section was written; the cited functions and the fail-open listing, the segment overwrite, the sweep and the release code were read again in the repository.
-
-- **`abandon_stale_runs` checks a run's heartbeat age and abandons it in two steps (recorded, not scheduled, maintainer ruling of 2026-10-18, narrowed 2026-11-06).** `ChunkManager.abandon_stale_runs` checks a run's heartbeat age again immediately before the abandon, but not atomically with it. So a run that heartbeats in that gap is abandoned. The claim clauses of the earlier entry on check-then-act claim transitions are closed (`plans/DONE.md`, 2026-11-06). The run heartbeat is a WAL record. The claim protocol does not cover it.
-- **Next plans, in order (maintainer ruling, 2026-10-18).** First, closed on this branch on 2026-10-18 (entry in `plans/DONE.md`). A staged promotion published a seeded copy of a time coordinate chunk it did not own. A concurrent windowed `zarr preallocate` that filled a slot then saw it go back to NaT (reproduced through both CLIs). An overwrite restore removed the whole target, `.firecube/` included, before it validated the archive. That also deleted the restore's own claim, so a second restore without `--overwrite` saw no claim and both wrote (reproduced with two real restores). Promotion now leaves the data objects of a managed time coordinate alone. An overwrite restore now validates first and keeps its claim. The residuals are the open entries below. Second, control-plane listings that fail closed. `list_claims` in `claims.py` and `list_run_entries` in `_wal_reader.py` turn a failed `ls` into "nothing there". `_discover_next_part_index` in `events.py` turns it into segment 0. Then `flush` opens `events-00000.jsonl` with mode `"w"` and replaces the first segment (reproduced in memory).
-- **Reproduced findings that no plan schedules yet (recorded, not scheduled; each with its consequence).**
-    - GenericZarr append stamps the state array `present=1` before the lazy payload computes (`_write_batch` in `src/firecube/ingestor/runtime/zarr/append.py`, `write_dataset_to_zarr` in `write.py`): after a crash, resume reports `timestamps_skipped: 1` and keeps the hole.
-    - Span keys `span_{run_id}_{batch_id}_{group}` (`build_span_entry` in `src/firecube/core/controlplane/types.py`) collide across groups such as `g` and `g_` and across runs; the projection keeps one span and drops the other's coverage. Span and schema-verification keys share one namespace in `src/firecube/core/controlplane/_wal_writer.py` (`ManifestWalWriter.record_span_event`, `record_schema_verification_event`).
-    - A pod group recovered from the control plane is not URL-decoded (`parse_pod_run_id_slot` in `src/firecube/core/controlplane/repo_utils.py`): `g/x` comes back as `g%2Fx`, so a second `g/x` pod on the same window passes the resume guard.
-    - `ObstoreFilesystem._absolute_key` (`src/firecube/core/filesystem/obstore_backend.py`) takes a relative key that equals or starts with the store prefix for an absolute one: two objects list as one URI and the wrong body is read (reproduced on moto).
-    - `zarr consolidate-time-coord` (`consolidate_time_coords` in `src/firecube/core/zarr/coord_consolidation.py`, moved there from the CLI on 2026-10-18; its writes still bypass `guarded_write` and `MetadataAuthority`) takes no claim and deletes the original coordinate before it renames the replacement: a `write_timestamp` between snapshot and swap is lost, two consolidators share one fixed `.consolidating` path, and a crash during the delete followed by a retry seals NaT over good values.
-    - WAL segment file names sort lexically, so replay goes out of order past index 99999 (`events-{index:05d}.jsonl`, written by `flush` in `src/firecube/core/controlplane/events.py` and sorted by `list_run_segment_paths` in `_wal_reader.py`).
-    - Maintenance admission is list-then-claim on another domain (`_acquire_maintenance_claims`, `deletion.py`): deletion sees no claims, an ingest takes a slot claim, deletion takes its `maintenance:*` claim, and both proceed.
-- **Disposition of the other findings of the same review (plan 1 is the branch data-loss plan, landed 2026-10-18 and recorded in `plans/DONE.md`, plan 2 the fail-closed listings plan, plan 3 the structured errors plan).** Items marked "see above" are in the entries above.
-    - Reproduced data loss or broken coordination: staged promotion reverts a coordinate fill, closed by plan 1 (2026-10-18); overwrite restore deletes its own claim, closed by plan 1 (2026-10-18); `consolidate-time-coord` takes no claim, see above, recorded, not scheduled; failed WAL listing overwrites history, plan 2; archive create of a DirectZarr product with `datetime64` coordinates fails with "cannot convert datetime64 to CBOR" (reproduced; numeric coordinates work), recorded, not scheduled.
-    - Listing failure treated as empty: `list_claims` and the sibling claim listings `_list_products` and `_list_claim_files` in `claims.py`, closed 2026-11-06 (`plans/DONE.md`). An absent directory lists empty. Any other listing error propagates. `list_run_entries` and `list_run_segment_paths`, plan 2; `_discover_next_part_index`, plan 2; metadata read failure read as "group absent" in `AppendResumeService._read_metadata` in `append_services.py` (a resume with `resume_existing=True` then takes `mode="w"` at cursor 0, reproduced), plan 2; strict staged resume skips required metadata seeding when discovery fails, and a test pins the swallow, in `seed_staged_metadata_pre_batch` in `batch_runner.py` (reproduced), plan 2; `ObstoreFilesystem.exists` falls back from a failed HEAD to a prefix listing, and an empty listing means absent, plan 2; deciding per caller where a fresh listing is required, plan 2; stale s3fs listings, already recorded in the guard-check cost entry above.
-    - Check-then-act, control plane: `clear_claim` on a stale claim deleting a fresh successor, the freshness re-check of the claim sweep, discarded maintenance handles and a heartbeat outliving release, all closed 2026-11-06 (`plans/DONE.md`); the heartbeat re-check of `abandon_stale_runs` stays open, see above; maintenance admission, see above; WAL segment number `max(listed)+1` in `_discover_next_part_index` with `flush` in `events.py` overwriting, so an abandon racing a run's own completion replaced the completion with `abandoned`, plan 2 (its create-only segment publication closes the overwrite; whether the two writers still pick the same number is not decided by that plan, recorded, not scheduled); two consolidations sharing the run id `TIME_COORD_CONSOLIDATION_RUN_ID` (`time-coord-consolidation`, in `core/controlplane/types.py`) and one losing its events, recorded, not scheduled; a deletion plan stale by the time maintenance starts (inferred, not run), recorded, not scheduled; the loser recovery mirror of the root attributes and stale S3 listings, already recorded (the first in `plans/DESIGN.md`, the second above); a heartbeat file truncated by its rewrite and readable as corrupt JSON, closed 2026-11-06 (`plans/DONE.md`); local WAL segments readable half written, `LATEST.json` replaced non-atomically (`src/firecube/core/controlplane/repo.py`; the writing method was not located again, not checked), and the local mirror hard-coding `LocalStore` under the obstore driver, each recorded, not scheduled.
-    - Check-then-act, storage and zarr: the append claim released before failed-batch repair, which can truncate or delete a successor's tail (`append_time_groups`, which holds the claim and dispatches the repair, and `_failed_batch`, which does it, in `src/firecube/ingestor/runtime/zarr/append.py`), recorded, not scheduled; archive admission list-then-claim (`_acquire_maintenance_claim` in `src/firecube/ingestor/runtime/archive.py`, moved there on 2026-10-19), recorded, not scheduled; two runs passing `ResumeGuard` before either records `started`, recorded, not scheduled; GenericZarr staged seeding outside its ordered gate, recorded, not scheduled; promotion metadata last-PUT-wins, clipped-unit window, static write-once across processes, legacy coordinate read-modify-write and fsspec root exists-then-set, already recorded in `AGENTS.md` or `plans/DESIGN.md` and in the static-array entries above; `zarr scrub`, `zarr state`, multires taking no claim, the zip archive output no-overwrite race, the shared explicit staged workspace, the unit-lock store identity taken from the caller's URI, and the obstore exclusive open being exists-then-put (unused in production), each recorded, not scheduled.
-    - Operator commands that do not run: the structured-errors plan (`plans/DONE.md`, 2026-10-20) fixed the refusal texts of `core/` and `ingestor/` and the quoting of the index rebuild hint and `_json_list_hint`. What remains is three items. The first is the help and scaffold hints of `cli/` in the entry "Open after structured errors (2026-10-20)" below. The second is the `multires` advice of `ZARR_MULTI_RES_REMOVED_MESSAGE` in `ingestor/templates/config.py`, which still names a positional `<target>` the command lacks. The third is the command examples in the docs. The archive create and restore previews exit 2 without a TTY. The chunk-ownership refusal page has paths with spaces. The post-crash recovery, inspect and chunk-manager pages show drifted output. The three are recorded, not scheduled. The docs nodes of #86 fix the two recovery pages. The docs lane runs none of the examples.
-    - Error paths that replace or lose the original error: obstore close uploading a partial buffer and the PUT error replacing the body's, already recorded above (obstore partial write); `ClaimHandle.__exit__` replacing the body's exception when the delete fails, and `RunSchemaClaims` passing `(None, None, None)` to it, recorded, not scheduled; a claim GET failure during acquisition surfacing as `ControlPlaneCorruptionError` instead of `ClaimConflictError`, so convergence loops do not retry, recorded, not scheduled; restore's failure recording and claim release replacing the restore error, closed by plan 1 (2026-10-18). `restore_archive` in `src/firecube/ingestor/runtime/archive.py` (moved there from the command on 2026-10-19) now keeps the claim handle and releases it in `finally`. A failure to record the failure, to release the claim or to close the manager prints a `Warning:` line and never replaces the restore error. A failure to record the start or the success surfaces as the error itself. An interrupt, or a failed failure-recording, can still leave the run `started`; cleanup that replaces the original error in `WorkspaceManager.materialize` and `WorkspaceManager._materialize_remote_uri` (`src/firecube/ingestor/runtime/workspace.py`), `copy_file` (`src/firecube/core/storage/transfer.py`, plus a source handle leak), `zarr_to_zip` (`core/archive/zip/archive.py`), `_restore_data_message` (`core/archive/tensogram/restore.py`) and the `batch_teardown` calls in `_process_batch` of `GenericZarrIngestor`, `GenericParquetIngestor` and `DirectZarrIngestor` and in `process_tensogram_batch` (`generic_tensogram.py`), recorded, not scheduled; the engine reducing batch errors to `str` and logging "Run recorded as status=failed" before recording it (`_failed_batches_message` and the run loop in `src/firecube/ingestor/runtime/engine.py`; the logging call was not located again), plan 3 for the `str` (done 2026-10-20: `PipelineResult.failure` keeps the exception) and recorded, not scheduled for the log order; I/O failures relabelled as domain diagnoses in `_discover_auto_irregular_axis` (`ingestor/runtime/index_binding.py`), `slots` (`cli/zarr/_slots.py`) and `_stored_time_units` (`ingestor/runtime/slot_plan.py`), `discover_regular_observed_coord_values` and `stamp_coord_managed_marker` (`core/zarr/coord_materialization.py`) and `preflight` (`ingestor/runtime/preflight.py`), recorded, not scheduled.
-    - Cost on hot and retry paths (calculated from source, not measured): `WalReader.read_run_entry` (`_wal_reader.py`) listing every segment before it reads `run.json`, the resume guard projecting spans twice (the two projection calls were not located again, so no symbol is named), `recursive=False` discovery walking the whole subtree (`discover_input_files` in `src/firecube/core/discovery/_walk.py`, which calls `find` and then filters), the fresh-target check materialising a full listing for one object (`require_empty_data_target` in `src/firecube/ingestor/runtime/output_guard.py`) and `RegionZarrWriter` opening each array twice (`src/firecube/core/zarr/region_writer.py`; the two opens were not located again, so only the class is named), each recorded, not scheduled; staged seeding, promotion and engine-owned whole-array reads, already recorded in the guard-check cost entry above.
-    - Placement and layering: operator CLI strings below `cli/` and Click in core, plan 3 (done 2026-10-20, `plans/DONE.md`); `_literal_delete` in `src/firecube/core/storage/session.py` reaching into both drivers' private fields (already recorded on 2026-10-15; it belongs in `core/filesystem/` as a capability), recorded, not scheduled; the claim retry and convergence loop existing three times (`ensure_resolved_index`, `ensure_slot_index_model`, `_setup_global_zarr_schema`), recorded, not scheduled; unit store keys encoded four ways: `unit_store_key` in `core/zarr/guard/guarded_write.py`, `_unit_object_key` in `core/zarr/guard/unit_ownership.py`, `_write_unit_store_key` in `ingestor/runtime/zarr/staged_metadata.py`, and the key built by hand in `_delete_span_by_chunk_keys` in `core/controlplane/deletion.py`. `_unit_object_key` named `'/c/0'` for an array at the store root, where the store holds `'c/0'`; it now guards a root array (2026-10-20). No caller can pass a root array, because the store root of a product is always a group. Merging the four is recorded, not scheduled. The other duplicated homes of the placement review (no symbol located, the review's list was not re-read), recorded, not scheduled.
-    - Records written before the decision: GenericZarr append stamping state early, and consolidation deleting before the rename, see above; restore with overwrite deleting the target before it validates the archive, closed by plan 1 (2026-10-18, with the `.tgm` residual as an open entry below); multi-span deletion changing payload before its records, so a later span's refusal leaves changed data under `active` spans (`delete_spans` in `deletion.py`), recorded, not scheduled; the engine swallowing span-recorder failures as hook failures and recording the run complete with no spans (`_handle_completed_batch` in `engine.py`, which logs an `on_batch_success` hook failure and keeps the batch as success; the span recording itself is `_record_active_spans` in `src/firecube/ingestor/runtime/recording.py`), recorded, not scheduled; maintenance recorded `complete` despite collected errors (`_record_maintenance_completed`, called at the end of `execute_deletion` and of `delete_spans` in `deletion.py`), recorded, not scheduled.
-    - Identity encoded in strings: obstore `_absolute_key`, span keys and the undecoded pod group, see above; an array named `<coord>.consolidating` deleted by consolidation (`_resolve_time_dim_for_group` and `_consolidate_group_time_coord` in `src/firecube/core/zarr/coord_consolidation.py`), fsspec folding `a//b` into `a/b` on S3 (no symbol located), a serial run id shaped like a pod id getting an invented range (`parse_pod_run_id_slot` in `repo_utils.py` is the parser; the place that invents the range was not located), groups `g` and `g/` sharing a path but not a claim (no symbol located), run id `outer/inner` invisible to `list_runs` (`ManifestProjection.list_runs` in `_projection.py`), the delete `--pattern` glob not escaping `.` (`ManifestRepository._matches_pattern` in `core/controlplane/repo.py`), credential fingerprints colliding on `|` (`Credentials.fingerprint` in `core/credentials.py`), an ingest run taking the reserved id `time-coord-consolidation` (`TIME_COORD_CONSOLIDATION_RUN_ID` in `types.py`), validation splitting at the first `/c/` of the absolute path (`_extract_indices_from_key` in `core/zarr/validation.py`), and catalog names colliding (`g/a` against `g_a`; `default_catalog_source_name` and `_normalize_source_suffix` in `core/intake.py`), each recorded, not scheduled; WAL segment ordering past 99999, see above.
-- **One test failure found while doing the CLI-boundary work (found 2026-10-18, open, not fixed). It fails on the clean branch. The second failure of that find was closed on 2026-11-05 (`plans/DONE.md`).**
-    - `tests/integration/test_slots_auto_input_data.py::test_slots_auto_uses_input_data` fails alone on the clean branch with `JSONDecodeError: Extra data` (ran). The test parses `CliRunner` `result.output`, which mixes stderr, and `init_observability` binds the log handler to the first runner's stderr once per process (`src/firecube/core/observability/logging.py:112`; read). Under `pytest -n auto` it passes or fails with the scheduling.
-- **A `.firecube-atomic-*.tmp` file left in `.firecube/claims/` by a killed writer of an older version (found 2026-11-05, open, not fixed).** The fsspec atomic writer now stages under the reserved `.firecube-publish-*.tmp` name, which the listings leave out. The listings still return the old name. `list_claims` reads the 0-byte file and raises `ControlPlaneCorruptionError`. The operator must delete the file by hand. Decision: the listings leave it in until the maintainer decides how to treat leftovers.
-- **Fencing of data writes (found 2026-11-05, open, not fixed). The decision of 2026-11-05 left it out of scope.** The claim protocol protects the claim records. It does not stop a writer that lost its claim from finishing the chunk write in progress. A run that loses a claim stops at the next batch. Closing the window needs an epoch, carried by each claim and checked at the chunk write or at the commit boundary. The check must also cover the staged promotion, which holds no claim (`ZarrWriteSession`, `src/firecube/ingestor/runtime/zarr/write_session.py`).
-- **The lost-response heartbeat has only a fake as test (found 2026-11-06, open, read).** `_CasFilesystem` in `tests/unit/test_claim_heartbeat_warning.py` checks validators and keeps the writes that commit. No test drives a real driver through a write that commits and then loses its response. `ClaimReleaseError` has coverage on a held heartbeat write in `tests/integration/test_claim_transitions.py` and in `test_s3_heartbeat_in_flight_at_release_does_not_recreate_claim` in `tests/integration/test_obstore_claim_atomicity.py`. The Ceph RGW conformance run covers the release timeout for both drivers.
-- **A claim listing on `gs` or `memory` returns empty instead of refusing (found 2026-11-06, open, not fixed, ran).** `_held_claims` in `src/firecube/core/controlplane/claims.py` returns no entries for a missing or empty claims directory before it reaches the `ConditionalWrite` check. `list_claims` and `list_product_claims` return `[]` on a protocol without that capability. Acquire, heartbeat and the read of an existing record raise `ConfigurationError`.
-- **The claim guard file can be removed through either driver's `rm` (found 2026-11-06, open, not fixed, read, review `r1-filesystem` B1, 2026-11-06).** A recursive `rm` of `.firecube/claims/` removes `.firecube-claims.lock`. Another `rm` of the file does the same. A later compare creates a new guard file. Two compares can then hold different inodes, and both succeed against one validator. No Firecube path removes the guard while a writer runs, because `clear_target` keeps `.firecube/claims/`. The `conditional.py` module docstring states the limit: the guard excludes only writers that take it. Repair, if wanted: refuse the guard file in the `rm` of both drivers.
-- **Released claim files accumulate on S3 until the domain is acquired again (found 2026-11-06, open, not fixed, read).** No S3 binding reports `CompareDelete`, because Ceph RGW ignores `If-Match` on `DeleteObject`. An S3 release therefore leaves a `released` record in `.firecube/claims/`. The listings treat it as absent, and the next acquire of the same domain replaces it. A domain that is never taken again keeps its file. `chunks claims clear` reads a released record as no claim, so no command removes the file. A manual delete is unconditional and is safe only while every writer of the product stays stopped.
-
----
-
-### Open after the branch data-loss fixes (2026-10-18)
-
-Internal contributor material. These are residuals the branch data-loss plan left on purpose or found on the way. Each names its source. None is scheduled.
-
-- **A `.tgm` message that fails to decode after validation leaves a partial target (accepted residual, maintainer ruling, 2026-10-18, not run).** `tgm_to_zarr` in `src/firecube/core/archive/tensogram/restore.py` checks the message count, the version of message 0 and the structure before it deletes. It then replaces the target in place. A message that passes those checks and still fails to decode leaves the target half written. The CLI records `failed` for the restore run on a best-effort basis, so the loss is usually visible. Closing it needs stage-and-swap, which the maintainer ruled out.
-- **What a claim refusal records into the target (recorded, not changed, 2026-10-18, read, not run).** `_record_failure` in `restore_archive` (`src/firecube/ingestor/runtime/archive.py`) first writes a `started` record for the restore run. It then writes a `failed` one. Both writes are best effort. A restore that another operation's claim refuses therefore attempts to leave a started and a failed run under the target's `.firecube/runs/`. Whether a refusal should record anything is undecided.
-- **A restore holds no product barrier against other writer kinds (found by the storage-race review, 2026-10-18, inferred, not reproduced).** Archive admission lists claims and then takes a maintenance claim on its own domain. An ingest takes slot, schema and append claims on other domains. It can start after the restore passed admission and change files under the copy. One admission barrier shared by every writer and maintenance operation would close this.
-- **No test for a staged slot-window run on an unmarked coordinate (2026-10-18).** Such a run is legitimate and writes the right values (a probe ran). The rule that publishes an unmarked coordinate's staged PUT depends on it. Four existing staged tests fail under a mutant that skips every coordinate chunk. They are two tests in `test_cf_time_dim_value_dedup.py`, `test_staged_mode_template_parity.py::test_staged_mode_preserves_cumulative_state[direct_zarr]` and `::test_value_dedup_reingest[value_dedup_staged]`. No test names the slot-window case. This is test-writing work.
-- **Restore writes control-plane records through a symlinked `.firecube/` before the symlink refusal (2026-10-18, read).** `restore_archive` in `src/firecube/ingestor/runtime/archive.py` writes the claim and the `started` run first. Only afterwards does `clear_target` (in `src/firecube/core/archive/_common.py`, called by `core/archive/zip/archive.py` and `core/archive/tensogram/restore.py`) refuse a symlink on a kept path. A symlinked `.firecube/` therefore receives those two writes, although nothing is deleted. The behaviour predates the plan.
-- **Four restore refusals have no persistent test (2026-10-18).** Review probes showed them. No test pins them. The first is the symlink refusal: a symlinked target or kept path raises `ConfigurationError` before any delete. The second is the remote `.tgm` root-group replacement, where a remote target keeps mode `"w"`. The third is the tensogram structural-check refusal. The fourth is the relative-target refusal of `tgm_to_zarr`, where `parse_target` runs before any delete. This is test-writing work.
-- **A comment in `staged_metadata.py` overstates (2026-10-18).** The comment in `_seed_root_metadata` (`src/firecube/ingestor/runtime/zarr/staged_metadata.py`) says a root "the writer created empty differs". An empty-attrs target root can be byte-identical. The seed then correctly leaves it alone. The fix is one line of wording. Nobody has made it.
-- **The test budget missed by 25 lines (2026-10-18, the maintainer must rule).** The test budget check against base `300a3cc` counts +275 physical test lines against a budget of 250. Each change met its allocation in non-blank code. The tool also counts blank lines and the helper extension. The plan neither trimmed nor loosened the budget.
-- **The perf gate's wall term was not applied at the 200-slot fixture (maintainer ruling, 2026-10-18).** The W3 median wall of the final tree was 1.269 s against an original control at 1.070 s (limit 1.124 s). An interleaved rerun gave control 1.269 s and 1.218 s, and final 1.218 s and 1.469 s, with one 3.2 s outlier. Rerun control-1 is 1.186 times the original control. Final-1 is below control-1. The two rerun control medians differ by 1.042 times. The maintainer accepted the counted events as the gate. Each one is at most the control's, after the allowance of one extra `open` and one extra `open@root` in W3. A wall regression of a few percent is not detectable at this fixture size.
-
----
-
-### Open after the archive lifecycle move (2026-10-19)
-
-Internal contributor material. These are residuals the archive-lifecycle plan left on purpose or found on the way. Each names its source. None is scheduled.
-
-- **`create_archive` closes the control plane without a guard (read).** In `src/firecube/ingestor/runtime/archive.py` the `finally` of `create_archive` releases the claim and then calls `manager.close()` bare, so a failing close replaces the archive error or the record error that is pending. `restore_archive` guards the same call and warns. Kept as the command had it.
-- **The index docs still say `rebuild` recovers a corrupted or foreign-format record (2026-10-19, read, a docs fix).** `docs/operations/firecube-index.md` promises a recovery that the code refuses. Lines 113-114 of the `rebuild` section say "Use this command when the record is missing, corrupted, or was written by an older Firecube version that used a different format". The table row near line 152 says "Recover a missing or corrupted index record, with no root attrs hash". `ChunkManager._apply_resolved_index_precedence` (`src/firecube/core/controlplane/manager.py:1341`) and `ResolvedIndexRecord.from_json_bytes` (`src/firecube/core/controlplane/types.py:665-712`) reject an unreadable record or a hash mismatch. The review of the prose change found it.
-- **Two `ValueError`s of the archive library have no test (2026-10-19, read).** `create_archive` and `restore_archive` raise `ValueError` for an unknown `archive_format`, and `create_archive` for a zip archive given `group`, `start_date`, `end_date` or `variables`. The commands cannot reach either. This is test-writing work.
-
----
-
-### Open after the consolidated-metadata sweep (2026-10-19)
-
-Internal contributor material. These are the gaps the sweep (`plans/DONE.md`, 2026-10-19) left on purpose or found on the way. Each is recorded, not scheduled.
-
-- **The converter fallback still trusts a group's own snapshot (recorded, not scheduled).** `_open_group_dataset` in `src/firecube/core/archive/tensogram/converter.py`, after a `KeyError` naming `dimension_names`, walks group objects through `_group_from_root`. Its root now reads live through `ZarrIO.open_group`, but a group that carries its own consolidated snapshot is still trusted there.
-- **Opens that already passed `use_consolidated=False` before the sweep were not audited for descent (recorded, not scheduled).** Examples are `region_writer.py` and `deletion.py`. Each may still descend through a group object that carries its own snapshot. The snapshot-leftovers plan (`plans/DONE.md`, 2026-10-19) fixed `_compute_touched_data_chunks` and `verify_post_write_integrity`, which now read their arrays by full path from the live root. The loss they caused, neighbouring target cells replaced by fill values on a staged resume, is recorded in the `plans/DONE.md` entry "Zarr and xarray opens that decide read live metadata" (2026-10-19). Reads that still go through a group object: in `append_services.py`, `_read_state_array`, `read_indexed_append_coordinate`, `classify_dataset` and `compute_state_aware_skip_set`; in `write.py`, `_preflight_compare_static_vars`, `_snapshot_group_attrs`, `_restore_group_attrs` and the `r+` group handle of `write_dataset_to_zarr`.
-- **`group_exists` ignores `group` in its fallback and returns True for a missing group (recorded, not scheduled; ran in the sweep survey).** In `src/firecube/core/zarr/validation.py`.
-- **`_read_existing_append_values` has no caller in `src` (recorded, not scheduled).** In `src/firecube/ingestor/runtime/zarr/append.py`. Its open goes through the live helper rule, so it stays as it is.
-- **`validate_zip` does not check that a snapshot agrees with the documents (recorded, not scheduled).** A stale but well-formed snapshot still passes. The sweep makes it report a child document that does not parse, at any depth.
-- **`zarr_consolidate` is documented only by a sample line (recorded, not scheduled, a docs fix).** `docs/reference/config.md:40`.
-- **`tests/integration/test_cli_input_data_presence.py::test_override_discovery_no_input_data_succeeds` fails in the multi-file recording (recorded, not fixed; ran at `cfcbe27` and at `573748a`).** The plugin-registry reload in `tests/integration/test_cli_zarr_preallocate_slot_index.py` leaves the registry with a stale class.
-
----
-
-### Open after the snapshot leftovers (2026-10-19)
-
-Internal contributor material. These are the gaps the snapshot-leftovers plan (`plans/DONE.md`, 2026-10-19) left on purpose or found on the way. Each is recorded, not scheduled.
-
-- **A remote `.tgm` restore ignores `--overwrite` and clears nothing (recorded, not scheduled; read).** `_prepare_target` in `src/firecube/core/archive/tensogram/restore.py` returns early for a remote target, so the flag has no effect there.
-- **A remote restore of a root-group `.tgm` writes with mode `"w"`, which deletes the target prefix, `.firecube/` included (recorded, not scheduled; simulated on a local path, not run on S3).** In the simulation the restore then failed on its own WAL segment.
-- **`from zarr.api import synchronous as zs` is still not flagged by the live-metadata scanner (recorded, not scheduled; optional note from the review of the scanner node).** `test_zarr_metadata_opens_read_live_metadata` in `tests/unit/test_no_raw_fsspec_usage.py` resolves the dotted, aliased, name-imported and bare `import zarr.api.<module>` spellings of `zarr.api.synchronous` and `zarr.api.asynchronous`, but not this one. Closing it cost 9 lines against 2 allowed in the plan.
-- **`build_multires_layers` over S3 with obstore fails in Dask tokenization before the snapshot refresh (recorded, not scheduled; found in the review of the item 2 fix, inferred to predate it, not run on S3).** The failure is a `PanicException`.
-- **The restore snapshot test covers one group only (recorded, not scheduled).** `test_remote_grouped_restore_refreshes_existing_root_snapshot` in `tests/integration/test_tensogram_archive.py` restores one group (`--group g1`), because a multi-group archive made its output order vary before the name-order fix. A refresh after several groups is untested. A `g3` group can be added now that new archives list groups in name order.
-- **The live-metadata scanner misses a literal `getattr` and an assigned callable (recorded, not scheduled; independent review of the snapshot leftovers, inferred, not a production caller).** `getattr(zarr, "open_group")(p)` and `op = zarr.open_group` followed by `op(p)` returned no hit in `test_zarr_metadata_opens_read_live_metadata` (`tests/unit/test_no_raw_fsspec_usage.py`) while opening a stale shape. The repair is to resolve both spellings or to reject indirect open forms. It adds to the `from zarr.api import synchronous as zs` entry above.
-
----
-
-### Open after the CLI and API building blocks plan (2026-11-07)
-
-Internal contributor material. The plan added `firecube.operations` and `open_product` (`plans/DONE.md`, 2026-11-07). Each item is recorded, not scheduled. The label names the evidence.
-
-- **Phase B is not scheduled (recorded, read).** The gate in `tests/architecture/test_cli_boundary.py` keeps `UNTIL phase-b` rows for these commands. Each needs an operation behind it.
-    - `ingest` runs behind an operation.
-    - `chunks delete` and `chunks list` work on more than one store.
-    - `zarr index show` derives coordinates.
-    - `parquet validate` and `parquet consolidate`.
-    - `advise batch-size` and `advise compliance`.
-    - `archive inspect` dispatch.
-- **49 import rows carry `UNTIL unscheduled` (recorded, read).** The rows are CLI modules that import from outside the allowed list. Grouped by reason:
-    - Config (5 rows): `firecube.core.config` and `firecube.core.runtime`, from `_ctx.py`, `_input_filters.py`, `archive/_create.py` and `zarr/_slots.py`.
-    - Observability (11 rows): `firecube.core.observability`, from 11 modules, `_errors.py` among them.
-    - Plugin registry and tooling (12 rows): `firecube.ingestor.registry.loader`, `firecube.ingestor.registry.metadata`, `firecube.ingestor.devtools.scaffolding`, `firecube.ingestor.config.engine` and `firecube.ingestor.config.coercion`.
-    - Source admission (4 rows): `firecube.core.discovery`, from `_input_filters.py`, `_input_sources.py`, `_typed_options.py` and `_uri_policy.py`.
-    - Catalog (1 row): `firecube.core.intake`, from `catalog.py`.
-    - Render types (4 rows): `firecube.core.controlplane.types`, `firecube.core.controlplane.metadata_snapshots` and `firecube.core.zarr.metadata_documents`, from `chunks/` and `snapshot/`.
-    - Error classes (3 rows): `firecube.ingestor.errors` and `firecube.ingestor.runtime.preflight`.
-    - Runtime-defined errors (3 rows): `IndexRecordError`, `SlotWindowError`, the slot-plan errors and `PLAN_RANGE_CEILING`.
-    - Plugin setup helpers (6 rows): `configure_ingestor`, `capture_producer`, `DirectZarrIngestor`, `firecube.core.zarr.layers` and `firecube.core.zarr.validation`.
-- **`--codec` is interpolated into SQL (found, not fixed, read).** The option is in `src/firecube/cli/parquet.py`. Bind the value or check it against a list of codecs.
-- **`firecube.core.api` exports the private name `_compute_group_identity_hash` (found, not fixed, read).** Rename it or drop it from the facade.
-- **Two classes are named `SlotWindowError` (found, not fixed, read).** One is in `src/firecube/core/errors.py` and one in `src/firecube/ingestor/runtime/preallocate.py`. The runtime class is not a subclass of the core class.
-- **Plugin suites fail against this branch (found, not fixed, ran).** The suites of `firecube-mtg-fci-l1c` and `firecube-sentinel3-slstr-aod` read or pass `engine_config.write_mode`. Other plugin suites fail through the removed `--output-format` and `write_mode` option. Migrate each plugin to `ctx.execution.write_mode`.
-- **`tests/integration/test_cli_input_data_presence.py::test_override_discovery_no_input_data_succeeds` fails in the full lane (found, not fixed, ran).** It fails by test order with `tests/integration/test_phase3_single_group_preserved.py` and passes alone. It fails on the base commit too.
-- **`ChunkManager` allocates a `firecube_chunks_*` temporary workspace that close never removes (found, not fixed, read).** The code is in `src/firecube/core/controlplane/manager.py` and `repo.py`. The defect is older than the plan.
-- **Some `ChunkManager` method docstrings carry private-caller prose (found, not fixed, read).** A docs page that renders the members would publish it. `docs/reference/operations.md` renders the class without members for this reason.
-- **The archive dry runs are weaker than the real run (found, not fixed, read).** They do not read every entry of a standalone (full) zip archive for its CRC. An incremental backup chain is read in full, so its dry run does check the CRC. With `--overwrite` they do not refuse a symlink at a kept target path. The real run refuses it inside the run.
-- **`tgm_product_label` returns `None` for a missing or unopenable `.tgm` (found, not fixed, read).** `archive restore` without `--product-name` then says the archive records no label. It does not say the file is missing.
-- **A real archive restore validates the zip metadata, or the tensogram structure, twice (recorded, read).** The preflight and the run each validate.
-- **`zarr slots` resume coverage builds its own manager (found, not fixed, read).** It builds the manager from a storage configuration without the anonymous override.
-- **`zarr index rebuild` reports the label mismatch first (recorded, ran).** The case is an unknown plugin with a different `--product-name`. The error used to name the plugin first.
-- **`zarr index show`, `zarr index verify` and the `--all-products` scan of `chunks` read the label more than once (recorded, read).**
-- **The docs-coverage test checks the prefix of a `firecube.operations.` directive, not that the name is in `__all__` (found, not fixed, read).**
-- **Six literal aliases of result records are not exported from `firecube.operations` (recorded, read).** They are `ReleaseOutcome`, `ArchiveState`, `BackupChainState`, `RecordedState`, `InventoryState` and `CheckedScope`.
-- **Plugin hooks receive the run id `zarr-preallocate`, and the control plane records `preallocate:<hex>` (found, not fixed, read).** Decide which id the hooks get.
-- **`open_product` with `require_label=False` and no name labels an unlabelled store with its URI (recorded, read).**
-
----
-
-### Open after the CLI surface rework (2026-11-07)
-
-Internal contributor material. The rework recorded the product label once and made `-t/--target` the one spelling of the product URI (`plans/DONE.md`, 2026-11-07). Each item below is recorded, not scheduled. The label names the evidence.
-
-- **Coherent snapshots do not capture the label record (recorded, read).** `_CONTROL_DOCUMENTS` in `src/firecube/core/zarr/metadata_documents.py` lists the schema, the index and the slot index, and not `.firecube/product.json`. A restore from a snapshot cannot recover the label.
-- **An unparsable claim record lets a foreign label through on an unlabelled store (recorded, read).** `_read_json` in `src/firecube/core/controlplane/product_label.py` returns `None` for text that is not JSON, so `_label_from_records` skips that record.
-- **`RunEventWriter` objects outlive a deleted store (recorded, read, inferred).** `repo._writers` in `src/firecube/core/controlplane/repo.py` caches a writer per product and run. `_wal_writer.py` reuses a cached writer, so a store that is deleted and created again can receive a stale writer. Same family as the stale label cache that the rework removed.
-- **Observation snapshot argument validation and compaction admission run after the label stamp (recorded, read).** `ChunkManager.take_snapshot` stamps an observation snapshot before `_check_take` in `src/firecube/core/controlplane/metadata_snapshots.py` validates the arguments. `rebuild_compact` stamps before `_assert_compaction_allowed` in `src/firecube/core/controlplane/repo.py` refuses. A refused call can leave a new `product.json` in a store that had none. A coherent snapshot checks its arguments before `verify_holder` stamps, so it is not affected.
-- **Library refusals that raise a plain `ValueError` exit 70 (recorded, read).** The slot range checks, the reserved attribute check and the tensogram decode check give "Error: ValueError: ..." and the debug hint. `zarr multires` converts the `ValueError` of its layer check to `click.ClickException` in `src/firecube/cli/zarr/_multires.py`, so that check exits 1 with no debug hint. Raise `ConfigurationError` at those sites so that they exit 2. `src/firecube/ingestor/extensions/patterns.py` raises a plain `ImportError` for a missing trollsift. It must raise `OptionalExtraMissingError` so that it exits 4.
-- **`_delete_from_s3` never deleted an object (recorded, read).** `DeletionEngine._delete_from_s3` in `src/firecube/core/controlplane/deletion.py` passes `StorageUri` representations to `fs.exists`. The defect is older than the rework.
-- **An obstore S3 store with an HTTP endpoint and `path_style=True` raises a `PanicException` when it is pickled (recorded, ran by the reviewer).** The message is "Expected config prefix to start with aws_". It comes from the pickle path of the obstore dependency, not from a Python raise in `src/firecube/core/filesystem/store_factory.py`. An in-memory pickle round trip reproduced it. Anonymous and ordinary credential configurations round-tripped. `firecube advise compliance` on S3 with the obstore driver can reach it. The failure does not come from the CLI identity code.
-- **`zarr validate` on a nonexistent store exits 1 with "Group ... not found" (recorded, ran in the smoke run).** `src/firecube/cli/zarr/_validate.py` turns `FileNotFoundError` into `click.ClickException`. The command must tell a missing store from a missing group and exit 4 for the store.
-- **A half credential pair given only through the environment reaches botocore (recorded, ran in the smoke run).** With `FIRECUBE_ACCESS_KEY` alone, the command exits 4 with "Unable to locate credentials". The refusal that names both environment variables appears only for a config file (`src/firecube/core/config.py`). Apply the refusal to the environment too.
-- **A supplied storage session of another format bypasses the format of the plugin class (recorded, read).** The rework moved the output format to the plugin class. A caller that passes its own `StorageSession` can still write another format through it.
-- **A configure-time refusal leaves the temporary workspace on disk (recorded, read).** The rework adds one more trigger. The workspace is created before the refusal.
-- **The dry run has no targeted claim read (recorded, read).** `ChunkManager` has no method that reads one claim. The dry run calls `manager.repo.read_claim_by_domain` in `src/firecube/ingestor/runtime/base.py` and `index_record.py`. That reads the repository behind the facade.
-- **The `migrate run`, `migrate adopt` and `zarr preallocate` previews skip the exclusive maintenance claim check (found by the final review, 2026-11-07, read).** The dry-run branches in `src/firecube/ingestor/runtime/migrate.py` (`migrate_product`, `adopt_product`) and `preallocate.py` (`preallocate_product`) return before any `check_exclusive_maintenance` call. A held claim makes the real run exit 1 and the preview exit 0. `index rebuild`, `snapshot take`, `release create` and the ingest dry run do refuse.
-- **The dry run does not cover three refusals of the real run (recorded, read).** They are the staged sparse-window refusal, the DirectZarr pod-startup check of dtype and schema drift, and the remote `AUTO` irregular axis.
-- **The release preflight reads the snapshot ref outside `ChunkManager` (recorded, read).** `latest_snapshot_id` in `src/firecube/core/controlplane/metadata_snapshots.py` takes a filesystem, and `src/firecube/ingestor/runtime/release.py` passes `session.fs()`.
-- **A `file://` URI that `Path.as_uri()` builds percent-encodes brackets, and the label lookup then reports no label (recorded, read).** `src/firecube/core/storage/uri.py` treats the path of a file URI literally by design. Decide whether a bracket in a store path is supported.
-- **A `ConfigurationError` raised inside the batch-processing hook (`_process_batch`) exits 1, not 2 (recorded 2026-11-08, read).** `PipelineFailedBatchesError` wraps the error, and the error boundary classifies the wrapper as `CHECK_FAILED` (1), not `USAGE` (2). A moved-field read in that hook is one case (`plans/DONE.md`, 2026-11-08). Whether batch aggregation should preserve the class of a configuration refusal is open for the maintainer.
-
-### Open after structured errors (2026-10-20)
-
-Internal contributor material. These are the gaps the structured-errors plan (`plans/DONE.md`, 2026-10-20) left on purpose or found on the way. Each is recorded, not scheduled.
-
-- **Three help and scaffold hints under `cli/` do not run (recorded, not scheduled, maintainer ruling 2026-10-19, five of eight closed 2026-11-07).** The CLI surface rework replaced the `advise compliance`, `catalog intake` and `archive restore` examples with long flags and `file:///` paths. A test parses every example against its own command (`tests/cli/test_help_conformance.py`). Two rows remain in the list, and they hold three hints.
-    - `src/firecube/cli/plugins/commands.py:279` and `:284`: `create_plugin` prints `cd {project_path}` and `firecube plugins install --editable {project_path}` with the path unquoted, so a path with a space splits into two arguments.
-    - `src/firecube/cli/_shared_options.py:246`: the shared `--dry-run` help promises no changes in every command, but `chunks claims clear` refuses the flag without `--all-stale` (`src/firecube/cli/chunks/_claims.py:185`).
-- **Some refusals reach the operator only as a traceback (text change 17 of the structured-errors entry in `plans/DONE.md`, recorded, not scheduled, read).** Their last line is now the library sentence, with no flags in it. Three classes:
-    - (a) Uncaught `ValueError`s on the CLI path, where an operator sees a traceback: `ZarrTemplateConfig.from_options` in `src/firecube/ingestor/templates/config.py:274` (`zarr_multi_res`) and `:279` (unknown template options); `src/firecube/ingestor/runtime/configure.py:120` (unknown options) and `:243` (the obstore driver with a storage type other than local or s3).
-    - (b) An uncaught `ManifestError` (a `FirecubeError`, not a `ValueError`): the one `manager.execute_deletion` raises under `firecube chunks delete` (`src/firecube/cli/chunks/_delete.py:275`).
-    - (c) Library-only `ValueError`s, with no operator traceback: the slot-range checks in `src/firecube/ingestor/config/engine.py:190-233` for library callers, and `StorageConfig.validate` in `src/firecube/core/config.py:95` when called directly (the CLI adapter at `src/firecube/cli/_ctx.py:68` catches it and exits 1).
-    - The fix for (a) and (b) is to raise caught `ConfigurationError` subclasses and map them at the boundary.
-- **Five exception-text helpers do the same job (recorded, not scheduled; final review).** `exception_text` in `src/firecube/core/zarr/guard/engine_owned.py:62`, `_error_text` in `src/firecube/core/controlplane/deletion.py:196` and `src/firecube/ingestor/runtime/archive.py:136`, `_text_keeping_message` in `src/firecube/ingestor/runtime/index_record.py:102` and `_cause_text` in `src/firecube/ingestor/runtime/slot_plan.py:153` each return a `Message` when the exception carries one, else its text. Merge them beside `Message` in `src/firecube/core/errors.py`. `_cause_text` requires a `FirecubeError`; the others take any exception.
-- **One refusal of the resolved-index record still flattens (recorded, not scheduled; review of the index node).**
-    - `verify_index_record` in `src/firecube/ingestor/runtime/index_record.py:338` builds the unreadable-record detail with `str(exc)`, the shape that flattened a `Message` in the other two verdicts.
-- **The batch summary does not trim some trailing parts (recorded, not scheduled; review of the engine node).** `Message.without_trailing_stop()` in `src/firecube/core/errors.py` (moved unchanged from `src/firecube/ingestor/runtime/engine.py` on 2026-10-20) trims a trailing full stop or space from plain text only. A final `Param`, `PluginOption`, `Operation` or `CommandName` whose shown text ends that way, and a nested `Message` under a format spec, keep it. No site ends that way today. The repair is a change to that method.
-- **The `product_uri` fact of two refusals holds the object's repr (recorded, not scheduled).** `src/firecube/core/duckdb/bridge.py:61` and `src/firecube/core/archive/tensogram/metadata.py:199` pass `str(...)` of a `StorageUri`; use `.to_str()`.
-- **The `multires` advice keeps text the command does not accept (recorded, not scheduled).** `ZARR_MULTI_RES_REMOVED_MESSAGE` in `src/firecube/ingestor/templates/config.py:35` uses `CommandName(("zarr", "multires"), library="ZarrMultiresBuilder.build")` so the CLI text stayed byte-identical, and that advice names a positional `<target>` the command lacks. `Operation("multires")` would print `--target <target> --product-name <product_name>`; switch to it as a listed text change. The `multires` key was deleted from `OPERATION_FUNCTIONS` and `OPERATIONS` on 2026-10-20 because nothing raised it. The switch must restore both entries and the `multires` sample in `tests/cli/test_click_error_boundary.py`.
-- **Some CLI sites print `str(exc)` of a source that is not a `Message` (recorded, not scheduled).** `src/firecube/cli/_uri_policy.py:99` and `:109`, `src/firecube/cli/advise.py:126`, `src/firecube/cli/_command_schemas.py:85`, `src/firecube/cli/plugins/mgmt.py:150` and `src/firecube/cli/plugins/registry.py:118`. None of their sources is converted, so nothing is lost today. A source converted later needs `render` at the site.
-- **The boundary gate does not scan module constants or `warn` arguments (recorded, not scheduled, read).** `tests/architecture/test_cli_boundary.py` checks the strings that raise, log or warn. Seven locations escaped it (the brief counted nine strings): `bridge.py:27`, `core/formats/_input_filters.py:22`, `engine_owned.py:56-57`, `templates/config.py:34`, `slot_plan.py:248`, `engine.py:95-96` and `ingestor/errors.py:137`. The change converted them by hand, and nothing stops a new one.
-- **The generated plugin scaffolding names CLI commands (recorded, not scheduled; read, 57 strings).** `git grep -c 'firecube [a-z]\|--[a-z-]' -- src/firecube/ingestor/devtools` counts 57 matches across `scaffolding.py` (30) and the templates under `_templates/` (27). They are output for a plugin author, not a refusal, and they sit outside the gate.
-- **16 of the 17 exceptions that carry fields fail a pickle round trip (recorded, not scheduled, not rerun here).** A survey script run at `573748a` found it. That survey found 16 of 17 field-carrying exceptions failing. `AppendBatchFailed` and `PipelineFailedBatchesError` carry fields now, and both also fail: `pickle.loads(pickle.dumps(x))` and `copy.copy(x)` on constructed instances raise `TypeError` for missing constructor arguments (ran at `9576ad3`). Nothing pickles a `PipelineResult` (`pipeline_workers` is a thread pool, `engine.py:598`), so no caller is hurt today. A process pool would need a `__reduce__` on each. `ConfigFileError` and `RemovedConfigKeyError` did not raise `TypeError`: they came back with a wrong sentence. Both now rebuild from their constructor facts (2026-10-20). The other classes stay as recorded.
-- **The types of a refusal's message are not exported from a facade (recorded, not scheduled).** `Message`, `Param`, `PluginOption`, `Operation`, `CommandName`, `Placeholder` and `RefusalContext` live in `firecube.core.errors` and are in no `__all__`. A plugin author cannot raise a refusal that carries facts without a deep import.
-- **`RangeOverlapError` prints a command in its docstring (recorded, not scheduled, read).** `src/firecube/ingestor/errors.py:103` says "Abandon the conflicting run first: firecube chunks runs abandon ...", and `docs/reference/exceptions.md:50` renders it. Name the operation without the shell text. Update the page after the docstring changes.
-- **Carried from the plan (recorded, not scheduled).**
-    - `tests/integration/test_cli_input_data_presence.py::test_override_discovery_no_input_data_succeeds` fails after `tests/integration/test_phase3_single_group_preserved.py` in one run; it also failed at `573748a`. It is the order-dependent failure of the entry above, with a second trigger.
-    - `tests/integration/test_preallocate_slot_group_env.py::test_env_unbounded_slot_group_raises_usage_error` never reaches its "no resolvable extent" branch (x1 review).
-    - `tests/integration/test_maintenance_claims.py:454` sleeps a fixed 2.5 s.
-
----
-
-### Open after STAC source discovery (2026-10-26)
-
-Internal contributor material. STAC source discovery (#97, `plans/DONE.md`, 2026-10-26) left these out of scope on purpose. Each is recorded, not scheduled.
-
-- **Reading `http(s)://` asset hrefs: the anonymous download is done, the rest is open (recorded, not scheduled, read).** `ctx.materialize` downloads an `http://` or `https://` href to the run workspace. It calls `download_http_source` in `src/firecube/core/filesystem/ops.py`, which sends one streaming GET without Range requests, no credentials and no extra headers. The engine never calls `ctx.materialize`. A plugin hook must call it. These parts stay open and belong to the same work:
-    - Signing URLs, and credentials or headers for `http(s)://`. Firecube does not generate or refresh signatures and does not supply configured authentication headers. An href that is already signed in its query string reaches fsspec whole.
-    - Listing a tree over `http(s)://`. `open_source_filesystem` does not admit `http(s)://`.
-    - Asset alternates. `SourceItem` carries one href per asset. An `s3://` twin of an `https://` asset, which the STAC API can publish as an alternate, is not carried, so a run cannot prefer the bucket copy.
-- **An `http(s)://` download stops after 300 s (recorded, not scheduled, read).** `download_http_source` passes no timeout. The fsspec client session keeps the default total limit of aiohttp, 300 s (`aiohttp/client.py`, `ClientTimeout`). A transfer that takes longer fails. The fix needs a timeout setting and a test with a stalled read.
-- **The `item_ids` list of the `stac_discovery` run record is unbounded (recorded, not scheduled, read).** `BaseIngestor.stac_discovery_record` in `src/firecube/ingestor/runtime/base.py` writes the sorted `collection/item_id` of every discovered STAC item into the record. The record grows with the item count of the run.
-- **Tensogram loads when `firecube.core.api` is imported (recorded, not scheduled, read).** `src/firecube/core/api.py` imports `require_tensogram` from `src/firecube/core/archive/tensogram/_compat.py`. That module imports `tensogram` and `tensogram_xarray` at module scope. `plans/STYLE.md` requires lazy optional dependencies, and `pystac-client` follows that rule.
-- **`stac_search` has a different precedence in `ingest` and in the `zarr` commands (recorded, not scheduled, read).** In `ingest`, an `--option stac_search=…` value overrides `--stac-search`, because the loop over the free-form options runs after the flag is stored. In `configure_ingestor` (`src/firecube/ingestor/runtime/configure.py`), `--stac-search` overrides the option. The refusal for a missing `stac://` source does not see a value given through `--option`.
-- **Uppercase `FILE:///x` in `ctx.materialize` returns `<cwd>/FILE:/x` (recorded, not scheduled, pre-existing).** `LocalSourceFile` in `src/firecube/ingestor/runtime/workspace.py` finds the local path with `local_path_from_target`, which accepts the lowercase `file://` only. The scheme match of a URI is case-insensitive, so the result is wrong.
-- **The fallback materializer has no `file://`, `SourceItem` or `http(s)://` branch (recorded, not scheduled, read).** `RuntimeIngestContext.materialize` in `src/firecube/ingestor/types/context.py` uses the fallback when no workspace materializer is configured. It resolves an existing path or the `local_path` of a `SourceFile`. Any other value raises `RuntimeError`.
-- **Paging of a STAC search has no limit on the number of pages (recorded, not scheduled, read).** The paging in `src/firecube/core/discovery/_stac.py` refuses a next link that repeats a request. It also refuses `MAX_CONSECUTIVE_EMPTY_PAGES` empty pages in a row. An API that returns new, non-empty pages without end keeps the run paging.
-- **The paging request key ignores a `request_modifier` on the IO (recorded, not scheduled, inferred from the key code).** `_request_key` in `src/firecube/core/discovery/_stac.py` hashes the href, method, body and the headers of the session and the link. A `request_modifier` on the `StacApiIO` can change the headers after that. Two requests that differ only in such headers count as a repeat.
-- **Static `catalog.json` catalogues (out of scope, recorded).** `stac://` names one collection of a STAC API with item search. A static catalogue has no search endpoint; walking its links is a separate backend.
-- **Zarr prefixes as source (out of scope, recorded).** An asset whose href is a Zarr store is handed through as an href, nothing more. Discovery does not open it, list it or treat its groups as granules.
-- **Multi-collection joins (out of scope, recorded).** One `stac://` URI names one collection, and several sources are deduplicated and sorted, never joined. A plugin that pairs items across collections overrides `discover_source_files` and calls `discover` once per collection.
-- **Item identity reaches the engine only for `SOURCE_ITEMS` plugins (recorded, not scheduled, read).** `SourceItem.identity` is `collection/item_id/asset_key` for a STAC asset. A plugin without `SOURCE_ITEMS` receives href strings, so `files_hash` (`src/firecube/ingestor/runtime/batching.py`) and the AUTO-axis item manifest (`_item_identity_hash` in `src/firecube/ingestor/runtime/index_binding.py`) hash the href. No resume path reads `files_hash` today; `ResumeGuard` decides on WAL state and `slice_meta_keys`. Item-keyed resume is its own change.
-- **A walk href and a STAC asset with the same href are not deduplicated (recorded, not scheduled, read).** Their identities differ (href vs `collection/item_id/asset_key`), so a plugin without `SOURCE_ITEMS` can receive the same href twice when a file-tree source and a STAC source both reach it.
-- **`cli_test_plugin` cannot complete a run against a `file://` target (recorded, not scheduled, ran).** Its `_process_batch` returns `OutputPaths(primary=Path(ctx.target))`, which turns `file:///x` into `file:/x`; the run then fails with `ValueError: Malformed URI`. Reproduced on clean HEAD (14e7f94) with `firecube ingest cli_test_plugin --input-data <dir> --target file:///<dir>/out.zarr ...`. `tests/integration/test_ingest_stac_options.py` patches `_process_batch`.
-
-### Open after the CLI URI rule (2026-10-24)
-
-Internal contributor material. The CLI URI rule (`plans/DONE.md`, 2026-10-24) left these gaps on purpose. Each is recorded, not scheduled.
-
-- **A `file://` path is literal everywhere, and RFC 8089 does not read it so (recorded, not scheduled, 2026-10-24).** `file:///tmp/a%20b` names a directory `a%20b`. RFC 8089 and Python's `url2pathname` read it as `a b`. A move to decoding needs three parts. `StorageUri.to_str` must encode. The local adapters must decode once. A rule must cover the locations that are already persisted.
-- **Core keeps URI helpers that accept bare paths for library callers (recorded, not scheduled, read).** The helpers are `parse_uri`, `local_path_from_target`, `storage_uri_from_target` and `parse_target` in `src/firecube/core/uris.py`. Three more sit beside them: `ProductTarget.resolve` in `src/firecube/core/product/target.py`, `resolve_dataset_target` in `src/firecube/core/product/resolver.py` and `_storage_uri_from_raw` in `src/firecube/ingestor/runtime/base.py`.
-    - `local_path_from_target` and `storage_uri_from_target` match a lowercase `file://` only (`src/firecube/core/uris.py:137` and `:149`). A library caller that passes `FILE://` gets a path under the working directory.
-    - Ran: `local_path_from_target("FILE:///tmp/x")` returns `<cwd>/FILE:/tmp/x`.
-    - Merging these helpers onto `StorageUri` is its own change.
-- ~~**The `--input-data` flag stayed outside the CLI URI rule (recorded, not scheduled, inferred).**~~ Closed 2026-11-01 (issue #118). The `--input-data` of `ingest`, `zarr preallocate` and `zarr slots` goes through `parse_and_validate_source_uri`. `ingest` no longer calls `is_remote_target` or `local_path_from_target`, and the two gate rows are gone. See `plans/DONE.md`, 2026-11-01.
-- **`StorageUri.parse` keeps userinfo and a port of an `s3://` authority in the bucket name (recorded, not scheduled, inferred).** The authority is the parsed network location (`src/firecube/core/storage/uri.py:114`). Bucket-name validation is a separate policy.
-- **The CLI rule does not check the `[storage]` config of a config file (recorded, not scheduled, read, and the example values inferred).** `_storage_uri_from_base` in `src/firecube/cli/chunks/_manager.py` refuses a base URI without `://` and passes any other value to `StorageUri.parse`. `derive_target_uri` in `src/firecube/core/config.py` returns `target_path` unchanged. A config value such as `FILE:///data` or `file://localhost/data` passes the first check.
-- **The coherence refusal says "change --target" for every option (recorded, not scheduled, read).** `validate_uri_storage_coherence` in `src/firecube/cli/_uri_policy.py` ends its sentence with `change --target to ...`. The sentence is the same for `--source` and `A_URI`, and for `--target` itself. Pinned tests hold the text, so a fix needs a new text and a change to those tests.
-
----
-
-### Root-cube smoke follow-ups (2026-10-26)
-
-Internal contributor material. Two plugin smoke tests wrote a cube at the store root `/` and under named groups, on branch `fix/root-group-cube`. The fixes that the branch takes up are not listed here. Each bullet below records an item and schedules nothing. The evidence for these items is not in the repository. The smoke tests never wrote a cube at a root that the plugin declared as `/`. The AOD scratch plugin stripped `/` to `""`. The FCI root preallocation exited 1.
-
-- **A `.tgm` archive drops nested multires groups (B1, recorded, not scheduled, ran).** `zarr_to_tgm` archives the root arrays and the direct subgroups of the root. A cube at the root loses the groups below `multires/` (`src/firecube/core/archive/tensogram/converter.py:171-182`). Cell T6 fails at `/` on local and fsspec S3.
-- **The repair of an existing root group reloads a consolidated snapshot, and six sites reload a group through `root[group]` (B2, recorded, not scheduled, inferred).** No cell covers B2. A review reproduced it: with a stale snapshot, a failed tail survives a repair that reports success. The reload is `root[group]` at `src/firecube/ingestor/runtime/zarr/append_failure.py:253` (the review cites `:246`). The other sites are `append_order.py:67`, `append_services.py:922`, `append_services.py:1006`, `write.py:481` and `write.py:307`, all under `src/firecube/ingestor/runtime/zarr/`. They break the live-read rule in `plans/DESIGN.md`. Only the reload in `schema.py` is repaired.
-- **The S3 obstore driver fails at `/` in cells T5, T6, T8, T10 and T12 (recorded, not scheduled, ran).** The five fail the same way on `14e7f94` and on the branch. T6 fails earlier on this driver: archive creation fails with `Expected config prefix to start with aws_`.
-- **Recovery with an accepted base run id that contains `__group=` stays ambiguous (recorded, not scheduled, ran).** `parse_pod_run_id_slot` in `src/firecube/core/controlplane/repo_utils.py` decodes the group with a regular expression (`repo_utils.py:58` in the review, the `__group=` branch is at lines 60-64 today). A base run id that contains `__group=` can read as a pod run id with a group. The probe used an accepted base, not a malformed encoded group.
-- **Staged promotion replaces a group document whole (recorded, not scheduled, read).** `_merge_promoted_document` in `src/firecube/ingestor/runtime/zarr/write_session.py:180-181` returns the promoted payload unchanged when either document is not an array. The target's group document is therefore replaced, and its attributes are not merged. For a root group, the document also holds the index mirror (inferred). `plans/DESIGN.md` records that repeated staged root seeding replaces the workspace root document.
-- **The index-mirror claim and a schema claim can lose an edit of the root document (recorded, not scheduled, inferred).** `_write_root_mirror` (`src/firecube/core/controlplane/manager.py:1920-1940`) and `set_group_attrs` (`src/firecube/core/zarr/region_writer.py:803-829`) each edit the root `zarr.json` under their own authority. Two processes that hold different claims can interleave. Inferred from the two claim domains, not run.
-- **`_delete_from_s3` passes `str` paths to the filesystem (recorded, not scheduled, read).** `_delete_from_s3` in `src/firecube/core/controlplane/deletion.py` (lines 1076-1080 after the smoke-fixes plan) calls `fs.exists` and `fs.rm` with strings and silences pyright. A `TODO(uri-refactor)` comment marks it. The filesystem route `_delete_with_filesystem` is fixed (`plans/DONE.md`, 2026-10-26).
-- **A GenericZarr cube at `/` records odd span paths (recorded, not scheduled, ran).** When the plugin spells the root `/`, a span lists array paths as `//<name>`, and its state array is `//firecube_timestamp_state`. The span key ends with `_/`. The sources are `src/firecube/ingestor/runtime/zarr/append_services.py:343` and `:1223`, and `src/firecube/core/controlplane/types.py:525`. Every maintenance command copes, the same way as under a named group.
-- **Two group comparisons read the group raw (recorded, not scheduled, read).** `_slice_dedupe_key` (`src/firecube/core/controlplane/manager.py:112`) and the slot-group check in `src/firecube/ingestor/runtime/resume_guard.py:679` compare the group string as recorded. The spellings `""` and `"/"` name the root group and compare as different groups (inferred). Normalise the group before the comparison.
-- **A DirectZarr span records a `state_array` that DirectZarr never creates (recorded, not scheduled, read).** `src/firecube/ingestor/runtime/coverage.py:170` sets `<group>/firecube_timestamp_state` for every span. Before the smoke-fixes plan, deletion recorded an error for the missing array. Commit `f2e8d1c` makes `delete-span` take the chunk boundaries from the time-chunk grids of the span's own arrays (`plans/DONE.md`, 2026-10-26). The record still names an array that does not exist. Decide whether to stop recording it or to make the field optional.
-- **The zip restore omits the `Groups:` line for a root cube (recorded, not scheduled, ran).** The restore prints `Variables`, `Coordinates` and `Control-plane` lines and no `Groups:` line.
-- **Replication cell G8 asserts the wrong behaviour now (recorded, not scheduled, ran).** G8 expects that a plugin which declares no group lands at the root. The plugin now declares `/` itself, so the cell is moot. It fails on `14e7f94` and on the branch. Retire the cell or turn it into a test of the declared root.
-- **Smaller smoke findings (recorded, not scheduled, the label follows each item).**
-    - `zarr compare` of a grouped store against a root store prints one missing line per array. The output gives no hint that the arrays are the same under a group. It reports no difference in group attributes or coordinate attributes (ran).
-    - `zarr consolidate-time-coord` finds no time coordinate on a GenericZarr cube (ran). On a coordinate-managed DirectZarr cube it refuses by design.
-    - `chunks snapshots rebuild` prints `records=2`, then `chunks snapshots status` prints `Records: 0` (ran, both AOD cubes).
-    - The finding order of `advise compliance --profile cf-18` changes between runs (ran, AOD).
-    - Check CF005 flags `time` units `''` on a coordinate stored as `datetime64` without a `units` attribute (read). Decide whether the advisor reads the dtype.
-    - A repeat ingest without `force_reingest` prints the overlap as `[0, 2]` for the slot range `(0, 3)`. The text mixes inclusive and half-open bounds (ran, FCI log `22b`).
-- **Found by the root-cube smoke fixes and left open (2026-10-26).** The next bullets record what the reviews and the acceptance runs found. The branch did not fix them.
-    - **Other `rm` calls expand glob characters in an s3 product name (recorded, not scheduled, read, the exposure inferred).** `delete_spans` in `src/firecube/core/controlplane/deletion.py` (line 1534) calls `fs.rm(uri, recursive=False)`. Non-recursive s3fs `rm` still expands glob characters. `claims.py`, `repo.py`, `src/firecube/core/filesystem/ops.py` (lines 409 and 419, both recursive) and `src/firecube/core/storage/session.py` call `rm` on paths built from the product URI. The exposure there is inferred. The fix of `chunks delete` deletes the literal object only (`df0c538`).
-    - **`execute_deletion` drops the manifest records although the storage delete failed (recorded, not scheduled, ran).** The method keeps going when `storage_errors` is not empty. `chunks delete` prints `Storage errors: 1` and exits 0, and a fresh manager finds no record for the object that remains. Retain the records of the objects that were not deleted, and keep `--manifest-only` as it is.
-    - **A repeat append records a span with `arrays: []`, and `chunks delete-span` then exits 1 (recorded, not scheduled, ran).** The error is `missing span.arrays`. The command still removes the populated spans. The result is identical on base `14e7f94` and on the branch. A cube without the repeat append exits 0. Admit a span with no coverage as a no-op.
-    - **Legacy spans without a recorded time dimension trust the default name (recorded, not scheduled, ran).** A spatial axis named like the default can be taken for time, and `delete-span` then deletes chunk keys along that axis. A review notes that the collateral refusal covers more spans than the ambiguity needs.
-    - **The `.tgm` restore drops the shard layout, and the archive skips `processing_baseline` and `source_products` (recorded, not scheduled, ran).** The skipped arrays have an unsupported dtype. The restore keeps the codecs and loses the sharding wrapper.
-    - **`archive list` of a `.tgm` with no messages prints `Messages: 0` and exits 0 (recorded, not scheduled, read).** `archive validate` and `archive info` fail on the same file. Make `list` refuse it. Commit `c574606` made `validate` refuse the empty archive.
-    - **An s3 bucket-root product URI maps the product name to the bucket (recorded, not scheduled, inferred).** The run also doubles a path segment (`src/firecube/cli/chunks/_manager.py`). Resolve deletion against the bound product URI, or refuse a bucket-root product before any change.
-    - **`deletion.py` imports `_literal_delete` from `src/firecube/core/storage/session.py` (recorded, not scheduled, read).** The import couples control-plane deletion to a private name of the session. A public name in the filesystem layer removes it. The existing entry on `_literal_delete` in the placement list above holds the same move.
-    - **The remote `.tgm` restore of a root group still writes with mode `"w"` and bypasses the target check (recorded, not scheduled).** This is the open item on the remote restore in "Open after the archive lifecycle move" above. The smoke-fixes plan fixed the local restore only.
-    - **Scrub has no CLI command (recorded, not scheduled, read).** Only the library function `run_scrub` in `src/firecube/core/zarr/scrub.py` exists. With `include_orphans=True` it now finds candidates in a DirectZarr container that it did not find before.
-    - **`advise compliance --profile cf-18` exits 1 on the AOD cubes (recorded, not scheduled, ran).** The findings are missing CF metadata of the plugin data and are identical on `14e7f94` and on the branch. The expected exit 0 was wrong.
-    - **The AOD cell-binning premise is disproved (read).** The entry for the plugin owners below holds the finding. The plan changed no plugin.
-- **For the plugin owners: the plugin repositories need three changes (recorded, not scheduled, read).** These are outside this repository.
-    - FCI declares `""` for its flat store (`_group_plan.py:29-31`). It must declare `"/"`. Its `flat_store` path is a plugin-side workaround for what core now provides.
-    - The AOD cell-binning check needs no change (`ingestor.py:481`). The planning premise that it builds its own `<target>/daily/zarr.json` path was disproved by reading the code. The check joins the groups of the discovered units with `root.join(*group.split("/"), "zarr.json")`. `StorageUri.join` drops empty segments (`src/firecube/core/storage/uri.py:131-132`). Both `""` and `"/"` therefore give `<target>/zarr.json`.
-    - The AOD `provenance_bytes` default is 1048576 (`processing.py:128`). A real day of 970 granules needs 2311834 bytes (ran, AOD smoke).
-    - AOD refuses `--write-mode staged` (`ingestor.py:372`). A staged run at the root is therefore not tested with this plugin.
-
----
-
-### GenericZarr on the guarded write layer (2026-10-14)
-
-**Status**: FUTURE. It follows the DirectZarr write session. `guarded_write`, `metadata_authority` and `promotion_plan` exist in `src/firecube/core/zarr/guard/`, and DirectZarr uses them. `GenericZarrIngestor` uses none of the three.
-
-GenericZarr writes through xarray (`to_zarr`) in `write_dataset_to_zarr`, with a per-batch `zarr_append` claim and the ordered gate for in-process order. Zarr leaves overlapping writers to the caller, so nothing below the claim protects a stored unit or a `zarr.json`. Four parts, in this order:
-
-- **`DatasetRegionAdapter`.** Turn each xarray region write of `write_dataset_to_zarr` into footprints (array path plus index box in stored geometry) and send one task per stored unit (shard if sharded, else chunk) through `guarded_write`. The Dask race inside one unit is already closed: with `align_chunks=True` and `xarray>=2026.2.0` (which aligns Dask tasks to shards), a region write whose inner chunks share a shard keeps every value (run on xarray 2026.2.0 and zarr 3.2.1: `[11, 12, 13, 14]`). What the adapter adds is what xarray does not give: the chokepoint's unit locks against other writers of the same unit, absent unit reporting for region writes, and bounded concurrency. Done when region writes go through `guarded_write` and report absent units, with a test that a region write whose inner chunks share a shard keeps every value; that test passes on the current path and is kept as regression coverage, not as a fail-first test.
-- **Bounded region mode (opt-in).** A preallocated extent and a slot mapping the plugin declares; disjoint units are then written concurrently, each under its unit lock. Today two concurrent appends grow the shape and one writer's tail is lost silently, so the ordered gate stays the default. Tail growth stays serial: a plugin that does not declare the mapping keeps the append path.
-- **Generic staged delta.** Promote a GenericZarr staged run through `promotion_plan` and `publish_plan` instead of `upload_tree`, with the units the run proved written. This also ends the staged all-fill retention: a staged run that rewrites a whole unit to the fill value deletes the object in the workspace (`write_empty_chunks=False`) and promotion by `upload_tree` only copies, so the target keeps the old values. The engine already takes the delta path for a host that reports `_staged_promotion_units`; GenericZarr does not report them. The smaller repair (staged workspace writes keep empty chunks) is not a substitute for the delta.
-- **`AppendCoordinator`.** Allocation of the append tail, the cursor and batch order stay serial and move behind one object (`AppendResumeService`'s cursor, `AppendOrder` and `OrderedWriteGate` become its parts, with the per-batch `zarr_append` claim) so the adapter and the bounded region mode share one source of the next slot.
-
-Fold into these the GenericZarr metadata sites that bypass the metadata authority (`metadata_authority`: `zarr.json` changes only under a held authority; its five editing operations `create_or_open_array`, `grow_array`, `set_attributes`, `set_attributes_if_absent` and `update_document` re-read the node from the store under the per-node lock; `grow_array` never makes an array smaller; `update_document` applies a caller-supplied merge under that lock and does not restrict the result, so a caller can shrink; `publish_document` replaces the document it is given and `publish_document_if_absent` writes only where none exists, and neither re-reads):
-- Creation and append `to_zarr`, in `write_dataset_to_zarr` of `src/firecube/ingestor/runtime/zarr/write.py`. xarray writes `zarr.json` itself there, so these need a seam, or the authority is held around them. The region `to_zarr` of the same function (`mode="r+"`, no append dimension, `consolidated=False`) writes only chunk payload: a traced region write put a data chunk and no `zarr.json` on xarray 2025.10.1 and 2026.7.0. It belongs to the adapter above, not to this list.
-- `_consolidate_metadata_best_effort` in the same file, a separate metadata writer (it rewrites consolidated metadata).
-- `_restore_group_attrs` in the same file, which rewrites the first-write group attributes after an append (`attrs.put`).
-- State-array creation: `ensure_timestamp_state_array` in `src/firecube/core/zarr/state.py`, reached from `ensure_existing` in `append_services.py`; it creates the array and then writes its attributes in a second metadata write.
-- The shrink in `_truncate_group` of `append_failure.py` (`repair_failed_group` resizes every append-dimension array back to the batch start; a fresh group is deleted). The authority has no shrink or delete operation, because DirectZarr never needs one; this one needs a decision on whether the authority gains it.
-- `root.attrs["receipts"]` in the `write_lock` docstring example of `GenericZarrIngestor` (`src/firecube/ingestor/templates/generic.py`): a plugin hook writes root attributes from the main thread, outside any authority. Only the example is in the repository; plugin code that follows it is not covered.
-
----
-
-### Unit write buffer, step 2 (2026-11-02)
-
-**Status**: FUTURE. It follows step 1. Step 1 is done (`plans/DONE.md`, 2026-11-02). `UnitWriteBuffer` (`src/firecube/core/zarr/guard/unit_buffer.py`) and the DirectZarr feeder (`src/firecube/ingestor/runtime/zarr/strategies/_buffered_regions.py`) exist behind the opt-in field `zarr_unit_write_buffer`, which is off by default.
-
-Step 2 makes the buffer the default write path of both ingestors. It has two parts:
-
-- **GenericZarr as the second feeder.** Add a `DatasetRegionAdapter` (see the previous section) that implements the `UnitSink` Protocol over `guarded_publish` and `guarded_write`. The buffer stays shared. Only the feeder and the sink differ.
-- **The default.** Switch the field on only after every condition below holds.
-
-Conditions before the buffer is a default (each recorded, not scheduled):
-
-- Staged runs and slot-window runs on real data. Step 1 measured one serial direct run on one slot.
-- S3 targets.
-- Lossy codecs. The lossless list is `bytes`, `zstd`, `crc32c` and `sharding_indexed` with `bytes` and `crc32c` index codecs. Widen it only with tests for each added codec.
-- `pipeline_workers` above 1 with the buffer. The field is refused with `zarr_region_write_concurrency` above 1 today.
-- A byte cap per buffer. The buffer holds the encoded bytes of every open unit of a slot, with no limit.
-- Partly supplied units. Today a unit that is not supplied completely goes out as box writes. A look-ahead or an encoded merge could publish it once.
-- Time-deep units. The feeder takes units one slot deep only.
-- A layout copy, such as reshard or rechunk. It needs an intake of already-encoded inner chunks.
-
-The 0.2.0 virtual output needs a reference publish. A reference is a path, an offset and a length, inlined bytes or a missing entry. No object stands at the key of the unit. Two things follow:
-
-- A reference sink is a second sink behind the same buffer.
-- The reference publish is a new operation on the frame of `guarded_publish` (unit lock, footprint, `on_result`). `guarded_publish` publishes bytes or no object only.
-
-Review notes of step 1, open:
-
-- **`publish_unit` does not detect a codec or endianness change made between `describe_array` and the publish (recorded, not scheduled, read).** Under the lock it checks the layout and the clip only. A payload encoded against the old codecs would be stored under the new metadata.
-- **A `fixed_extent` writer keeps its no-growth precondition (recorded, not scheduled, read).** `publish_unit` and `write_box` go through the cached handle. Growth of the array by another process during the run is not detected.
-- **The buffer describes an array once per buffer (recorded, not scheduled, read).** Another process can grow the array during a slot. A non-fixed writer then refuses a publish when the growth changed the clip of that unit, and the batch fails. Growth outside the published unit succeeds and keeps the other cells. There is no retry.
-
----
-
-### §35 Repo-wide cross-package private-import hardening
-
-**Status**: OPEN
-**Scope**: architecture invariant, static test
-**Priority**: medium
-
-### Motivation
-
-Post-implementation review during PR #40 preparation found that `test_import_boundaries.py` protects the templates/plugins boundary but not the CLI, and that no test enforces "no cross-package underscore imports" anywhere in the tree. RF-12 (`test_cli_no_private_cross_subsystem_imports.py`, added by PR #40) closes the CLI-specific gap, but the underlying repo-wide invariant is still missing. AST scan of `src/` at PR #40 review time found several cross-subsystem private imports that should be triaged individually:
-
-- `src/firecube/ingestor/runtime/telemetry.py:22` — `from firecube.core.observability.metrics import _to_number, normalize_run_summary`
-- `src/firecube/ingestor/runtime/tensogram/strategy.py:28` — `from firecube.core.archive.tensogram.converter import _find_time_dim`
-- `src/firecube/core/zarr/validation.py` (the `_open_fsspec_url` import) — `from firecube.core.filesystem.ops import _open_fsspec_url  # type: ignore` (already an accepted deviation per DESIGN.md fsspec allowlist)
-- `src/firecube/core/archive/tensogram/converter.py:35` — `from firecube.core.filesystem.ops import _open_fsspec_url` (same — accepted deviation)
-- Possibly others surfacing when the invariant is added
-
-### Proposed approach
-
-1. AST-scan `src/firecube/**/*.py` for `ImportFrom` nodes with `name` starting with a single underscore and `module` in a different first-level subpackage than the importing file (e.g., `firecube.ingestor.X` importing from `firecube.core.Y` is cross-subsystem; `firecube.core.zarr.X` importing from `firecube.core.zarr._Y` is same-subsystem).
-2. Build a `_PERMANENT_ALLOWLIST` seeded from the AST scan, with an explicit rationale per allowed entry (mirror the `test_no_raw_fsspec_usage.py` pattern).
-3. For each currently-allowlisted entry, decide: **promote** (rename to public), **accept** (document in DESIGN.md §"Accepted Deviations"), or **defer** (leave in allowlist with a TODO reference).
-4. Reject any NEW cross-subsystem private import that is not in the allowlist.
-
-### Not this branch
-
-PR #40 closes the CLI-specific gap only. The repo-wide invariant, allowlist seeding, and individual triage are follow-up work. The CLI boundary test planned alongside this section has landed (2026-10-18): `tests/architecture/test_cli_boundary.py` forbids Click and `firecube.cli` imports below `cli/`, CLI text in `core/` and `ingestor/` strings, private `core` and `ingestor` modules imported by `cli/`, and `cli/` modules over 500 lines. It covers private modules, not private names; the repo-wide private-name invariant above stays open.
-
-### References
-
-- `tests/architecture/test_cli_no_private_cross_subsystem_imports.py` — RF-12, the CLI-scoped precursor
-- `tests/architecture/test_import_boundaries.py` — the existing templates/plugins invariant to model after
-- `tests/unit/test_no_raw_fsspec_usage.py` — the canonical `_PERMANENT_ALLOWLIST` pattern
-
-### §29 Test suite overhaul
-
-**Goal:** Reduce noisy static/docs failures and raise behavioral bug-detection
-power in the default test loop.
-
-**Current state:**
-- The default test loop must prioritize runtime behavior over static prose,
-  broad snapshots, and implementation-shape checks.
-- Test quality rules live in [TESTING_STANDARDS.md](TESTING_STANDARDS.md).
-- High-risk missing behavior coverage lives in [TEST_GAPS.md](TEST_GAPS.md).
-- Generic tests must use neutral sample product/plugin names unless the test is
-  explicitly about an external plugin migration path.
-
-**Direction:**
-1. Keep the fast lane focused on behavior and failure modes.
-2. Keep docs/static/help checks narrow, semantic, and outside the default
-   behavioral signal when practical.
-3. Replace mock-heavy or assertion-light tests with real behavior tests around
-   deletion, workspace cleanup, storage operations, plugin management, and
-   source readers.
-4. Prioritize the P0/P1 gaps in [TEST_GAPS.md](TEST_GAPS.md).
-
-**Acceptance criteria:**
-- Default development and CI lanes are explicit and documented.
-- A one-line help/prose diff does not fail the fast behavioral lane.
-- Strict collection has no unexpected dependency skips.
-- Every remaining xfail names an accepted TODO item and removal condition.
-- The highest-risk control-plane and deletion bugs are covered by behavior
-  tests, not only static checks.
-
----
-
-### §8 Tensogram ingest routing
-
-**Goal:** Clarify whether `GenericTensogramIngestor` is a public plugin base class, an internal write-path adapter, or both.
-
-**Current state:**
-- `GenericTensogramIngestor` exists in `src/firecube/ingestor/templates/generic_tensogram.py` and is exported from `firecube.ingestor.api`.
-- `firecube ingest --output-format tensogram` currently accepts only plugins based on `GenericZarrIngestor`, then dynamically borrows `GenericTensogramIngestor._process_batch`.
-- A plugin that directly subclasses `GenericTensogramIngestor` appears likely to be rejected by the current CLI guard because it is not a `GenericZarrIngestor` subclass.
-- `GenericTensogramIngestor` currently supports only local `.tgm` targets.
-
-**Decision (2026-06-11):** Tensogram is BOTH the archive format and a proper public output format, with the same first-class status as `GenericZarrIngestor`. `GenericTensogramIngestor` is a public plugin base class: direct subclassing must be supported and CLI-routable, the runtime `type()` class synthesis in `cli/main.py` must be replaced with explicit strategy/capability routing, and the local-only target restriction must be lifted via staged upload (reusing the `archive create` temp-file + transfer pattern). See `plans/AUDIT.md` (C4).
-
-**Phase 0 — DONE (2026-06-11):** tensogram dependency upgraded `0.17.0` → `0.21.0` (all three packages, pins `>=0.21.0,<0.22`). See DONE.md 2026-06-11 for details, including the legacy-archive validate fix and the checked-in 0.17 compat fixture.
-
-**Verified broken today (evidence for Phase 1, confirmed identical on tensogram 0.17 and 0.21 — pre-existing, not upgrade regressions):**
-- `firecube ingest <plugin> --output-format tensogram --target file://.../out.tgm` fails with `[Errno 21] Is a directory`: the control-plane root (`.firecube/`) is created *inside* the `.tgm` target path before the strategy writes, turning the target into a directory. The synthesized-class path inherits zarr-oriented target preparation that is wrong for a single-file format.
-- Archive restore loses time-coordinate encoding: CF `units`/`calendar` live in xarray `.encoding` and are never serialized by the converter, so restored cubes get a raw float64 ns-epoch time coord that xarray cannot decode back to datetime64. Restored variables also receive the raw base-entry dict (`name`, `zarr_chunks`, `zarr_compressor`, `zarr_fill_value`, nested `attrs`) as variable attrs — metadata pollution. Fix: serialize variable `.encoding` (at least time units/calendar) into the firecube message metadata and reapply on restore; map only real attrs onto restored variables. **Ownership: this is a firecube bug, not a tensogram one** — the metadata frame is free-form (room to store encoding), the engine's base-entry passthrough is fed by keys we put there, and our restore path already post-processes the decoded dataset. No upstream change required; optional upstream nice-to-haves (a variable-attrs convention in tensogram-xarray base entries, a logical datetime64 dtype hint in tensogram descriptors) are tracked in IDEAS.md, not blockers.
-  - The same loss makes `archive create --archive-format tensogram` refuse a store with a non-Gregorian time coordinate. `zarr_to_tgm` raises `CalendarArchiveError`, because the archive carries no CF time encoding. The fix above must also lift that refusal.
-  - The zip format keeps the encoding. `archive restore` accepts a `.zip` or a `.tgm`.
-
-**Phase 1 — DONE (2026-06-11):** `DatasetProducer` protocol defined in `ingestor/contracts/`; CLI `type()` synthesis removed; direct `GenericTensogramIngestor` subclasses are now CLI-routable via protocol-checked strategy selection. `_GenericBatchIngestor` dissolved; `GenericZarrIngestor` and `GenericTensogramIngestor` re-parented directly onto `BaseIngestor`. Evidence: `tests/unit/test_tensogram_routing.py`, `tests/unit/test_template_hierarchy.py`. See DONE.md 2026-06-11 audit dispositions C3, C4.
-
-**Phase 2 plan (separate feature branch) — OPEN:**
-1. Fix single-file target handling: control-plane root must not be created inside a `.tgm` path (product-local control plane next to the file, or workspace-local) — resolves the `Is a directory` failure above.
-2. Lift the local-only restriction via staged write: `.tgm` to the run workspace, upload through `StorageSession`/`create_filesystem` (extract the existing `archive create` remote pattern). `--write-mode staged` for remote targets; `direct` stays local-only with a loud error. One-driver invariant respected.
-3. Control-plane parity: record spans with `SpanCoverage(write_strategy="tensogram", time_dim_name=...)`. Decide ResumeGuard semantics for an overwrite-only format (recommended: each run replaces prior spans for the same slice, `force_reingest`-like).
-4. Restore fidelity: fix the time-encoding loss and attrs pollution described above; adopt `verify_hash=True` on decode/restore when frames carry `HASH_PRESENT` (0.21 feature; legacy frames skip with a note, mirroring the validate behavior shipped in Phase 0).
-5. Config hygiene: implement or delete the unused `tensogram_message_granularity` field in `TensogramTemplateConfig`.
-6. Public surface: scaffolding template, `tests/fixtures/tensogram_capable_test_plugin` (added to the conftest sessionstart guard), remote staged-upload integration test (moto), golden-help regen.
-7. Docs + doctrine: output-format page under `docs/concepts/output-formats/` (via `write-user-doc`/`write-plugin-doc` prompts), DONE.md entry closing §8, AGENTS.md "Where things live" update.
-
----
-
-### §5 Catalog and standards integration
-
-**Goal:** Build a bridge from Firecube's internal view (Zarr + WAL-backed control-plane records) to higher-level discovery standards.
-
-**Direction:**
-- Starting from existing Intake support, explore emitting STAC or OGC EDR-style metadata as optional helpers.
-- Keep this layer optional and generic. Firecube should not lock users into a single discovery stack.
-
----
-
-### §7 Safe parallel ingestion patterns
-
-**Goal:** Parallelize ingestion on Kubeflow/Argo safely without ACID/Icechunk complexity.
-
-**Current state:**
-- `AppendStrategy` (used by `GenericZarrIngestor`) serializes writes with a process-local lock. `pipeline_workers>1` parallelizes preprocessing but still writes one batch at a time.
-- `IndexedRegionStrategy` (used by `DirectZarrIngestor`) writes pre-planned, disjoint index ranges via `RegionZarrWriter`. No appends. `IndexedRegionStrategy.write_groups()` auto-computes `expected_time_count` from `WriteIntent.ts_index`; undersized timestamped arrays hard-fail instead of resizing at write time. This is the building block for safe parallelism.
-- `FilesystemClaimService` (`src/firecube/core/controlplane/claims.py`) provides exclusive write claims with heartbeat-based stale detection.
-- T3 (§7-GENERIC) complete: `GenericZarrIngestor` now uses `WriteDomain(category="zarr_append", ...)` — the construction lives in `src/firecube/ingestor/runtime/zarr/batch_runner.py` since the §22 facade thinning, wired from `templates/generic.py`; integration fixtures updated in `tests/integration/test_maintenance_claims.py` and `tests/integration/test_obstore_claim_atomicity.py`. Code commit: `6329217`.
-- T2 (§7-DIRECT) complete: `DirectZarrIngestor` now uses `WriteDomain(category="zarr_region", name=f"{group}:schema")` for schema setup and `WriteDomain(category="zarr_region", name=f"{group}:slot={ts_index}")` for per-slot intent dispatch via optional `claim_for_slot`. `IndexedRegionStrategy.write_groups()` groups intents by `ts_index` and uses fallback `claim_for_slot → claim_for_group → nullcontext`.
-
-**Verified evidence (from review)**: `DirectZarrIngestor.claim_for_group()` used to build `WriteDomain(product=product, category="zarr_group", name=str(group_name))` — per-group granularity only. §7-DIRECT changed this to schema and per-slot `zarr_region` claims. The remaining safe-parallelism gap is the planner/orchestrator layer that assigns deterministic, disjoint index ranges before dispatch.
-
-**Recommended safe model today:** Append writes serialize to one writer per `(product, group)`. DirectZarr writes may run concurrently only across pods with pre-planned disjoint slot/group ranges via the `firecube zarr slots` planner. Intra-pod `pipeline_workers > 1` no longer loses slots that share a stored chunk or shard: read-modify-write of one (store, array, unit) is serialised per process (`src/firecube/core/zarr/guard/_unit_locks.py`; `tests/integration/test_chunk_ownership_races.py`). The per-slot claim still has no retry loop, so a same-slot collision between in-flight batches can fail hard (reproduced 2026-07-12, before the unit locks; not re-run since). Cross-process safety is still slot windows over whole stored units. For large per-slot payload plugins (~14.8 GiB/slot measured for the largest so far), scale via `pipeline_workers=1` × N disjoint-range pods; total cluster memory is unchanged but sized per-pod it fits standard nodes.
-
-**§7-sub / Phase 3 planner — DONE (2026-05-28):** See DONE.md (section 7-sub) for full deliverables. Engine/template-level planner with deterministic time-to-index mappings, chunk-aligned ranges, `firecube zarr slots` JSON output, `firecube zarr preallocate` schema preflight, `--slot-start/--slot-end/--slot-size` CLI flags, K8s env discovery, 6-row ResumeGuard conflict matrix, and per-pod `run_id` derivation are all shipped. (These commands originally shipped as `firecube plan` / `firecube zarr setup-schema` and were later renamed.)
-
-    **§7-Phase 3.1 hardening — DONE (2026-05-28):** See DONE.md §7-Phase 3.1 for full deliverables. Closes 5 safety gaps surfaced by external review: strict `global_expected` coverage enforcement, intent-group-in-schema hard fail, all-arrays chunk validation, `--slot-group` CLI flag + env var, group-aware ResumeGuard, slot-range-aware completed-span check, split bypass semantics (`resume_existing` vs `force_reingest`), and `--slot-group` propagation through capability gate + plan output. All 4 Final Verification reviewers approved. Commits: C1=94d167e, C2=4a5212e, C3=ba90260.
-    **Phase 3.2 follow-up DONE (2026-05-29):** See DONE.md §7-Phase 3.2 for full deliverables. Closes 6 review issues: run_id slot_group isolation, strict schema validation via SchemaDriftError + verify_array_spec, per-group slot_size in firecube plan, _ParallelExecutionState + ctx._ctx escape removal, pod-startup schema verification + audit record, docs drift cleanup. All 4 Final Verification reviewers approved. Commits: C1=37f7521, C2=80583a2, C3=84bb1bb, C4=6b6f3a1, C5=450f8f7, C6=416a4b6.
-    **Phase 3.3 external-review follow-up DONE (2026-05-29):** See DONE.md §7-Phase 3.3 for full deliverables. Closes 6 external-review issues: sequential slot filter parity, terminal partial chunk + plan-to-ingest contract, URL-encoded slot_group in run_id + WAL reader, phantom group prevention in capability gate + pod-startup, operator docs refresh, sharding test assertion strengthening. All 4 Final Verification reviewers approved. Commits: C1=9fce649, C2=545689f, C3=40977ca, C4=8fc455d, C5=c6fd238, C6=269acdf.
-    **Phase 3.4 external-review follow-up DONE (2026-05-30):** See DONE.md §7-Phase 3.4 for full deliverables. Closes 3 additional review issues: phantom global_expected validation added to the planner CLI preflights (now `firecube zarr slots` + `firecube zarr preallocate`), warn_if_misaligned terminal-partial awareness, sharding test spy on xr.Dataset.chunk. All 4 Final Verification reviewers approved. Commits: C1=604a4d8, C2=a9fc6e8, C3=adf41dd.
-    **Phase 3.5 external-review follow-up DONE (2026-05-30):** See DONE.md §7-Phase 3.5 for full deliverables. Closes 2 additional review issues: firecube plan fail-closed on blocked partial-chunk ranges (silent slot-loss bug fixed), zarr_schema() called exactly once per plan invocation. All 4 Final Verification reviewers approved. Commits: C1=2992425, C2=8fda71a. Phase 3.6 follow-up DONE 2026-05-30 (closes 1 additional review issue). Phase 3.7 follow-up DONE 2026-05-30 (closes 2 additional review issues: CLI error remediation text + operator docs refresh). Phase 3.8 follow-up DONE 2026-05-31 (closes 2 additional review issues: delete-span remediation now includes --product/--force/full safety flow + regression test strengthened to lock runnable shape).
-
-    **Builds on:** §4a (DONE.md) — `IndexedRegionStrategy` is the missing primitive that enables disjoint-region writes. §21, §23, §23-AUTO, §7-DIRECT, §7-sub, and Phase 3.1 are all DONE as of 2026-05-28. Safe within-group parallelism for `DirectZarrIngestor` plugins is delivered for pod-written time-indexed arrays over whole stored units; an unmarked time coordinate and the static-array transaction are still unsafe between processes (see the open items near the top of this file).
-
----
-
-### §37 `compare_zarr_stores` chunk-wise value comparison (post-2026-08-24)
-
-`src/firecube/core/zarr/validation.py::_values_equal` currently loads whole arrays into memory via `left[:]`. For production-size cubes this will OOM. If `firecube zarr compare` is to be used as a promotion gate on real cubes, replace the full-array load with chunk-wise comparison that iterates over chunk indices and compares one chunk at a time.
-
-**Scope**:
-- Modify `_values_equal` to iterate chunks (use `zarr.Array.chunks` and `numpy.ndindex` over chunk coordinates).
-- Preserve NaN-aware equality semantics per dtype kind.
-- Preserve the terse per-category mismatch message format (do NOT list individual chunks).
-- Add a test with a large synthetic array that would OOM with `[:]` but passes with chunk-wise comparison.
-
-**Deferred from**: Milestone C review, 2026-08-25. V1 boolean-only compare is fine for small stores.
-
----
-
-### §38 `zarr validate` time-dimension detection — DONE (2026-10-26)
-
-`zarr validate` finds the time dimension of a group in three steps. It takes
-the `--time-dim` value, then the `firecube_timestamp_state` array, then a rank-1
-array whose attributes mark it preallocated or coordinate-managed
-(`_marked_time_coord_dim` in `src/firecube/core/zarr/validation.py`). A report
-that checked no array and evaluated no static array is not valid (`is_valid` is false)
-and carries a note that names `--time-dim`. Before, a DirectZarr cube had no state array, so the command
-checked no array and reported the cube valid. Evidence: `plans/DONE.md`, 2026-10-26.
-
-**Fixed with the evaluation count (2026-10-26)**: a static array that the marker check evaluates counts as a
-checked array. A healthy static-only selection is valid and prints no note, and a report where nothing was
-evaluated is still not valid.
-
-### §9 Span planning (optional pre-declared spans)
-
-**Goal:** Make spans a stable unit of work for orchestration and maintenance without making ChunkManager product-aware.
-
-**Current state:** Spans are recorded post-hoc from write coverage (`span.time_index_ranges` + `meta.time_min/time_max`).
-
-**Next step:** Optional SDK hook for "span intent":
-- Plugins/templates may pre-declare spans (month windows or chunk-aligned index ranges).
-- Engine records `status="started"` spans at begin and finalizes to `complete/failed/noop` with actual coverage at end.
-
-**Builds on:** §4a (DONE.md) — Write strategies now produce explicit write intents; pre-declared spans become a natural extension where templates declare spans before executing strategies.
-
----
-
-### §11 Multires as a post-step — DONE (2026-05-26)
-
-See DONE.md §25 for details.
-
-**Current state (post-§25):** The post-step CLI `firecube zarr multires <target> --storage-type <local|s3> --storage-driver <fsspec|obstore>` exists and wraps `ZarrMultiresBuilder`. Ingest-time multires has been removed: `AppendMultiresHandler` no longer exists (deleted in §25, commit `89b2737`). The `zarr_multi_res` config field is rejected with a `ValueError` pointing to the CLI subcommand.
-
-**Direction:** Use `firecube zarr multires` as a post-step after ingestion completes. No ingest-time multires path remains.
-
-**Builds on:** §4a (DONE.md) — Zarr is now a runtime subsystem with explicit finalize/commit boundaries. §25 completed the removal of the broken ingest-time path.
-
----
-
-## Harden Implicit Logic and Heuristics
-
-These items identify areas where the system used greedy logic to guess user intentions. The goal is to make these explicit or more robust. Status re-verified against the code on 2026-06-11.
-
-### §12.2 CLI and Execution Engine
-
-- **BASENAME heuristics — DONE:** `output_name` is no longer guessed from the target path basename. `ProductIdentity.from_uri` hard-fails without an explicit product name, and the `default_output_name` config key is rejected at parse time.
-- **Magic output detection — DONE:** the CLI and engine read typed `PipelineResult.outputs` / `result.output_path` attributes; no dict key sniffing remains. The legacy `output_path=` constructor kwarg was removed entirely (DONE.md 2026-06-11).
-- **ingest `dry_run` — DONE (2026-11-07):** The rework drops `--option dry_run`. The `--dry-run` flag of `firecube ingest` sets `ExecutionParams.dry_run`. A dry run writes nothing. It reports the blocks that the real run would hit. See `plans/DONE.md`, 2026-11-07.
-- **Explicit safety — OPEN:** refusal to upload `HOME` or `/` is hardcoded in the engine's upload-source resolution; should be documented or configurable.
-- **Free-form option overload — DONE (2026-06-11):** keys owned by dedicated `firecube ingest` flags (`write_mode`, `slot_start`, `slot_end`, `slot_size`, `slot_group`) are hard-rejected at `--option` parse time with remediation naming the owning flag (`_TYPED_FLAG_OWNED_KEYS` in `cli/_typed_options.py`); the silent post-resolution override is closed. All other typed flags were never config fields and were already rejected as unknown keys. Engine options without a dedicated flag (`force_reingest`, `no_progress`, ...) remain the sanctioned `--option` surface.
-
-### §12.3 Configuration Derivation
-
-- **Automatic env resolution — PARTIALLY FIXED:** `${VAR}` expansion is now scoped to `[storage]` values only (not all config strings), but remains unconditional within that scope — a literal `${FOO}` storage value is impossible when `FOO` is set. Remaining work: opt-in flag or escape syntax.
-- **DuckDB option tier is disconnected — OPEN:**
-  `src/firecube/core/config.py:get_plugin_defaults()` deliberately does not
-  merge `[database.duckdb]`, while
-  `src/firecube/ingestor/runtime/configure.py:TierConfigurator` allowlists
-  `duckdb_max_temp_directory_size`, `duckdb_memory_limit`, and
-  `duckdb_threads` only after they are already present in `ctx.options`.
-  `src/firecube/cli/_typed_options.py:_enumerate_all_valid_keys()` does not
-  include that tier, so `--show-options` omits the keys and typed `--option`
-  rejects them. `DuckDbMixin` in
-  `src/firecube/ingestor/extensions/duck.py` therefore has no coherent public
-  route for receiving its resource settings. Define one typed owner for these
-  fields, load `[database.duckdb]` only for plugins that declare the DuckDB
-  capability, and expose the same keys through CLI discovery and coercion.
-  Acceptance: config-file and `--option` values reach `DuckDbMixin` with typed
-  values; `--show-options` lists the keys only for compatible plugins; plugins
-  without the capability reject them; public configuration docs describe the
-  same surface.
-- **`default_product_name` leaks into plugin option validation — DONE (2026-11-07):**
-  `src/firecube/cli/main.py` removes the key from the `options` mapping
-  with `options.pop("default_product_name", None)`. Then `TierConfigurator.configure()` in
-  `src/firecube/ingestor/runtime/configure.py` never sees it. Strict unknown-key
-  rejection is unchanged. Commit f9d0d4e. The precedence stays CLI flag > config
-  `default_product_name` > plugin `PRODUCT_NAME` > hard failure, and it applies
-  only to the run that records the label. Open: `tests/unit/test_config_file_strict.py` checks only that the config
-  accepts the key. No test runs `ingest` with a config-only `default_product_name`
-  (a search of `tests/` found none). Add one.
-
-### §12.4 Plugin Heuristics
-
-- **Option aliases — DONE (2026-06-11):** `zarr_chunk` deleted (no shim, per STYLE.md); `zarr_chunk_shape` is the single chunking option and `zarr_chunk` now fails strict unknown-key rejection. Locked by `tests/unit/test_zarr_chunk_alias_removed.py`.
-- **Regex guessing — FIXED in-repo:** no filename-regex horizon extraction or `F*` folder discovery remains in core or templates. Remaining occurrences live in an external plugin repository.
-- **Hardcoded defaults — DONE (2026-06-11):** lat/lon soft limits gone; multires `(1.0, 0.5)` single-sourced as `DEFAULT_MULTIRES_RESOLUTIONS` (no silent fallback); `group="FWI"` fallback removed from `core/zarr/layers.py`; `"fire_risk.duckdb"` default removed from `extensions/duck.py`. Evidence: `tests/unit/test_domain_defaults_removed.py`.
-- **Typed-vs-free-form drift — DONE (2026-06-11):** strict unknown-key rejection enforced on all declared typed configs; `x_*` experimental namespace implemented — keys matching `x_*` pass through without rejection. Evidence: `tests/unit/test_experimental_options.py`.
-- **Discovery exclusions — DONE (2026-09-13):** Native `--input-filters` combines additive globs and `!` exclusions in one list on ingest, slots, and preallocate. Configuration uses `input_filters`; `include_patterns` is rejected with migration guidance. CLI introspection and the discovery guide show the native flag. Evidence: `tests/unit/test_input_filters.py` and `tests/integration/test_input_filters_cli.py`.
-- **Other discovery controls — DEFERRED:** `include_suffixes`, `recursive`, and `sniff_hdf5` remain Python helper arguments. No additional CLI flags or engine options are selected for implementation. Custom discovery hooks retain responsibility for applying filters to their source items.
-
----
-
-### §13 Harden PluginContext boundary
-
-**Goal:** Make plugin hook context truly read-only and non-bypassable in normal usage.
-
-**Current state (partially addressed):**
-- `options` is a detached copy wrapped in `MappingProxyType`. Mutations to `RuntimeIngestContext.options` after `PluginContext` creation are invisible to plugins.
-- `option()` reads from the frozen proxy. `ctx.options["k"]` and `ctx.option("k")` are consistent.
-- `__getattr__` blocks direct access to `storage`, `_chunk_manager`, `_materializer`.
-- 6 boundary tests in `tests/unit/test_plugin_context_boundary.py`.
-
-**Remaining (structural):**
-- `_ctx` escape hatch: `pctx._ctx` still gives full access to `RuntimeIngestContext` (see `PluginContext.__init__` in `src/firecube/ingestor/types/context.py`). Python cannot enforce true private attributes, but a frozen-snapshot design would eliminate the reference entirely.
-- **Phase 3.2 partial closure**: The `_parallel_global_schema` escape hatch (the specific `ctx._ctx._parallel_global_schema` pattern used by `DirectZarrIngestor`) was removed in Phase 3.2 C4 (commit `6b6f3a1`). The broader `_ctx` reference-sharing issue remains open.
-- Frozen snapshot blocked by initialization order: `PluginContext` is created in `BaseIngestor.run()` (`src/firecube/ingestor/runtime/base.py`) before `runtime_ctx.telemetry` is assigned a few lines later. Fixing this requires restructuring `run()` so telemetry is assigned before context construction.
-- Per-worker snapshots: all workers share one `PluginContext` instance wrapping the same `RuntimeIngestContext`. Safe for reads (options detached), but `_ctx` reference-sharing means a convention-breaking plugin could mutate shared state.
-- No tests assert `_ctx` is inaccessible (Python cannot enforce this without structural change).
-
----
-
-### §31 Parquet template configuration parity
-
-**Goal:** Eliminate accepted Parquet configuration keys that silently have no
-effect on persisted output.
-
-**Current state:** `ParquetTemplateConfig` in
-`src/firecube/ingestor/templates/config.py` declares `parquet_partition_by` and
-`parquet_row_group_size`. `GenericParquetIngestor.write_parquet()` in
-`src/firecube/ingestor/templates/generic.py` calls `pyarrow.parquet.write_table`
-without applying either value. Both keys therefore pass strict configuration
-validation but do not change the output.
-
-**Direction:**
-1. Pass `parquet_row_group_size` to the default writer and validate invalid
-   values before the first write.
-2. Remove `parquet_partition_by` from the accepted config until the template has
-   an explicit dataset-directory layout, deterministic part naming, write-domain
-   ownership, and resume semantics for partitioned output. Do not emulate
-   partitioning inside the current one-file-per-batch contract.
-3. Keep `docs/reference/config.md` and
-   `docs/guides/plugins/generic-parquet.md` aligned with the implemented surface.
-
-**Acceptance criteria:**
-- Every accepted `ParquetTemplateConfig` field changes persisted Parquet output;
-  unsupported fields fail as unknown configuration.
-- Row-group behavior is verified from real Parquet metadata for local output and
-  through the selected storage driver for remote output.
-- No plugin needs to override `write_parquet()` to use the advertised row-group
-  setting.
-
----
-
-### §32 Public output-writer contract for custom pipelines
-
-**Goal:** Let an external `BaseIngestor` plugin write through Firecube's selected
-storage driver using a stable, typed public contract.
-
-**Current state:** `StorageContext` is exported by
-`src/firecube/ingestor/api.py`, and `PluginContext.storage.output` exposes the
-bound session at runtime. Its annotation in
-`src/firecube/ingestor/types/context.py`, however, names the concrete
-`StorageSession` from `src/firecube/core/storage/session.py` under
-`TYPE_CHECKING`. That concrete class is not exported by
-`src/firecube/ingestor/api.py` or `src/firecube/core/api.py`. A custom
-`BaseIngestor._process_batch()` implementation can therefore use the object only
-through an internal import, implicit duck typing, or `Any`; none defines a
-supported plugin contract.
-
-**Direction:** Define a narrow writer `Protocol` in the plugin contract layer,
-type `StorageContext.output` against it, and export it from the appropriate
-public `api.py` surface. Keep the concrete `StorageSession` internal. The
-protocol must expose only operations required by custom output pipelines and
-must preserve the one-driver rule; it must not provide a route around Firecube's
-write coordination or control-plane ownership.
-
-**Acceptance criteria:**
-- An external `BaseIngestor` plugin can type-check and perform its output writes
-  using imports from `firecube.ingestor.api` and `firecube.core.api` only.
-- The public protocol has behavior-backed local and S3 driver coverage for its
-  declared operations.
-- Existing template implementations continue to use the same bound session and
-  selected driver without deep imports becoming part of the plugin API.
-- Public plugin documentation names only the protocol, not
-  `firecube.core.storage.session.StorageSession`.
-
----
-
-### §14 Expand concurrency and race-condition coverage — DONE (2026-06-11)
-
-**Goal:** Catch production-only failures before deployment.
-
-All four open points closed. Evidence:
-- Concurrent ingestor instances (same product, `resume_existing`/`force_reingest` combinations): `tests/integration/test_concurrent_same_product.py`
-- Workspace materialization races on the same remote URI: `tests/integration/test_workspace_materialization_race.py`
-- Control-plane write ordering/consistency under concurrent batch completion: `tests/integration/test_wal_concurrent_ordering.py`
-- OTel/thread context propagation under error and retry scenarios: `tests/integration/test_otel_context_concurrency.py`
-
----
-
-## Zarr Runtime Follow-ups
-
-These items address gaps and bugs surfaced after §4a landed. They are sequenced as refinements/fixes to work that has already shipped, not as new architectural directions. Items §25 and §26 are runtime-crashing bugs and should be prioritised.
-
-### §21 Strategy Protocol unification — DONE (2026-05-27)
-
-See DONE.md §21 for details.
-
-Follow-up: Check external plugins for `ZarrWriteStrategy` import and migrate — out of scope for Phase 1.
-
----
-
-### §22 GenericZarrIngestor full thinning — DONE (2026-05-27)
-
-**Goal:** Move `GenericZarrIngestor._process_batch` toward a true thin facade.
-
-**Original state (pre-§22):** `_process_batch` was 144 lines and owned five responsibilities inline: staged metadata seeding, lock construction, strategy construction, claim closure construction, and metrics assembly.
-
-**Completed (2026-05-27):** §22 helper extraction is done in `src/firecube/ingestor/runtime/zarr/batch_runner.py` with 5 named helpers and `tests/unit/test_batch_runner.py` (13 tests). T5 wired those helpers into `GenericZarrIngestor._process_batch`, replacing all five inline blocks.
-
-The core write step remains delegated to `AppendStrategy.write_groups()`.
-
-**Result:** `_process_batch` is now a thin orchestrator around preparation, URI/option resolution, batch_runner helper wiring, `strategy.write_groups()`, and final result construction. ~66 lines (down from 143). See DONE.md §22 (helpers) and §22 (wiring complete).
-
-**Builds on:** §4a (DONE.md).
-
----
-
-### §23 RegionZarrWriter resize-on-write contradicts documented contract — DONE (2026-05-27)
-
-See DONE.md §23 for details.
-
-### §23-AUTO Auto-compute expected_time_count from WriteIntent.ts_index — DONE (2026-05-27)
-
-See DONE.md §23-AUTO for details.
-
----
-
----
-
-### §25 AppendMultiresHandler stale kwarg — DONE (2026-05-26)
-
-See DONE.md §25 for details.
-
-Follow-up: Check external plugins for `zarr_multi_res` usage and update if needed — out of scope for this PR.
-
----
-
-### §27 Stale `build_dataset` documentation — DONE (2026-05-26)
-
-See DONE.md §27 for details.
-
----
-
-### Phase 2.1 Legacy zarr_group claim sweep removal — DONE (2026-05-28)
-
-`_sweep_legacy_zarr_group_claims` removed in Phase 3 (T18). See DONE.md §7-sub.
-
----
-
-### §30 `ensure_timestamp_slot` should treat `time_indexed=False` arrays as coords — DONE (2026-06-25)
-
-**Goal:** Stop static (non-time-indexed) coordinate arrays from being mistaken for time axes during the time-slot bounds check, so declaring `time_indexed=False` is sufficient on its own.
-
-**Current state:** `RegionZarrWriter.ensure_timestamp_slot` skips an array from the `ts_index < shape[0]` bounds check only if its name is in `coord_names` (constructor param, default `{"y","x","channel"}`) or it is scalar (`ndim == 0`). It does **not** consult the schema's `ZarrArraySpec.time_indexed=False` flag. The strategy builds `coord_names_by_group` from `spec.coord_names` only.
-
-**Bug it caused:** A DirectZarr plugin declared static 2-D `lat`/`lon` and 1-D `ny`/`nx` projection coords with `time_indexed=False` but did not also list them in `coord_names`. `ensure_timestamp_slot` then read each static coord's dim-0 (the grid size, e.g. 1072/1332) as a time axis and raised "ts_index out of bounds" for any `ts_index` beyond it — i.e. any day far from the reference epoch (slot ~622080 for a 2023 day against a 2018 epoch). Latent for any multi-day ingest; was masked earlier by the axis-size error. The plugin worked around it by adding the names to `coord_names`.
-
-**Direction:** Fold every `time_indexed=False` array into the writer's coord-skip set (the schema already knows which arrays have no time axis), as a union with the existing `spec.coord_names`. Then `time_indexed=False` alone is sufficient and a plugin never has to *also* name the array in `coord_names`.
-
-**Acceptance criteria:**
-- A DirectZarr group whose static coords are declared only via `time_indexed=False` (not in `coord_names`) ingests a high-`ts_index` timestamp without a spurious "ts_index out of bounds" error.
-- `coord_names` remains honored for back-compat (union, not replacement).
-
-**Surfaced by:** a plugin fix declaring `lat`/`lon`/`ny`/`nx` in `coord_names`.
-
-See: DONE.md "DirectZarr plugin parity — core fixes" (2026-06-25).
-
----
-
-## Parquet slice identity and replay
-
-The fresh-target safety fix deliberately limits `GenericParquetIngestor` to fresh targets. Do not remove the target guard merely after adding run IDs to part names. Before supporting resume or force-reingest, define a stable, plugin-declared logical slice identity independent of batching and temporary paths; specify physical part ownership, replay deduplication, exact-slice replacement, and failure-safe promotion/recording through `ChunkManager` and the selected driver. Tests must verify rows and active spans across disjoint runs, repeated inputs, changed batch sizes, partial replacement, and failed promotion. The current target guard is covered by `tests/integration/test_parquet_target_safety.py`.
-
-## Data-moving migration tier (deferred from CF-1.8 plan)
-
-The metadata-only migration framework landed (`plans/DONE.md`, 2026-11-04). A migration that moves chunks stays open, for example `rename-dim`. It renames the coordinate folder (`{group}/timestamp` to `{group}/time`), rewrites `dimension_names` and rebuilds the consolidated metadata. The internal control-plane array names stay. A step of this tier needs its own executor and a data-safe journal, because the metadata executor never moves a chunk. IDEAS §44 (a stored dtype) belongs to this tier.
-
-Acceptance criteria for the plan that builds this tier:
-
-- Compatibility matrix tests cover at least the 8 rows defined in the `cf18-compliance` plan.
-- An end-to-end test runs `legacy cube -> migrate -> append with new dim -> readback`.
-- An integration test shows that a migration refuses to run while another claim is active.
-- An integration test shows that `--dry-run` mutates nothing.
-
-Out of scope for the first step of this tier: multi-resolution pyramid groups, a `--force` option that bypasses the safety checks, and automatic migration on append.
-
----
-
-## CF advisor enhancements (deferred from CF-1.8 plan)
-
-- `firecube advise compliance --profile cf-18 --all-groups`: walk all Zarr groups in a product instead of requiring `--group`.
-- Tier 2 — CF Standard Name Table vocabulary validation (check `standard_name` values against the canonical table).
-- Tier 3 — UDUNITS-based unit validation. Likely via optional `cf-checker` runtime dependency or a NetCDF temp-export bridge.
-
----
-
-### Concurrent-metadata-read follow-ups (deferred from the 2026-06-22 `read_bytes` fix)
-
-The 2026-06-22 `StorageFilesystem.read_bytes` change fixed the s3fs 412 crash on the
-existing-cube dim-compat read. Two optional hardening items were deliberately NOT
-bundled (they change a safety check's timing / touch a separate path):
-
-- **Reduce redundant dim-compat reads.** `_verify_existing_cube_batch_groups` runs
-  the dim-compat check once *per batch* (`engine._create_batches_with_parallel_filter`),
-  so a pod re-reads the same group `zarr.json` many times. Cache the result per-pod,
-  and/or gate the check in parallel slot-range mode where `_verify_schema_at_pod_startup`
-  already guarantees the dims from the plugin-declared `time_dim_name`. Care: this
-  changes when a public safety check (`verify_dim_compatibility`, DONE.md 2026-06-20)
-  runs — preserve the genuine pre-existing-cube append guard.
-- **Route `core/zarr/validation.py::_load_array_metadata` through `read_bytes`** for
-  consistency (still uses `open().read()`). Lower priority — it's the `firecube zarr
-  validate` maintenance path, not the concurrent ingest hot path.
-
----
-
-### §28 Audit closeout follow-ups (minor)
-
-- **Thin `plugin` marker** — registered in `pyproject.toml` and applied in one module only (`tests/integration/test_slot_index_fixture_plugins.py:44`). Decide: delete the registration or apply it to the other plugin-specific suites.
-- **T4 residual** — `tests/unit/test_append_strategy.py` still patches the strategy's own internals; real-store coverage lives in `tests/integration/test_append_strategy_behavior.py`. Candidate for a behavior-based rewrite of the remaining wiring test.
-- **A7 watch-item** — the archive-create path (`src/firecube/core/archive/tensogram/converter.py`, `_find_time_dim` call at line 200) does not thread a plugin-declared `time_dim_name`; only the ingest path does.
-- **C3 watch-item** — the hierarchy flatten grew `BaseIngestor` to ~815 lines (flatten-by-hoisting); the depth test pins templates only, not plugin-subclassing-plugin chains. Watch for god-base growth; consider extracting batch-lifecycle hooks into a composed collaborator if it keeps growing.
-
----
-
-### §46 DirectZarr template-level codec drift is not checked on resume (2026-10-14)
-
-**Status**: OPEN
-
-`verify_array_spec` in `src/firecube/core/zarr/region_writer.py` compares stored codecs only with the codecs a `ZarrArraySpec` declares; a spec that declares none is never compared. Codecs that come from the template's `zarr_codecs` therefore escape the check. Run on 2026-10-14: `_setup_global_zarr_schema` over one store with `zarr_codecs` zstd level 1, then again with level 7 and no per-array declaration, raised nothing and the stored array kept level 1. Decide whether a changed template-level codec on resume is drift (refuse with `SchemaDriftError`) or is allowed and documented; either way keep the intended compatibility of a plugin that declares no codec at all, which must still append to an existing store (run: a spec with no codec was accepted against a stored zstd level 1). The schema hash is an audit fingerprint and does not enforce this; drift errors come from `verify_array_spec` for declared codecs.
-
-### §47 GenericZarr discards the filters and the serializer of `zarr_codecs` (2026-10-14)
-
-**Status**: OPEN
-
-`_build_zarr_encoding` in `src/firecube/ingestor/runtime/zarr/write.py` keeps only the compressors of the validated `zarr_codecs` pipeline and passes `compressors` alone to xarray. Run on 2026-10-14: a `ZarrTemplateConfig` that validated `bytes(endian=big)` then `zstd(level=3)` was written as `bytes(endian=little)` then `zstd(level=3)`. Forward the full validated pipeline (filters, serializer, compressors) in `GenericZarrIngestor`. GenericZarr only; DirectZarr forwards all three.
-
-### §48 Document resume-time codec drift and the migration choice (2026-10-14)
-
-**Status**: OPEN
-
-Neither `docs/guides/plugins/configure-zarr-compression.md` nor `docs/reference/config.md` (nor the `ZarrTemplateConfig` docstring that generates its entry) says what a resume does when the codecs change. Document, for a reader who already has a cube: a resume that declares different codecs for an array raises `SchemaDriftError` naming the field; how to keep an existing cube's codecs on append (declare the same codecs, or none); and how to re-ingest from scratch under other codecs, since no in-place codec migration exists (the error says so). Describe the template-level case as §46 settles it.
-
----
-
-### §44 `delete-span` cannot mark deleted integer variables that have no fill value (2026-10-05)
-
-**Status**: OPEN
-
-`delete-span` fills a deleted span with the array's Zarr `fill_value`. An integer data variable with no CF `units` ... `since` and no `_FillValue` (for example a `record_status (time)` `int64` array) is therefore filled with `0`, which cannot be told from data. Options: encode a `_FillValue` when such a variable is written, or make `delete-span` warn when it zero-fills an integer array with no declared fill. Only CF time arrays get a NaT sentinel today.
-
-### §45 `delete-span` region-fill dry run skips the pre-flight (2026-10-05)
-
-**Status**: OPEN
-
-For region-filled spans, `--dry-run` in `DeletionEngine._delete_span_by_region_fill` returns before `delete_span_via_region_nan_fill` runs. It can report success for a span that execution refuses (missing array, out-of-range, unknown dimensions, unfit state array) and omits the skipped-static-array warning that execution emits. Run the pre-flight in dry-run mode and return its warnings.
-
----
-
-### Ingest performance
-
-- Report real per-run byte and file counts for direct-S3 completion via filesystem instrumentation instead of returning zeros. Follow-up to the direct-S3 completion fix in 0.1.7; requires wiring per-run counters into the completion path.

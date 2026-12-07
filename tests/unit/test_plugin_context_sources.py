@@ -24,7 +24,7 @@ import pytest
 
 from firecube.ingestor.runtime.configure import configure_ingestor
 from firecube.ingestor.types.context import StorageContext
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AUTO,
     ConfigurationError,
     DirectZarrIngestor,

@@ -105,7 +105,6 @@ def test_region_write_uses_configured_state_var_name(tmp_path: Path) -> None:
 def _resume_service(store_path: Path, *, state_var_name: str) -> AppendResumeService:
     return AppendResumeService(
         read_source_uri=store_path.as_uri(),
-        read_storage_options=None,
         resume_existing=True,
         append_dim="time",
         chunk_shape=None,

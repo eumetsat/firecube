@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import pyarrow as pa
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     GenericParquetIngestor,
     PipelineBatch,
     PluginContext,

@@ -15,20 +15,24 @@
 """``firecube zarr``: Zarr product maintenance command group.
 
 Commands: validate, compare, multires, slots, preallocate,
-consolidate-time-coord, and the ``zarr index`` subgroup.
+consolidate-time-coord, upgrade, rechunk, and the ``zarr index`` and ``zarr metadata``
+subgroups.
 """
 
 from __future__ import annotations
 
 import click
 
+from firecube.cli._observability import start_observability
 from firecube.cli.index import index as index_group
 from firecube.cli.zarr._consolidate import consolidate_time_coord
 from firecube.cli.zarr._multires import multires
 from firecube.cli.zarr._preallocate import preallocate
+from firecube.cli.zarr._rechunk import rechunk
 from firecube.cli.zarr._slots import slots
+from firecube.cli.zarr._upgrade import upgrade
 from firecube.cli.zarr._validate import compare, validate
-from firecube.core import observability
+from firecube.cli.zarr.metadata import metadata as metadata_group
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -41,7 +45,7 @@ def zarr(ctx: click.Context) -> None:
     structural consistency, zarr multires to build downsampled layers, and
     zarr slots to emit parallel ingestion plans.
     """
-    observability.init_observability("firecube-zarr")
+    start_observability(ctx, "firecube-zarr")
     ctx.ensure_object(dict)
 
 
@@ -51,6 +55,9 @@ zarr.add_command(compare)
 zarr.add_command(multires)
 zarr.add_command(preallocate)
 zarr.add_command(consolidate_time_coord)
+zarr.add_command(upgrade)
+zarr.add_command(rechunk)
 zarr.add_command(index_group, name="index")
+zarr.add_command(metadata_group, name="metadata")
 
 __all__ = ["zarr"]

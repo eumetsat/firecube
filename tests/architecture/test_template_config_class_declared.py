@@ -26,6 +26,7 @@ pytestmark = pytest.mark.architecture
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SRC_ROOT = _REPO_ROOT / "src" / "firecube" / "ingestor"
+_MAINTENANCE_ROOT = _REPO_ROOT / "src" / "firecube" / "maintenance"
 
 
 @dataclass(frozen=True)
@@ -147,7 +148,7 @@ def _has_abstract_methods(node: ast.ClassDef) -> bool:
 
 def _collect_classes() -> dict[str, ClassInfo]:
     classes: dict[str, ClassInfo] = {}
-    for path in sorted(_SRC_ROOT.rglob("*.py")):
+    for path in sorted((*_SRC_ROOT.rglob("*.py"), *_MAINTENANCE_ROOT.rglob("*.py"))):
         collector = ClassCollector(path)
         collector.visit(_parse(path))
         for info in collector.classes:

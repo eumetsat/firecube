@@ -40,10 +40,10 @@ from firecube.cli._audience import classify
 from firecube.cli._errors import invoke_with_boundary, render
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._recovery import OPERATIONS, _command
+from firecube.cli._resolve import _parse_slot_int
 from firecube.cli.main import cli
 from firecube.core import errors as err
 from firecube.core.archive.zip.backup_chain import BackupChainError
-from firecube.core.runtime import _parse_slot_int
 from firecube.core.zarr.guard.engine_owned import preallocate_operation
 from firecube.ingestor import errors as ingestor_errors
 from firecube.ingestor.runtime.engine import PipelineFailedBatchesError
@@ -168,7 +168,7 @@ def test_debug_flag_and_env_print_the_traceback_and_restore_the_environment(
 
 
 def test_message_error_prints_the_cli_rendering(monkeypatch: pytest.MonkeyPatch) -> None:
-    first, op = (err.Operation("rebuild_compact", target=n) for n in "qp")
+    first, op = (err.Operation("write_checkpoint", target=n) for n in "qp")
     inner = err.Message(
         "{slot_window} {o} {first}", slot_window=(1, 5), o=err.Param("time_dim"), first=first
     )
@@ -211,6 +211,7 @@ def test_missing_tensogram_extra_under_archive_conversion_exits_4(
     monkeypatch.setattr("firecube.core.archive.tensogram._compat.HAS_TENSOGRAM", False)
     out = tmp_path / "out.tgm"
     args = ["--target", tmp_local_zarr.as_uri(), "--archive", out.as_uri()]
+    args += ["--archive-format", "tensogram"]
 
     result = CliRunner().invoke(
         cli,
@@ -271,7 +272,7 @@ U, R = "file:///a b", err.Placeholder('"<reason>"')
 SAMPLES = {
     "abandon_run": ({"target": "p", "reason": R}, f"--target p --reason {R}"),
     "clear_claim": ({"target": "p", "yes_i_really_mean_it": 1}, "--target p"),
-    "rebuild_compact": ({"target": "p"}, "--target p"),
+    "write_checkpoint": ({"target": "p"}, "--target p"),
     "delete_span": ({"target": "p", "force": 1, "dry_run": 0}, "--target p --force"),
     "preallocate": (
         {"target": U, "product_name": "n", "write_mode": "staged", "dry_run": 0},
@@ -283,6 +284,7 @@ SAMPLES = {
     ),
     "validate": ({"target": U, "group_path": "g"}, f"--target {U!r} --group g"),
     "adopt_product": ({"target": U, "product_name": "n"}, f"--target {U!r} --product-name n"),
+    "take_snapshot": ({"target": U, "inventory": True}, f"--target {U!r} --inventory"),
 }
 _ROOT = click.Context(_command(()), info_name="firecube")
 _ZARR = click.Context(_command(("zarr",)), info_name="zarr", parent=_ROOT)
@@ -309,8 +311,12 @@ def test_operation_renders_command_that_parses_against_the_real_cli(name: str) -
     path = " ".join(OPERATIONS[name])
     assert (str(message), render(message)) == (F[name], f"firecube {path} {tail}")
     assert parse_hint(render(message), "firecube") == path
-    assert set(SAMPLES) == set(OPERATIONS) == set(F) and __import__("pydoc").locate(F[name])
-    assert name not in ("abandon_run", "clear_claim") or F[name].endswith("." + name)
+    assert set(SAMPLES) == set(OPERATIONS) == set(F)
+    assert name == "abandon_run" or __import__("pydoc").locate(F[name])
+    assert name != "abandon_run" or (
+        "p.chunks.runs.abandon" in F[name] and F[name].endswith("`firecube chunks runs abandon`")
+    )
+    assert name != "clear_claim" or F[name].endswith("." + name)
 
 
 def _operation_call_sites() -> list[Any]:
@@ -365,7 +371,7 @@ def test_every_part_kind_the_library_renders_has_a_case_here() -> None:
 @pytest.mark.contract
 @pytest.mark.parametrize("args", [(), ("more",)])
 def test_error_exposes_message_parts_facts_and_recovery(args) -> None:
-    first, op = (Op("rebuild_compact", target=n) for n in "qp")
+    first, op = (Op("write_checkpoint", target=n) for n in "qp")
     inner = M("{slot_window} {o} {first}", slot_window=(1, 5), o=P("time_dim"), first=first)
     message = M("{group} {i} {run_id} {op}", group="g", i=inner, run_id="r", op=op)
     error = err.ConfigurationError(message, *args)

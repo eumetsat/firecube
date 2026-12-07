@@ -65,13 +65,18 @@ def test_multires_unlabelled_store_refuses_with_adopt_recovery_command(tmp_path:
     )
 
     assert result.exit_code == 2, result.output
-    assert "firecube migrate adopt --target" in result.output
+    assert "firecube adopt --target" in result.output
 
 
 def test_multires_invokes_builder(tmp_path: Path) -> None:
     stamp_label(tmp_path / "fake.zarr", "fake.zarr")
     with patch("firecube.core.zarr.multires.ZarrMultiresBuilder.build") as mock_build:
-        mock_build.return_value = {"layers": ["0.5"]}
+        mock_build.return_value = {
+            "product": "fake.zarr",
+            "group": "",
+            "store_uri": (tmp_path / "fake.zarr").as_uri(),
+            "layers": ["multires/0.5deg"],
+        }
 
         result = CliRunner().invoke(
             cli,
@@ -101,7 +106,12 @@ def test_multires_cli_passes_recorded_label_distinct_from_basename(tmp_path: Pat
     """CLI uses the recorded label verbatim; URI basename is never inspected."""
     stamp_label(tmp_path / "store_v2.zarr", "logical_name")
     with patch("firecube.core.zarr.multires.ZarrMultiresBuilder.build") as mock_build:
-        mock_build.return_value = {"layers": ["0.5"]}
+        mock_build.return_value = {
+            "product": "logical_name",
+            "group": "",
+            "store_uri": (tmp_path / "store_v2.zarr").as_uri(),
+            "layers": ["multires/0.5deg"],
+        }
 
         result = CliRunner().invoke(
             cli,

@@ -213,7 +213,7 @@ def test_preallocate_rejects_per_array_codecs_when_compression_false(
     ordering.
     """
     from firecube.ingestor.registry.loader import discover_ingestors
-    from firecube.sdk import PluginContext, ZarrArraySpec, ZarrGroupSpec
+    from firecube.plugin_sdk import PluginContext, ZarrArraySpec, ZarrGroupSpec
 
     plugins = discover_ingestors()
     plugin_cls = plugins["direct_zarr_capable_test_plugin"]

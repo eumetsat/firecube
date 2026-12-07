@@ -26,7 +26,7 @@ import pytest
 from firecube.core.config import StorageConfig
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.deletion import DeletionEngine
-from firecube.core.controlplane.types import ChunkInfo, DeletionPlan
+from firecube.core.controlplane.types import DeletionPlan, SpanInfo
 from firecube.core.filesystem import StorageFilesystem, create_filesystem
 from firecube.core.storage.uri import StorageUri
 from tests.helpers.storage import assert_no_fsspec_bypass, make_test_binding
@@ -70,8 +70,11 @@ class _DeletionSpyFilesystem:
     def read_bytes(self, uri: StorageUri) -> bytes:
         return self._wrapped.read_bytes(uri)
 
-    def find(self, uri: StorageUri) -> list[StorageUri]:
-        return self._wrapped.find(uri)
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        return self._wrapped.hash_object(uri)
+
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
+        return self._wrapped.find(uri, hidden=hidden)
 
     def isdir(self, uri: StorageUri) -> bool:
         return self._wrapped.isdir(uri)
@@ -92,7 +95,7 @@ class _DeletionSpyFilesystem:
 
 
 def _single_chunk_plan(product: str, key: str, chunk_type: str = "chunk") -> DeletionPlan:
-    chunk = ChunkInfo(
+    chunk = SpanInfo(
         key=key,
         product=product,
         chunk_type=chunk_type,
@@ -237,7 +240,7 @@ def test_library_deletion_removes_the_stores_own_object_not_a_sibling_by_label(
     manager = ChunkManager(binding=binding, workspace=tmp_path / "ws", filesystem=fs)
     if span:
         result = manager.delete_spans(
-            manager.list_chunks(product="dirB", chunk_type="span"), yes_i_really_mean_it=True
+            manager.list_spans(product="dirB", chunk_type="span"), yes_i_really_mean_it=True
         )
         assert result["errors"] == [] and result["deleted_keys"] == 1
     else:
@@ -247,7 +250,7 @@ def test_library_deletion_removes_the_stores_own_object_not_a_sibling_by_label(
     assert not (tmp_path / "dirA" / key).exists(), "own object survived"
     assert (tmp_path / "dirB" / key).exists(), "sibling object deleted by label"
     sibling = ChunkManager(binding=make_test_binding(tmp_path, product="dirB"), workspace=tmp_path)
-    assert len(sibling.list_chunks(product="dirB", chunk_type="span" if span else "chunk")) == 1
+    assert len(sibling.list_spans(product="dirB", chunk_type="span" if span else "chunk")) == 1
     sibling.close()
 
 
@@ -290,10 +293,8 @@ def test_local_deletion_without_target_base_fails_closed(
     relative_chunk.parent.mkdir(parents=True)
     relative_chunk.write_text("payload", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    repo = ManifestRepository(
-        binding=make_test_binding(tmp_path, product=product), workspace=tmp_path
-    )
-    engine = DeletionEngine(repo)
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product=product), workspace=tmp_path)
+    engine = DeletionEngine(manager)
 
     result = engine.execute_deletion(
         _single_chunk_plan(product, key),
@@ -330,10 +331,8 @@ def test_record_only_types_never_reach_storage(tmp_path: Path, chunk_type: str) 
 
 def test_record_only_plan_needs_no_local_target_base(tmp_path: Path) -> None:
     product = "product.zarr"
-    repo = ManifestRepository(
-        binding=make_test_binding(tmp_path, product=product), workspace=tmp_path
-    )
-    engine = DeletionEngine(repo)
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product=product), workspace=tmp_path)
+    engine = DeletionEngine(manager)
     plan = _single_chunk_plan(product, "span_run1_batch_0000", "span")
 
     preview = engine.execute_deletion(
@@ -429,10 +428,8 @@ def test_delete_spans_no_bypass(tmp_path: Path) -> None:
     )
     arr[:] = np.ones((2, 2), dtype=np.float32)
 
-    repo = ManifestRepository(
-        binding=make_test_binding(tmp_path, product=product),
-        workspace=tmp_path,
-    )
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product=product), workspace=tmp_path)
+    repo = manager.repo
     fs, base_uri = repo._get_fs(repo.base_uri)
     spy_fs = _RmSpyFilesystem(fs)
 
@@ -440,8 +437,8 @@ def test_delete_spans_no_bypass(tmp_path: Path) -> None:
         return spy_fs, uri if isinstance(uri, StorageUri) else StorageUri.parse(str(uri))
 
     repo._get_fs = _get_spy_fs  # type: ignore[method-assign]
-    engine = DeletionEngine(repo)
-    span = ChunkInfo(
+    engine = DeletionEngine(manager)
+    span = SpanInfo(
         key="span_run1_b1_data",
         product=product,
         chunk_type="span",

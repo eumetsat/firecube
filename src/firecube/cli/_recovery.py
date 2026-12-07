@@ -37,19 +37,20 @@ from firecube.core.errors import (
 
 OPERATIONS: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "adopt_product": ("migrate", "adopt"),
+        "adopt_product": ("adopt",),
         "abandon_run": ("chunks", "runs", "abandon"),
         "clear_claim": ("chunks", "claims", "clear"),
-        "rebuild_compact": ("chunks", "compact", "rebuild"),
+        "write_checkpoint": ("chunks", "compact", "rebuild"),
         "delete_span": ("chunks", "delete-span"),
         "preallocate": ("zarr", "preallocate"),
         "rebuild_index": ("zarr", "index", "rebuild"),
+        "take_snapshot": ("snapshot", "take"),
         "validate": ("zarr", "validate"),
     }
 )
 """The command path after `firecube` of each operation in `OPERATION_FUNCTIONS`."""
 
-# Confirmation options a rendered command never carries: the operator adds one knowingly.
+# Confirmation options a rendered command carries only when its `Operation` sets them true.
 _CONFIRMATIONS = frozenset({"yes_i_really_mean_it"})
 
 
@@ -172,7 +173,8 @@ def _command(path: tuple[str, ...]) -> click.Command:
 def _render_operation(operation: Operation) -> str:
     """Print the operation's command with its arguments in the command's declaration order.
 
-    A missing or `None` required argument prints as `<name>`; confirmation options never print.
+    A missing or `None` required argument prints as `<name>`. A confirmation option prints
+    only when the operation sets it true.
     """
     path = OPERATIONS[operation.name]
     command = _command(path)
@@ -185,7 +187,9 @@ def _render_operation(operation: Operation) -> str:
         )
     words = ["firecube", *path]
     for param in command.params:
-        if param.name is None or param.name in _CONFIRMATIONS:
+        if param.name is None:
+            continue
+        if param.name in _CONFIRMATIONS and operation.arguments.get(param.name) is not True:
             continue
         value = operation.arguments.get(param.name)
         if isinstance(param, click.Option):

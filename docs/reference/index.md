@@ -1,30 +1,39 @@
 # API Reference
 
-Firecube has two public Python modules.
-
-- `firecube.sdk` is for plugin authors. Import from it to build a plugin. It provides templates, hooks, context and result types, array specs, errors, and storage and time helpers.
-- `firecube.operations` is for scripts and tools. It holds the Python functions that do what the `firecube` commands do on a finished product.
-
-Plugins can also import the optional module `firecube.ingestor.extensions`. It holds regridding and DuckDB helpers.
+Firecube has two public Python modules: `firecube` and `firecube.plugin_sdk`. Plugins can also import the optional module `firecube.ingestor.extensions`. It holds regridding and DuckDB helpers.
 
 Import only from these modules. Other Firecube modules can change without notice.
 
 !!! warning "Deprecated modules"
 
-    The modules `firecube.ingestor.api` and `firecube.core.api` are deprecated. Import from `firecube.sdk` instead. Firecube will remove both modules in v0.2.0.
-
-The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`. The Operations page documents `firecube.operations`.
+    Firecube removes `firecube.ingestor.api` and `firecube.core.api` in v0.2.0. See [Plugin SDK](plugin-sdk.md#deprecated-modules).
 
 <div class="grid cards" markdown>
+
+-   :material-cog-play:{ .lg .middle } **Python API**
+
+    ---
+
+    The module `firecube`, for scripts and pipelines that open and maintain a product.
+
+    [:octicons-arrow-right-24: Python API](python-api.md)
 
 -   :material-package-variant-closed:{ .lg .middle } **Plugin SDK**
 
     ---
 
-    The import rule for `firecube.sdk`, the deprecated `api` modules, and a
-    map of the Plugin SDK pages.
+    The module `firecube.plugin_sdk`, for plugin authors, and a map of the Plugin SDK pages.
 
     [:octicons-arrow-right-24: Plugin SDK](plugin-sdk.md)
+
+-   :material-alert-octagon:{ .lg .middle } **Errors**
+
+    ---
+
+    The errors that a call of `firecube.Product` raises, from
+    `firecube.errors`.
+
+    [:octicons-arrow-right-24: Errors](errors.md)
 
 -   :material-puzzle:{ .lg .middle } **Templates**
 
@@ -57,18 +66,18 @@ The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`.
 
     ---
 
-    The error types Firecube raises and plugins may raise or catch.
+    The error types that a plugin can raise or catch.
 
     [:octicons-arrow-right-24: Exceptions](exceptions.md)
 
--   :material-arrow-split-vertical:{ .lg .middle } **Slot-Range Parallelism**
+-   :material-arrow-split-vertical:{ .lg .middle } **Index Specification**
 
     ---
 
-    Types and methods for parallel `DirectZarrIngestor` writes across
-    disjoint slot ranges.
+    The types that declare and resolve the index of a `DirectZarrIngestor`
+    plugin: `TimeAxis`, `IndexSpec` and `ItemInfo`.
 
-    [:octicons-arrow-right-24: Slot-Range Parallelism](parallelism.md)
+    [:octicons-arrow-right-24: Index Specification](index-specification.md)
 
 -   :material-toy-brick:{ .lg .middle } **Extensions**
 
@@ -79,30 +88,20 @@ The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`.
 
     [:octicons-arrow-right-24: Extensions](extensions.md)
 
--   :material-database-edit:{ .lg .middle } **Metadata Migration**
+-   :material-database-edit:{ .lg .middle } **Zarr Metadata Revision**
 
     ---
 
-    The types a plugin uses to declare a metadata-only migration step.
+    The types a plugin uses to declare a metadata-only Zarr metadata revision.
 
-    [:octicons-arrow-right-24: Metadata Migration](migration.md)
-
--   :material-cog-play:{ .lg .middle } **Operations**
-
-    ---
-
-    The Python functions that do what the `firecube` commands do on a
-    finished product: archive, snapshot, migrate, release, and maintain
-    its Zarr arrays.
-
-    [:octicons-arrow-right-24: Operations](operations.md)
+    [:octicons-arrow-right-24: Zarr Metadata Revision](zarr-metadata-revision.md)
 
 -   :material-tools:{ .lg .middle } **Core Utilities**
 
     ---
 
     URI parsing, filesystem access, time conversion, and netCDF/HDF5
-    preparation helpers from `firecube.sdk`.
+    preparation helpers from `firecube.plugin_sdk`.
 
     [:octicons-arrow-right-24: Core Utilities](core-utilities.md)
 
@@ -122,6 +121,15 @@ The Plugin SDK pages document `firecube.sdk` and `firecube.ingestor.extensions`.
     The complete `firecube` command tree, generated from the live CLI.
 
     [:octicons-arrow-right-24: CLI Reference](cli.md)
+
+-   :material-console-line:{ .lg .middle } **CLI Conventions**
+
+    ---
+
+    The rules that every `firecube` command follows: flags, URIs and exit
+    codes.
+
+    [:octicons-arrow-right-24: CLI Conventions](cli-conventions.md)
 
 -   :material-chart-line:{ .lg .middle } **Observability**
 

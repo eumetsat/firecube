@@ -44,7 +44,6 @@ def _make_service(
 ) -> AppendResumeService:
     return AppendResumeService(
         read_source_uri=read_source_uri,
-        read_storage_options=None,
         resume_existing=True,
         append_dim=append_dim,
         chunk_shape=None,

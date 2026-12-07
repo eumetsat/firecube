@@ -63,15 +63,22 @@ class PlannedObject:
         action: What promotion does.
         size: Workspace size in bytes for a put; ``0`` otherwise.
         reason: Short machine-readable cause (``written-unit``, ``deleted-unit``,
-            ``metadata``, ``same-bytes``, ``unclaimed``, ``engine-managed``).
-            ``engine-managed`` marks a data object of a managed time
-            coordinate, left alone without comparing it with the target.
+            ``metadata``, ``same-bytes``, ``unclaimed``, ``engine-managed``,
+            ``conditional-unit``). ``engine-managed`` marks a data object of a
+            managed time coordinate, left alone without comparing it with the
+            target. ``conditional-unit`` marks a conditional put.
+        expected_validator: For a conditional put, the validator of the target
+            object the caller read; ``None`` when the object was absent at that read.
+        conditional: Whether the put replaces only the target object generation
+            named by ``expected_validator``, or creates the object only while none exists.
     """
 
     key: str
     action: PromotionAction
     size: int
     reason: str
+    expected_validator: str | None = None
+    conditional: bool = False
 
     @property
     def is_metadata(self) -> bool:
@@ -101,6 +108,7 @@ def build_promotion_plan(
     absent_units: Collection[str],
     is_unchanged: Callable[[str], bool],
     managed_coordinates: Collection[str] = (),
+    conditional_units: Mapping[str, str | None] | None = None,
 ) -> PromotionPlan:
     """Build the delta that publishes a staged run.
 
@@ -123,15 +131,23 @@ def build_promotion_plan(
             the target marks as preallocated or coordinate-managed. The
             engine writes their values in the target, so the workspace copy
             is a stale seed.
+        conditional_units: ``{key: validator}`` of the data objects to publish
+            only over the target object the caller read; the validator is
+            ``None`` when that object was absent at the read.
 
     Raises:
         ValueError: ``absent_units`` is not a subset of ``written_units``, a
             written unit is neither in the workspace nor in ``absent_units``
             (no evidence either way, so the target's bytes cannot be judged),
-            or a written unit lies under a managed coordinate.
+            a written unit lies under a managed coordinate, or a conditional
+            unit has no workspace object, is reported absent, is a
+            ``zarr.json`` or lies under a managed coordinate.
 
     Returns:
-        A plan. A written unit with a workspace object is a put. A written unit
+        A plan. Each conditional unit is a put with ``conditional`` set and
+        its validator, reason ``conditional-unit``, never a delete or
+        unchanged, and ``is_unchanged`` is never asked about it. A written
+        unit with a workspace object is a put. A written unit
         reported absent is a delete: zarr omits an all-fill unit, and the target
         must become fill. Nothing else is ever deleted: a missing object that no
         write of the run covers was never touched, and the target is never
@@ -161,8 +177,22 @@ def build_promotion_plan(
     overlap = sorted(key for key in written if _is_managed_data(key))
     if overlap:
         raise ValueError(f"written units under an engine-managed coordinate: {overlap[:5]}")
-    planned: list[PlannedObject] = []
+    conditional = dict(conditional_units or {})
+    _check_conditional_units(conditional, workspace_objects, absent, _is_managed_data)
+    planned: list[PlannedObject] = [
+        PlannedObject(
+            key,
+            PromotionAction.PUT,
+            workspace_objects[key],
+            "conditional-unit",
+            expected_validator=conditional[key],
+            conditional=True,
+        )
+        for key in sorted(conditional)
+    ]
     for key in sorted(written):
+        if key in conditional:
+            continue
         if key in workspace_objects:
             planned.append(
                 PlannedObject(key, PromotionAction.PUT, workspace_objects[key], "written-unit")
@@ -170,7 +200,7 @@ def build_promotion_plan(
         else:
             planned.append(PlannedObject(key, PromotionAction.DELETE, 0, "deleted-unit"))
     for key, size in sorted(workspace_objects.items()):
-        if key in written:
+        if key in written or key in conditional:
             continue
         if _is_managed_data(key):
             planned.append(PlannedObject(key, PromotionAction.UNCHANGED, 0, "engine-managed"))
@@ -190,6 +220,25 @@ def build_promotion_plan(
             )
     planned.sort(key=lambda obj: obj.is_metadata)  # stable: metadata last
     return PromotionPlan(tuple(planned))
+
+
+def _check_conditional_units(
+    conditional: Mapping[str, str | None],
+    workspace_objects: Mapping[str, int],
+    absent: Collection[str],
+    is_managed_data: Callable[[str], bool],
+) -> None:
+    """Raise ``ValueError`` when a conditional unit cannot be planned as a put of its workspace object."""
+    keys = sorted(conditional)
+    problems = {
+        "with no workspace object": [key for key in keys if key not in workspace_objects],
+        "reported absent": [key for key in keys if key in absent],
+        "naming a zarr.json": [key for key in keys if key.rsplit("/", 1)[-1] == _METADATA_NAME],
+        "under an engine-managed coordinate": [key for key in keys if is_managed_data(key)],
+    }
+    for problem, found in problems.items():
+        if found:
+            raise ValueError(f"conditional units {problem}: {found[:5]}")
 
 
 def unclaimed_data_objects(plan: PromotionPlan, array_paths: Collection[str]) -> tuple[str, ...]:

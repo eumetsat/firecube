@@ -7,11 +7,11 @@ standard storage writes, run tracking, and recovery around that code.
 
 This guide assumes Firecube is installed and its environment is activated
 with `source .venv/bin/activate`. See
-[Installation](../../quickstart/installation.md) if you still need to set up
+[Installation](../../getting-started/install.md) if you still need to set up
 an environment.
 
 Want a complete worked example instead? The
-[Quickstart](../../quickstart/index.md) runs an installed NetCDF-to-Zarr
+[Quickstart](../../getting-started/index.md) runs an installed NetCDF-to-Zarr
 plugin. [Showcase](../../showcase/index.md) has notebooks for incremental
 ingestion, real-world datasets, and parallel benchmarks.
 
@@ -25,7 +25,8 @@ ingestion, real-world datasets, and parallel benchmarks.
 Most plugin authors use one of the three template classes. A template keeps the
 plugin focused on product data while Firecube uses its standard writer. A
 custom pipeline is available when none of those contracts represents the
-product.
+product. The order of the hook calls is in
+[How A Plugin Runs](../../concepts/plugin-model.md).
 
 ## Choose What Your Plugin Produces
 
@@ -41,18 +42,14 @@ Start with Append Datasets To Zarr unless your product is tabular or needs
 parallel workers on one group. The source file format does not determine the
 class. Choose the contract that matches the data your plugin can supply.
 
-For Zarr, the important difference is how a write position is chosen.
-`GenericZarrIngestor` finds the end of the group and appends the next complete
-dataset, so mutations to that group pass through one serialized append path.
-`DirectZarrIngestor` places writes at indexes supplied by the plugin. Its
-optional parallel contract fixes the global extent first, then lets separate
-ingest processes own disjoint, chunk-aligned ranges of the same group.
+For Zarr, the two classes differ in how they choose a write position.
+`GenericZarrIngestor` appends each complete dataset at the end of the group.
+`DirectZarrIngestor` writes at the indexes that the plugin declares.
 
 Choose `DirectZarrIngestor` only when exact placement or same-group slot
-parallelism justifies the additional schema and indexing work. The class also
-supports serial ingestion; selecting it does not enable parallel writes by
-itself. Compare the [Zarr write models](../../concepts/output-formats/zarr/index.md)
-before implementing the plugin.
+parallelism justifies the extra schema and index work. Compare the
+[Zarr write models](../../concepts/output-formats/zarr/index.md#choose-a-zarr-write-model) before you
+implement the plugin.
 
 ## From An Idea To A First Run
 
@@ -73,25 +70,28 @@ before implementing the plugin.
    the result.
 6. **Choose the Zarr layout.** For a Zarr cube, decide
    [chunking](configure-zarr-chunking.md), and if needed sharding and
-   compression, before the first real run. A written cube keeps its layout.
+    compression, before the first real run. A written cube keeps its layout.
 7. **[Add configuration options](add-config-options.md).** Turn hard-coded
    values into `--option` settings.
 8. **[Package and register the plugin](contract.md).** Declare the package
    entry point so Firecube can discover the plugin from installed metadata.
 
 Several workers writing one Zarr group at the same time is a separate
-contract: [Write Zarr Regions In Parallel](direct-zarr.md).
-
+contract: [Declare The Schema And Index](direct-zarr.md).
 
 ## Next Steps
 
-- **[Create a Plugin](create-a-plugin.md)** — create a package with the
+- **[Create A Plugin](create-a-plugin.md)** — create a package with the
   interactive command
+- **[How A Plugin Runs](../../concepts/plugin-model.md)** — see what Firecube
+  runs around a plugin and in which order it calls the hooks
 - **[Zarr Write Models](../../concepts/output-formats/zarr/index.md)** — compare
   sequential appends, direct writes, and optional parallel writes
-- **[Quickstart](../../quickstart/index.md)** — run an installed plugin from
+- **[Adopt A Foreign Store](../../operations/zarr/adopt-a-foreign-store.md)** —
+  give a Zarr store that Firecube did not write a product label
+- **[Plugin Registry](../../plugin-registry/index.md)** — see the published
+  plugins
+- **[Quickstart](../../getting-started/index.md)** — run an installed plugin from
   source files to a verified Zarr product
-- **[Firecube 101: NetCDF To Zarr](../../showcase/netcdf-to-zarr.ipynb)** — create a reader
-  and verify its stored values
 - **[API Reference](../../reference/index.md)** — look up the public types
   used by template plugins

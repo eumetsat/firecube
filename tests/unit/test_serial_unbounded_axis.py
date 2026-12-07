@@ -23,7 +23,7 @@ import pytest
 
 from firecube.core.index_spec import IndexSpec, RegularTimeAxis
 from firecube.ingestor.templates.direct_zarr import DirectZarrIngestor, WriteIntent
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     ConfigurationError,
     EngineConfig,
     ExecutionParams,

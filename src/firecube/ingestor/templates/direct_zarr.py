@@ -79,7 +79,7 @@ from firecube.ingestor.runtime.zarr.strategies.indexed_region import (
 from firecube.ingestor.runtime.zarr.write import derive_effective_codecs_for_spec
 from firecube.ingestor.runtime.zarr.write_session import ZarrWriteSession
 from firecube.ingestor.types import write_mode_policy
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AxisSpec,
     BaseIngestor,
     ConfigurationError,
@@ -113,6 +113,14 @@ def _ctx_product_name(ctx: PluginContext, default: str) -> str:
     if storage is not None and storage.output is not None:
         return str(storage.output.product.product_name)
     return default
+
+
+def _output_filesystem(ctx: PluginContext) -> tuple[Any, Any] | None:
+    """The bound output's product root URI and storage filesystem; ``None`` when none is bound."""
+    storage = ctx.storage
+    if storage is None or storage.output is None:
+        return None
+    return storage.output.product.product_uri, storage.output.fs()
 
 
 def _normalized_fill_value(fill_value: Any) -> Any:
@@ -1008,6 +1016,46 @@ def _compile_indexed_write(iw: IndexedWrite, resolved_index: ResolvedIndex) -> l
     ]
 
 
+def _drop_written_slots(
+    session: ZarrWriteSession, intents: Sequence[WriteIntent]
+) -> tuple[list[WriteIntent], int]:
+    """Drop every slot intent of a slot that a complete run wrote; return the rest and the slot count.
+
+    A slot is dropped whole, every array and its coordinate. Static intents stay.
+
+    Raises:
+        ConfigurationError: A slot intent counts from the array's end. The
+            writer resolves it only at write time, so the skip cannot judge it.
+    """
+    if not session.skips_written_slots:
+        return list(intents), 0
+    kept: list[WriteIntent] = []
+    skipped: set[tuple[str, int]] = set()
+    for intent in intents:
+        slot = intent.ts_index
+        if intent.kind == "static" or slot is None:
+            kept.append(intent)
+        elif slot < 0:
+            raise ConfigurationError(
+                f"WriteIntent.{intent.kind} for '{intent.group}/{intent.array}' has "
+                f"ts_index={slot}, which counts from the end of the array. A resume "
+                "cannot judge a negative time index against the slots complete runs "
+                "wrote, so it writes nothing for this batch. Emit an absolute slot, "
+                "or rerun with force_reingest=true to overwrite."
+            )
+        elif session.slot_written(intent.group, slot):
+            skipped.add((intent.group, slot))
+        else:
+            kept.append(intent)
+    if skipped:
+        log.info(
+            "resume_existing: skipped %d slot(s) that a complete run wrote",
+            len(skipped),
+            extra={"timestamps_skipped": len(skipped)},
+        )
+    return kept, len(skipped)
+
+
 def _axis_coordinate_name(axis: Any) -> str | None:
     if isinstance(axis, (RegularTimeAxis, IrregularTimeAxis)):
         return str(axis.coordinate)
@@ -1034,19 +1082,16 @@ def _open_zarr_root_for_read(store_uri: str, storage_config: Any) -> Any | None:
     if storage_config is None:
         return None
     handle = create_zarr_store(uri=store_uri, storage_config=storage_config, mode="r")
-    return open_root_read_only(store_uri, **handle.zarr_kwargs())
+    return open_root_read_only(store_uri, store=handle.store)
 
 
 def _open_zarr_store_for_write(store_uri: str, storage_config: Any) -> Any:
     """A writable zarr Store at *store_uri* through the configured driver; no I/O.
 
-    The fsspec driver hands back a URL plus options for a remote target; the
-    metadata authority needs the configured Store object itself.
-
     Raises:
         ConfigurationError: A remote target without a storage configuration.
     """
-    from zarr.storage import FsspecStore, LocalStore
+    from zarr.storage import LocalStore
 
     from firecube.core.filesystem.store_factory import create_zarr_store
     from firecube.core.uris import is_remote_target, local_path_from_target
@@ -1055,12 +1100,7 @@ def _open_zarr_store_for_write(store_uri: str, storage_config: Any) -> Any:
         if is_remote_target(store_uri):
             raise ConfigurationError(f"no storage configuration to open {store_uri} for writing")
         return LocalStore(str(local_path_from_target(store_uri)))
-    handle = create_zarr_store(uri=store_uri, storage_config=storage_config, mode="a")
-    if isinstance(handle.store, str):
-        return FsspecStore.from_url(
-            handle.store, storage_options=handle.storage_options, read_only=False
-        )
-    return handle.store
+    return create_zarr_store(uri=store_uri, storage_config=storage_config, mode="a").store
 
 
 class DirectZarrIngestor(BaseIngestor):
@@ -1585,6 +1625,10 @@ class DirectZarrIngestor(BaseIngestor):
         target, opened at promotion for the authority promoted metadata is
         published under. An earlier session whose close still fails (its
         writes in flight) refuses this run and stays in place.
+
+        Under ``resume_existing`` without ``force_reingest`` the session also
+        holds the slots complete runs wrote, read once here, which every batch
+        then skips.
         """
         previous = self._zarr_write_session
         if previous is not None:
@@ -1593,8 +1637,9 @@ class DirectZarrIngestor(BaseIngestor):
         execution = ctx.execution
         start, end = execution.slot_start, execution.slot_end
         write_mode = execution.write_mode
+        product = _ctx_product_name(ctx, self.name)
         session = ZarrWriteSession(
-            product=_ctx_product_name(ctx, self.name),
+            product=product,
             run_id=str(ctx.run_id or ctx.option("run_id", "unknown")),
             write_mode=write_mode,
             window=(start, end) if start is not None and end is not None else None,
@@ -1612,9 +1657,42 @@ class DirectZarrIngestor(BaseIngestor):
             else None,
             open_final_store=lambda: self._final_store(ctx),
             claim_latch=self._run_claim_latch,
+            written_slots=self._slots_a_resume_skips(ctx, product),
+            open_final_filesystem=lambda: _output_filesystem(ctx),
+            write_empty_chunks=self._zarr_write_empty_chunks(ctx),
         )
         self._zarr_write_session = session
         return session
+
+    def _zarr_write_empty_chunks(self, ctx: PluginContext) -> bool:
+        """The ``zarr_write_empty_chunks`` setting of the run's template config; ``False`` without one."""
+        template_config = getattr(
+            getattr(ctx, "config", None),
+            "template_config",
+            getattr(self, "template_config", None),
+        )
+        return bool(getattr(template_config, "zarr_write_empty_chunks", False))
+
+    def _slots_a_resume_skips(
+        self, ctx: PluginContext, product: str
+    ) -> Mapping[str, tuple[tuple[int, int], ...]] | None:
+        """Return the slots complete runs wrote, by group, when this run resumes; else ``None``.
+
+        Only the spans of complete runs are in effect, so a slot that only a
+        failed or abandoned run touched is written again.
+        """
+        resume_existing = bool(ctx.option("resume_existing", False))
+        force_reingest = bool(ctx.option("force_reingest", False)) or bool(
+            getattr(ctx, "force_reingest", False)
+        )
+        if not resume_existing or force_reingest:
+            return None
+        written = self._chunk_manager.slot_coverage(product=product)
+        self._log.info(
+            "resume_existing: slots complete runs wrote, which this run skips, per group: %s",
+            {group: sum(end - begin for begin, end in ranges) for group, ranges in written.items()},
+        )
+        return written
 
     def _final_store(self, ctx: PluginContext) -> tuple[str, Any]:
         """The final target's URI and a writable zarr Store over it; no I/O."""
@@ -1691,7 +1769,8 @@ class DirectZarrIngestor(BaseIngestor):
         Called by the engine just before a staged run is promoted. The target
         has not been touched yet, so a refusal leaves it as it was. Catches
         what the window check cannot see before writing: serial runs, and rows
-        or channels a slot's writes leave out.
+        or channels a slot's writes leave out. A run outside a slot window
+        first merges the target's stored cells into such units where it can.
         """
         self._write_session().verify_promotion()
 
@@ -1703,7 +1782,9 @@ class DirectZarrIngestor(BaseIngestor):
         deletes from the target the ones it left all fill (zarr stores no
         object for them) and publishes the ``zarr.json`` documents under the
         session's authority over the target. It leaves alone the seeded chunks
-        of a time coordinate the target marks managed.
+        of a time coordinate the target marks managed. It puts each unit
+        `_refuse_incomplete_staged_units` merged only over the target object
+        that merge read.
         """
         return self._write_session().staged_promotion_units(
             time_coord_name=self._resolve_time_dim_name()
@@ -1765,17 +1846,26 @@ class DirectZarrIngestor(BaseIngestor):
             # Pods never write engine-owned arrays: the adapter verifies those
             # intents against the target and drops them from the writes.
             owned_intents, intents_to_write = adapter.split_engine_owned(ctx, intents)
+            slots_skipped = 0
+            if intents_to_write:
+                # Staged: the ledger and the writer must name one slot, whatever
+                # another batch later does to the array's extent.
+                intents_to_write = adapter.absolute_slots(str(store_uri), intents_to_write)
+                intents_to_write, slots_skipped = _drop_written_slots(session, intents_to_write)
+            # GenericZarr records a skipped timestamp the same way.
+            skip_metrics = {"timestamps_skipped": slots_skipped} if slots_skipped else {}
             if not intents_to_write:
                 adapter.require_engine_owned_slots(ctx, owned_intents)
                 return PipelineResult(
                     batch=batch,
                     outputs=OutputPaths(primary=str(store_uri)),
-                    metrics={**prep_metrics, "count": len(intents)},
+                    metrics={
+                        **prep_metrics,
+                        **({"zarr": skip_metrics} if skip_metrics else {}),
+                        "count": len(intents),
+                    },
                     success=True,
                 )
-            # Staged: the ledger and the writer must name one slot, whatever
-            # another batch later does to the array's extent.
-            intents_to_write = adapter.absolute_slots(str(store_uri), intents_to_write)
 
             strategy = IndexedRegionStrategy(
                 store_uri=store_uri,
@@ -1855,11 +1945,7 @@ class DirectZarrIngestor(BaseIngestor):
                 "zarr_region_write_concurrency",
                 1,
             )
-            zarr_write_empty_chunks = getattr(
-                concurrency_template_config,
-                "zarr_write_empty_chunks",
-                False,
-            )
+            zarr_write_empty_chunks = self._zarr_write_empty_chunks(ctx)
             zarr_unit_write_buffer = getattr(
                 concurrency_template_config,
                 "zarr_unit_write_buffer",
@@ -1893,7 +1979,7 @@ class DirectZarrIngestor(BaseIngestor):
             # reversing would let plugin prep silently clobber reported metrics.
             final_metrics = {
                 **prep_metrics,
-                "zarr": metrics,
+                "zarr": {**metrics, **skip_metrics},
                 "coverage": metrics.get("coverage", []),
                 "count": len(intents),
                 "storage_handled": write_mode_policy(write_mode).storage_handled_by_engine,

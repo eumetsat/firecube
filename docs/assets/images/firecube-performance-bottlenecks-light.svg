@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 372" width="1040" height="372" role="img" aria-labelledby="t d"><title id="t">Phases of one run and the setting that tunes each</title><desc id="d">A run reads source files, preprocesses them and writes the output. In staged mode it then uploads the output. The run summary measures each phase.</desc><style>
+text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328}
+.lab{font-size:19px;font-weight:700;text-anchor:middle}
+.sub{font-size:15px;text-anchor:middle;fill:#3b4652}
+.hint{font-size:14px;text-anchor:middle;fill:#5b6470}
+.mono{font-family:"DejaVu Sans Mono",ui-monospace,monospace;font-size:13.5px;text-anchor:middle;fill:#5b6470}
+.task{font-size:14px;font-weight:700;text-anchor:middle;fill:#c43e00}
+.bg{fill:#ffffff}
+.div{stroke:#c9ced4;stroke-width:1.2}
+.line{stroke:#5b6470;stroke-width:2.3;fill:none;marker-end:url(#ah)}
+.thin{stroke:#5b6470;stroke-width:1.7;fill:none;marker-end:url(#ah2)}
+.ah{fill:#5b6470}
+.blue{fill:#e8f1fb;stroke:#4f8bd6;stroke-width:2}
+.orange{fill:#fff4ed;stroke:#ff7043;stroke-width:2}
+.green{fill:#e3f4ea;stroke:#2f9d65;stroke-width:2}
+.yellow{fill:#fff8df;stroke:#d6a400;stroke-width:2}
+.violet{fill:#f3f1ff;stroke:#6f62d2;stroke-width:2}
+</style><defs><marker id="ah" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker><marker id="ah2" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs><rect class="bg" width="1040" height="372"/><rect class="blue" x="35" y="34" width="172" height="160" rx="12"/><text class="lab" x="121.0" y="72">Source files</text><text class="sub" x="121.0" y="98">discover, read</text><text class="hint" x="121.0" y="122">file count, bytes</text><rect class="orange" x="263" y="34" width="210" height="160" rx="12"/><text class="lab" x="368.0" y="72">Preprocess</text><text class="sub" x="368.0" y="98">parse, decode, shape</text><text class="mono" x="368.0" y="122">pipeline_workers</text><text class="mono" x="368.0" y="144">pipeline_batch_size</text><line class="div" x1="279" y1="160" x2="457" y2="160"/><text class="task" x="368.0" y="182">Speed Up Preprocessing</text><rect class="green" x="529" y="34" width="210" height="160" rx="12"/><text class="lab" x="634.0" y="72">Write</text><text class="sub" x="634.0" y="98">Zarr or Parquet</text><text class="hint" x="634.0" y="122">chunks, sharding</text><text class="hint" x="634.0" y="144">compression</text><line class="div" x1="545" y1="160" x2="723" y2="160"/><text class="task" x="634.0" y="182">Speed Up Zarr Writes</text><rect class="yellow" x="795" y="34" width="210" height="160" rx="12"/><text class="lab" x="900.0" y="72">Upload</text><text class="sub" x="900.0" y="98">staged mode only</text><text class="mono" x="900.0" y="122">upload_workers</text><text class="hint" x="900.0" y="144">network bandwidth</text><line class="div" x1="811" y1="160" x2="989" y2="160"/><text class="task" x="900.0" y="182">Speed Up Staged Upload</text><path class="line" d="M207 102H262"/><path class="line" d="M473 102H528"/><path class="line" d="M739 102H794"/><rect class="violet" x="263" y="256" width="476" height="76" rx="12"/><text class="lab" x="501.0" y="288">Measure the split</text><text class="sub" x="501.0" y="313">pipeline time, upload time, wait time, errors, files processed</text><path class="thin" d="M368.0 256V196"/><path class="thin" d="M634.0 256V196"/><path class="thin" d="M739 294.0H900.0V196"/></svg>

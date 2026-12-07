@@ -16,16 +16,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+import time
+from collections.abc import Callable, Generator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
-from firecube.core.controlplane._compact import load_current_state, read_compact_records
+from firecube.core.controlplane._checkpoint import CheckpointDamageError, Scope, touching_closed
 from firecube.core.controlplane._event_processor import (
     apply_events,
     record_from_event,
     record_to_chunk_info,
     sorted_complete_runs,
+)
+from firecube.core.controlplane._ledger import LayoutMode
+from firecube.core.controlplane._run_state import (
+    LedgerEntry,
+    RunState,
+    classify_entry,
+    deciding_entry,
+    ledger_run_state,
 )
 from firecube.core.controlplane.ranges import (
     normalize_index_ranges as _normalize_index_ranges,
@@ -33,12 +43,8 @@ from firecube.core.controlplane.ranges import (
 from firecube.core.controlplane.ranges import (
     subtract_index_ranges as _subtract_index_ranges,
 )
-from firecube.core.controlplane.repo_utils import (
-    deserialize_slot_group,
-    deserialize_slot_range,
-    parse_pod_run_id_slot,
-)
-from firecube.core.controlplane.types import CONTROL_DIRNAME, ChunkInfo, RunInfo
+from firecube.core.controlplane.repo_utils import parse_pod_run_id_slot
+from firecube.core.controlplane.types import CONTROL_DIRNAME, RunInfo, SpanInfo
 from firecube.core.errors import ManifestError
 from firecube.core.storage.uri import StorageUri
 
@@ -93,13 +99,31 @@ def _subtract_from_span_payload(record: dict[str, Any], overwrites: list[list[in
     payload["timestamps_written"] = sum(end - start + 1 for start, end in remaining)
 
 
+def _trimmed_copies(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy `records`, then trim each active span's copy by the overwrites recorded after it."""
+    copies = [
+        {**record, "span": dict(record["span"])}
+        if isinstance(record.get("span"), dict)
+        else dict(record)
+        for record in records
+    ]
+    _apply_overwrite_ranges_to_active_coverage({str(n): copy for n, copy in enumerate(copies)})
+    return copies
+
+
+def _group_scope(scope: Scope) -> Scope:
+    """The scope of every span of the group a touching scope asks about."""
+    assert scope.touching is not None
+    return Scope(group=scope.touching[0], spans_only=True, runs=False)
+
+
 def _run_entry_wal_order(entry: dict[str, Any]) -> tuple[float, str]:
     """Sort key placing run entries in the order their WAL segments were opened."""
     return (float(entry.get("started_at", 0.0) or 0.0), str(entry.get("run_id", "")))
 
 
 class ManifestProjection:
-    """Read WAL and compact-cache records through ManifestRepository's compatibility surface."""
+    """Read the records of runs and of the checkpoint through ManifestRepository."""
 
     def __init__(self, repo: Any) -> None:
         self._repo = repo
@@ -129,25 +153,26 @@ class ManifestProjection:
                 manifests.append(control_path.to_str())
         return sorted(set(manifests))
 
-    def parse_manifest(self, manifest_uri: str) -> Generator[ChunkInfo, None, None]:
+    def parse_manifest(self, manifest_uri: str) -> Generator[SpanInfo, None, None]:
         product = self._repo._product_from_manifest_uri(manifest_uri)
         yield from self.list_chunks(product=product, include_replaced=True)
 
-    def list_runs(
-        self,
-        *,
-        product: str,
-        status: str | None = None,
-        non_terminal: bool = False,
-    ) -> list[RunInfo]:
-        runs = [
-            self._run_info_from_entry(product, entry)
-            for entry in self._repo._list_run_entries(product)
-        ]
+    def list_runs(self, *, product: str, status: str | None = None) -> list[RunInfo]:
+        """List every run from `runs/`; in the ledger layout the ledger decides each state.
+
+        A run whose record is damaged keeps the damage reason in `error` even when the ledger
+        decides its state. The status `damaged` also matches such a run.
+        """
+        entries = self._repo._list_run_entries(product)
+        winning = self._repo._ledger_winners(product) if self._is_ledger(product) else None
+        runs = [self._run_info_from_entry(product, entry, winning=winning) for entry in entries]
         if status is not None:
-            runs = [run for run in runs if run.status == status]
-        if non_terminal:
-            runs = [run for run in runs if not run.is_terminal]
+            damaged_match = status == RunState.DAMAGED.value
+            runs = [
+                run
+                for run, entry in zip(runs, entries, strict=True)
+                if run.status == status or (damaged_match and classify_entry(entry).is_damaged)
+            ]
         return runs
 
     def list_chunks(
@@ -163,10 +188,17 @@ class ManifestProjection:
         time_min_after: str | None = None,
         time_max_before: str | None = None,
         time_overlaps: tuple[str, str] | None = None,
-        filter_fn: Callable[[ChunkInfo], bool] | None = None,
+        filter_fn: Callable[[SpanInfo], bool] | None = None,
         refuse_unparseable: bool = False,
-    ) -> list[ChunkInfo]:
-        chunks: list[ChunkInfo] = []
+        touching: tuple[str, int, int] | None = None,
+        before_pattern: list[SpanInfo] | None = None,
+    ) -> list[SpanInfo]:
+        """Return the records every filter admits, newest first.
+
+        `before_pattern` receives each record that every filter but `pattern` admits. A record
+        read from history goes there with its span coverage trimmed by later overwrites.
+        """
+        chunks: list[SpanInfo] = []
         unparseable: list[tuple[str, str, str]] = []
         time_fields = bool(time_min_after or time_max_before or time_overlaps)
         time_args = {
@@ -185,18 +217,33 @@ class ManifestProjection:
                 continue
             current_only = not include_replaced and status is None
             if current_only:
-                records = list(self._load_current_state(item).values())
+                group = (meta or {}).get("group")
+                scope = Scope(
+                    touching=touching,
+                    group=group if isinstance(group, str) and touching is None else None,
+                    spans_only=chunk_type == "span",
+                    runs=chunk_type == "run",
+                    time=time_overlaps,
+                )
+                records = list(self._load_current_state(item, scope=scope).values())
             else:
                 # ``include_replaced`` asks for the latest state of every key,
                 # not every WAL record: a replaced span otherwise appears twice
                 # (its active record and the "replaced" copy written later).
                 records = self._load_history_records(item, latest_per_key=include_replaced)
             control_uri = StorageUri.parse(self._repo._manifest_uri_for_product(item))
-            for record in records:
+            # The current state is trimmed already; history is not.
+            trimmed = (
+                _trimmed_copies(records)
+                if before_pattern is not None and not current_only
+                else None
+            )
+            for n, record in enumerate(records):
                 chunk = record_to_chunk_info(item, record, control_uri)
                 if chunk_type is None and chunk.chunk_type == "run":
                     continue
-                if pattern and not self._repo._matches_pattern(chunk.key, pattern):
+                matched = not pattern or self._repo._matches_pattern(chunk.key, pattern)
+                if not matched and before_pattern is None:
                     continue
                 if chunk_type and chunk.chunk_type != chunk_type:
                     continue
@@ -224,13 +271,23 @@ class ManifestProjection:
                     continue
                 if after and chunk.datetime <= after:
                     continue
+                # A record the pattern leaves out is never refused, only left out.
                 if (
                     time_fields
                     and refuse_unparseable
-                    and not self._passes_time_filters(chunk, **time_args, unparseable=unparseable)
+                    and not self._passes_time_filters(
+                        chunk, **time_args, unparseable=unparseable if matched else None
+                    )
                 ):
                     continue
-                chunks.append(chunk)
+                if before_pattern is not None:
+                    before_pattern.append(
+                        chunk
+                        if trimmed is None
+                        else record_to_chunk_info(item, trimmed[n], control_uri)
+                    )
+                if matched:
+                    chunks.append(chunk)
 
         self._repo._refuse_unparseable_spans(unparseable)
         chunks.sort(key=lambda c: c.timestamp, reverse=True)
@@ -238,7 +295,7 @@ class ManifestProjection:
 
     def _passes_time_filters(
         self,
-        chunk: ChunkInfo,
+        chunk: SpanInfo,
         *,
         time_min_after: str | None,
         time_max_before: str | None,
@@ -279,19 +336,102 @@ class ManifestProjection:
                 return False
         return not time_overlaps or self._repo._meta_time_overlaps(meta, *time_overlaps)
 
-    def _load_current_state(self, product: str) -> dict[str, dict[str, Any]]:
+    def _is_ledger(self, product: str) -> bool:
+        return self._repo._layout(product) is LayoutMode.LEDGER
+
+    def _load_current_state(
+        self, product: str, *, scope: Scope | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Project the current state: in the ledger layout, the runs in effect in number order.
+
+        A ledger store with a checkpoint starts from the blocks `scope` needs. It then folds
+        the entries after the checkpoint that `scope` needs. Without a checkpoint it folds
+        every entry, with `scope.touching` only those it needs. A store written before the
+        ledger replays every completed run. A ledger store's `schema.json` shows that
+        `.firecube/` exists, so only another store checks it.
+        """
         self._repo._ensure_bound()
         assert self._repo._fs is not None
-        current = load_current_state(
-            product,
-            product_control_exists_fn=self._repo._product_control_exists,
-            list_run_entries_fn=self._repo._list_run_entries,
-            read_run_events_fn=self._repo._read_run_events,
-            fs=self._repo._fs,
-            resolver=self._repo._resolver,
-            log=self._repo.log,
+        scope = scope or Scope()
+        if self._is_ledger(product):
+            # A touching question that falls back to its group reads at the same head.
+            with self._repo.read_scope():
+                return self._load_ledger_state(product, scope)
+        if not self._repo._product_control_exists(product):
+            return {}
+        return _apply_overwrite_ranges_to_active_coverage(self._replay_completed_runs(product))
+
+    def _load_ledger_state(self, product: str, scope: Scope) -> dict[str, dict[str, Any]]:
+        """Project the current state of a ledger store for `scope`.
+
+        A touching question whose spans an unread entry or block may change reads every
+        span of its group instead. A bucket that turns out damaged while the tail is folded
+        makes the question replay.
+        """
+        loaded = self._repo.checkpoint_state(product, scope)
+        if loaded is not None:
+            folded = loaded.records
+            try:
+                for entry in loaded.tail:
+                    events = self._repo._read_entry_events(product, entry)
+                    if loaded.folds(entry, events, folded):
+                        apply_events(folded, events, self._repo.log)
+            except CheckpointDamageError as exc:
+                self._repo.log.warning("Checkpoint not used; the question replays: %s", exc)
+                return self._replay_ledger_state(product, scope)
+            if scope.touching is not None and not touching_closed(
+                folded, scope.touching, loaded.skipped, loaded
+            ):
+                return self._load_ledger_state(product, _group_scope(scope))
+            return _apply_overwrite_ranges_to_active_coverage(folded)
+        return self._replay_ledger_state(product, scope)
+
+    def _replay_ledger_state(self, product: str, scope: Scope) -> dict[str, dict[str, Any]]:
+        """Fold the entries in effect up to the head, with `scope.touching` those it needs."""
+        folded: dict[str, dict[str, Any]] = {}
+        skipped: list[LedgerEntry] = []
+        for run_entry in self._repo._effective_run_entries(
+            product, scope.touching, skipped=skipped
+        ):
+            apply_events(folded, self._repo._read_run_events(product, run_entry), self._repo.log)
+        if scope.touching is not None and not touching_closed(folded, scope.touching, skipped):
+            return self._replay_ledger_state(product, _group_scope(scope))
+        return _apply_overwrite_ranges_to_active_coverage(folded)
+
+    def _replay_completed_runs(self, product: str) -> dict[str, dict[str, Any]]:
+        """Fold every completed run of a store written before the ledger.
+
+        Runs apply by `(completed_at, run_id)`. Their segments are read in parallel, at most
+        eight at a time, and applied in that order.
+        """
+        started = time.time()
+        complete = [
+            entry
+            for entry in self._repo._projected_run_entries(product)
+            if classify_entry(entry).is_complete
+        ]
+        ordered = sorted_complete_runs(complete)
+        current: dict[str, dict[str, Any]] = {}
+        if len(ordered) <= 1:
+            for run_entry in ordered:
+                apply_events(
+                    current, self._repo._read_run_events(product, run_entry), self._repo.log
+                )
+        else:
+            # IO-bound reads in parallel; the upsert order is the sort order.
+            with ThreadPoolExecutor(max_workers=min(len(ordered), 8)) as executor:
+                futures = [
+                    executor.submit(self._repo._read_run_events, product, run_entry)
+                    for run_entry in ordered
+                ]
+                # A damaged run aborts the whole load: result() raises its error.
+                replayed = [future.result() for future in futures]
+            for events in replayed:
+                apply_events(current, events, self._repo.log)
+        self._repo.log.debug(
+            "Replayed %d runs of %s in %.2fs", len(ordered), product, time.time() - started
         )
-        return _apply_overwrite_ranges_to_active_coverage(current)
+        return current
 
     def _load_history_records(
         self, product: str, *, latest_per_key: bool = False
@@ -299,61 +439,57 @@ class ManifestProjection:
         """Return keyed WAL records for ``product`` sorted by record timestamp.
 
         With ``latest_per_key`` only the last record per key survives, in WAL
-        order (run entries by ``started_at`` then event order), mirroring the
-        upsert-by-key invariant of `apply_events`. WAL order, not the record
-        timestamp, decides: a replacement record carries the caller-supplied
-        replacement time, which need not be later than the active record's.
+        order (run entries by ``started_at`` then event order), and a span a
+        replacement event replaced is marked so, as `apply_events` does. WAL order, not the
+        record timestamp, decides: a replacement record carries the caller-supplied
+        replacement time, which need not be later than the active record's. A damaged run
+        is refused or left out as `_projected_run_entries` says.
         """
         if not self._repo._product_control_exists(product):
             return []
-        run_entries = self._repo._list_run_entries(product)
+        run_entries = self._repo._projected_run_entries(product)
         if latest_per_key:
             run_entries = sorted(run_entries, key=_run_entry_wal_order)
         events: list[dict[str, Any]] = []
         latest: dict[str, dict[str, Any]] = {}
         for run_entry in run_entries:
             for event in self._repo._read_run_events(product, run_entry):
+                if latest_per_key:
+                    # Upsert by key, and mark the spans a replacement event replaced.
+                    apply_events(latest, [event], self._repo.log)
+                    continue
                 record = record_from_event(event, self._repo.log)
                 key = record.get("key")
                 if not key:
                     continue
-                if latest_per_key:
-                    latest[str(key)] = record
-                else:
-                    events.append(record)
+                events.append(record)
         if latest_per_key:
             events = list(latest.values())
         events.sort(key=lambda item: float(item.get("timestamp", 0.0) or 0.0))
         return events
 
-    def _project_records_from_runs(
+    def _run_info_from_entry(
         self,
-        run_entries: list[dict[str, Any]],
+        product: str,
+        payload: dict[str, Any],
         *,
-        completed_before: float | None = None,
-    ) -> dict[str, dict[str, Any]]:
-        current: dict[str, dict[str, Any]] = {}
-        eligible = [entry for entry in run_entries if str(entry.get("status", "")) == "complete"]
-        if completed_before is not None:
-            eligible = [
-                entry
-                for entry in eligible
-                if float(entry.get("completed_at", 0.0) or 0.0) <= completed_before
-            ]
-        for run_entry in sorted_complete_runs(eligible):
-            product = str(run_entry.get("product", "")) or ""
-            apply_events(current, self._repo._read_run_events(product, run_entry), self._repo.log)
-        return _apply_overwrite_ranges_to_active_coverage(current)
+        winning: Mapping[tuple[str, str | None], LedgerEntry] | None = None,
+    ) -> RunInfo:
+        """Project a run entry through the classifier; a damaged entry gives a damaged run.
 
-    def _read_compact_records(self, latest: dict[str, Any]) -> list[dict[str, Any]]:
-        self._repo._ensure_bound()
-        assert self._repo._fs is not None
-        return read_compact_records(latest, fs=self._repo._fs)
-
-    def _run_info_from_entry(self, product: str, payload: dict[str, Any]) -> RunInfo:
+        With `winning`, the winning ledger entries, the ledger decides the state and
+        `ledger_number` names the entry that numbers the run; without, it is None.
+        """
+        record = classify_entry(payload)
         run_id = str(payload.get("run_id", ""))
-        slot_range = deserialize_slot_range(payload.get("slot_range"))
-        slot_group = deserialize_slot_group(payload.get("slot_group"))
+        state = record.state
+        ledger_number: int | None = None
+        if winning is not None:
+            attempt = payload.get("attempt")
+            state = ledger_run_state(record, attempt, winning, run_id=run_id)
+            entry = deciding_entry(record, attempt, winning, run_id=run_id)
+            ledger_number = entry.n if entry is not None else None
+        slot_range, slot_group = record.slot_range, record.slot_group
         if slot_range is None or slot_group is None:
             parsed_range, parsed_group = parse_pod_run_id_slot(run_id)
             if slot_range is None and parsed_range is not None:
@@ -364,27 +500,22 @@ class ManifestProjection:
                 slot_range = parsed_range
             if slot_group is None and parsed_group is not None:
                 slot_group = parsed_group
+        threshold = record.stale_threshold_s
         return RunInfo(
             product=product,
             run_id=run_id,
-            status=str(payload.get("status", "unknown")),
+            status=state.value,
             run_dir=str(payload.get("run_dir", "")),
             run_uri=str(payload.get("run_uri", "")),
-            started_at=float(payload.get("started_at", 0.0) or 0.0),
-            updated_at=float(payload.get("updated_at", 0.0) or 0.0),
-            completed_at=(
-                float(payload.get("completed_at", 0.0) or 0.0)
-                if payload.get("completed_at") is not None
-                else None
-            ),
-            events=int(payload.get("events", 0) or 0),
-            parts=int(payload.get("parts", 0) or 0),
-            error=payload.get("error"),
-            stale_threshold_s=int(
-                payload.get("run_stale_threshold_s", self._repo.run_stale_threshold_s)
-                or self._repo.run_stale_threshold_s
-            ),
+            started_at=record.started_at,
+            updated_at=record.updated_at,
+            completed_at=record.completed_at,
+            events=record.events,
+            parts=record.parts,
+            error=record.reason if record.is_damaged else payload.get("error"),
+            stale_threshold_s=self._repo.run_stale_threshold_s if threshold is None else threshold,
             slot_range=slot_range,
             slot_group=slot_group,
-            timestamps_skipped=int(payload.get("timestamps_skipped", 0) or 0),
+            timestamps_skipped=record.timestamps_skipped,
+            ledger_number=ledger_number,
         )

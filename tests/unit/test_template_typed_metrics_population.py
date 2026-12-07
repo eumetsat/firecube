@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     OutputPaths,
     PipelineBatch,
     PipelineMetrics,

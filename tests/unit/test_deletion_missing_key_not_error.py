@@ -24,17 +24,18 @@ etc.) must still surface and block span replacement.
 
 from __future__ import annotations
 
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from firecube.core.controlplane.deletion import DeletionEngine
-from firecube.core.controlplane.types import ChunkInfo
+from firecube.core.controlplane.types import SpanInfo
 from tests.helpers.storage import make_test_binding
 
 
-def _make_span(product: str = "my_product") -> ChunkInfo:
-    return ChunkInfo(
+def _make_span(product: str = "my_product") -> SpanInfo:
+    return SpanInfo(
         key=f"span_{product}_b1_F120",
         product=product,
         chunk_type="span",
@@ -53,10 +54,11 @@ def _make_span(product: str = "my_product") -> ChunkInfo:
 
 
 def _make_engine_with_mocked_repo(tmp_path):
-    from firecube.core.controlplane.repo import ManifestRepository
+    from firecube.core.controlplane import ChunkManager
 
     binding = make_test_binding(tmp_path)
-    repo = ManifestRepository(binding=binding, workspace=tmp_path)
+    manager = ChunkManager(binding=binding, workspace=tmp_path)
+    repo = manager.repo
 
     repo.list_claims = MagicMock(return_value=[])
     repo.acquire_claim = MagicMock()
@@ -64,9 +66,9 @@ def _make_engine_with_mocked_repo(tmp_path):
     repo.record_maintenance_started = MagicMock()
     repo.record_maintenance_completed = MagicMock()
     repo.record_maintenance_failed = MagicMock()
-    repo.mark_chunks_replaced = MagicMock()
+    repo._wal_writer.record_span_removals = MagicMock()
 
-    return DeletionEngine(repo)
+    return DeletionEngine(manager)
 
 
 @pytest.mark.unit
@@ -101,7 +103,9 @@ def test_missing_chunk_key_treated_as_absent(tmp_path):
     assert result["errors"] == [], f"Expected no errors, got: {result['errors']}"
     assert result["deleted_spans"] == 1
     assert result["deleted_keys"] == 0
-    engine.repo.mark_chunks_replaced.assert_called_once()  # type: ignore[attr-defined] # mock method
+    recorded = cast(MagicMock, engine.repo._wal_writer.record_span_removals)
+    recorded.assert_called_once()
+    assert recorded.call_args.kwargs["removals"] == {span.key: None}
 
 
 @pytest.mark.unit
@@ -136,4 +140,4 @@ def test_real_error_still_fails(tmp_path):
     assert result["errors"], "Expected errors for PermissionError, got none"
     assert any("access denied" in e for e in result["errors"])
     assert result["deleted_spans"] == 0
-    engine.repo.mark_chunks_replaced.assert_not_called()  # type: ignore[attr-defined] # mock method
+    cast(MagicMock, engine.repo._wal_writer.record_span_removals).assert_not_called()

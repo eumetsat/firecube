@@ -1,9 +1,8 @@
 # Exceptions
 
-This reference covers the error types exported from `firecube.sdk`.
-Ingestor-layer errors inherit from `IngestorError`. `ManifestError`,
-`SchemaDriftError`, and `StorageError` are shared error types that
-`firecube.sdk` re-exports.
+This reference covers the error types exported from `firecube.plugin_sdk`. A plugin raises or catches these errors. Ingestor-layer errors inherit from `IngestorError`. `ManifestError`, `SchemaDriftError`, and `StorageError` are shared error types that `firecube.plugin_sdk` re-exports.
+
+The errors that a call of `firecube.Product` raises are on the [Errors](errors.md) page.
 
 `ExtentUnknownError` is the core resolver error raised when a regular axis has
 no fixed extent.
@@ -15,7 +14,7 @@ the same unbounded-axis case.
 `NoDiscoveredItemsError` are raised during `IrregularTimeAxis(values=AUTO)`
 discovery.
 
-{{ render_api_summary("firecube.sdk", [
+{{ render_api_summary("firecube.plugin_sdk", [
     "IngestorError",
     "ConfigurationError",
     "ExtentUnknownError",
@@ -35,50 +34,51 @@ discovery.
 
 ## Ingestor Errors
 
-::: firecube.sdk.IngestorError
+::: firecube.plugin_sdk.IngestorError
 
-::: firecube.sdk.ConfigurationError
+::: firecube.plugin_sdk.ConfigurationError
 
-::: firecube.sdk.ExtentUnknownError
+::: firecube.plugin_sdk.ExtentUnknownError
 
-::: firecube.sdk.UnboundedAxisError
+::: firecube.plugin_sdk.UnboundedAxisError
 
-::: firecube.sdk.SchemaSizeMismatchError
+::: firecube.plugin_sdk.SchemaSizeMismatchError
 
-::: firecube.sdk.ResumeConflictError
+::: firecube.plugin_sdk.ResumeConflictError
 
-::: firecube.sdk.RangeOverlapError
+::: firecube.plugin_sdk.RangeOverlapError
 
-::: firecube.sdk.WriteIntentRangeError
+::: firecube.plugin_sdk.WriteIntentRangeError
 
 ## Irregular Axis Discovery Errors
 
 These errors are raised when `IrregularTimeAxis(values=AUTO)` discovery fails.
 All three inherit from `ConfigurationError`.
 
-::: firecube.sdk.MissingIrregularCoordinateError
+::: firecube.plugin_sdk.MissingIrregularCoordinateError
 
-::: firecube.sdk.DuplicateIrregularCoordinateError
+::: firecube.plugin_sdk.DuplicateIrregularCoordinateError
 
-::: firecube.sdk.NoDiscoveredItemsError
+::: firecube.plugin_sdk.NoDiscoveredItemsError
 
 ## Shared Errors
 
-::: firecube.sdk.ManifestError
+::: firecube.plugin_sdk.ManifestError
 
-::: firecube.sdk.SchemaDriftError
+::: firecube.plugin_sdk.SchemaDriftError
 
-::: firecube.sdk.StorageError
+::: firecube.plugin_sdk.StorageError
 
 ## IndexedWrite Compilation Errors
 
 `IndexedWriteCompilationError` is raised when the engine cannot map an
 `IndexedWrite.coordinate` to a slot index at compile time.
 
-::: firecube.sdk.IndexedWriteCompilationError
+::: firecube.plugin_sdk.IndexedWriteCompilationError
 
 ## See Also
 
-- [Discovery failure modes](parallelism.md#firecube.sdk.TimeAxis.discovered)
-- [`build_write_intents`](templates.md#firecube.sdk.DirectZarrIngestor.build_write_intents)
+- [Errors](errors.md)
+- [Discovery failure modes](index-specification.md#firecube.plugin_sdk.TimeAxis.discovered)
+- [`build_write_intents`](templates.md#firecube.plugin_sdk.DirectZarrIngestor.build_write_intents)
 - [Declare The Schema And Index](../guides/plugins/direct-zarr.md)

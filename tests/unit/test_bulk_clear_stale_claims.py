@@ -385,7 +385,7 @@ def test_concurrent_all_stale_clears_are_idempotent(
     operator A is about to retire the 5th stale claim (``release_claim_if_unchanged``),
     operator B's full sweep runs first, then A resumes.
 
-    Operator B's ``list_stale_claims`` is captured up-front so its preview
+    Operator B's ``stale_claims`` is captured up-front so its preview
     holds all 10 stale claims — as it would if both operators listed at nearly
     the same wall time in a real race. The mutation-time re-check inside each
     sweep is what must actually keep the sweeps idempotent.
@@ -415,7 +415,7 @@ def test_concurrent_all_stale_clears_are_idempotent(
         for d in stale_domains
     ]
 
-    cached_b_preview = manager_b.list_stale_claims(product=product)
+    cached_b_preview = manager_b.stale_claims(product=product)
     assert len(cached_b_preview) == n_stale
     assert sorted(c.domain for c in cached_b_preview) == sorted(d.identifier for d in stale_domains)
 

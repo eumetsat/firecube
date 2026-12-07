@@ -22,7 +22,7 @@ import pytest
 import zarr
 
 from firecube.core.zarr import validation
-from firecube.sdk import FIRECUBE_STATIC_WRITTEN_ATTR, compare_zarr_stores
+from firecube.plugin_sdk import FIRECUBE_STATIC_WRITTEN_ATTR, compare_zarr_stores
 from tests.helpers.rows import table_row
 
 pytestmark = pytest.mark.unit

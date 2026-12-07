@@ -37,7 +37,6 @@ by the staged-mode template-agnostic seeding plan (T1).
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, ClassVar
@@ -49,7 +48,7 @@ import pytest
 import xarray as xr
 import zarr
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     GenericParquetIngestor,
@@ -442,6 +441,7 @@ def test_staged_hook_does_not_fire_for_non_zarr_outputs(tmp_path: Path) -> None:
 @pytest.mark.parametrize(("ingestor_cls", "product_filename"), _TEMPLATE_PARAMS)
 def test_staged_mode_strict_failure_surface_preserved(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     ingestor_cls: type,
     product_filename: str,
 ) -> None:
@@ -505,16 +505,8 @@ def test_staged_mode_strict_failure_surface_preserved(
     construction, so the same strict-mode failure surface must now apply to
     both Zarr templates.
     """
-    import os
-
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        pytest.skip(
-            "chmod(0o000) I/O denial is ineffective for the root user "
-            "(CI runners run as root), so the strict-mode seeding failure "
-            "cannot be injected this way."
-        )
-
     from firecube.ingestor.runtime.engine import PipelineFailedBatchesError
+    from firecube.ingestor.runtime.zarr import staged_metadata
 
     # Run A populates the final target with valid Zarr metadata that Run B
     # will (attempt to) seed from. This step must succeed for both templates.
@@ -539,35 +531,51 @@ def test_staged_mode_strict_failure_surface_preserved(
         "cannot inject the strict-mode seeding failure surface."
     )
 
-    original_mode = group_metadata.stat().st_mode
-    try:
-        group_metadata.chmod(0o000)
+    # The v2-refusal guard reads every metadata document, this one included,
+    # before seeding, so a chmod would fail in the guard. The denial is
+    # injected in the filesystem the seeding helper sees, for this path only.
+    seed_group: Any = staged_metadata._seed_group_via_session
 
-        # Run B requests strict-mode resume; the chmod denial must surface as
-        # a PipelineFailedBatchesError carrying the StagedMetadataError text.
-        with pytest.raises(PipelineFailedBatchesError) as exc_info:
-            _run_staged_ingest(
-                ingestor_cls,
-                tmp_path,
-                product_filename=product_filename,
-                ts_iso=_T2,
-                sentinel=_SENTINEL_B,
-                resume_existing=True,
-            )
+    class _DenyingFs:
+        def __init__(self, fs: Any) -> None:
+            self._fs = fs
 
-        err_str = str(exc_info.value).lower()
-        # Both StagedMetadataError message templates contain "staged metadata"
-        # (staged_metadata.py:78 group-level wrap; staged_metadata.py:128
-        # per-file wrap). Matching on this substring proves the inner
-        # StagedMetadataError text was carried through generic.py:272 and
-        # engine.py:608 without being swallowed.
-        assert "staged metadata" in err_str, (
-            f"Expected 'staged metadata' substring in failure message, got: {exc_info.value!r}"
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._fs, name)
+
+        def open(self, uri: Any, *args: Any, **kwargs: Any) -> Any:
+            if uri.path.endswith("/data/zarr.json"):
+                raise PermissionError(13, "Permission denied", uri.path)
+            return self._fs.open(uri, *args, **kwargs)
+
+    class _Session:
+        def __init__(self, session: Any) -> None:
+            self._session = session
+
+        def fs(self) -> Any:
+            return _DenyingFs(self._session.fs())
+
+    def deny_group_read(*, session: Any, **kwargs: Any) -> None:
+        seed_group(session=_Session(session), **kwargs)
+
+    monkeypatch.setattr(staged_metadata, "_seed_group_via_session", deny_group_read)
+
+    # Run B requests strict-mode resume; the denial must surface as
+    # a PipelineFailedBatchesError carrying the StagedMetadataError text.
+    with pytest.raises(PipelineFailedBatchesError) as exc_info:
+        _run_staged_ingest(
+            ingestor_cls,
+            tmp_path,
+            product_filename=product_filename,
+            ts_iso=_T2,
+            sentinel=_SENTINEL_B,
+            resume_existing=True,
         )
 
-    finally:
-        # Restore the file mode so pytest's tmp_path cleanup can delete the
-        # final target; suppress FileNotFoundError if the file vanished
-        # between chmod and restore.
-        with contextlib.suppress(FileNotFoundError):
-            group_metadata.chmod(original_mode)
+    err_str = str(exc_info.value).lower()
+    # Both StagedMetadataError message templates contain "staged metadata".
+    # Matching on it proves the inner StagedMetadataError text was carried
+    # through the generic template and the engine without being swallowed.
+    assert "staged metadata" in err_str, (
+        f"Expected 'staged metadata' substring in failure message, got: {exc_info.value!r}"
+    )

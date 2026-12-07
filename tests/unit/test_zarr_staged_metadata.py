@@ -17,11 +17,14 @@
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import boto3
 import pytest
 
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 from firecube.core.storage.session import StorageSession
 from firecube.ingestor.runtime.zarr.staged_metadata import (
     StagedMetadataError,
@@ -29,6 +32,7 @@ from firecube.ingestor.runtime.zarr.staged_metadata import (
     seed_staged_store_metadata,
 )
 from tests.helpers.storage import assert_no_fsspec_bypass, make_local_session
+from tests.unit._helpers.counting_fs import CountingMotoServer, count_driver_requests
 
 
 def _make_zarr_store(base: Path, group: str, array: str, shape: list[int]) -> None:
@@ -702,3 +706,128 @@ def test_concurrent_seed_never_replaces_a_document_a_writer_changed(tmp_path):
     assert stored["attributes"].get("firecube_static_written") is True, (
         "seeder A replaced the document the writer had stamped"
     )
+
+
+@pytest.mark.parametrize("groups", [None, [""]], ids=["discovery", "root_group_seed"])
+def test_staged_list_staged_seed_lists_no_name_under_the_control_plane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, groups: list[str] | None
+) -> None:
+    """Staged group discovery and the seed of a root group do not list `.firecube/`."""
+    final = tmp_path / "final.zarr"
+    _make_zarr_store(final, "G", "val", [50, 3])
+    claims = final / ".firecube" / "claims"
+    claims.mkdir(parents=True)
+    for index in range(5):
+        (claims / f"{index:064x}.json").write_text("{}")
+    log = count_driver_requests(monkeypatch, FsspecFilesystem, FsspecAtomicWriter, root=tmp_path)
+
+    seed_staged_store_metadata(
+        temp_store_uri=str(tmp_path / "temp.zarr"),
+        final_target_uri=str(final),
+        groups=groups,
+        session=make_local_session(str(final)),
+    )
+
+    names = [name for _method, listed in log.listed for name in listed]
+    assert any(name.endswith("/G/val/zarr.json") for name in names), names
+    assert [name for name in names if "/.firecube/" in name] == []
+
+
+@pytest.mark.parametrize("groups", [None, [""]], ids=["discovery", "root_group_seed"])
+def test_staged_list_obstore_seed_lists_no_name_under_the_control_plane(
+    tmp_path: Path, groups: list[str] | None
+) -> None:
+    """On s3 through obstore the seed lists no name under `.firecube/`, at 5 and at 50 claim records."""
+    local = tmp_path / "local.zarr"
+    _make_zarr_store(local, "G", "val", [50, 3])
+    document = (local / "G" / "val" / "zarr.json").read_bytes()
+    under_control_plane: dict[int, list[str]] = {}
+    for records in (5, 50):
+        with CountingMotoServer() as server:
+            bucket = f"b{uuid.uuid4().hex[:12]}"
+            client = boto3.client(
+                "s3",
+                endpoint_url=server.endpoint,
+                aws_access_key_id="testing",
+                aws_secret_access_key="testing",
+                region_name="us-east-1",
+            )
+            client.create_bucket(Bucket=bucket)
+            client.put_object(Bucket=bucket, Key="p.zarr/G/val/zarr.json", Body=document)
+            for index in range(records):
+                client.put_object(
+                    Bucket=bucket, Key=f"p.zarr/.firecube/claims/{index:064x}.json", Body=b"{}"
+                )
+            server.clear()
+            session = StorageSession(server.binding(bucket, "p.zarr", driver="obstore"))
+
+            seed_staged_store_metadata(
+                temp_store_uri=str(tmp_path / f"temp{records}.zarr"),
+                final_target_uri=f"s3://{bucket}/p.zarr",
+                groups=groups,
+                session=session,
+            )
+
+            names = [name for _prefix, _delimiter, named in server.listings for name in named]
+        assert "p.zarr/G/val/zarr.json" in names, names
+        under_control_plane[records] = [name for name in names if ".firecube/" in name]
+    assert under_control_plane == {5: [], 50: []}
+
+
+@pytest.mark.parametrize("failure", ["direct_uri_unresolved", "metadata_copy_failed"])
+def test_a_failed_staged_seeding_stops_the_run_and_leaves_the_target_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A swallowed seeding error published a time coordinate whose metadata disagrees with its chunk."""
+    import importlib
+    import sys
+
+    from click.testing import CliRunner
+
+    from firecube.cli.main import cli
+    from firecube.ingestor.errors import ConfigurationError
+    from firecube.ingestor.registry import loader
+    from firecube.ingestor.runtime import base
+    from firecube.ingestor.runtime.zarr import staged_metadata
+    from tests.integration.test_staged_write_resume import data_objects
+
+    # Other test modules reload this plugin module and restore the registry's old class afterwards.
+    # That class then asserts against a config class its module no longer holds. Register the live one.
+    live_plugin = importlib.import_module("regular_axis_test_plugin")
+    monkeypatch.setitem(
+        loader.AVAILABLE_INGESTORS, "regular_axis_calendar", live_plugin.RegularAxisCalendarIngestor
+    )
+    target = tmp_path / "dz.zarr"
+    argv = ["--target", target.as_uri(), "--product-name", "regular_axis_calendar"]
+    argv += ["--storage-type", "local", "--storage-driver", "fsspec", "--write-mode", "staged"]
+    argv += ["--option", "no_progress=true", "--option", "calendar=standard"]
+    argv += ["--option", "slot_count=90"]
+    preallocated = CliRunner().invoke(cli, ["zarr", "preallocate", "regular_axis_calendar", *argv])
+    assert preallocated.exit_code == 0, preallocated.output
+    before = data_objects(target)
+    fired: list[str] = []
+
+    def fail_seeding(*_args, **_kwargs):
+        fired.append(failure)
+        raise OSError(104, "Connection reset by peer (injected)")
+
+    if failure == "metadata_copy_failed":
+        monkeypatch.setattr(staged_metadata, "seed_staged_store_metadata", fail_seeding)
+    else:
+        resolve = base.BaseIngestor.resolve_output_uri
+
+        def resolve_or_fail(self, ctx, write_mode="direct"):
+            if write_mode == "direct" and sys._getframe(1).f_code.co_name == (
+                "seed_staged_metadata_pre_batch"
+            ):
+                fired.append(failure)
+                raise ConfigurationError("direct output URI does not resolve (injected)")
+            return resolve(self, ctx, write_mode)
+
+        monkeypatch.setattr(base.BaseIngestor, "resolve_output_uri", resolve_or_fail)
+
+    ingested = CliRunner().invoke(cli, ["ingest", "regular_axis_calendar", *argv])
+
+    assert fired, "the injected seeding failure was not reached"
+    assert ingested.exit_code != 0, "exit 0: the run published after its seeding failed"
+    assert data_objects(target) == before

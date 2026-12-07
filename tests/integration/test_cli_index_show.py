@@ -28,8 +28,8 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from firecube.cli import index as index_cli
 from firecube.cli.main import cli
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.product_label import stamp_product_label
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
@@ -139,8 +139,13 @@ def test_show_populated_cube_returns_human_readable_output(
     cube.mkdir()
     record = _seed_record(cube)
     labels: list[str] = []
-    real = index_cli._manager
-    monkeypatch.setattr(index_cli, "_manager", lambda t, p: labels.append(p) or real(t, p))
+    real = ChunkManager.find_index_record
+
+    def spy(self: ChunkManager, *, product: str) -> ResolvedIndexRecord | None:
+        labels.append(product)
+        return real(self, product=product)
+
+    monkeypatch.setattr(ChunkManager, "find_index_record", spy)
 
     result = CliRunner().invoke(cli, _show_args(cube))
 
@@ -193,7 +198,7 @@ def test_show_unlabelled_store_refuses_with_adopt_recovery_command(tmp_path: Pat
 
     assert result.exit_code == 2, f"stdout={result.stdout!r} stderr={result.stderr!r}"
     assert "records no product label" in result.stderr
-    assert "firecube migrate adopt --target" in result.stderr
+    assert "firecube adopt --target" in result.stderr
     assert "--product-name <label>" in result.stderr
 
 

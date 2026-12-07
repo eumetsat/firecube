@@ -123,7 +123,7 @@ cover empty, partial, and malformed input.
 
 from importlib.metadata import entry_points
 
-from firecube.sdk import discover_ingestors
+from firecube.plugin_sdk import discover_ingestors
 
 from {import_name} import {class_name}
 

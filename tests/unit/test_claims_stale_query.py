@@ -68,17 +68,17 @@ def _write_claim(
     return claim_path
 
 
-def test_list_stale_claims_returns_empty_list_when_claims_dir_is_empty(tmp_path: Path) -> None:
+def test_stale_claims_returns_empty_list_when_claims_dir_is_empty(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     product = "product.zarr"
 
     try:
-        assert manager.list_stale_claims(product=product) == []
+        assert manager.stale_claims(product=product) == ()
     finally:
         manager.close()
 
 
-def test_list_stale_claims_returns_only_stale_claims(tmp_path: Path) -> None:
+def test_stale_claims_returns_only_stale_claims(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     product = "product.zarr"
     now = time.time()
@@ -103,7 +103,7 @@ def test_list_stale_claims_returns_only_stale_claims(tmp_path: Path) -> None:
     )
 
     try:
-        stale_claims = manager.list_stale_claims(product=product)
+        stale_claims = manager.stale_claims(product=product)
 
         assert len(stale_claims) == 2
         assert {info.domain for info in stale_claims} == {
@@ -114,7 +114,7 @@ def test_list_stale_claims_returns_only_stale_claims(tmp_path: Path) -> None:
         manager.close()
 
 
-def test_list_stale_claims_excludes_boundary_fresh_claim(tmp_path: Path) -> None:
+def test_stale_claims_excludes_boundary_fresh_claim(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     product = "product.zarr"
     now = time.time()
@@ -127,12 +127,12 @@ def test_list_stale_claims_excludes_boundary_fresh_claim(tmp_path: Path) -> None
     )
 
     try:
-        assert manager.list_stale_claims(product=product) == []
+        assert manager.stale_claims(product=product) == ()
     finally:
         manager.close()
 
 
-def test_list_stale_claims_raises_on_malformed_json(tmp_path: Path) -> None:
+def test_stale_claims_raises_on_malformed_json(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     product = "product.zarr"
     claims_dir = _claims_dir(tmp_path, product)
@@ -146,6 +146,6 @@ def test_list_stale_claims_raises_on_malformed_json(tmp_path: Path) -> None:
 
     try:
         with pytest.raises(ControlPlaneCorruptionError):
-            manager.list_stale_claims(product=product)
+            manager.stale_claims(product=product)
     finally:
         manager.close()

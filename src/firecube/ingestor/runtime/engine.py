@@ -61,6 +61,7 @@ from firecube.ingestor.runtime.index_binding import (
 )
 from firecube.ingestor.runtime.parallel_evidence import log_filter_evidence
 from firecube.ingestor.runtime.telemetry import derive_pipeline_summary, result_totals
+from firecube.ingestor.runtime.zarr.stale_image import run_left_consolidated_image_stale
 from firecube.ingestor.types.context import (
     IngestResult,
     PipelineBatch,
@@ -90,14 +91,27 @@ class PipelineFailedBatchesError(FirecubeError, RuntimeError):
     Attributes:
         run_id: The run whose batches failed.
         failed: The failed batch results, in completion order.
+        first_failure: The `FirecubeError` of the earliest planned failed batch that kept one,
+            else `None`.
         not_attempted: How many batches the run halted before attempting.
+        batch_order: The planned batch ids in order; `first_failure` follows this order.
     """
 
     def __init__(
-        self, *, run_id: str, failed: Sequence[PipelineResult], not_attempted: int
+        self,
+        *,
+        run_id: str,
+        failed: Sequence[PipelineResult],
+        not_attempted: int,
+        batch_order: Sequence[str] = (),
     ) -> None:
         self.run_id = run_id
         self.failed = tuple(failed)
+        position = {batch_id: index for index, batch_id in enumerate(batch_order)}
+        by_batch_order = sorted(
+            self.failed, key=lambda res: position.get(res.batch.batch_id, len(position))
+        )
+        self.first_failure = next((res.failure for res in by_batch_order if res.failure), None)
         self.not_attempted = not_attempted
         super().__init__(
             _failed_batches_message(run_id=run_id, failed=self.failed, not_attempted=not_attempted)
@@ -840,6 +854,7 @@ class PipelineExecutor:
                 output_format=str(ctx.output_format or ""),
                 metrics={},
                 outputs=OutputPaths(primary=str(ctx.target)),
+                run_id=ctx.run_id,
             )
 
         runner = PipelineRunner()
@@ -907,7 +922,18 @@ class PipelineExecutor:
                     run_id=ctx.run_id or "unknown",
                     failed=failed,
                     not_attempted=len(state.batches_not_attempted),
+                    batch_order=[batch.batch_id for batch in state.batches],
                 )
+            # Engine-owned, after the plugin's aggregation, so no override can drop it.
+            if run_left_consolidated_image_stale(ctx, state.results):
+                zarr_metrics = merged_metrics.setdefault("zarr", {})
+                if not isinstance(zarr_metrics, dict):
+                    self._log.warning(
+                        "Plugin '%s' returned non-mapping zarr metrics; replacing with engine-owned zarr map.",
+                        host.name,
+                    )
+                    zarr_metrics = merged_metrics["zarr"] = {}
+                zarr_metrics["stale_consolidated_image"] = True
 
             # Prefer remote path from results if any
             output_path = None
@@ -975,6 +1001,7 @@ class PipelineExecutor:
                 metrics=merged_metrics,
                 outputs=merged_outputs,
                 spans_recorded=True,
+                run_id=ctx.run_id,
             )
 
     def complete_output(

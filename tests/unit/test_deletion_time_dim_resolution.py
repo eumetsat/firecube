@@ -31,8 +31,7 @@ import pytest
 
 from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.controlplane.deletion import DeletionEngine
-from firecube.core.controlplane.repo import ManifestRepository
-from firecube.core.controlplane.types import STATE_DELETED_BY_FIRECUBE, ChunkInfo
+from firecube.core.controlplane.types import STATE_DELETED_BY_FIRECUBE, SpanInfo
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
@@ -79,18 +78,15 @@ def _make_store(
 
 
 def _engine(tmp_path: Path) -> DeletionEngine:
-    repo = ManifestRepository(
-        binding=make_test_binding(tmp_path, product=PRODUCT),
-        workspace=tmp_path,
-    )
-    return DeletionEngine(repo)
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product=PRODUCT), workspace=tmp_path)
+    return DeletionEngine(manager)
 
 
 def _span(
     *,
     time_dim_name: str | None = None,
     state_array: str | None = None,
-) -> ChunkInfo:
+) -> SpanInfo:
     spec: dict[str, Any] = {
         "arrays": ["data/counts"],
         "time_index_ranges": [[0, 0]],
@@ -100,7 +96,7 @@ def _span(
         spec["time_dim_name"] = time_dim_name
     if state_array is not None:
         spec["state_array"] = state_array
-    return ChunkInfo(
+    return SpanInfo(
         key="span_run1_b1_data",
         product=PRODUCT,
         chunk_type="span",
@@ -112,7 +108,7 @@ def _span(
     )
 
 
-def _delete(engine: DeletionEngine, span: ChunkInfo, **kwargs: Any) -> dict[str, Any]:
+def _delete(engine: DeletionEngine, span: SpanInfo, **kwargs: Any) -> dict[str, Any]:
     return engine.delete_spans(
         [span],
         dry_run=False,
@@ -256,7 +252,7 @@ class TestTimeDimNameWalRoundTrip:
             meta={"plugin": "test"},
             status="complete",
         )
-        spans = manager.list_chunks(product="prod", chunk_type="span")
+        spans = manager.list_spans(product="prod", chunk_type="span")
         assert len(spans) == 1
         record = spans[0].record
         assert isinstance(record, dict)
@@ -316,8 +312,8 @@ class TestDeletedKeysCounterSemantics:
         return store_root
 
     @staticmethod
-    def _span_range(end: int) -> ChunkInfo:
-        return ChunkInfo(
+    def _span_range(end: int) -> SpanInfo:
+        return SpanInfo(
             key="span_run1_b1_data",
             product=PRODUCT,
             chunk_type="span",

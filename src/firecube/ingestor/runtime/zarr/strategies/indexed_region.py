@@ -253,7 +253,8 @@ class IndexedRegionStrategy:
 
         Returns:
             Write metrics for the call, including
-            ``zarr_write_empty_chunks_effective``.
+            ``zarr_write_empty_chunks_effective`` and ``arrays_grew``, which
+            is ``True`` when the call created or grew an array.
 
         Raises:
             ValueError: ``track_units`` is set without ``on_write``.
@@ -334,7 +335,8 @@ class IndexedRegionStrategy:
             track_units: Passed to every writer this call builds.
 
         Returns:
-            dict with ``"coverage"`` list and ``"duration_s"`` float.
+            dict with ``"coverage"`` list, ``"duration_s"`` float and
+            ``"arrays_grew"`` bool.
         """
         effective_schema = schema if schema is not None else self._schema
         t0 = time.monotonic()
@@ -365,6 +367,7 @@ class IndexedRegionStrategy:
 
         region_writes_total_count = 0
         region_writes_aligned_count = 0
+        arrays_grew = False
 
         if slot_range is not None:
             all_intents = [
@@ -624,9 +627,11 @@ class IndexedRegionStrategy:
                     aligned_by_intent=aligned_by_intent,
                     time_coord_name=self._time_coord_name,
                 )
+            arrays_grew = arrays_grew or writer.extent_changed
 
         coverage = [dataclasses.asdict(c) for c in tracker.build_coverage()]
         return {
+            "arrays_grew": arrays_grew,
             "coverage": coverage,
             "duration_s": time.monotonic() - t0,
             "region_write_concurrency_effective": region_write_concurrency,

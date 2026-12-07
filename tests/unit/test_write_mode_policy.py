@@ -41,7 +41,7 @@ from firecube.ingestor.types.context import (
     PluginContext,
     RuntimeIngestContext,
 )
-from firecube.sdk import IngestResult, OutputPaths
+from firecube.plugin_sdk import IngestResult, OutputPaths
 from tests.helpers.storage import begin_write_session, make_test_binding, make_test_context
 
 

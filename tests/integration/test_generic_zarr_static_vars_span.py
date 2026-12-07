@@ -36,8 +36,14 @@ import xarray as xr
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
+from firecube.ingestor.runtime.engine import PipelineFailedBatchesError
 from firecube.ingestor.runtime.zarr.resume_cache import clear_resume_cache
-from firecube.sdk import ExecutionParams, GenericZarrIngestor, PluginContext
+from firecube.plugin_sdk import (
+    ConfigurationError,
+    ExecutionParams,
+    GenericZarrIngestor,
+    PluginContext,
+)
 from tests.helpers.storage import make_test_context
 
 pytestmark = pytest.mark.integration
@@ -99,6 +105,40 @@ def _static_only_dataset(days: list[int]) -> xr.Dataset:
     return ds
 
 
+def _variant_dataset(variant: str, days: list[int]) -> xr.Dataset:
+    """Datasets that break the declared time dimension in different ways."""
+    if variant == "static_only":
+        return _static_only_dataset(days)
+    if variant == "no_time_dim":
+        return xr.Dataset(
+            {"lat_bnds": (("lat", "nv"), _LAT_BNDS)},
+            coords={"lat": np.arange(_NLAT, dtype=np.float64)},
+        )
+    if variant == "no_time_coord":
+        return xr.Dataset(
+            {
+                "precipitation": (
+                    ("time", "lat", "lon"),
+                    np.stack([_precip(d) for d in days]),
+                )
+            },
+            coords={
+                "lat": np.arange(_NLAT, dtype=np.float64),
+                "lon": np.arange(_NLON, dtype=np.float64),
+            },
+        )
+    if variant == "zero_length_time":
+        return xr.Dataset(
+            {"precipitation": (("time", "lat", "lon"), np.empty((0, _NLAT, _NLON), np.float32))},
+            coords={
+                "time": np.array([], dtype="datetime64[ns]"),
+                "lat": np.arange(_NLAT, dtype=np.float64),
+                "lon": np.arange(_NLON, dtype=np.float64),
+            },
+        )
+    raise AssertionError(variant)
+
+
 class _StaticMixIngestor(GenericZarrIngestor):
     PRODUCT_NAME = "static_vars_span"
     name = "static_vars_span"
@@ -107,10 +147,13 @@ class _StaticMixIngestor(GenericZarrIngestor):
     def discover_source_files(self, ctx: PluginContext) -> list[int]:
         return list(ctx.option("x_days") or [])
 
-    def build_dataset(self, group: str, items: list[int], ctx: PluginContext) -> xr.Dataset:
+    def build_dataset(self, group: str, items: list[int], ctx: PluginContext) -> xr.Dataset | None:
         _ = group
-        if ctx.option("x_static_only", False):
-            return _static_only_dataset(list(items))
+        variant = ctx.option("x_variant")
+        if variant == "returns_none":
+            return None
+        if variant:
+            return _variant_dataset(str(variant), list(items))
         return _dataset(list(items))
 
 
@@ -119,11 +162,11 @@ def _engine_run(
     days: list[int],
     *,
     resume_existing: bool = False,
-    static_only: bool = False,
+    variant: str | None = None,
 ) -> None:
     options: dict[str, Any] = {
         "x_days": days,
-        "x_static_only": static_only,
+        "x_variant": variant,
         "pipeline_workers": 1,
         "pipeline_batch_size": 8,
         "no_progress": True,
@@ -212,18 +255,54 @@ def test_resume_cursor_comes_from_time_indexed_primary_array(tmp_path: Path) -> 
         np.testing.assert_array_equal(stored["lon_bnds"].values, _LON_BNDS)
 
 
-def test_static_only_dataset_is_skipped_and_span_covers_nothing(tmp_path: Path) -> None:
-    """No variable carries the time dim: the batch is skipped, not written.
-
-    The run still records a span for the batch, but it must claim no arrays and
-    no time slots, so ``chunks delete-span`` has nothing to act on.
-    """
-    _engine_run(tmp_path, days=[0, 1], static_only=True)
-
-    for span in _spans(tmp_path):
-        assert span["arrays"] == []
-        assert span["time_index_ranges"] == []
-        assert span["timestamps_written"] == 0
+def _written_outside_control_plane(tmp_path: Path) -> list[str]:
     store = tmp_path / _PRODUCT
-    assert not (store / _GROUP / "lat_bnds").exists()
-    assert not (store / _GROUP / "lon_bnds").exists()
+    if not store.exists():
+        return []
+    return sorted(p.name for p in store.iterdir() if p.name != ".firecube")
+
+
+def test_static_only_dataset_with_time_coord_fails_with_configuration_error(
+    tmp_path: Path,
+) -> None:
+    """No data variable carries the time dim: the run fails with a configuration error."""
+    with pytest.raises(PipelineFailedBatchesError) as exc:
+        _engine_run(tmp_path, days=[0, 1], variant="static_only")
+
+    assert isinstance(exc.value.first_failure, ConfigurationError)
+    assert _written_outside_control_plane(tmp_path) == []
+
+
+def test_dataset_without_time_dimension_fails_with_configuration_error(tmp_path: Path) -> None:
+    """A dataset lacking the declared time dimension fails with a configuration error."""
+    with pytest.raises(PipelineFailedBatchesError) as exc:
+        _engine_run(tmp_path, days=[0, 1], variant="no_time_dim")
+
+    assert isinstance(exc.value.first_failure, ConfigurationError)
+    assert _written_outside_control_plane(tmp_path) == []
+
+
+def test_dataset_with_time_dimension_but_no_time_coord_fails_with_configuration_error(
+    tmp_path: Path,
+) -> None:
+    """A time-indexed variable without a time coordinate fails with a configuration error."""
+    with pytest.raises(PipelineFailedBatchesError) as exc:
+        _engine_run(tmp_path, days=[0, 1], variant="no_time_coord")
+
+    assert isinstance(exc.value.first_failure, ConfigurationError)
+    assert _written_outside_control_plane(tmp_path) == []
+
+
+@pytest.mark.parametrize("variant", ["returns_none", "zero_length_time"])
+def test_dataset_with_nothing_to_write_completes_with_empty_span(
+    tmp_path: Path, variant: str
+) -> None:
+    """No dataset, or a zero-length time dimension, is a quiet no-op, not a failure."""
+    _engine_run(tmp_path, days=[0, 1], variant=variant)
+
+    spans = _spans(tmp_path)
+    assert len(spans) == 1, spans
+    assert spans[0]["arrays"] == []
+    assert _ranges(spans[0]) == []
+    assert spans[0]["timestamps_written"] == 0
+    assert _written_outside_control_plane(tmp_path) == []

@@ -20,6 +20,7 @@ import json
 
 import click
 
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import render
 from firecube.cli._shared_options import (
@@ -31,13 +32,6 @@ from firecube.cli._shared_options import (
 from firecube.cli._uri_policy import (
     apply_smart_default,
     parse_and_validate_uri,
-)
-from firecube.core.zarr.layers import DEFAULT_MULTIRES_RESOLUTIONS
-from firecube.operations import (
-    MultiresConfig,
-    StorageDriverConfig,
-    ZarrMultiresBuilder,
-    open_product,
 )
 
 
@@ -131,18 +125,41 @@ def multires(
     )
     driver_config = StorageDriverConfig.from_storage_config(storage_config)
     product = ctx.with_resource(open_product(target_uri, format="zarr", driver=driver_config))
-    config = MultiresConfig(
-        product=product.label,
-        group=(group or "").strip("/"),
-        resolutions=list(resolutions) or list(DEFAULT_MULTIRES_RESOLUTIONS),
-        lat_name=lat_name,
-        lon_name=lon_name,
-    )
     try:
-        result = ZarrMultiresBuilder(product, storage_config=storage_config).build(
-            config, dry_run=dry_run
+        result = product.zarr.multires(
+            resolutions=resolutions,
+            group=group or "",
+            lat_name=lat_name,
+            lon_name=lon_name,
+            dry_run=dry_run,
         )
     except ValueError as exc:
         raise click.ClickException(render(exc)) from exc
 
-    click.echo(json.dumps(result, indent=2))
+    payload: dict[str, object]
+    plan = getattr(result, "plan", None)
+    if plan is not None:
+        payload = {
+            "dry_run": True,
+            "product": result.product,
+            "group": result.group,
+            "store_uri": result.store_uri,
+            "layers": list(result.layers),
+            "plan": [
+                {
+                    "layer": entry.layer,
+                    "lat_factor": entry.lat_factor,
+                    "lon_factor": entry.lon_factor,
+                    "replaces_existing": entry.replaces_existing,
+                }
+                for entry in plan
+            ],
+        }
+    else:
+        payload = {
+            "product": result.product,
+            "group": result.group,
+            "store_uri": result.store_uri,
+            "layers": list(result.layers),
+        }
+    click.echo(json.dumps(payload, indent=2))

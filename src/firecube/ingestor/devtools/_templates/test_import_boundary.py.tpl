@@ -14,11 +14,11 @@
 # limitations under the License.
 # FIRECUBE_TEMPLATE_LICENSE_HEADER_END
 {copyright_header}
-"""Static test: plugin source may import Firecube only from ``firecube.sdk``.
+"""Static test: plugin source may import Firecube only from ``firecube.plugin_sdk``.
 
 The test parses every ``.py`` file under ``src/{import_name}/`` with :mod:`ast`.
 It fails on any ``from firecube.X import ...`` or ``import firecube.X`` statement
-that names a module other than ``firecube.sdk``.
+that names a module other than ``firecube.plugin_sdk``.
 """
 
 from __future__ import annotations
@@ -26,9 +26,9 @@ from __future__ import annotations
 import ast
 import pathlib
 
-# Add a module here only when a name cannot be imported from firecube.sdk,
+# Add a module here only when a name cannot be imported from firecube.plugin_sdk,
 # and say why in a comment.
-APPROVED_FIRECUBE_MODULES: frozenset[str] = frozenset({{"firecube.sdk"}})
+APPROVED_FIRECUBE_MODULES: frozenset[str] = frozenset({{"firecube.plugin_sdk"}})
 
 SRC_ROOT: pathlib.Path = pathlib.Path(__file__).parent.parent / "src" / "{import_name}"
 

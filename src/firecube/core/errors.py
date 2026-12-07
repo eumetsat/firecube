@@ -31,13 +31,14 @@ from typing import Any, Literal
 
 OPERATION_FUNCTIONS: Mapping[str, str] = MappingProxyType(
     {
-        "adopt_product": "firecube.ingestor.runtime.migrate.adopt_product",
-        "abandon_run": "firecube.core.controlplane.manager.ChunkManager.abandon_run",
+        "adopt_product": "firecube.maintenance.zarr.metadata.adopt_product",
+        "abandon_run": "p.chunks.runs.abandon, or the command `firecube chunks runs abandon`",
         "clear_claim": "firecube.core.controlplane.manager.ChunkManager.clear_claim",
-        "rebuild_compact": "firecube.core.controlplane.manager.ChunkManager.rebuild_compact",
+        "write_checkpoint": "firecube.core.controlplane.manager.ChunkManager.write_checkpoint",
         "delete_span": "firecube.core.controlplane.manager.ChunkManager.delete_spans",
         "preallocate": "firecube.ingestor.runtime.preallocate.preallocate_product",
         "rebuild_index": "firecube.ingestor.runtime.index_record.rebuild_index_record",
+        "take_snapshot": "firecube.core.controlplane.metadata_snapshots.take_snapshot_for_product",
         "validate": "firecube.core.zarr.validation.validate_group_with_fs",
     }
 )
@@ -578,7 +579,7 @@ class ResolvedIndexAttrsConflictError(ManifestError):
 
 
 class ControlPlaneCorruptionError(ManifestError):
-    """The `.firecube/` WAL or compact-cache contents are internally inconsistent."""
+    """The `.firecube/` WAL or checkpoint contents are internally inconsistent."""
 
 
 class ClaimConflictError(FirecubeError):
@@ -662,10 +663,12 @@ class ExclusiveMaintenanceRefusedError(FirecubeError):
 
 
 class ProductUnderMaintenanceError(FirecubeError):
-    """Another owner holds the product's exclusive maintenance claim, so the write is refused.
+    """A write is refused because of the product's exclusive maintenance claim.
 
-    A refused run start is recorded failed before this error is raised. A claim that
-    cannot be read refuses too; `owner_id` and `stale` are then `None`.
+    The causes are another owner holding the claim, a writer that must hold it and does
+    not, a claim that cannot be read, and a rechunk run that lost its claim. A refused
+    run start is recorded failed before this error is raised. `owner_id` and `stale` are
+    `None` when no claim was read.
 
     Attributes:
         product: The logical product name.

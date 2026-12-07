@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -25,8 +27,10 @@ import zarr
 from firecube.core.config import StorageConfig
 from firecube.core.filesystem.store_factory import create_zarr_store
 from firecube.ingestor.errors import AppendOverwriteRefused, SchemaDriftError
+from firecube.ingestor.runtime.zarr.append import append_time_groups
+from firecube.ingestor.runtime.zarr.append_failure import AppendBatchFailed
 from firecube.ingestor.runtime.zarr.write import write_dataset_to_zarr
-from firecube.sdk import ConfigurationError
+from firecube.plugin_sdk import ConfigurationError
 
 pytestmark = pytest.mark.unit
 
@@ -212,6 +216,43 @@ def test_state_array_excluded_from_xarray_write(tmp_path: Path) -> None:
     np.testing.assert_array_equal(state[:5], _state(5, 2))
     np.testing.assert_array_equal(state[5:10], _state(5, 1))
     np.testing.assert_array_equal(state[10:], _state(20, 2))
+
+
+def test_region_overwrite_then_reserved_root_attr_still_repairs(
+    tmp_path: Path,
+) -> None:
+    store_path, times = tmp_path / "region-then-refusal.zarr", _times(2)
+    _write_initial(
+        store_path,
+        _dataset(np.array([1, 2], dtype=np.int32), times=times),
+        chunk_shape={"timestamp": 1},
+    )
+    handle = _local_handle(store_path)
+    seen: list[object] = []
+
+    def dataset_for_batch(group: str, batch: Sequence[Any]) -> xr.Dataset:
+        seen.append(batch)
+        if len(seen) == 1:
+            return _dataset(np.array([99], dtype=np.int32), times=times[:1])
+        raise ConfigurationError("the second batch's dataset is refused")
+
+    with pytest.raises(AppendBatchFailed) as info:
+        append_time_groups(
+            store=handle.store,
+            zarr_store=handle,
+            group_to_timestamps={"G": [0, 1]},
+            dataset_for_batch=dataset_for_batch,
+            batch_size=1,
+            resume_existing=True,
+            force_reingest=True,
+        )
+
+    assert isinstance(info.value.__cause__, ConfigurationError)
+    assert info.value.outcome.failed_entry is not None
+    group = _open_group(store_path)
+    assert np.asarray(group["value"][:])[0] == 99  # type: ignore[index]  # zarr dynamic typing
+    state = np.asarray(group["firecube_timestamp_state"][:])  # type: ignore[index]  # zarr dynamic typing
+    assert state.tolist() == [3, 1]
 
 
 _PACK = {"scale_factor": 0.5, "add_offset": -1.0, "_FillValue": 8191}

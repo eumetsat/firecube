@@ -30,7 +30,7 @@ from firecube.core.zarr.guard.engine_owned import (
 )
 from firecube.core.zarr.guard.metadata_authority import MetadataAuthority, MetadataScope
 from firecube.ingestor.registry import loader
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexedWrite,
     IndexSpec,
@@ -41,6 +41,7 @@ from firecube.sdk import (
     ZarrArraySpec,
     ZarrGroupSpec,
 )
+from tests.integration._staged_helpers import slot_digests
 
 pytestmark = pytest.mark.integration
 
@@ -272,22 +273,26 @@ def test_pod_refuses_partial_stored_unit_then_whole_owner_writes(tmp_path, budge
     np.testing.assert_array_equal(root(target)["data/vec"][:], [1, 2, 3, 4])
 
 
-@pytest.mark.parametrize(
-    "items,ok", [([0, 1], False), ([0, 1, 2, 3], True)], ids=["partial", "full"]
-)
-def test_staged_promotion_requires_every_cell_of_touched_unit(tmp_path, budget_plugin, items, ok):
+@pytest.mark.parametrize("items", [[0, 1], [0, 1, 2, 3]], ids=["partial", "full"])
+def test_staged_force_reingest_over_part_of_a_stored_unit_keeps_other_slots(
+    tmp_path, budget_plugin, items
+):
     budget_plugin.unit = 4
     target = tmp_path / "cube.zarr"
     assert cli_run(target, "zarr preallocate").exit_code == 0
     assert cli_run(target).exit_code == 0
-    before = payload_snapshot(target)
+    before = {name: slot_digests(root(target)[f"data/{name}"]) for name in ("vec", "img")}
     budget_plugin.items, budget_plugin.bias = items, 10
     result = cli_run(target, "ingest", "staged", "--option", "force_reingest=true")
-    assert (result.exit_code == 0) is ok, result.output
-    if not ok:
-        assert "promot" in result.output + str(result.exception)
-        assert payload_snapshot(target) == before
-    np.testing.assert_array_equal(root(target)["data/vec"][:], np.arange(1, 5) + 10 * ok)
+    assert result.exit_code == 0, result.output[-700:] + str(result.exception)
+    expected = [slot + 1.0 + 10 * (slot in items) for slot in range(4)]
+    np.testing.assert_array_equal(root(target)["data/vec"][:], expected)
+    np.testing.assert_array_equal(root(target)["data/img"][:, 0, 0], expected)
+    changed = {
+        name: [s for s, d in enumerate(slot_digests(root(target)[f"data/{name}"])) if d != old[s]]
+        for name, old in before.items()
+    }
+    assert changed == {"vec": items, "img": items}, "slots whose sha256 changed, per array"
 
 
 STORED_RANGE = 1_000_000

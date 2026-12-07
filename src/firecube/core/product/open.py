@@ -25,7 +25,12 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, cast
 
 from firecube.core.controlplane.product_label import recorded_product_label
-from firecube.core.errors import Message, ProductLabelMismatchError, ProductLabelMissingError
+from firecube.core.errors import (
+    Message,
+    ProductLabelConflictError,
+    ProductLabelMismatchError,
+    ProductLabelMissingError,
+)
 from firecube.core.filesystem import StorageFilesystemFull
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
@@ -35,38 +40,87 @@ from firecube.core.storage.uri import StorageUri
 
 if TYPE_CHECKING:
     from firecube.core.controlplane.manager import ChunkManager
+    from firecube.core.product.records import ProductRecords, RevisionsReader
 
 
 class Product:
     """An open product store, bound to the label the store records.
 
-    `open_product` builds it; do not construct it yourself. `.session` and `.manager`
-    expose `StorageSession` and `ChunkManager`. They serve the engine and the operations
-    and are not part of the public contract.
+    `open_product` builds it; do not construct it yourself. `.records` reads the
+    control-plane records. `.session` and `.manager` expose `StorageSession` and
+    `ChunkManager`. They serve the engine and the product methods and are not part of the
+    public contract. Both refuse after the block of `open_product` has ended.
 
     Attributes:
         identity: The product's URI, control root, format and label.
-        session: The storage session bound to `identity`.
+        settles_label: Whether `open_product` was asked to settle the label; only adopt reads it.
     """
 
-    __slots__ = ("_closed", "_manager", "identity", "session")
+    __slots__ = (
+        "_closed",
+        "_manager",
+        "_records",
+        "_revisions_reader",
+        "_session",
+        "identity",
+        "settles_label",
+    )
 
-    def __init__(self, identity: ProductIdentity, session: StorageSession) -> None:
+    def __init__(
+        self,
+        identity: ProductIdentity,
+        session: StorageSession,
+        revisions_reader: RevisionsReader | None = None,
+        *,
+        settles_label: bool = False,
+    ) -> None:
         """Bind the handle to `identity` and `session`; build no manager yet.
 
         Args:
             identity: The product's identity, labelled as the store records it.
             session: The storage session bound to `identity`.
+            revisions_reader: Reads the metadata revision runs for `.records`; `None` leaves
+                `list_applied_metadata_revisions` unavailable.
+            settles_label: Let adopt stamp the label on records that name several labels.
         """
         self.identity = identity
-        self.session = session
+        self.settles_label = settles_label
+        self._session = session
+        self._revisions_reader = revisions_reader
         self._manager: ChunkManager | None = None
+        self._records: ProductRecords | None = None
         self._closed = False
 
     @property
     def label(self) -> str:
         """The product label of the open store."""
         return self.identity.product_name
+
+    @property
+    def records(self) -> ProductRecords:
+        """The read view of the store's control-plane records.
+
+        It builds the manager on its first question. A question after the block of
+        `open_product` has ended raises `RuntimeError`.
+        """
+        if self._records is None:
+            from firecube.core.product.records import ProductRecords
+
+            reader = self._revisions_reader
+            self._records = ProductRecords(
+                self, None if reader is None else lambda mark_undone: reader(self, mark_undone)
+            )
+        return self._records
+
+    @property
+    def session(self) -> StorageSession:
+        """The storage session bound to `identity`.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+        """
+        self._require_open()
+        return self._session
 
     @property
     def manager(self) -> ChunkManager:
@@ -77,17 +131,25 @@ class Product:
         Raises:
             RuntimeError: The block of `open_product` has ended.
         """
+        self._require_open()
+        if self._manager is None:
+            self._manager = self._session.control_plane()
+        return self._manager
+
+    def _require_open(self) -> None:
+        """Refuse a handle whose `open_product` block has ended.
+
+        Raises:
+            RuntimeError: The block of `open_product` has ended.
+        """
         if self._closed:
             raise RuntimeError(
                 f"the product at {self.identity.product_uri.to_str()} is closed; "
-                "open it again to build a manager"
+                "open it again to use it"
             )
-        if self._manager is None:
-            self._manager = self.session.control_plane()
-        return self._manager
 
     def _close(self) -> None:
-        """Close the manager this handle built, if any; refuse a manager after that."""
+        """Close the manager this handle built, if any; refuse the session and manager after that."""
         self._closed = True
         manager, self._manager = self._manager, None
         if manager is not None:
@@ -102,38 +164,50 @@ def open_product(
     driver: StorageDriverConfig | None = None,
     product_name: str | None = None,
     require_label: bool = True,
+    revisions_reader: RevisionsReader | None = None,
+    settle_label: bool = False,
 ) -> Iterator[Product]:
     """Open the product at `target` and yield its handle for the block.
 
     The store's recorded label is read before the handle exists, so a refusal writes
     nothing. When the block ends, also on an exception, the manager the handle built is
-    closed. No storage setting is resolved from the process environment, and nothing is
-    exported to it.
+    closed and the handle refuses its session and manager. A setting given in `driver` is
+    never overridden by the environment, and `open_product` exports nothing to it. With the
+    `fsspec` driver, a setting left out of `driver` can come from the `AWS_*` environment.
 
     Args:
         target: The product URI. A string is parsed as a `StorageUri`.
         format: The product format, one of `zarr`, `parquet` or `tensogram`.
-        driver: The storage driver settings. `None` uses the defaults: `fsspec`, no
-            endpoint, no credentials.
+        driver: The storage driver settings, built with `StorageDriverConfig.from_options`.
+            `None` uses the defaults: `fsspec`, no endpoint, no credentials.
         product_name: The label the caller expects. A store that records another
             label is refused. A store that records none opens under this label.
         require_label: Refuse a store that records no label. When `False`, such a
             store opens under `product_name`, else under the normalised URI.
+        revisions_reader: Reads the metadata revision runs for `Product.records`. The
+            public `open_product` binds it; `None` leaves
+            `list_applied_metadata_revisions` unavailable.
+        settle_label: Open an unstamped store whose records name several labels,
+            `product_name` among them, under `product_name`. Opening writes no stamp; only
+            adopt passes it.
 
     Yields:
         The handle of the open product.
 
     Raises:
-        ValueError: `target` is not a storage URI, `format` is unknown, or
-            `product_name` is empty.
+        ValueError: `target` is not a storage URI, `format` is unknown, `product_name`
+            is empty, or `settle_label` is set without `product_name`.
         ProductLabelMissingError: The store records no label and `require_label` is set.
         ProductLabelMismatchError: The store records a label other than `product_name`.
         ManifestError: The stamp or a control-plane record cannot be read.
-        ProductLabelConflictError: An unstamped store's records name several labels.
+        ProductLabelConflictError: An unstamped store's records name several labels, and
+            `settle_label` is unset or `product_name` is not one of them.
     """
     uri = target if isinstance(target, StorageUri) else StorageUri.parse(target)
     if product_name is not None and not product_name:
         raise ValueError(f"product_name must not be empty. URI: {uri.to_str()}")
+    if settle_label and product_name is None:
+        raise ValueError(f"settle_label needs product_name. URI: {uri.to_str()}")
     driver_config = (
         driver if driver is not None else StorageDriverConfig.from_storage_config_or_default(None)
     )
@@ -143,10 +217,11 @@ def open_product(
         driver=driver_config,
         product_name=product_name,
         require_label=require_label,
+        settle=product_name if settle_label else None,
     )
     identity = ProductIdentity.from_uri(uri, format=format, product_name=label)
     session = StorageSession(StorageBinding(identity=identity, driver=driver_config))
-    product = Product(identity, session)
+    product = Product(identity, session, revisions_reader, settles_label=settle_label)
     try:
         yield product
     finally:
@@ -160,16 +235,25 @@ def _label(
     driver: StorageDriverConfig,
     product_name: str | None,
     require_label: bool,
+    settle: str | None,
 ) -> str:
     """Return the label the product at `uri` opens under, or refuse the store.
+
+    Records that name several labels, `settle` among them, open under `settle`.
 
     Raises:
         ProductLabelMissingError: The store records no label and `require_label` is set.
         ProductLabelMismatchError: The store records a label other than `product_name`.
         ManifestError: The stamp or a control-plane record cannot be read.
-        ProductLabelConflictError: An unstamped store's records name several labels.
+        ProductLabelConflictError: An unstamped store's records name several labels, and
+            `settle` is not one of them.
     """
-    recorded = _recorded_label(uri, format=format, driver=driver)
+    try:
+        recorded = _recorded_label(uri, format=format, driver=driver)
+    except ProductLabelConflictError as exc:
+        if settle is None or settle not in exc.labels:
+            raise
+        recorded = settle
     if recorded is None:
         if require_label:
             raise ProductLabelMissingError(uri.to_str())

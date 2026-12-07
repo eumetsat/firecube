@@ -14,7 +14,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +26,7 @@ import xarray as xr
 import zarr
 from click.testing import CliRunner
 
+import firecube
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from tests.helpers.storage import make_test_binding
@@ -143,6 +147,8 @@ def test_create_resolves_file_uri_archive(tmp_path: Path, monkeypatch) -> None:
             "local",
             "--storage-driver",
             "fsspec",
+            "--archive-format",
+            "tensogram",
         ]
     )
 
@@ -154,7 +160,7 @@ def test_create_resolves_file_uri_archive(tmp_path: Path, monkeypatch) -> None:
 def test_create_dry_run_refuses_zip_only_options_as_the_real_run_does(tmp_path: Path) -> None:
     store = tmp_path / "s.zarr"
     zarr.open_group(str(store), mode="w").create_array("a", shape=(3,), dtype="f8")
-    adopt = ["migrate", "adopt", "--target", store.as_uri(), "--product-name", "LBL"]
+    adopt = ["adopt", "--target", store.as_uri(), "--product-name", "LBL"]
     assert CliRunner().invoke(cli, [*adopt, "--yes-i-really-mean-it"]).exit_code == 0
     archive = tmp_path / "a.zip"
     args = ["--target", store.as_uri(), "--archive", archive.as_uri(), "--archive-format", "zip"]
@@ -182,14 +188,14 @@ def test_create_refuses_a_360_day_time_coordinate_and_records_the_run_failed(
     )
     manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
     try:
-        manager.record_run_started(
-            product="product.zarr", run_id="seed", output_path=str(src),
-            output_format="zarr", size=0, meta={},
-        )  # fmt: skip
+        seed = {"product": "product.zarr", "run_id": "seed", "output_path": str(src), "output_format": "zarr", "size": 0, "meta": {}}  # fmt: skip
+        manager.record_run_started(**seed)
+        manager.record_run_terminal(**seed, status="complete")
     finally:
         manager.close()
     args = ["--target", src.as_uri(), "--archive", (tmp_path / "out.tgm").as_uri()]
     args += ["--storage-type", "local", "--storage-driver", "fsspec"]
+    args += ["--archive-format", "tensogram"]
     env = {"FIRECUBE_STORAGE_TYPE": "local", "FIRECUBE_TARGET_PATH": str(tmp_path)}
 
     result = CliRunner().invoke(cli, ["archive", "create", *args], env=env)
@@ -201,3 +207,176 @@ def test_create_refuses_a_360_day_time_coordinate_and_records_the_run_failed(
     assert "Traceback" not in result.output
     events = "".join(p.read_text() for p in (src / ".firecube" / "runs").glob("archive-create-*/*"))
     assert "maintenance_failed" in events
+
+
+def _adopted_store(tmp_path: Path) -> Path:
+    store = tmp_path / "p.zarr"
+    data = {"temp": (("time", "x"), np.arange(12.0).reshape(4, 3))}
+    xr.Dataset(data).to_zarr(store, zarr_format=3, encoding={"temp": {"chunks": (1, 3)}})
+    adopt = ["adopt", "--target", store.as_uri(), "--product-name", "p.zarr"]
+    assert CliRunner().invoke(cli, [*adopt, "--yes-i-really-mean-it"]).exit_code == 0
+    return store
+
+
+def _create(store: Path, archive: Path, *options: str):
+    return _invoke_create(["--target", store.as_uri(), "--archive", archive.as_uri(), *options])
+
+
+def _snapshot_of(result) -> str:
+    return result.output.split("Snapshot: ")[1].split()[0]
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    paths = sorted(p for p in root.rglob("*") if p.is_file())
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in paths}
+
+
+@pytest.mark.contract
+def test_create_defaults_to_a_zip_archive_and_prints_no_deprecation_warning(tmp_path: Path) -> None:
+    result = _create(_adopted_store(tmp_path), tmp_path / "a.zip")
+
+    assert result.exit_code == 0, result.output
+    assert zipfile.is_zipfile(tmp_path / "a.zip")
+    assert "deprecated" not in result.stderr
+
+
+@pytest.mark.contract
+def test_create_tensogram_warns_once_naming_v0_2_0_and_still_writes_a_restorable_tgm(
+    tmp_path: Path,
+) -> None:
+    result = _create(_adopted_store(tmp_path), tmp_path / "a.tgm", "--archive-format", "tensogram")
+    restored = tmp_path / "r.zarr"
+    restore = ["archive", "restore", "--archive", (tmp_path / "a.tgm").as_uri()]
+    back = CliRunner().invoke(cli, [*restore, "--target", restored.as_uri()])
+
+    assert result.exit_code == 0 and back.exit_code == 0, (result.output, back.output)
+    assert (result.stderr.count("deprecated"), result.stderr.count("v0.2.0")) == (1, 1)
+    assert "v0.2.0" not in result.stdout
+    values = xr.open_zarr(restored, consolidated=False)["temp"].values
+    assert values.tolist() == np.arange(12.0).reshape(4, 3).tolist()
+
+
+@pytest.mark.contract
+def test_since_with_tensogram_is_refused_and_writes_nothing(tmp_path: Path) -> None:
+    store = _adopted_store(tmp_path)
+    since = _snapshot_of(_create(store, tmp_path / "full.zip"))
+    before = _tree(tmp_path)
+
+    result = _create(store, tmp_path / "inc.tgm", "--since", since, "--archive-format", "tensogram")
+
+    assert result.exit_code == 2 and "incremental" in result.output
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.contract
+def test_zip_with_a_tgm_path_is_a_usage_error_and_writes_nothing(tmp_path: Path) -> None:
+    store = _adopted_store(tmp_path)
+    before = _tree(tmp_path)
+
+    result = _create(store, tmp_path / "a.tgm")
+
+    assert result.exit_code == 2 and ".tgm" in result.output
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    "flags",
+    [[], ["--inventory"]],
+    ids=["snapshot_without_inventory", "inventory_without_a_recorded_archive"],
+)
+def test_since_a_snapshot_no_archive_recorded_refuses_naming_a_full_create_and_writes_nothing(
+    tmp_path: Path, flags: list[str]
+) -> None:
+    store = _adopted_store(tmp_path)
+    assert _create(store, tmp_path / "full.zip").exit_code == 0
+    take = ["snapshot", "take", "--target", store.as_uri(), "-f", "json", *flags]
+    taken = json.loads(CliRunner().invoke(cli, take).stdout)
+    assert (taken["inventory"] is None) == (flags == [])
+    before = _tree(tmp_path)
+
+    result = _create(store, tmp_path / "inc.zip", "--since", taken["snapshot_id"])
+
+    assert result.exit_code == 1, result.output
+    assert "firecube archive create" in result.output
+    assert not (tmp_path / "inc.zip").exists()
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.contract
+def test_incremental_create_refuses_an_existing_output_even_with_overwrite(tmp_path: Path) -> None:
+    store = _adopted_store(tmp_path)
+    full = tmp_path / "full.zip"
+    since = _snapshot_of(_create(store, full))
+    ancestor, before = full.read_bytes(), _tree(tmp_path)
+
+    result = _create(store, full, "--since", since, "--overwrite", "--yes-i-really-mean-it")
+
+    assert result.exit_code == 1, result.output
+    assert "--overwrite" in result.output
+    assert full.read_bytes() == ancestor
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.contract
+def test_create_records_snapshot_inventory_uri_digest_and_predecessor_in_its_run(
+    tmp_path: Path, subtests
+) -> None:
+    store = _adopted_store(tmp_path)
+    full, inc = tmp_path / "full.zip", tmp_path / "inc.zip"
+    first = _create(store, full)
+    (store / "temp/c/0/0").write_bytes(b"re-ingested")
+    second = _create(store, inc, "--since", _snapshot_of(first))
+    completed: dict[str, list[tuple[str, dict]]] = {}
+    for log in (store / ".firecube/runs").glob("archive-create-*/events-*.jsonl"):
+        for event in map(json.loads, log.read_text().splitlines()):
+            if event["event_type"] == "maintenance_completed":
+                uri = event["meta"]["target_archive"]
+                completed.setdefault(uri, []).append((log.parent.name, event["meta"]))
+    assert {uri: len(runs) for uri, runs in completed.items()} == {
+        full.as_uri(): 1,
+        inc.as_uri(): 1,
+    }
+    metas = {meta["mode"]: meta for [(_, meta)] in completed.values()}
+    assert set(metas) == {"full", "incremental"}
+
+    for mode, archive, result, predecessor in [
+        ("full", full, first, None),
+        ("incremental", inc, second, full.as_uri()),
+    ]:
+        with subtests.test(msg=mode):
+            meta = metas[mode]
+            inventory = store / ".firecube/releases/inventories" / f"{meta['inventory']}.json"
+            assert meta["snapshot"] == _snapshot_of(result)
+            assert inventory.is_file()
+            assert meta["target_archive"] == archive.as_uri()
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            assert meta["archive_digest"] == f"sha256:{digest}"
+            assert meta["predecessor"] == predecessor
+    assert metas["full"]["inventory"] != metas["incremental"]["inventory"]
+
+
+@pytest.mark.contract
+def test_python_create_accepts_an_uppercase_zip_format_and_writes_a_zip(tmp_path: Path) -> None:
+    store = _adopted_store(tmp_path)
+    archive = tmp_path / "upper.zip"
+
+    with firecube.open_product(store.as_uri(), format="zarr") as product:
+        product.archive.create(archive.as_uri(), format="ZIP")
+
+    assert zipfile.is_zipfile(archive)
+
+
+@pytest.mark.contract
+def test_python_restore_accepts_an_uppercase_zip_format_and_restores_the_store(
+    tmp_path: Path,
+) -> None:
+    store = _adopted_store(tmp_path)
+    archive = tmp_path / "a.zip"
+    assert _create(store, archive).exit_code == 0
+    restored = tmp_path / "r.zarr"
+
+    firecube.restore_archive(archive.as_uri(), restored.as_uri(), format="ZIP")
+
+    values = xr.open_zarr(restored, consolidated=False)["temp"].values
+    assert values.tolist() == np.arange(12.0).reshape(4, 3).tolist()

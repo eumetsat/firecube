@@ -22,6 +22,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,7 +35,8 @@ from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import WriteDomain
 from firecube.ingestor.registry import loader
-from firecube.sdk import GenericParquetIngestor
+from firecube.plugin_sdk import GenericParquetIngestor
+from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.storage import make_test_binding
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -212,7 +214,7 @@ def test_dry_run_on_existing_cube_records_no_byte_run_or_claim(tmp_path, driver)
     assert result.exit_code == 0 and manifest["plan"]["index"]["status"] == "unchanged"
     assert _tree(tmp_path / "t.zarr") == before
     assert manager.list_runs(product=PRODUCT) == runs
-    assert list(manager.list_claims(product=PRODUCT)) == []
+    assert manager.held_claims(product=PRODUCT) == ()
 
 
 def test_dry_run_plan_equals_real_run_of_same_fixture(tmp_path):
@@ -225,7 +227,7 @@ def test_dry_run_plan_equals_real_run_of_same_fixture(tmp_path):
     binding = make_test_binding(tmp_path, product="t.zarr", label=PRODUCT)
     manager = ChunkManager(binding=binding, workspace=tmp_path / "ws")
     assert [r.slot_range for r in manager.list_runs(product=PRODUCT)] == [tuple(plan["slot_range"])]
-    assert manager.get_resolved_index(product=PRODUCT) is not None, "plan said would_create"
+    assert manager.find_index_record(product=PRODUCT) is not None, "plan said would_create"
 
 
 @pytest.mark.parametrize(("size", "total", "truncated"), [(2, 100, False), (1, 200, True)])
@@ -243,16 +245,15 @@ def test_dry_run_exits_1_and_names_the_blocking_check(tmp_path, monkeypatch, blo
     assert _ingest(tmp_path, real, dry=False)[0].exit_code == 0
     binding = make_test_binding(tmp_path, product="t.zarr", label=PRODUCT)
     manager = ChunkManager(binding=binding, workspace=tmp_path / "ws")
-    if blocker == "maintenance":
-        manager.acquire_exclusive_maintenance(product=PRODUCT, run_id="held")
     if blocker == "resume_guard":  # a peer run that started and never finished
         target = str(tmp_path / "t.zarr")
         manager.record_run_started(product=PRODUCT, run_id="peer", output_path=target, output_format="zarr", size=0, meta={})  # fmt: skip
-    before = _tree(tmp_path / "t.zarr")
-    result, manifest = _ingest(tmp_path, plugin, *RESUME)
-    assert result.exit_code == 1, result.output
-    assert manifest["plan"]["blocked"] == [blocker] and manifest["plan"][blocker]["reason"]
-    assert _tree(tmp_path / "t.zarr") == before
+    with hold_exclusive_maintenance(manager, PRODUCT, "held") if blocker == "maintenance" else nullcontext():  # fmt: skip
+        before = _tree(tmp_path / "t.zarr")
+        result, manifest = _ingest(tmp_path, plugin, *RESUME)
+        assert result.exit_code == 1, result.output
+        assert manifest["plan"]["blocked"] == [blocker] and manifest["plan"][blocker]["reason"]
+        assert _tree(tmp_path / "t.zarr") == before
 
 
 @pytest.mark.parametrize("driver", ["fsspec", "obstore"])
@@ -287,3 +288,67 @@ def _ingest_real_exit(root, driver):
     args = ["ingest", _Parquet.name, "--input-data", root.as_uri(), "--write-mode", "direct"]
     args += ["--target", (root / "t.zarr").as_uri(), "--storage-type", "local", "--option", "no_progress=true", "--storage-driver", driver, *RESUME]  # fmt: skip
     return CliRunner().invoke(cli, args)
+
+
+class _TimeChunked(DirectZarrCapableTestIngestor):
+    time_chunk = 2
+
+    def zarr_schema(self, ctx):
+        groups = super().zarr_schema(ctx)
+        for group in groups:
+            arrays = group.arrays
+            assert arrays is not None
+            arrays[:] = [dataclasses.replace(a, chunks=(self.time_chunk, *(a.chunks or ())[1:])) if a.time_indexed else a for a in arrays]  # fmt: skip
+        return groups
+
+
+class _StoredChunk2(_TimeChunked):
+    name = "dry_run_stored_chunk2"
+
+
+class _DeclaredChunk1(_TimeChunked):
+    name = "dry_run_declared_chunk1"
+    time_chunk = 1
+
+
+def _straddled_store(root, monkeypatch):
+    """A DirectZarr store with a stored time chunk of 2, valid index, and a plugin declaring chunk 1."""
+    for cls in (_StoredChunk2, _DeclaredChunk1):
+        monkeypatch.setitem(loader.AVAILABLE_INGESTORS, cls.name, cls)
+    assert _ingest(root, _StoredChunk2.name, dry=False)[0].exit_code == 0
+    return ["--option", "resume_existing=true", "--slot-start", "0", "--slot-end", "1"]
+
+
+def test_dry_run_blocks_a_slot_window_that_straddles_a_stored_chunk(tmp_path, monkeypatch):
+    window = _straddled_store(tmp_path, monkeypatch)
+    before = _tree(tmp_path / "t.zarr")
+    result, manifest = _ingest(tmp_path, _DeclaredChunk1.name, *window)
+    plan = manifest["plan"]
+    assert result.exit_code == 1, result.output
+    assert plan["blocked"] and "[0, 2)" in json.dumps(plan), plan
+    assert _tree(tmp_path / "t.zarr") == before
+
+
+def test_real_ingest_refuses_a_slot_window_that_straddles_a_stored_chunk(tmp_path, monkeypatch):
+    window = _straddled_store(tmp_path, monkeypatch)
+    real = _ingest_real(tmp_path, _DeclaredChunk1.name, window)
+    assert real.exit_code == 2 and "[0, 2)" in real.output, real.output
+
+
+def _ingest_real(root, plugin, extra):
+    args = ["ingest", plugin, "--input-data", root.as_uri(), "--write-mode", "direct", "--target", (root / "t.zarr").as_uri()]  # fmt: skip
+    args += ["--storage-type", "local", "--storage-driver", "fsspec", "--option", "no_progress=true", *extra]  # fmt: skip
+    return CliRunner().invoke(cli, args)
+
+
+def test_product_ingest_dry_run_blocks_a_slot_window_that_straddles_a_stored_chunk(tmp_path, monkeypatch):  # fmt: skip
+    import firecube
+
+    _straddled_store(tmp_path, monkeypatch)
+    before = _tree(tmp_path / "t.zarr")
+    with firecube.open_product((tmp_path / "t.zarr").as_uri(), format="zarr") as product:
+        result = product.ingest(_DeclaredChunk1, sources=tmp_path.as_uri(), write_mode="direct", resume_existing=True, slot_window=(0, 1), dry_run=True)  # fmt: skip
+    assert result.manifest is not None
+    plan = result.manifest["plan"]
+    assert plan["blocked"] and "[0, 2)" in json.dumps(plan), plan
+    assert _tree(tmp_path / "t.zarr") == before

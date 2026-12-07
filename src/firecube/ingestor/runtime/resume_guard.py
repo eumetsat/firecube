@@ -21,7 +21,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from firecube.core.errors import Message, Operation, Param, Placeholder, PluginOption
+from firecube.core.controlplane._run_state import RunState, describe_damage
+from firecube.core.errors import (
+    ControlPlaneCorruptionError,
+    Message,
+    Operation,
+    Param,
+    Placeholder,
+    PluginOption,
+)
 from firecube.core.observability.metrics import ResumeGuardMetrics, resume_guard_span
 from firecube.core.zarr.validation import validate_group_with_fs
 from firecube.ingestor.errors import RangeOverlapError, ResumeConflictError
@@ -90,6 +98,9 @@ class ResumeGuard:
     │ False                    │ True            │ any           │ continue (overwrite)│
     └──────────────────────────┴─────────────────┴───────────────┴─────────────────────┘
 
+    With a slot range, a completed span inside it refuses the run unless
+    ``force_reingest`` or ``resume_existing`` is set; a resume skips those slots.
+
     When ``validate_zarr=true`` is also set, ``_run_optional_validation`` is
     called to check whether the Zarr store actually contains chunks matching
     the manifest.  This can be slow on large stores and should be reserved for
@@ -124,7 +135,7 @@ class ResumeGuard:
     ) -> None:
         with resume_guard_span() as metrics:
             try:
-                with self.chunk_manager.repo.run_entries_cache_scope():
+                with self.chunk_manager.history_read_scope():
                     self._enforce(
                         ctx=ctx,
                         product=product,
@@ -145,7 +156,11 @@ class ResumeGuard:
         )
 
     def _record_runs_enumerated(self, *, product: str, metrics: ResumeGuardMetrics) -> None:
-        """Read cache size defensively; tolerates MagicMock chunk_managers in existing tests."""
+        """Add the run entries the guard read through the cache, defensively.
+
+        Tolerates MagicMock chunk_managers in existing tests. The unfinished-run question
+        reads outside the cache and counts the runs it returns itself.
+        """
         repo = getattr(self.chunk_manager, "repo", None)
         cache = getattr(repo, "_run_entries_cache", None) if repo is not None else None
         if cache is None or not hasattr(cache, "entries_by_product"):
@@ -155,7 +170,7 @@ class ResumeGuard:
         except (AttributeError, TypeError):
             return
         if isinstance(entries, list):
-            metrics.runs_enumerated = len(entries)
+            metrics.runs_enumerated += len(entries)
 
     def _enforce(
         self,
@@ -185,6 +200,8 @@ class ResumeGuard:
                     resume_existing=resume_existing,
                     slot_range=slot_range,
                     new_slot_group=slot_group,
+                    upgrade=getattr(getattr(ctx, "execution", None), "dry_run", False) is not True,
+                    metrics=metrics,
                 )
             except ResumeConflictError:
                 self._log_decision(
@@ -200,9 +217,10 @@ class ResumeGuard:
         # Phase 3.1 T5: Slot-range-aware completed-span check (split bypass).
         # When slot_range is set, the new pod uses group+range-aware overlap instead of
         # the broad legacy check below (which treats ANY plugin span as a conflict and
-        # incorrectly blocks disjoint slot-range pods).
+        # incorrectly blocks disjoint slot-range pods). Under resume_existing the write
+        # path skips the slots complete runs wrote, so an overlap is no conflict.
         if slot_range is not None:
-            if not force_reingest:
+            if not force_reingest and not resume_existing:
                 metrics.spans_scanned = self._check_completed_spans_for_slot_overlap(
                     product=product,
                     slot_range=slot_range,
@@ -212,47 +230,57 @@ class ResumeGuard:
                 ResumeDecision(
                     verdict=ResumeVerdict.PROCEED_FRESH,
                     reason="Slot-range mode: completed-span overlap check passed "
-                    "(or bypassed via force_reingest)",
+                    "(or bypassed via force_reingest or resume_existing)",
                 )
             )
             return  # CRITICAL: Skip legacy broad completed-span check below
 
         # Below: legacy/single-pod path (slot_range is None)
+        # Without slice keys and validation, every outcome of the span read is a proceed,
+        # so the read decides nothing and is skipped.
+        if not self.slice_meta_keys and not validate_zarr and (force_reingest or resume_existing):
+            reason = (
+                "append (overwrite in place): force_reingest=True; span read skipped"
+                if force_reingest
+                else "append (skip existing timestamps): resume_existing=True; span read skipped"
+            )
+            self._log_decision(ResumeDecision(verdict=ResumeVerdict.PROCEED_RESUME, reason=reason))
+            return
+
         plugin_filter = {"plugin": self.plugin_name}
         run_time_min = slice_meta.get("time_min")
         run_time_max = slice_meta.get("time_max")
 
         if run_time_min and run_time_max:
-            existing_records = list(
-                self.chunk_manager.list_chunks(
-                    product=product,
-                    chunk_type="span",
-                    include_replaced=False,
-                    meta=plugin_filter,
-                    time_overlaps=(run_time_min, run_time_max),
-                )
-            )
-            all_plugin_spans = self.chunk_manager.list_chunks(
+            # The overlap query is a subset of the full one, so one listing serves both.
+            all_plugin_spans = self.chunk_manager.list_spans(
                 product=product,
                 chunk_type="span",
                 include_replaced=False,
                 meta=plugin_filter,
             )
-            seen_keys = {getattr(record, "key", None) for record in existing_records}
+            overlaps = self.chunk_manager.repo._meta_time_overlaps
+            existing_records = [
+                span
+                for span in all_plugin_spans
+                if overlaps(getattr(span, "meta", None), run_time_min, run_time_max)
+            ]
             for span in all_plugin_spans:
                 meta = getattr(span, "meta", None) or {}
                 if (
                     "time_min" not in meta
                     and "time_max" not in meta
-                    and getattr(span, "key", None) not in seen_keys
+                    and not overlaps(meta, run_time_min, run_time_max)
                 ):
                     existing_records.append(span)
         else:
-            existing_records = self.chunk_manager.list_chunks(
-                product=product,
-                chunk_type="span",
-                include_replaced=False,
-                meta=plugin_filter,
+            existing_records = list(
+                self.chunk_manager.list_spans(
+                    product=product,
+                    chunk_type="span",
+                    include_replaced=False,
+                    meta=plugin_filter,
+                )
             )
 
         metrics.spans_scanned = len(existing_records)
@@ -475,7 +503,7 @@ class ResumeGuard:
         )
 
     def _failed_run_ids(self, *, product: str) -> set[str]:
-        failed_runs = self.chunk_manager.list_runs(product=product, status="failed")
+        failed_runs = self.chunk_manager.list_runs(product=product, status=RunState.FAILED)
         if not failed_runs:
             return set()
         return {str(getattr(run, "run_id", "") or "") for run in failed_runs}
@@ -487,6 +515,12 @@ class ResumeGuard:
         plugin_filter: dict[str, Any],
         time_overlaps: tuple[Any, Any] | None = None,
     ) -> list[Any]:
+        """Return the active spans of the product's failed runs that `plugin_filter` admits.
+
+        The history is read only when a failed run may have left spans.
+        """
+        if not self.chunk_manager.failed_runs_may_hold_spans(product=product):
+            return []
         failed_run_ids = self._failed_run_ids(product=product)
         if not failed_run_ids:
             return []
@@ -499,7 +533,7 @@ class ResumeGuard:
         }
         if time_overlaps is not None:
             kwargs["time_overlaps"] = time_overlaps
-        spans = self.chunk_manager.list_chunks(**kwargs)
+        spans = self.chunk_manager.list_spans(**kwargs)
         return [span for span in spans if self._failed_run_id_for_span(span) in failed_run_ids]
 
     def _failed_run_id_for_span(self, span: Any) -> str:
@@ -516,9 +550,24 @@ class ResumeGuard:
         resume_existing: bool = False,
         slot_range: tuple[int, int] | None = None,
         new_slot_group: str | None = None,
+        upgrade: bool = False,
+        metrics: ResumeGuardMetrics | None = None,
     ) -> None:
-        """Block if any conflicting non-terminal runs exist for this product+plugin."""
-        non_terminal = self.chunk_manager.list_runs(product=product, non_terminal=True)
+        """Block if any conflicting non-terminal runs exist for this product+plugin.
+
+        Asks the one unfinished-run question. With `upgrade`, an unmarked store is marked on
+        the way; a dry run passes False and writes nothing.
+
+        Raises:
+            ControlPlaneCorruptionError: A run of the product cannot be read.
+        """
+        found = self.chunk_manager.unfinished_runs(product=product, upgrade=upgrade)
+        non_terminal, unreadable = found.runs, found.unreadable
+        if unreadable:
+            listed = ", ".join(f"{run_id} ({error})" for run_id, error in unreadable)
+            raise ControlPlaneCorruptionError(f"runs of product {product} cannot be read: {listed}")
+        if metrics is not None:
+            metrics.runs_enumerated += len(non_terminal)
         if not non_terminal:
             return
         # Note: ResumeGuard._enforce no longer reaches this branch under force_reingest.
@@ -540,11 +589,29 @@ class ResumeGuard:
                     target=product_uri,
                     run_id=run_id,
                     reason=Placeholder('"<reason>"'),
+                    yes_i_really_mean_it=True,
                 ),
                 product_uri=product_uri,
             )
 
         for run in non_terminal:
+            # A damaged record's slot range, group and age cannot be trusted, so it always blocks.
+            if run.is_damaged:
+                raise ResumeConflictError(
+                    Message(
+                        "Run {run_id!r} of product '{product}' is damaged: {damage}. "
+                        "Abandon it first:\n  {abandon}",
+                        run_id=run.run_id,
+                        product=product,
+                        damage=describe_damage(run.error),
+                        abandon=abandon_cmd_for(run.run_id),
+                        product_uri=product_uri,
+                        plugin=self.plugin_name,
+                        group=new_slot_group,
+                        slot_window=slot_range,
+                    )
+                )
+
             existing_slot_range = run.slot_range
 
             if slot_range is not None and existing_slot_range is None:
@@ -660,7 +727,7 @@ class ResumeGuard:
         Group-aware: when slot_group is set, only considers spans for that group.
         Returns the number of completed spans examined (for telemetry).
         """
-        completed_spans = self.chunk_manager.list_chunks(
+        completed_spans = self.chunk_manager.list_spans(
             product=product,
             chunk_type="span",
             include_replaced=False,
@@ -694,13 +761,14 @@ class ResumeGuard:
                     "Completed spans overlap new slot_range={slot_window} "
                     "(slot_group={group!r}) for product '{product}'. "
                     "Overlapping: {overlapping}{more}. "
-                    "Rerun with {force} to overwrite, "
-                    "or pass a disjoint {slot_start}/{slot_end} range.",
+                    "Rerun with {resume} to skip the written slots, {force} to overwrite "
+                    "them, or pass a disjoint {slot_start}/{slot_end} range.",
                     slot_window=slot_range,
                     group=slot_group,
                     product=product,
                     overlapping=overlapping[:5],
                     more="..." if len(overlapping) > 5 else "",
+                    resume=_RESUME_EXISTING,
                     force=_FORCE_REINGEST,
                     slot_start=Param("slot_start"),
                     slot_end=Param("slot_end"),

@@ -31,12 +31,13 @@ from firecube.core.controlplane.types import (
     INDEX_DIRNAME,
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
+    SlotIndexModelRecord,
 )
 from firecube.core.errors import LegacyIndexRecordError
 from firecube.core.index_resolve import resolve_index_spec
 from firecube.core.index_spec import IndexSpec
 from firecube.core.slot_index import SlotAxis, SlotIndexModel
-from firecube.sdk import IntegerAxis, ResolvedIndexRecord
+from firecube.plugin_sdk import IntegerAxis, ResolvedIndexRecord
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration
@@ -177,14 +178,21 @@ def test_two_workers_converge_on_integer_axis(tmp_path: Path) -> None:
 
 def test_legacy_detection_for_integer_axis_plugin(tmp_path: Path) -> None:
     manager = _manager(tmp_path, INTEGER_PRODUCT)
-    manager.ensure_slot_index_model(
-        product=INTEGER_PRODUCT,
-        model=SlotIndexModel(
-            name="legacy_only_v1",
-            epoch="2024-01-01T00:00:00Z",
-            groups={"data": SlotAxis(cadence_s=600, mode="exact")},
-        ),
-        run_id="legacy-seed",
+    model = SlotIndexModel(
+        name="legacy_only_v1",
+        epoch="2024-01-01T00:00:00Z",
+        groups={"data": SlotAxis(cadence_s=600, mode="exact")},
+    )
+    legacy = _legacy_current_path(tmp_path, INTEGER_PRODUCT)
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(
+        SlotIndexModelRecord(
+            model=model,
+            identity_hash=model.identity_hash,
+            schema_version="v1",
+            recorded_at="2024-01-01T00:00:00+00:00",
+            recorded_by_run_id="legacy-seed",
+        ).to_json_bytes()
     )
 
     with pytest.raises(LegacyIndexRecordError):

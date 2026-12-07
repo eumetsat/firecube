@@ -23,7 +23,7 @@ from firecube.core.controlplane import ChunkManager
 from firecube.ingestor.errors import ConfigurationError
 from firecube.ingestor.runtime.base import BaseIngestor
 from firecube.ingestor.types.context import IngestContext, PluginContext, RuntimeIngestContext
-from firecube.sdk import IngestResult, OutputPaths
+from firecube.plugin_sdk import IngestResult, OutputPaths
 
 
 class _DummyIngestor(BaseIngestor):

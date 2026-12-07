@@ -20,23 +20,34 @@ import itertools
 import logging
 import math
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from firecube.core.config import StorageConfig
-from firecube.core.controlplane.repo import ManifestRepository
+from firecube.core.controlplane._run_state import LedgerKind
+from firecube.core.controlplane._wal_writer import (
+    Generation,
+    StalePlanError,
+    refuse_changed_records,
+    stale_after_deletion,
+)
+from firecube.core.controlplane.ranges import (
+    intersect_index_ranges,
+    merge_index_ranges,
+    normalize_index_ranges,
+)
 from firecube.core.controlplane.time_dim import resolve_span_time_dims, resolve_time_dim_index
 from firecube.core.controlplane.types import (
     EVENT_SCHEMA_VERIFICATION,
     MAINTENANCE_OP_DELETE,
     STATE_DELETED_BY_FIRECUBE,
-    ChunkInfo,
     ClaimInfo,
     DeletionPlan,
+    SpanInfo,
     WriteDomain,
 )
 from firecube.core.errors import (
@@ -44,6 +55,7 @@ from firecube.core.errors import (
     ManifestError,
     Message,
     Param,
+    PluginOption,
     ProductUnderMaintenanceError,
     StorageError,
 )
@@ -52,11 +64,18 @@ from firecube.core.storage.session import _literal_delete
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.validation import _STATE_ARRAY_NAME
 
+if TYPE_CHECKING:
+    # The manager module imports this one.
+    from firecube.core.controlplane.manager import ChunkManager
+
 log = logging.getLogger(__name__)
 
 # Record types whose keys name control-plane records, not storage objects. Storage
 # deletion skips them: their data is removed with `delete-span`, not by key.
 RECORD_ONLY_TYPES = frozenset({"span", "run", EVENT_SCHEMA_VERIFICATION})
+
+# The plugin option a refusal tells the operator to set.
+_FORCE_REINGEST = PluginOption("force_reingest", "true")
 
 
 def _span_time_indices(time_ranges: Sequence[Any]) -> list[int]:
@@ -91,7 +110,7 @@ def _contiguous_ranges(indices: Sequence[int]) -> list[tuple[int, int]]:
     return ranges
 
 
-def _span_group_name(span: ChunkInfo) -> str:
+def _span_group_name(span: SpanInfo) -> str:
     meta = span.meta if isinstance(span.meta, dict) else {}
     return str(meta["group"]).strip("/")
 
@@ -168,7 +187,7 @@ def _store_array_probe(store_uri: str, storage_config: Any) -> Callable[[str], b
     return has_array
 
 
-def _chunk_object_uri(product_root: Callable[[str], StorageUri], chunk: ChunkInfo) -> StorageUri:
+def _chunk_object_uri(product_root: Callable[[str], StorageUri], chunk: SpanInfo) -> StorageUri:
     """Return the URI of a chunk record's object inside its product.
 
     `product_root` maps a product label to the product's root URI.
@@ -251,6 +270,120 @@ def _expand_ranges_over_grids(
     return [[start, end] for start, end in _contiguous_ranges(sorted(slots))]
 
 
+def _physical_ranges_by_array(
+    arrays: Sequence[str],
+    time_ranges: Sequence[Any],
+    per_array_grids: dict[str, tuple[list[str], list[int], list[int], int]],
+) -> dict[str, list[tuple[int, int]]]:
+    """Return, per array, the inclusive slots of the time chunks that `time_ranges` meet."""
+    per_array_physical: dict[str, list[tuple[int, int]]] = {}
+    for array_path in arrays:
+        grid = per_array_grids.get(array_path)
+        if grid is None:
+            continue
+        _dim_names, shape, chunk_shape, time_dim = grid
+        if not shape or not chunk_shape:
+            continue
+        time_chunk = int(chunk_shape[time_dim] or 0)
+        time_length = int(shape[time_dim] or 0)
+        if time_chunk <= 0 or time_length <= 0:
+            continue
+        physical_ranges: list[tuple[int, int]] = []
+        for pair in time_ranges:
+            if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+                continue
+            try:
+                s_i, e_i = int(pair[0]), int(pair[1])
+            except Exception:
+                continue
+            if e_i < s_i:
+                continue
+            phys_lo = (s_i // time_chunk) * time_chunk
+            phys_hi = min(time_length - 1, (e_i // time_chunk + 1) * time_chunk - 1)
+            physical_ranges.append((phys_lo, phys_hi))
+        if physical_ranges:
+            per_array_physical[array_path] = physical_ranges
+    return per_array_physical
+
+
+def _slots_held_by_active_spans(span: SpanInfo, active: Sequence[SpanInfo]) -> list[SpanInfo]:
+    """Return the active spans of `span`'s group, other than `span`, that cover one of its slots."""
+    group = _span_group_name(span)
+    ranges = _span_slot_ranges(span)
+    return [
+        other
+        for other in active
+        if other.key != span.key
+        and other.is_active
+        and _span_group_name(other) == group
+        and intersect_index_ranges(ranges, _span_slot_ranges(other))
+    ]
+
+
+def _span_spec(span: SpanInfo) -> dict[str, Any]:
+    """Return the ``span`` payload of a span record, or an empty dict when it has none."""
+    payload = span.record if isinstance(span.record, dict) else {}
+    spec = payload.get("span")
+    return spec if isinstance(spec, dict) else {}
+
+
+def _span_data_paths(
+    span: SpanInfo,
+    *,
+    has_array: Callable[[str], bool],
+    group_has_state: Callable[[str, str], bool],
+) -> set[str] | None:
+    """Return the store paths that hold `span`'s data, or None when its record cannot name them.
+
+    Each recorded array counts under both resolutions: the chunk-key deletion's and the
+    region fill's, which reads every name inside the group. A state array counts when the
+    store holds it: the group's, which a region fill writes, or the recorded one.
+    """
+    spec = _span_spec(span)
+    arrays = spec.get("arrays")
+    if not isinstance(arrays, list) or not arrays:
+        return None
+    group = _span_group_name(span)
+    try:
+        paths = set(_span_array_store_paths(arrays, group, has_array))
+    except ValueError:
+        return None
+    for name in arrays:
+        # `delete_span_via_region_nan_fill` fills `<group>/<relative>` for each name.
+        relative = _array_path_relative_to_group(str(name), group)
+        if relative:
+            paths.add(f"{group}/{relative}" if group else relative)
+    state_name = _span_state_array_name(spec=spec, group=group)
+    group_state_path = f"{group}/{state_name}" if group else state_name
+    if group_has_state(group, state_name):
+        paths.add(group_state_path)
+    recorded = spec.get("state_array")
+    recorded_path = recorded.strip("/") if isinstance(recorded, str) else ""
+    if recorded_path and recorded_path != group_state_path and has_array(recorded_path):
+        paths.add(recorded_path)
+    return paths
+
+
+def _shared_slots_refusal(span: SpanInfo, holders: Sequence[SpanInfo]) -> Message:
+    """Refuse to delete `span`, naming the run of each active span whose data it would remove."""
+    runs = sorted({str((other.meta or {}).get("run_id") or other.key) for other in holders})
+    return Message(
+        "Span {span} is not deleted: active spans of group {group} from these runs hold data "
+        "in arrays the deletion writes, over slots the span covers too: {runs}. Deleting the "
+        "span would remove their data. Ingest these slots again with {force} to rewrite them.",
+        span=span.key,
+        group=_span_group_name(span),
+        runs=", ".join(runs),
+        force=_FORCE_REINGEST,
+    )
+
+
+def _span_slot_ranges(span: SpanInfo) -> list[list[int]]:
+    payload = span.record if isinstance(span.record, dict) else {}
+    spec = payload.get("span") if isinstance(payload, dict) else None
+    return normalize_index_ranges(spec.get("time_index_ranges") if isinstance(spec, dict) else None)
+
+
 def _span_state_array_name(
     *, spec: dict[str, Any], group: str, default: str = _STATE_ARRAY_NAME
 ) -> str:
@@ -268,7 +401,7 @@ def _span_state_array_name(
     return clean.rsplit("/", 1)[-1]
 
 
-def _is_completed_region_fill(span: ChunkInfo) -> bool:
+def _is_completed_region_fill(span: SpanInfo) -> bool:
     """True when ``span`` was already replaced by an in-place NaN/fill.
 
     Such spans reach ``delete_spans`` only through ``include_replaced``; their
@@ -488,6 +621,7 @@ def _zarr_group_has_array(
     import zarr
 
     from firecube.core.filesystem.store_factory import create_zarr_store
+    from firecube.core.zarr._coord_common import live_child_group
 
     handle = create_zarr_store(uri=store_uri, storage_config=storage_config, mode="r")
     try:
@@ -499,9 +633,8 @@ def _zarr_group_has_array(
         )
     except FileNotFoundError:
         return False
-    try:
-        zarr_group = cast(Any, root if not group.strip("/") else root[group.strip("/")])
-    except KeyError:
+    zarr_group = cast(Any, root if not group.strip("/") else live_child_group(root, group))
+    if zarr_group is None:
         return False
     try:
         zarr_group[array_name]
@@ -599,6 +732,7 @@ def delete_span_via_region_nan_fill(
     import zarr
 
     from firecube.core.filesystem.store_factory import create_zarr_store
+    from firecube.core.zarr._coord_common import live_child_group
     from firecube.core.zarr._fill import _array_is_all_fill
 
     ranges = _contiguous_ranges(time_indices)
@@ -610,7 +744,11 @@ def delete_span_via_region_nan_fill(
         Any,
         zarr.open_group(**handle.zarr_kwargs(), mode="r+", zarr_format=3, use_consolidated=False),
     )
-    zarr_group = cast(Any, root if not group.strip("/") else root[group.strip("/")])
+    zarr_group = cast(
+        Any, root if not group.strip("/") else live_child_group(root, group, mode="r+")
+    )
+    if zarr_group is None:
+        raise KeyError(group.strip("/"))
 
     if array_paths is None:
         relative_array_paths = [
@@ -711,12 +849,13 @@ class DeletionEngine:
 
     def __init__(
         self,
-        repo: ManifestRepository,
+        manager: ChunkManager,
         filesystem: Any = None,
         *,
         time_dim_name: str = "timestamp",
     ):
-        self.repo = repo
+        self.manager = manager
+        self.repo = manager.repo
         self.filesystem = filesystem
         self.time_dim_name = time_dim_name
         self.log = logging.getLogger(f"{__name__}.DeletionEngine")
@@ -731,23 +870,31 @@ class DeletionEngine:
         status: str | None = None,
         include_metadata: bool = False,
         meta: dict[str, Any] | None = None,
-        filter_fn: Callable[[ChunkInfo], bool] | None = None,
+        filter_fn: Callable[[SpanInfo], bool] | None = None,
         *,
         time_overlaps: tuple[str, str] | None = None,
+        refuse_unparseable: bool = False,
     ) -> DeletionPlan:
-        """Create a plan for deleting chunks based on filters."""
-        # Query repo
-        chunks = self.repo.list_chunks(
-            pattern=pattern,
-            product=product,
-            before=before,
-            after=after,
-            chunk_type=chunk_type,
-            status=status,
-            meta=meta,
-            filter_fn=filter_fn,
-            time_overlaps=time_overlaps,
-        )
+        """Create a plan for deleting chunks based on filters.
+
+        With ``refuse_unparseable`` a time filter raises on a span whose bounds do not parse.
+        A current-state query records the ledger head it read each product at, so the
+        removal is planned on these records (`DeletionPlan.bases`).
+        """
+        with self.repo.read_scope():
+            chunks = self.repo.list_chunks(
+                pattern=pattern,
+                product=product,
+                before=before,
+                after=after,
+                chunk_type=chunk_type,
+                status=status,
+                meta=meta,
+                filter_fn=filter_fn,
+                time_overlaps=time_overlaps,
+                refuse_unparseable=refuse_unparseable,
+            )
+            bases = self.repo.pinned_heads({c.product for c in chunks}) if status is None else {}
 
         if not include_metadata and chunk_type != "meta":
             chunks = [c for c in chunks if c.chunk_type != "meta"]
@@ -761,27 +908,35 @@ class DeletionEngine:
             total_size=total_size,
             products_affected=products,
             manifest_files=manifests,
+            bases=bases,
         )
 
     def _acquire_maintenance_claims(
-        self, *, products: Iterable[str], operation: str, holder_run_id: str | None = None
+        self,
+        *,
+        products: Iterable[str],
+        operation: str,
+        holder_run_id: str | None = None,
+        dry_run: bool = False,
     ) -> list[tuple[str, WriteDomain, Any]]:
-        """Acquire the maintenance claim of every product, refusing while any claim exists.
+        """Acquire the maintenance claim of every product, refusing while a writer may hold one.
 
-        Lists each product's claims first, then acquires, then checks the exclusive
-        maintenance claim under each acquired claim. With `holder_run_id`, each product's
-        exclusive maintenance claim must exist and be owned by it, and is the one claim the
-        listing lets through. Every refusal releases the claims this call acquired before
-        it raises.
+        A dry run's claim upgrades no store written before the ledger. Each product is
+        admitted first, as a maintenance run is: every attempt marker refuses. Then the
+        admission reads its claims by key and never lists the claims directory. Then each
+        claim is acquired, and the exclusive maintenance claim is checked under it. With
+        `holder_run_id`, that run must own each product's exclusive maintenance claim. That
+        claim is the one the admission lets through, and the holder's marker never blocks.
+        Every refusal releases the claims this call acquired before it raises.
 
         Returns:
             `(product, domain, handle)` for each acquired claim; pass it to
             `_clear_maintenance_claims`.
 
         Raises:
-            ManifestError: A product has a claim, an acquisition conflicts, the product is
-                under exclusive maintenance, or `holder_run_id` does not own its exclusive
-                maintenance claim.
+            ManifestError: A product has a claim or an attempt marker, an acquisition
+                conflicts, the product is under exclusive maintenance, or `holder_run_id` does
+                not own its exclusive maintenance claim.
         """
         product_list = sorted({product for product in products if product})
         if not product_list:
@@ -789,6 +944,7 @@ class DeletionEngine:
 
         # Function-scope import: the manager module imports this one.
         from firecube.core.controlplane.manager import (
+            admission_refusal_message,
             check_exclusive_maintenance,
             exclusive_maintenance_holder_refusal,
             holder_absent_message,
@@ -801,7 +957,9 @@ class DeletionEngine:
         acquiring = product_list[0]
         try:
             for product in product_list:
-                active_claims = self.repo.list_claims(product=product)
+                exempt = {holder_run_id} if holder_run_id is not None else set()
+                found = self.manager.blocking_runs(product=product, exempt=exempt)
+                active_claims = self._admission_claims(product)
                 blocking_claims = [
                     claim
                     for claim in active_claims
@@ -809,17 +967,14 @@ class DeletionEngine:
                         claim, product=product, holder_run_id=holder_run_id
                     )
                 ]
-                if blocking_claims:
-                    details = ", ".join(
-                        f"{claim.domain} (owner={claim.owner_id})" for claim in blocking_claims
-                    )
+                if blocking_claims or found.runs or found.unreadable:
                     raise ManifestError(
-                        maintenance_refusal_message(
-                            repo=self.repo,
+                        admission_refusal_message(
+                            manager=self.manager,
                             product=product,
                             operation=operation,
-                            detail=f"active write claim(s) exist: {details}",
                             claims=blocking_claims,
+                            found=found,
                         )
                     )
                 if holder_run_id is not None and not active_claims:
@@ -832,7 +987,7 @@ class DeletionEngine:
             for acquiring in product_list:
                 domain = WriteDomain(product=acquiring, category="maintenance", name=operation)
                 handle = self.repo.acquire_claim(
-                    product=acquiring, domain=domain, owner_id=owner_id
+                    product=acquiring, domain=domain, owner_id=owner_id, upgrade=not dry_run
                 )
                 acquired.append((acquiring, domain, handle))
                 # An exclusive claim taken, released or changed between the listing and the
@@ -843,7 +998,7 @@ class DeletionEngine:
                     )
                     continue
                 refusal = exclusive_maintenance_holder_refusal(
-                    repo=self.repo,
+                    manager=self.manager,
                     product=acquiring,
                     operation=operation,
                     holder_run_id=holder_run_id,
@@ -858,10 +1013,10 @@ class DeletionEngine:
             detail = _error_text(exc) or "write claim acquisition failed"
             blocking: list[ClaimInfo] = []
             with suppress(Exception):
-                blocking = self.repo.list_claims(product=acquiring)
+                blocking = self._admission_claims(acquiring)
             raise ManifestError(
                 maintenance_refusal_message(
-                    repo=self.repo,
+                    manager=self.manager,
                     product=acquiring,
                     operation=operation,
                     detail=detail,
@@ -873,6 +1028,17 @@ class DeletionEngine:
             self._clear_maintenance_claims(acquired)
             raise
         return acquired
+
+    def _admission_claims(self, product: str) -> list[ClaimInfo]:
+        """Read by key the held claims an admission reads; never list the claims directory.
+
+        One listing of the product root names the stored groups, then one read per key.
+        """
+        from firecube.core.controlplane.manager import admission_domain_ids
+
+        groups = self.manager.top_level_directories(product=product)
+        domain_ids = admission_domain_ids(product, groups)
+        return list(self.manager.find_claims(product=product, domain_ids=domain_ids))
 
     def _clear_maintenance_claims(self, claims: Iterable[tuple[str, WriteDomain, Any]]) -> None:
         """Release each acquired claim, newest first; releasing stops its heartbeat too.
@@ -962,6 +1128,29 @@ class DeletionEngine:
                     run_id,
                 )
 
+    def _refuse_stale_plan(
+        self, plan: DeletionPlan, generations: Mapping[str, Generation | None]
+    ) -> None:
+        """Refuse `plan` when a record it names changed since it was planned; write nothing.
+
+        A ledger product whose head is still the plan's base changed nothing, so only a moved
+        head, or a store without a base, reads the active records again.
+
+        Raises:
+            StalePlanError: A planned key's active record is not its planned generation.
+        """
+        for product in sorted({chunk.product for chunk in plan.chunks if chunk.product}):
+            planned = [chunk for chunk in plan.chunks if chunk.product == product]
+            base = plan.bases.get(product)
+            if base is not None and self.repo.ledger_view(product).head == base:
+                continue
+            records = self.repo.list_chunks(product=product)
+            if any(chunk.chunk_type == "run" for chunk in planned):
+                records = [*records, *self.repo.list_chunks(product=product, chunk_type="run")]
+            refuse_changed_records(
+                product, {chunk.key: generations.get(chunk.key) for chunk in planned}, records
+            )
+
     def execute_deletion(
         self,
         plan: DeletionPlan,
@@ -971,6 +1160,7 @@ class DeletionEngine:
         dry_run: bool = False,
         *,
         holder_run_id: str | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> dict[str, Any]:
         """Execute a deletion plan.
 
@@ -981,6 +1171,15 @@ class DeletionEngine:
         Pass ``holder_run_id`` to delete as the owner of each affected product's exclusive
         maintenance claim. The deletion is refused unless that run owns it. The maintenance
         record names the holder.
+
+        Pass ``generations``, each planned key's generation (see `refuse_changed_records`),
+        to refuse a plan whose records changed: under the maintenance claims before anything
+        is written, again just before storage objects are deleted, and at the record commit.
+
+        Raises:
+            StalePlanError: With ``generations``, a planned record changed since the plan.
+            StalePlanAfterDeletionError: With ``generations``, the record commit refused after
+                storage deletion was attempted; the error names the attempted keys.
         """
         storage_chunks = [c for c in plan.chunks if c.chunk_type not in RECORD_ONLY_TYPES]
         records_without_storage = plan.count - len(storage_chunks)
@@ -1020,6 +1219,8 @@ class DeletionEngine:
 
         started_products: list[str] = []
         try:
+            if generations is not None:
+                self._refuse_stale_plan(plan, generations)
             started_products = self._record_maintenance_started(
                 products=affected_products,
                 run_id=run_id,
@@ -1032,8 +1233,14 @@ class DeletionEngine:
             storage_errors = []
             manifest_errors = []
 
+            # The keys whose objects the deletion attempted; a storage error leaves some.
+            payload_attempted: list[str] = []
             if delete_storage and storage_chunks and (storage_config or self.filesystem):
+                if generations is not None:
+                    # The last check before an object is deleted.
+                    self._refuse_stale_plan(plan, generations)
                 storage_errors = self._delete_from_storage(storage_chunks, storage_config)
+                payload_attempted = [c.key for c in storage_chunks]
                 if not storage_errors:
                     pass
 
@@ -1043,10 +1250,25 @@ class DeletionEngine:
                     by_manifest.setdefault(c.manifest_path, []).append(c)
 
                 for m_uri, chunks in by_manifest.items():
+                    base = plan.bases.get(chunks[0].product)
+                    planned = {} if base is None else {"base": base}
                     try:
-                        count, size = self.repo.remove_from_manifest(m_uri, chunks)
+                        if generations is None:
+                            count, size = self.repo.remove_from_manifest(m_uri, chunks, **planned)
+                        else:
+                            count, size = self.repo._wal_writer.remove_from_manifest(
+                                chunks,
+                                **planned,
+                                generations={c.key: generations.get(c.key) for c in chunks},
+                            )
                         deleted_chunks += count
                         deleted_size += size
+                    except StalePlanError as exc:
+                        if payload_attempted:
+                            raise stale_after_deletion(
+                                chunks[0].product, payload_attempted, exc
+                            ) from exc
+                        raise
                     except Exception as e:
                         msg = f"Failed to update manifest {m_uri}: {e}"
                         self.log.error(msg)
@@ -1083,7 +1305,7 @@ class DeletionEngine:
         return StorageUri.parse(self.repo.get_product_root_uri(product))
 
     def _delete_from_storage(
-        self, chunks: list[ChunkInfo], storage_config: StorageConfig | None
+        self, chunks: list[SpanInfo], storage_config: StorageConfig | None
     ) -> list[str]:
         """Dispatch to S3 or Local deletion."""
         if self.filesystem is not None:
@@ -1098,7 +1320,7 @@ class DeletionEngine:
         else:
             return self._delete_from_local(chunks, storage_config)
 
-    def _delete_with_filesystem(self, chunks: list[ChunkInfo], filesystem: Any) -> list[str]:
+    def _delete_with_filesystem(self, chunks: list[SpanInfo], filesystem: Any) -> list[str]:
         """Delete the one object each chunk record names, its key taken literally.
 
         An absent object is not an error. A failed or impossible delete is returned as an
@@ -1131,7 +1353,7 @@ class DeletionEngine:
                 errors.append(f"Failed to delete {uri.to_str()}: {e}")
         return errors
 
-    def _delete_from_s3(self, chunks: list[ChunkInfo]) -> list[str]:
+    def _delete_from_s3(self, chunks: list[SpanInfo]) -> list[str]:
         """Delete chunks from S3 storage."""
         errors: list[str] = []
 
@@ -1170,7 +1392,7 @@ class DeletionEngine:
         return errors
 
     def _delete_from_local(
-        self, chunks: list[ChunkInfo], storage_config: StorageConfig | None
+        self, chunks: list[SpanInfo], storage_config: StorageConfig | None
     ) -> list[str]:
         errors = []
         base = _local_base_from_storage_config(storage_config)
@@ -1303,7 +1525,7 @@ class DeletionEngine:
         return measured_aligned, per_array_grids, read_errors, skipped_arrays
 
     @staticmethod
-    def _render_collateral_entry(span: ChunkInfo) -> str:
+    def _render_collateral_entry(span: SpanInfo) -> str:
         meta = span.meta if isinstance(span.meta, dict) else {}
         t_min = meta.get("time_min")
         t_max = meta.get("time_max")
@@ -1320,8 +1542,8 @@ class DeletionEngine:
         product: str,
         target_span_keys: set[str],
         has_array: Callable[[str], bool],
-        all_spans: Sequence[ChunkInfo] | None = None,
-    ) -> list[ChunkInfo]:
+        all_spans: Sequence[SpanInfo] | None = None,
+    ) -> list[SpanInfo]:
         """Return OTHER active spans whose slot data lives in the physical
         chunks about to be deleted.
 
@@ -1335,44 +1557,14 @@ class DeletionEngine:
         on disk. ``arrays`` holds store paths; each other span's names are
         resolved under its own meta group before the comparison.
         """
-        per_array_physical: dict[str, list[tuple[int, int]]] = {}
-        for array_path in arrays:
-            grid = per_array_grids.get(array_path)
-            if grid is None:
-                continue
-            _dim_names, shape, chunk_shape, time_dim = grid
-            if not shape or not chunk_shape:
-                continue
-            time_chunk = int(chunk_shape[time_dim] or 0)
-            time_length = int(shape[time_dim] or 0)
-            if time_chunk <= 0 or time_length <= 0:
-                continue
-
-            physical_ranges: list[tuple[int, int]] = []
-            for pair in time_ranges:
-                if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
-                    continue
-                try:
-                    s_i, e_i = int(pair[0]), int(pair[1])
-                except Exception:
-                    continue
-                if e_i < s_i:
-                    continue
-                lo_chunk = s_i // time_chunk
-                hi_chunk = e_i // time_chunk
-                phys_lo = lo_chunk * time_chunk
-                phys_hi = min(time_length - 1, (hi_chunk + 1) * time_chunk - 1)
-                physical_ranges.append((phys_lo, phys_hi))
-            if physical_ranges:
-                per_array_physical[array_path] = physical_ranges
-
+        per_array_physical = _physical_ranges_by_array(arrays, time_ranges, per_array_grids)
         if not per_array_physical:
             return []
 
         if all_spans is None:
             all_spans = self.repo.list_chunks(product=product, chunk_type="span")
 
-        collateral: list[ChunkInfo] = []
+        collateral: list[SpanInfo] = []
         for other in all_spans:
             if other.key in target_span_keys:
                 continue
@@ -1417,17 +1609,47 @@ class DeletionEngine:
 
         return collateral
 
+    @staticmethod
+    def _removed_slots_of(
+        other: SpanInfo,
+        *,
+        arrays: list[str],
+        time_ranges: list[Any],
+        per_array_grids: dict[str, tuple[list[str], list[int], list[int], int]],
+        has_array: Callable[[str], bool],
+    ) -> list[list[int]]:
+        """Return the slots of the removed chunks in the arrays `other` shares with the target.
+
+        Inclusive pairs, merged. The chunk removal destroys these slots of `other`; its
+        other slots keep their data.
+        """
+        payload = other.record if isinstance(other.record, dict) else {}
+        spec = payload.get("span") if isinstance(payload, dict) else None
+        other_arrays = spec.get("arrays") if isinstance(spec, dict) else None
+        if not isinstance(other_arrays, list):
+            return []
+        meta = other.meta if isinstance(other.meta, dict) else {}
+        paths = set(_span_array_store_paths(other_arrays, str(meta.get("group") or ""), has_array))
+        physical = _physical_ranges_by_array(arrays, time_ranges, per_array_grids)
+        removed = [
+            [first, last]
+            for array_path, ranges in physical.items()
+            if array_path in paths
+            for first, last in ranges
+        ]
+        return merge_index_ranges(removed)
+
     def _delete_span_by_region_fill(
         self,
         *,
-        span: ChunkInfo,
+        span: SpanInfo,
         group_name: str,
         store_uri: str,
         fs: Any,
         spec: dict[str, Any],
         dry_run: bool,
         force: bool,
-        collateral_spans: Sequence[ChunkInfo],
+        collateral_spans: Sequence[SpanInfo],
         arrays: list[Any],
         time_indices: list[int],
         expected_time_dim_name: str,
@@ -1485,14 +1707,14 @@ class DeletionEngine:
     def _delete_span_by_chunk_keys(
         self,
         *,
-        span: ChunkInfo,
+        span: SpanInfo,
         group_name: str,
         store_uri: str,
         fs: Any,
         spec: dict[str, Any],
         dry_run: bool,
         force: bool,
-        collateral_spans: Sequence[ChunkInfo],
+        collateral_spans: Sequence[SpanInfo],
         product: str,
         store_path: str,
         arrays: list[str],
@@ -1501,12 +1723,13 @@ class DeletionEngine:
         update_state: bool,
         update_manifest: bool,
         yes_i_really_mean_it: bool,
-        all_spans: Sequence[ChunkInfo],
+        all_spans: Sequence[SpanInfo],
         target_span_keys: set[str],
+        has_array: Callable[[str], bool],
+        is_managed_coordinate: Callable[[str], bool],
     ) -> dict[str, Any]:
         from firecube.core.zarr.validation import read_chunk_grid
 
-        has_array = _store_array_probe(store_uri, self.repo.storage_config)
         try:
             store_paths = _span_array_store_paths(arrays, group_name, has_array)
         except ValueError as exc:
@@ -1519,9 +1742,7 @@ class DeletionEngine:
         # A marked time coordinate is engine-managed: pods never refill its slots,
         # so the span's deletion neither removes nor measures its chunks.
         coord_path = _span_array_store_path(expected_time_dim_name, group_name, has_array)
-        if coord_path in store_paths and _is_managed_time_coordinate(
-            store_uri, coord_path, self.repo.storage_config
-        ):
+        if coord_path in store_paths and is_managed_coordinate(coord_path):
             store_paths.remove(coord_path)
             self.log.info(
                 "span %s: keeping engine-managed time coordinate %s", span.key, coord_path
@@ -1532,6 +1753,7 @@ class DeletionEngine:
         errors: list[str] = []
         warnings: list[str] = []
         collateral_span_keys: list[str] = []
+        collateral_removed: dict[str, list[list[int]]] = {}
         pending_paths: list[str] = []
         pending_limit = 1000
         wal_aligned = bool(spec.get("aligned", True))
@@ -1660,6 +1882,16 @@ class DeletionEngine:
                 }
             else:
                 collateral_span_keys = [c.key for c in collateral_spans]
+                collateral_removed = {
+                    c.key: self._removed_slots_of(
+                        c,
+                        arrays=store_paths,
+                        time_ranges=time_ranges,
+                        per_array_grids=per_array_grids,
+                        has_array=has_array,
+                    )
+                    for c in collateral_spans
+                }
 
         for array_path in store_paths:
             grid = per_array_grids.get(array_path)
@@ -1765,8 +1997,10 @@ class DeletionEngine:
                     errors.append(f"Failed to update state: {e}")
 
         if errors or span_paths_added <= 0:
+            # A payload change that failed records nothing, for the span or its collateral.
             deleted_spans = 0
             replaced_span_keys: list[str] = []
+            collateral_removed = {}
         else:
             deleted_spans = 1
             replaced_span_keys = [span.key] if update_manifest else []
@@ -1777,12 +2011,13 @@ class DeletionEngine:
             "errors": errors,
             "warnings": warnings,
             "collateral_spans": collateral_span_keys,
+            "collateral_removed_slots": collateral_removed if update_manifest else {},
             "replaced_span_keys": replaced_span_keys,
         }
 
     def delete_spans(
         self,
-        spans: Iterable[ChunkInfo],
+        spans: Iterable[SpanInfo],
         *,
         dry_run: bool = False,
         force: bool = False,
@@ -1791,12 +2026,23 @@ class DeletionEngine:
         update_state: bool = True,
         time_dim_name: str | None = None,
         holder_run_id: str | None = None,
+        generations: Mapping[str, Generation | None] | None = None,
     ) -> dict[str, Any]:
         """Delete Zarr concrete chunks from spans.
 
         Pass ``holder_run_id`` to delete as the owner of the product's exclusive maintenance
         claim. The deletion is refused unless that run owns it. The maintenance record names
         the holder.
+
+        Pass ``generations``, each listed key's generation (see `refuse_changed_records`), to
+        refuse spans that changed since they were listed: under the claim before anything is
+        written, again on the view the deletion acts on just before payload is deleted, and
+        at the record commit.
+
+        Raises:
+            StalePlanError: With ``generations``, a listed span changed since it was listed.
+            StalePlanAfterDeletionError: With ``generations``, the record commit refused after
+                payload was deleted; the error names those spans.
         """
         spans_list = list(spans)
         if not spans_list:
@@ -1818,8 +2064,22 @@ class DeletionEngine:
         if not self.repo.base_uri:
             raise ManifestError("No base URI configured")
 
+        # An absent group key never means the root group: refuse before any claim or run starts.
+        for selected in spans_list:
+            if "group" not in (selected.meta if isinstance(selected.meta, dict) else {}):
+                raise ManifestError(
+                    Message(
+                        "Span {span} is not deleted: its record names no group, so the "
+                        "engine cannot tell which arrays it wrote.",
+                        span=selected.key,
+                    )
+                )
+
         claims = self._acquire_maintenance_claims(
-            products=[product], operation="delete_spans", holder_run_id=holder_run_id
+            products=[product],
+            operation="delete_spans",
+            holder_run_id=holder_run_id,
+            dry_run=dry_run,
         )
 
         run_id = f"maintenance-delete-spans-{uuid.uuid4().hex}"
@@ -1837,6 +2097,12 @@ class DeletionEngine:
 
         started_products: list[str] = []
         try:
+            if generations is not None:
+                refuse_changed_records(
+                    product,
+                    generations,
+                    self.repo.list_chunks(product=product, chunk_type="span"),
+                )
             if not dry_run:
                 started_products = self._record_maintenance_started(
                     products=[product],
@@ -1862,11 +2128,117 @@ class DeletionEngine:
             replaced_span_keys: list[str] = []
             replacement_meta_updates_by_key: dict[str, dict[str, Any]] = {}
             target_span_keys = {s.key for s in spans_list}
+            # The view the delete is planned on: the active spans after its claims are held.
             all_spans = self.repo.list_chunks(product=product, chunk_type="span")
+            if generations is not None:
+                # The last check before payload is deleted: the view the loop acts on.
+                refuse_changed_records(product, generations, all_spans)
+            active_by_key = {s.key: s for s in all_spans if s.is_active}
+            others_by_group: dict[str, list[SpanInfo]] = {}
+            for other in active_by_key.values():
+                # The root group "" is a group too; only a span without a group is left out.
+                if other.key not in target_span_keys and "group" in (other.meta or {}):
+                    others_by_group.setdefault(_span_group_name(other), []).append(other)
+            # One probe, state lookup and coordinate lookup serve the guard and the deletion.
+            has_array = _store_array_probe(store_uri, self.repo.storage_config)
             group_array_cache: dict[tuple[str, str], bool] = {}
+            managed_coordinates: dict[str, bool] = {}
+            held_by_key: dict[str, set[str] | None] = {}
             outcomes: list[dict[str, Any]] = []
 
-            for span in spans_list:
+            def group_has_state(group: str, state_name: str) -> bool:
+                if (group, state_name) not in group_array_cache:
+                    group_array_cache[group, state_name] = _zarr_group_has_array(
+                        store_uri=store_uri,
+                        group=group,
+                        array_name=state_name,
+                        storage_config=self.repo.storage_config,
+                    )
+                return group_array_cache[group, state_name]
+
+            def is_managed_coordinate(path: str) -> bool:
+                if path not in managed_coordinates:
+                    managed_coordinates[path] = _is_managed_time_coordinate(
+                        store_uri, path, self.repo.storage_config
+                    )
+                return managed_coordinates[path]
+
+            def held_paths(other: SpanInfo) -> set[str] | None:
+                if other.key not in held_by_key:
+                    held_by_key[other.key] = _span_data_paths(
+                        other, has_array=has_array, group_has_state=group_has_state
+                    )
+                return held_by_key[other.key]
+
+            def touched_paths(span: SpanInfo) -> set[str] | None:
+                # The paths the deletion of `span` writes: a region fill writes every listed
+                # array, a chunk-key deletion keeps an engine-managed time coordinate.
+                paths = _span_data_paths(span, has_array=has_array, group_has_state=group_has_state)
+                if paths is None:
+                    return None
+                spec = _span_spec(span)
+                ranges = spec.get("time_index_ranges")
+                group = _span_group_name(span)
+                state_name = _span_state_array_name(spec=spec, group=group)
+                indexed = isinstance(ranges, list) and bool(_span_time_indices(ranges))
+                if indexed and group_has_state(group, state_name):
+                    return paths
+                try:
+                    coord = _span_array_store_path(span_time_dims[span.key], group, has_array)
+                except ValueError:
+                    return None
+                if coord in paths and is_managed_coordinate(coord):
+                    paths.discard(coord)
+                return paths
+
+            # An active span whose deletion writes a store path that another active span of
+            # its group, outside the selection, holds over a common slot is refused: the
+            # deletion would remove that span's data. A record that cannot name its paths
+            # counts as sharing. One refusal refuses the whole selection before any payload or
+            # record changes, since another selected span can share the refused span's chunks.
+            refusals: list[str] = []
+            for listed in spans_list:
+                span = active_by_key.get(listed.key)
+                if span is None or (_is_completed_region_fill(span) and not force):
+                    continue  # the loop below leaves it alone or acts on no active record
+                peers = (
+                    others_by_group.get(_span_group_name(span))
+                    if "group" in (span.meta or {})
+                    else None
+                )
+                holders = _slots_held_by_active_spans(span, peers) if peers else []
+                if holders:
+                    touched = touched_paths(span)
+                    holders = [
+                        other
+                        for other in holders
+                        if touched is None or (held := held_paths(other)) is None or touched & held
+                    ]
+                if holders:
+                    refusals.append(_shared_slots_refusal(span, holders))
+            if refusals:
+                outcomes.append({"errors": refusals})
+
+            for listed in [] if refusals else spans_list:
+                # The view's record of an active span decides, not the caller's copy. A span
+                # the view holds no active record of is left alone where an active span of
+                # its group covers its slots: those chunks hold that span's data.
+                span = active_by_key.get(listed.key)
+                if span is None and _slots_held_by_active_spans(listed, all_spans):
+                    outcomes.append(
+                        {
+                            "warnings": [
+                                Message(
+                                    "Span {span} is not active, and an active span covers its "
+                                    "slots, so it is skipped: a later run replaced it after it "
+                                    "was listed.",
+                                    span=listed.key,
+                                )
+                            ]
+                        }
+                    )
+                    continue
+                span = span or listed
                 if _is_completed_region_fill(span) and not force:
                     outcomes.append(
                         {
@@ -1896,14 +2268,6 @@ class DeletionEngine:
                 time_indices = _span_time_indices(time_ranges)
                 group_name = _span_group_name(span)
                 state_array_name = _span_state_array_name(spec=spec, group=group_name)
-                cache_key = (group_name, state_array_name)
-                if cache_key not in group_array_cache:
-                    group_array_cache[cache_key] = _zarr_group_has_array(
-                        store_uri=store_uri,
-                        group=group_name,
-                        array_name=state_array_name,
-                        storage_config=self.repo.storage_config,
-                    )
                 common = {
                     "span": span,
                     "group_name": group_name,
@@ -1914,7 +2278,7 @@ class DeletionEngine:
                     "force": force,
                     "collateral_spans": [],
                 }
-                if time_indices and group_array_cache[cache_key]:
+                if time_indices and group_has_state(group_name, state_array_name):
                     outcomes.append(
                         self._delete_span_by_region_fill(
                             **common,
@@ -1939,10 +2303,12 @@ class DeletionEngine:
                         yes_i_really_mean_it=yes_i_really_mean_it,
                         all_spans=all_spans,
                         target_span_keys=target_span_keys,
+                        has_array=has_array,
+                        is_managed_coordinate=is_managed_coordinate,
                     )
                 )
 
-            collateral_replaced_keys: set[str] = set()
+            collateral_removed: dict[str, list[list[int]]] = {}
             for outcome in outcomes:
                 errors.extend(outcome.get("errors", []))
                 warnings.extend(outcome.get("warnings", []))
@@ -1953,22 +2319,35 @@ class DeletionEngine:
                     outcome.get("replacement_meta_updates_by_key", {})
                 )
                 for key in outcome.get("collateral_spans", []):
-                    if key not in collateral_replaced_keys:
+                    if key not in collateral_span_keys:
                         collateral_span_keys.append(key)
-                        collateral_replaced_keys.add(key)
+                for key, slots in outcome.get("collateral_removed_slots", {}).items():
+                    collateral_removed.setdefault(key, []).extend(slots)
 
-            all_replaced_keys = list(dict.fromkeys([*replaced_span_keys, *collateral_span_keys]))
+            # A deleted span goes whole; a collateral span loses only the slots of the removed
+            # chunks, and goes whole when no slot is left.
+            removals: dict[str, list[list[int]] | None] = {
+                key: merge_index_ranges(slots) for key, slots in collateral_removed.items()
+            }
+            removals.update(dict.fromkeys(replaced_span_keys))
 
-            if update_manifest and all_replaced_keys and not dry_run:
+            if update_manifest and removals and not dry_run:
                 import time
 
                 try:
-                    self.repo.mark_chunks_replaced(
-                        all_replaced_keys,
-                        product,
-                        time.time(),
+                    self.repo._wal_writer.record_span_removals(
+                        product=product,
+                        removals=removals,
+                        replacement_timestamp=time.time(),
                         meta_updates_by_key=replacement_meta_updates_by_key,
+                        kind=LedgerKind.DELETE,
+                        generations=generations,
                     )
+                except StalePlanError as exc:
+                    # Only with generations: the payload of these spans is already deleted.
+                    if replaced_span_keys:
+                        raise stale_after_deletion(product, replaced_span_keys, exc) from exc
+                    raise
                 except ManifestError as exc:
                     errors.append(f"Manifest update failed: {exc}")
 

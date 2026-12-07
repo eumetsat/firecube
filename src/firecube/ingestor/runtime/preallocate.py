@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from firecube.core import observability
 from firecube.core.controlplane import ChunkManager, WriteDomain
-from firecube.core.errors import Message, Operation, Param, Placeholder
+from firecube.core.errors import Message, Operation, Param, Placeholder, SlotWindowError
 from firecube.core.index_resolve import (
     ExtentUnknownError,
     resolve_index_spec,
@@ -93,10 +93,6 @@ _SLOT_END = Param("slot_end")
 _SLOT_GROUP = Param("slot_group")
 
 
-class SlotWindowError(ConfigurationError):
-    """The requested slot window or slot group does not fit the plugin's resolved index."""
-
-
 @dataclass(frozen=True)
 class PreallocateDryRunGroup:
     """What a dry run would write into one bounded group's time coordinate.
@@ -139,7 +135,6 @@ def preallocate_product(
     *,
     plugin_ctx: PluginContext,
     plugin_name: str,
-    chunk_manager: ChunkManager | None = None,
     storage_config: StorageConfig | None,
     write_mode: str,
     run_id: str | None = None,
@@ -170,8 +165,6 @@ def preallocate_product(
             and configured by `configure_ingestor`.
         plugin_ctx: The context `configure_ingestor` returned for `ingestor`.
         plugin_name: The plugin's registered name, used in messages, records and telemetry.
-        chunk_manager: The control plane the plugin was built with, closed by the caller.
-            `None` uses `product.manager`.
         storage_config: Storage settings. When given, arrays are written through the
             product's store; `None` lets the writer open the target URI itself.
         write_mode: The write mode recorded in telemetry.
@@ -199,6 +192,7 @@ def preallocate_product(
             resolved-index record.
         ProductUnderMaintenanceError: Another owner holds the product's exclusive
             maintenance claim; the run is recorded started and failed, the store untouched.
+        ZarrFormatRefusedError: The store holds v2 metadata; nothing is written, a dry run included.
     """
     from firecube.core.controlplane.manager import check_legacy_index_record
     from firecube.core.errors import LegacyIndexRecordError
@@ -209,6 +203,7 @@ def preallocate_product(
         effective_regular_time_policy,
     )
     from firecube.core.uris import storage_uri_from_target
+    from firecube.core.zarr.metadata_documents import refuse_v2_metadata
     from firecube.ingestor.runtime.zarr.root_group import (
         refuse_root_beside_named_groups,
         refuse_root_group_attrs,
@@ -217,9 +212,11 @@ def preallocate_product(
 
     if run_id is None:
         run_id = f"preallocate:{uuid.uuid4().hex[:16]}"
-    chunk_manager = product.manager if chunk_manager is None else chunk_manager
+    chunk_manager = product.manager
     session = product.session
     identity = session.product
+    # Before the index binding, which may persist a record, and before any claim or run.
+    refuse_v2_metadata(session.fs(), identity.product_uri)
     plugin_target = identity.product_uri.to_str()
     # Run-lifecycle bookkeeping: the run's start record (the materialization
     # claim's, or the plain one below it) creates a non-terminal ``run.json``
@@ -737,6 +734,7 @@ def preallocate_product(
                             target=product_uri,
                             run_id=run_id,
                             reason=Placeholder('"<reason>"'),
+                            yes_i_really_mean_it=True,
                         ),
                         product=identity.product_name,
                         product_uri=product_uri,

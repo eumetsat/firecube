@@ -36,6 +36,7 @@ import xarray as xr
 import zarr
 
 from firecube.core.controlplane.claims import ClaimHandle, ClaimLossLatch
+from firecube.core.product import write_mode_policy
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
@@ -57,8 +58,10 @@ from firecube.ingestor.runtime.zarr.append_services import (
     AppendTimestampState,
     AppendWriteExecutor,
     _normalise_time_values,
+    _verify_dataset_has_time_dim,
     assert_incoming_monotonic,
 )
+from firecube.ingestor.runtime.zarr.root_group import refuse_reserved_attrs_of_group
 from firecube.ingestor.runtime.zarr.schema import validate_existing_time_array_schema
 from firecube.ingestor.runtime.zarr.write import (
     _consolidate_metadata_best_effort,
@@ -241,10 +244,16 @@ def _read_existing_group_meta_from_source(
     handle: ZarrStoreHandle | None,
     source_uri: str | None,
     primary_array_path: str,
-    read_options: dict[str, Any] | None,
     storage_config: Any | None,
     sharded: bool,
 ) -> tuple[bool, list[str] | None, list[int] | None, list[int] | None, list[int] | None]:
+    """Read the existing group through *handle*, or through a handle built from *storage_config*.
+
+    Without either, only a local *source_uri* is read.
+
+    Raises:
+        TypeError: *source_uri* is remote and neither *handle* nor *storage_config* is given.
+    """
     if handle is None and source_uri is not None and storage_config is not None:
         from firecube.core.filesystem.store_factory import create_zarr_store
 
@@ -254,18 +263,21 @@ def _read_existing_group_meta_from_source(
     if source_uri is None:
         return False, None, None, None, None
 
+    from firecube.core.uris import is_remote_target
     from firecube.core.zarr.validation import read_chunk_grid, read_chunk_grid_with_shards
 
-    extra_kwargs: dict[str, Any] = (
-        {"storage_options": read_options} if read_options is not None else {}
-    )
+    if is_remote_target(source_uri):
+        raise TypeError(
+            f"reading the existing group at {source_uri} needs a store handle or a storage "
+            "configuration; a remote store is never opened without its settings"
+        )
     try:
         if sharded:
             dim_names, shape, chunks, inner = read_chunk_grid_with_shards(
-                source_uri, primary_array_path, **extra_kwargs
+                source_uri, primary_array_path
             )
             return True, dim_names, shape, chunks, inner
-        dim_names, shape, chunks = read_chunk_grid(source_uri, primary_array_path, **extra_kwargs)
+        dim_names, shape, chunks = read_chunk_grid(source_uri, primary_array_path)
         return True, dim_names, shape, chunks, None
     except (FileNotFoundError, KeyError):
         return False, None, None, None, None
@@ -531,9 +543,17 @@ def _write_batch(
     """
     skipped_total = 0
     touched = touched_ref[0]
+    if (
+        pipeline_write_mode is not None
+        and write_mode_policy(pipeline_write_mode).seeds_staged_metadata
+    ):
+        # Staging copies final-target chunks into the workspace before each batch.
+        # It fills only a missing chunk, so a copy without a fill value stays current.
+        order.coordinates.forget_fillable(zarr_store.target_uri)
     ds = dataset_for_batch(group, batch)
     if ds is None:
         return None, touched, skipped_total
+    _verify_dataset_has_time_dim(ds, append_dim)
     count = int(ds.sizes.get(append_dim, 0))
     if count <= 0:
         return None, touched, skipped_total
@@ -626,6 +646,8 @@ def _write_batch(
                 touched_chunks=touched_data_chunks,
                 session=cast(StorageSession, session),
             )
+            # The seed can fill a missing coordinate chunk in place.
+            order.coordinates.forget_fillable(zarr_store.target_uri)
 
     def _run_integrity_guard() -> None:
         if not staged_resume_active or not touched_data_chunks:
@@ -705,6 +727,7 @@ def _write_batch(
 
         if tail_count > 0:
             writer.execute(ds=ds_tail, group=group, mode="a")
+            order.record_append(ds_tail, group=group, time_dim=append_dim, write_store=zarr_store)
             start_i = resume_svc.advance_cursor(tail_count)
             _check_and_record(
                 writer=writer,
@@ -728,11 +751,16 @@ def _write_batch(
         write_store=zarr_store,
         resume_store=resume_zarr_store,
     )
+    # The write refuses these attributes too; asked here, before the group is tracked as
+    # touched, the refusal of a run's first write stands on its own and repairs nothing.
+    refuse_reserved_attrs_of_group(group, ds.attrs)
     touched = touched or _touched_slots(group, resume_svc)
     touched_ref[0] = touched
     writer.execute(ds=ds, group=group, mode=write_mode)
     if fresh_write:
         resume_svc.refresh_chunk_len_from_stored_array(ds, group, store)
+    else:
+        order.record_append(ds, group=group, time_dim=append_dim, write_store=zarr_store)
     start_i = resume_svc.advance_cursor(count)
     _check_and_record(
         writer=writer,
@@ -835,9 +863,6 @@ def append_time_groups(
     if store_uri is None and session is not None:
         store_uri = session.product.product_uri.to_str()
 
-    storage_options = zarr_store.storage_options if zarr_store is not None else None
-    if not storage_options:
-        storage_options = None
     if chunk_shape is not None and not isinstance(chunk_shape, Mapping):
         chunk_shape = None
     if shard_shape is not None and not isinstance(shard_shape, Mapping):
@@ -847,10 +872,8 @@ def append_time_groups(
 
     if resume_zarr_store is not None:
         read_source_uri = _store_uri_from_handle(resume_zarr_store) or store_uri
-        read_storage_options = resume_zarr_store.storage_options
     else:
         read_source_uri = store_uri
-        read_storage_options = storage_options
 
     if session is not None:
         from firecube.core.storage.session import storage_config_from_binding
@@ -860,10 +883,12 @@ def append_time_groups(
         storage_config = None
 
     ts_state = AppendTimestampState(state_var_name, time_dim_name=append_dim)
+    order = order if order is not None else AppendOrder()
     resume_svc = AppendResumeService(
         read_source_uri=read_source_uri,
-        read_storage_options=read_storage_options,
-        resume_existing=resume_existing,
+        # A force-reingest also writes onto a stored product. The service's
+        # state-aware skip runs only under resume_existing without force (below).
+        resume_existing=resume_existing or force_reingest,
         append_dim=append_dim,
         chunk_shape=chunk_shape,
         shard_shape=shard_shape,
@@ -874,6 +899,8 @@ def append_time_groups(
         resume_session=resume_session,
         storage_config=storage_config,
         read_zarr_store=resume_zarr_store or zarr_store,
+        coordinates=order.coordinates,
+        final_target_uri=final_target_uri,
     )
     writer = AppendWriteExecutor(
         zarr_store=zarr_store,
@@ -890,7 +917,6 @@ def append_time_groups(
         preflight_compare_zarr_store=preflight_compare_zarr_store,
         force_reingest=force_reingest,
     )
-    order = order if order is not None else AppendOrder()
     batches_attempted = ts_requested = 0
     written_counters = {"batches_written": 0, "ts_written": 0}
     ts_skipped_total = 0
@@ -972,6 +998,8 @@ def append_time_groups(
                 chunk_len_used=resume_svc.chunk_len,
             )
         except Exception as exc:
+            # A failed batch, and the repair below, leave arrays the copies no longer match.
+            order.coordinates.forget()
             touched = touched_ref[0]
             if touched is None and not coverage_entries:
                 # Nothing in this call reached the store: the typed refusal
@@ -1016,6 +1044,7 @@ def append_time_groups(
         ts_skipped=ts_skipped_total,
         timestamps_per_group=timestamps_per_group,
         coverage_entries=coverage_entries,
+        arrays_grew=resume_svc.extent_grew,
     )
 
 
@@ -1147,10 +1176,12 @@ def _build_metrics(
     ts_skipped: int,
     timestamps_per_group: dict[str, int],
     coverage_entries: list[dict[str, Any]],
+    arrays_grew: bool = False,
 ) -> dict[str, Any]:
     duration_s = float(time.time() - started)
     metrics: dict[str, Any] = {
         "duration_s": duration_s,
+        "arrays_grew": bool(arrays_grew),
         "timestamps_per_group": timestamps_per_group,
         "timestamps_skipped": int(ts_skipped),
         "batch_processing": {

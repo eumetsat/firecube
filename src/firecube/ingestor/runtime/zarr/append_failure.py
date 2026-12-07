@@ -21,7 +21,8 @@ what can be undone and marks what cannot:
 
 - fresh groups created by the failed batch are deleted;
 - every append-dimension array extended past the pre-write cursor is resized
-  back to it (zarr 3 ``resize`` drops the chunks outside the new shape);
+  back to it (zarr 3 ``resize`` drops the chunks outside the new shape), after
+  the append coordinate gets a fresh ``TAIL_GENERATION_ATTR``;
 - region slots the batch overwrote are marked ``failed_batch`` (state 3) so
   the next ``resume_existing`` run refills them in place.
 
@@ -33,6 +34,7 @@ not the array, is what says which slots are untrusted.
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -40,6 +42,13 @@ from firecube.core.errors import FirecubeError, Message
 
 FAILED_BATCH_STATE = 3
 """State value written over the region slots of a failed batch."""
+
+TAIL_GENERATION_ATTR = "firecube_tail_generation"
+"""Append-coordinate attribute that a tail truncation replaces with a fresh token.
+
+A store without it is at the first generation. A run's coordinate copy compares
+it, so a tail truncated and appended back to the same length is not reused.
+"""
 
 if TYPE_CHECKING:
     from firecube.core.filesystem.store_factory import ZarrStoreHandle
@@ -177,17 +186,30 @@ def _append_axis(array: Any, append_dim: str) -> int | None:
 
 
 def _truncate_group(group: Any, *, append_dim: str, cursor: int) -> int | None:
-    truncated_to: int | None = None
-    for name in sorted(group.array_keys()):
-        array = cast(Any, group[name])
+    """Resize every append-dimension array longer than ``cursor`` back to it.
+
+    Before the first resize it replaces ``TAIL_GENERATION_ATTR`` on the append
+    coordinate, so a reader never sees a shortened tail under the old generation.
+    """
+    names = sorted(group.array_keys())
+    arrays = {name: cast(Any, group[name]) for name in names}
+    longer: list[tuple[Any, list[int]]] = []
+    for name in names:
+        array = arrays[name]
         axis = _append_axis(array, append_dim)
         if axis is None or int(array.shape[axis]) <= cursor:
             continue
         new_shape = [int(size) for size in array.shape]
         new_shape[axis] = cursor
+        longer.append((array, new_shape))
+    if not longer:
+        return None
+    if append_dim in arrays:
+        # The resize below writes the document of this same handle, so the token survives it.
+        arrays[append_dim].attrs[TAIL_GENERATION_ATTR] = uuid.uuid4().hex
+    for array, new_shape in longer:
         array.resize(tuple(new_shape))
-        truncated_to = cursor
-    return truncated_to
+    return cursor
 
 
 def repair_failed_group(
@@ -221,6 +243,8 @@ def repair_failed_group(
     """
     import zarr
 
+    from firecube.core.zarr._coord_common import live_child_group
+
     outcome = RepairOutcome()
     errors: list[str] = []
 
@@ -249,9 +273,8 @@ def repair_failed_group(
             logger.warning("Failed-batch repair could not delete group %r: %s", group, exc)
         return outcome
 
-    try:
-        zarr_group = cast(Any, root[group])
-    except (KeyError, FileNotFoundError):
+    zarr_group = cast(Any, live_child_group(root, group, mode="r+"))
+    if zarr_group is None:
         return outcome
 
     try:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from datetime import datetime
 
 import click
@@ -23,18 +24,26 @@ import click
 _TIME_RANGE_SEPARATOR_RE = re.compile(r":(?=\d{4}-\d{2}-\d{2}(?:$|[T\s]))")
 
 
-def confirm_deletion(plan, *, manifest_only: bool = False, storage_only: bool = False) -> bool:
-    """Confirm a deletion operation (CLI-only)."""
+def confirm_deletion(
+    *,
+    count: int,
+    total_size: int,
+    products_affected: Collection[str],
+    manifest_only: bool = False,
+    storage_only: bool = False,
+) -> bool:
+    """Print what a deletion of `count` records of `total_size` bytes removes, and ask to go on."""
     click.echo("")
     click.echo("DANGEROUS OPERATION")
-    click.echo(f"About to delete {plan.count:,} tracked chunk records")
-    if plan.total_size > 0:
-        if plan.size_gb >= 1:
-            click.echo(f"Total size: {plan.size_gb:.1f} GB")
+    click.echo(f"About to delete {count:,} tracked chunk records")
+    if total_size > 0:
+        size_gb = total_size / (1024 * 1024 * 1024)
+        if size_gb >= 1:
+            click.echo(f"Total size: {size_gb:.1f} GB")
         else:
-            click.echo(f"Total size: {plan.size_mb:.1f} MB")
-    if plan.products_affected:
-        click.echo(f"Products affected: {', '.join(sorted(plan.products_affected))}")
+            click.echo(f"Total size: {total_size / (1024 * 1024):.1f} MB")
+    if products_affected:
+        click.echo(f"Products affected: {', '.join(sorted(products_affected))}")
 
     if manifest_only:
         click.echo("Mode: tracked-records-only (storage objects will be kept)")

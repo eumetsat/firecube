@@ -55,6 +55,20 @@ def _require_axis(ds: xr.Dataset, name: str, option: Param) -> None:
         )
 
 
+def _label_datetimes_proleptic(ds: xr.Dataset) -> xr.Dataset:
+    """Relabel datetime variables with a ``standard`` or ``gregorian`` encoding calendar as ``proleptic_gregorian``.
+
+    The ``standard`` guard compares each dask block minimum with 1582-10-15 and raises on an all-NaT block. Stored numbers do not change when the encoding epoch is on or after that date.
+
+    An epoch before 1582-10-15 shifts the stored numbers. The decoded dates stay identical.
+    """
+    out = ds.copy(deep=False)
+    for var in out.variables.values():
+        if var.dtype.kind == "M" and var.encoding.get("calendar") in ("standard", "gregorian"):
+            var.encoding = {**var.encoding, "calendar": "proleptic_gregorian"}
+    return out
+
+
 def build_multires_layers(
     zarr_store: str | Path | MutableMapping[str, bytes],
     *,
@@ -199,6 +213,8 @@ def build_multires_layers(
             Any,
             ds_base.coarsen({lat_name: lat_factor, lon_name: lon_factor}, boundary="trim"),
         ).mean()  # skipna defaults to True for float data; xarray 2026.9.0 rejects the keyword
+        # The `standard` calendar fails on a dask block that is all NaT.
+        ds_coarse = _label_datetimes_proleptic(ds_coarse)
 
         session.zarr.write_dataset(
             ds_coarse,

@@ -28,7 +28,7 @@ import datetime as dt
 import cftime
 import pytest
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AUTO,
     AxisSpec,
     IndexSpec,

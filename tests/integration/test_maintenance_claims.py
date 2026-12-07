@@ -21,29 +21,32 @@ import json
 import time
 import zipfile
 from collections.abc import Callable
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import xarray as xr
 import zarr
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 
 from firecube.cli._errors import render
 from firecube.cli.main import cli
 from firecube.core.archive.tensogram import restore as tgm_restore
 from firecube.core.archive.tensogram.converter import zarr_to_tgm
 from firecube.core.archive.zip import archive as zip_archive
-from firecube.core.controlplane import ChunkInfo, ChunkManager
+from firecube.core.controlplane import ChunkManager, SpanInfo
 from firecube.core.controlplane.claims import FilesystemClaimService
+from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.controlplane.repo import ManifestRepository
 from firecube.core.controlplane.types import (
     EVENT_MAINTENANCE_COMPLETED,
     EVENT_MAINTENANCE_STARTED,
     EVENT_RECORD_UPSERT,
+    MAINTENANCE_OP_SCRUB,
     SCHEMA_VERSION,
     DeletionPlan,
     SpanCoverage,
@@ -57,7 +60,8 @@ from firecube.core.errors import (
     ProductUnderMaintenanceError,
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
-from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
+from firecube.core.filesystem.obstore_backend import ObstoreAtomicWriter, ObstoreFilesystem
 from firecube.core.index_spec import IndexSpec, IntegerAxis, RegularTimeAxis
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.product.open import open_product
@@ -66,10 +70,14 @@ from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.scrub import run_scrub
 from firecube.ingestor.registry import loader as ingestor_loader
-from firecube.ingestor.runtime.archive import ArchiveClaimError, create_archive, restore_archive
 from firecube.ingestor.runtime.index_record import rebuild_index_record
+from firecube.maintenance._run import MaintenanceRun
+from firecube.maintenance.archive import ArchiveClaimError, create_archive, restore_archive
 from tests.helpers.cli_hints import run_hint
+from tests.helpers.maintenance import hold_exclusive_maintenance
+from tests.helpers.runs import age_run
 from tests.helpers.storage import make_test_binding, make_test_session, stamp_test_label
+from tests.unit._helpers.counting_fs import count_driver_requests
 
 pytestmark = pytest.mark.integration
 
@@ -96,6 +104,10 @@ def _claim_domain(product: str, group: str = "F024") -> WriteDomain:
     return WriteDomain(product=product, category="zarr_append", name=group)
 
 
+# The admission reads `zarr_append` per stored group: the root always, `F024` only once stored.
+_ROOT = "/"
+
+
 def _claiming_manager(tmp_path: Path, product: str = "product.zarr", fs=False) -> ChunkManager:
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
@@ -103,8 +115,8 @@ def _claiming_manager(tmp_path: Path, product: str = "product.zarr", fs=False) -
     return ChunkManager(binding=binding, workspace=workspace, filesystem=FsspecFilesystem(binding) if fs else None)  # fmt: skip
 
 
-def _sample_chunk(product: str) -> ChunkInfo:
-    return ChunkInfo(
+def _sample_chunk(product: str) -> SpanInfo:
+    return SpanInfo(
         key="F024/FWI/c/0/0/0",
         product=product,
         chunk_type="chunk",
@@ -114,8 +126,8 @@ def _sample_chunk(product: str) -> ChunkInfo:
     )
 
 
-def _sample_span(product: str) -> ChunkInfo:
-    return ChunkInfo(
+def _sample_span(product: str) -> SpanInfo:
+    return SpanInfo(
         key="span-run-1-batch-1-F024",
         product=product,
         chunk_type="span",
@@ -166,7 +178,7 @@ def _assert_owner_abandon_hint_runs(message: str, root: str) -> None:
 def _assert_claim_facts(
     error: ArchiveClaimError, root: Path, *, owner: str, recovery: list[str], run_id: str = ""
 ):
-    context, domain = error.context, _claim_domain(error.product).identifier
+    context, domain = error.context, _claim_domain(error.product, _ROOT).identifier
     assert (context.product_uri, context.claim_domain, context.claim_owner) == (
         root.as_uri(), domain, owner,
     )  # fmt: skip
@@ -181,7 +193,7 @@ def test_execute_deletion_aborts_when_product_has_active_writer_claim(tmp_path: 
     manager = _claiming_manager(tmp_path)
     claim = manager.acquire_claim(
         product=product,
-        domain=_claim_domain(product),
+        domain=_claim_domain(product, _ROOT),
         owner_id="running-ingest:F024",
     )
     try:
@@ -200,8 +212,8 @@ def test_execute_deletion_aborts_when_product_has_active_writer_claim(tmp_path: 
                 dry_run=False,
             )
 
-        claims = manager.list_claims(product=product)
-        assert [info.domain for info in claims] == [_claim_domain(product).identifier]
+        claims = manager.held_claims(product=product)
+        assert [info.domain for info in claims] == [_claim_domain(product, _ROOT).identifier]
         assert "ChunkManager.clear_claim" in str(excinfo.value)
         _assert_clear_hint_runs_without_abandon(render(excinfo.value))
     finally:
@@ -216,7 +228,7 @@ def test_execute_deletion_names_abandon_for_a_recorded_owner(tmp_path: Path) -> 
         size=0, meta={},
     )  # fmt: skip
     claim = manager.acquire_claim(
-        product=product, domain=_claim_domain(product), owner_id="running-ingest:F024"
+        product=product, domain=_claim_domain(product, _ROOT), owner_id="running-ingest:F024"
     )
     plan = DeletionPlan([_sample_chunk(product)], 1, {product}, set())
     try:
@@ -224,7 +236,7 @@ def test_execute_deletion_names_abandon_for_a_recorded_owner(tmp_path: Path) -> 
             manager.execute_deletion(
                 plan, delete_storage=True, delete_manifest=False, dry_run=False
             )
-        assert "ChunkManager.abandon_run" in str(excinfo.value)
+        assert "p.chunks.runs.abandon" in str(excinfo.value)
         _assert_owner_abandon_hint_runs(render(excinfo.value), manager.get_product_root(product))
     finally:
         claim.release()
@@ -236,15 +248,15 @@ def test_delete_spans_aborts_when_product_has_active_writer_claim(tmp_path: Path
     manager = _claiming_manager(tmp_path)
     claim = manager.acquire_claim(
         product=product,
-        domain=_claim_domain(product),
+        domain=_claim_domain(product, _ROOT),
         owner_id="running-ingest:F024",
     )
     try:
         with pytest.raises(ManifestError) as excinfo:
             manager.delete_spans([_sample_span(product)], dry_run=False)
 
-        claims = manager.list_claims(product=product)
-        assert [info.domain for info in claims] == [_claim_domain(product).identifier]
+        claims = manager.held_claims(product=product)
+        assert [info.domain for info in claims] == [_claim_domain(product, _ROOT).identifier]
         _assert_clear_hint_runs_without_abandon(render(excinfo.value))
     finally:
         claim.release()
@@ -258,7 +270,7 @@ def test_scrub_aborts_when_product_has_active_writer_claim(
     manager = _claiming_manager(tmp_path, product=product)
     claim = manager.acquire_claim(
         product=product,
-        domain=_claim_domain(product),
+        domain=_claim_domain(product, _ROOT),
         owner_id="running-ingest:F024",
     )
     session = make_test_session(tmp_path, product=product)
@@ -270,7 +282,7 @@ def test_scrub_aborts_when_product_has_active_writer_claim(
     )
     monkeypatch.setattr(
         ChunkManager,
-        "list_chunks",
+        "list_spans",
         lambda self, *args, **kwargs: [_sample_chunk(product)],
     )
 
@@ -302,7 +314,7 @@ def _restore_with_claimed_target(
         )  # fmt: skip
     claim = manager.acquire_claim(
         product="restored.zarr",
-        domain=_claim_domain("restored.zarr"),
+        domain=_claim_domain("restored.zarr", _ROOT),
         owner_id="running-ingest:F024",
     )
     try:
@@ -354,7 +366,9 @@ def _zip_create_with_control_plane(tmp_path: Path):
 
 def test_archive_create_aborts_when_product_has_active_writer_claim(tmp_path: Path) -> None:
     manager = _claiming_manager(tmp_path, product="s.zarr")
-    claim = manager.acquire_claim(product="s.zarr", domain=_claim_domain("s.zarr"), owner_id="w")
+    claim = manager.acquire_claim(
+        product="s.zarr", domain=_claim_domain("s.zarr", _ROOT), owner_id="w"
+    )
     try:
         result = _zip_create_with_control_plane(tmp_path)
         assert result.exit_code != 0
@@ -395,7 +409,7 @@ def _restore_state(tmp_path: Path) -> tuple[list[str], list[str]]:
     try:
         runs = manager.list_runs(product="restored.zarr")
         return (
-            [c.domain for c in manager.list_claims(product="restored.zarr")],
+            [c.domain for c in manager.held_claims(product="restored.zarr")],
             [r.status for r in runs if r.run_id.startswith("archive-restore-")],
         )
     finally:
@@ -459,18 +473,21 @@ def test_overwrite_restore_holds_its_claim_and_run_while_writing(tmp_path, monke
     states = []
     on_write = lambda: states.append(_restore_state(tmp_path))  # noqa: E731
     _overwrite_restore(tmp_path, kind, monkeypatch, on_write, library=lib)
-    domain = WriteDomain(product="restored.zarr", category="maintenance", name="archive_restore")
+    domain = exclusive_maintenance_domain("restored.zarr")
     assert len(states) >= 2, states
     assert all(state == ([domain.identifier], ["started"]) for state in states), states
 
 
 @pytest.mark.parametrize("kind", ["zip", "tgm"])
-def test_interrupted_overwrite_restore_leaves_a_started_run(tmp_path, monkeypatch, kind):
+def test_interrupted_overwrite_restore_records_the_run_failed_and_frees_the_claim(
+    tmp_path, monkeypatch, kind
+):
     def interrupt() -> None:
-        raise SystemExit(3)
+        raise KeyboardInterrupt
 
-    _overwrite_restore(tmp_path, kind, monkeypatch, interrupt)
-    assert _restore_state(tmp_path)[1] == ["started"]
+    result = cast("Result", _overwrite_restore(tmp_path, kind, monkeypatch, interrupt))
+    assert result.exit_code == 130, result.output
+    assert _restore_state(tmp_path) == ([], ["failed"])
 
 
 @pytest.mark.parametrize("lib", ROUTES, ids=["cli", "library"])
@@ -511,11 +528,13 @@ def test_restore_stops_its_claim_heartbeat(tmp_path, monkeypatch, lib):
 
 @pytest.mark.contract
 @pytest.mark.parametrize("kind", ["zip", "tgm"])
-def test_restore_archive_interrupt_keeps_run_started_and_frees_claim(tmp_path, monkeypatch, kind):
-    interrupt = Mock(side_effect=SystemExit(3))
-    with pytest.raises(SystemExit):
+def test_restore_archive_interrupt_records_the_run_failed_and_frees_claim(
+    tmp_path, monkeypatch, kind
+):
+    interrupt = Mock(side_effect=KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
         _overwrite_restore(tmp_path, kind, monkeypatch, interrupt, library=True)
-    assert _restore_state(tmp_path) == ([], ["started"])
+    assert _restore_state(tmp_path) == ([], ["failed"])
 
 
 @pytest.mark.contract
@@ -524,7 +543,9 @@ def test_create_archive_refuses_an_active_writer_claim_and_records_no_run(tmp_pa
     (tmp_path / "s.zarr" / ".firecube" / "schema.json").write_text("{}")
     out = tmp_path / "out.zip"
     manager = _claiming_manager(tmp_path, product="s.zarr")
-    claim = manager.acquire_claim(product="s.zarr", domain=_claim_domain("s.zarr"), owner_id="w")
+    claim = manager.acquire_claim(
+        product="s.zarr", domain=_claim_domain("s.zarr", _ROOT), owner_id="w"
+    )
     try:
         with pytest.raises(ArchiveClaimError) as refused, _open(tmp_path, "s.zarr") as product:
             create_archive(
@@ -548,7 +569,9 @@ def test_restore_archive_refusal_carries_claim_facts_and_recovery(tmp_path):
         size=0, meta={},
     )  # fmt: skip
     owner = "running-ingest:F024"
-    claim = manager.acquire_claim(product="r.zarr", domain=_claim_domain("r.zarr"), owner_id=owner)
+    claim = manager.acquire_claim(
+        product="r.zarr", domain=_claim_domain("r.zarr", _ROOT), owner_id=owner
+    )
     try:
         with pytest.raises(ArchiveClaimError) as refused, _open(tmp_path, "r.zarr") as product:
             restore_archive(
@@ -646,8 +669,11 @@ def test_exclusive_acquire_refuses_a_started_run_and_leaves_no_claim(
         _start(writer, "live-writer")
         if cached_listing:
             assert acquirer.list_runs(product=GATED) == []  # the warmed listing is stale
-        with pytest.raises(ExclusiveMaintenanceRefusedError) as refused:
-            acquirer.acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
+        with (
+            pytest.raises(ExclusiveMaintenanceRefusedError) as refused,
+            hold_exclusive_maintenance(acquirer, GATED, MAINT),
+        ):
+            pass
     assert refused.value.runs == ("live-writer",)
     assert _claim_records(tmp_path / GATED) == []
 
@@ -657,7 +683,6 @@ def test_unreadable_exclusive_claim_refuses_a_writer_start_and_fails_its_run(
     pair, tmp_path, monkeypatch
 ):
     holder, writer = pair
-    claim = holder.acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
     real_read = FsspecFilesystem.read_snapshot
 
     def failing_read(self, uri):
@@ -665,22 +690,22 @@ def test_unreadable_exclusive_claim_refuses_a_writer_start_and_fails_its_run(
             raise PermissionError("injected claim read failure")
         return real_read(self, uri)
 
-    try:
+    with hold_exclusive_maintenance(holder, GATED, MAINT):
         with monkeypatch.context() as patched:
             patched.setattr(FsspecFilesystem, "read_snapshot", failing_read)
             with pytest.raises(ProductUnderMaintenanceError) as refused:
                 _start(writer, "writer")
         assert (refused.value.owner_id, refused.value.stale) == (None, None)
-        assert [c.domain for c in writer.list_claims(product=GATED)] == [_exclusive()]
-    finally:
-        claim.release()
+        assert [c.domain for c in writer.held_claims(product=GATED)] == [_exclusive()]
     assert _run_events(tmp_path, "writer") == {"writer": ["run_started", "run_failed"]}
-    assert writer.list_runs(product=GATED, non_terminal=True) == []
+    assert writer.unfinished_runs(product=GATED).runs == ()
 
 
 @pytest.mark.contract
 def test_exclusive_acquire_fails_closed_on_a_run_listing_error(pair, tmp_path, monkeypatch):
     acquirer, writer = pair
+    run = MaintenanceRun(acquirer, product=GATED, op=MAINTENANCE_OP_SCRUB, run_id=MAINT)
+    run.admit()  # nothing blocks yet: the listing fails under the claim, as a late writer would
     _start(writer, "live-writer")
     real_ls = FsspecFilesystem.ls
 
@@ -690,8 +715,8 @@ def test_exclusive_acquire_fails_closed_on_a_run_listing_error(pair, tmp_path, m
         return real_ls(self, uri, *a, **k)
 
     monkeypatch.setattr(FsspecFilesystem, "ls", failing_ls)
-    with pytest.raises((ExclusiveMaintenanceRefusedError, OSError)):
-        acquirer.acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
+    with pytest.raises((ExclusiveMaintenanceRefusedError, OSError)), run.claimed():
+        pass
     assert _claim_records(tmp_path / GATED) == []
 
 
@@ -711,8 +736,11 @@ def test_exclusive_acquire_refuses_a_run_started_between_acquire_and_verify(
             )  # fmt: skip
 
     _wrap(monkeypatch, ChunkManager, "acquire_claim", after=writer_start_lands)
-    with pytest.raises(ExclusiveMaintenanceRefusedError) as refused:
-        acquirer.acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
+    with (
+        pytest.raises(ExclusiveMaintenanceRefusedError) as refused,
+        hold_exclusive_maintenance(acquirer, GATED, MAINT),
+    ):
+        pass
     assert refused.value.runs == ("late-writer",)
     assert _claim_records(tmp_path / GATED) == []
 
@@ -720,14 +748,11 @@ def test_exclusive_acquire_refuses_a_run_started_between_acquire_and_verify(
 @pytest.mark.contract
 def test_the_holders_own_run_start_passes_the_gate(pair):
     acquirer, _ = pair
-    claim = acquirer.acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
-    try:
+    with hold_exclusive_maintenance(acquirer, GATED, MAINT):
         _start(acquirer, MAINT)
         assert [(r.run_id, r.status) for r in acquirer.list_runs(product=GATED)] == [
             (MAINT, "started")
         ]
-    finally:
-        claim.release()
 
 
 def _cli_args(command: str, tmp_path: Path) -> list[str]:
@@ -757,37 +782,27 @@ def test_cli_writer_under_exclusive_maintenance_exits_1_with_one_failed_run(
     }
     monkeypatch.setattr(ingestor_loader, "AVAILABLE_INGESTORS", plugins)
     monkeypatch.setattr(ingestor_loader, "_LOADED", True)
-    claim = pair[0].acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
-    try:
+    with hold_exclusive_maintenance(pair[0], GATED, MAINT):
         result = CliRunner().invoke(cli, _cli_args(command, tmp_path), env=_local_env(tmp_path))
-    finally:
-        claim.release()
     assert result.exit_code == 1, result.output
     assert f"under exclusive maintenance by {MAINT}" in result.output
     assert list(_run_events(tmp_path).values()) == [["run_started", "run_failed"]]
-    assert pair[1].list_runs(product=GATED, non_terminal=True) == []
+    assert pair[1].unfinished_runs(product=GATED).runs == ()
 
 
 @pytest.mark.contract
-def test_restore_refused_at_its_run_start_records_one_start_and_one_failure(
-    pair, tmp_path, monkeypatch
+def test_restore_refused_by_a_held_exclusive_claim_records_no_run_and_keeps_that_claim(
+    pair, tmp_path
 ):
     source, archive = tmp_path / "src.zarr", tmp_path / "a.zip"
     zarr.open_group(str(source), mode="w").create_array("a", data=np.arange(6.0))
     with zipfile.ZipFile(archive, "w") as zf:
         for p in filter(Path.is_file, source.rglob("*")):
             zf.write(p, p.relative_to(source).as_posix())
-    held: list[Any] = []
-
-    def exclusive_claim_appears(_self, *_a, run_id="", **_k):
-        if run_id.startswith("archive-restore-") and not held:
-            held.append(
-                pair[1].acquire_claim(
-                    product=GATED, domain=exclusive_maintenance_domain(GATED), owner_id=MAINT
-                )
-            )
-
-    _wrap(monkeypatch, ManifestRepository, "record_run_started", before=exclusive_claim_appears)
+    # The restore holds the exclusive claim itself, so it is refused where it takes it.
+    held = pair[1].acquire_claim(
+        product=GATED, domain=exclusive_maintenance_domain(GATED), owner_id=MAINT
+    )
     try:
         with (
             pytest.raises((ProductUnderMaintenanceError, ArchiveClaimError)),
@@ -799,13 +814,11 @@ def test_restore_refused_at_its_run_start_records_one_start_and_one_failure(
                 archive_path=str(archive),
                 archive_format="zip",
             )
-        assert list(_run_events(tmp_path, "archive-restore-").values()) == [
-            ["run_started", "run_failed"]
-        ]
-        assert [c.domain for c in pair[1].list_claims(product=GATED)] == [_exclusive()]
+        assert _run_events(tmp_path, "archive-restore-") == {}
+        assert [r for r in pair[0].list_runs(product=GATED) if "archive-restore-" in r.run_id] == []
+        assert [c.domain for c in pair[1].held_claims(product=GATED)] == [_exclusive()]
     finally:
-        if held:
-            held[0].release()
+        held.release()
 
 
 @pytest.mark.contract
@@ -816,15 +829,10 @@ def test_refused_index_rebuild_leaves_no_run_record_and_releases_the_index_claim
         def index_spec(self, ctx):
             return IndexSpec(name="gate_spec", groups={"data": IntegerAxis(slot_count=3)})
 
-    claim = pair[1].acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
-    try:
+    with hold_exclusive_maintenance(pair[1], GATED, MAINT):
         with pytest.raises(ProductUnderMaintenanceError), _open(tmp_path, GATED) as product:
-            rebuild_index_record(
-                product, Plugin(), plugin_name="gate-plugin", chunk_manager=pair[0]
-            )
-        assert [c.domain for c in pair[1].list_claims(product=GATED)] == [_exclusive()]
-    finally:
-        claim.release()
+            rebuild_index_record(product, Plugin(), plugin_name="gate-plugin")
+        assert [c.domain for c in pair[1].held_claims(product=GATED)] == [_exclusive()]
     assert pair[0].list_runs(product=GATED) == []
     assert not (tmp_path / GATED / ".firecube" / "index" / "current.json").exists()
 
@@ -859,7 +867,7 @@ def test_archive_create_and_delete_refuse_when_the_claim_appears_before_their_ac
             plan = DeletionPlan([_sample_chunk("s.zarr")], 1, {"s.zarr"}, set())
             with pytest.raises(ManifestError):
                 manager.execute_deletion(plan, delete_storage=True, delete_manifest=False)
-        assert held and [c.domain for c in holder.list_claims(product="s.zarr")] == [
+        assert held and [c.domain for c in holder.held_claims(product="s.zarr")] == [
             exclusive_maintenance_domain("s.zarr").identifier
         ]
         assert not out.exists()
@@ -868,6 +876,19 @@ def test_archive_create_and_delete_refuse_when_the_claim_appears_before_their_ac
             held[0].release()
         holder.close()
         manager.close()
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("case", ["absent", "own", "other"])
+def test_require_exclusive_maintenance_passes_only_for_the_holder_of_the_claim(pair, case):
+    holder, checker = pair
+    owner = "stranger" if case == "other" else MAINT
+    with nullcontext() if case == "absent" else hold_exclusive_maintenance(holder, GATED, MAINT):
+        with nullcontext() if case == "own" else pytest.raises(ProductUnderMaintenanceError):
+            checker.require_exclusive_maintenance(product=GATED, owner_id=owner)
+        if case == "absent":  # the ordinary writers' check still passes without a claim
+            checker.check_exclusive_maintenance(product=GATED, owner_id=owner)
+        assert len(checker.held_claims(product=GATED)) == (case != "absent")  # reads only
 
 
 @pytest.mark.contract
@@ -929,11 +950,8 @@ def test_preallocate_without_coordinate_arrays_is_refused_before_writing_under_m
     pair, tmp_path, monkeypatch, name
 ):
     args = _preallocate_integer(monkeypatch, tmp_path, name)
-    claim = pair[0].acquire_exclusive_maintenance(product=GATED, run_id=MAINT)
-    try:
+    with hold_exclusive_maintenance(pair[0], GATED, MAINT):
         result = CliRunner().invoke(cli, args, env=_local_env(tmp_path))
-    finally:
-        claim.release()
     assert result.exit_code == 1, result.output
     assert f"under exclusive maintenance by {MAINT}" in result.output
     assert not (tmp_path / GATED / "data" / "values" / "zarr.json").exists()
@@ -950,7 +968,8 @@ def test_exclusive_acquire_is_refused_while_a_coordinate_free_preallocate_runs(
     def acquirer_arrives(_self, *_a, run_id="", **_k):
         if run_id.startswith("preallocate") and not attempts:
             try:
-                attempts.append(pair[1].acquire_exclusive_maintenance(product=GATED, run_id=MAINT))
+                with hold_exclusive_maintenance(pair[1], GATED, MAINT) as handle:
+                    attempts.append(handle)
             except ExclusiveMaintenanceRefusedError as refused:
                 attempts.append(refused)
 
@@ -980,15 +999,13 @@ def test_cli_index_rebuild_under_exclusive_maintenance_exits_1_and_leaves_the_ro
         document["attributes"] = {}
         (root / "zarr.json").write_text(json.dumps(document))
     before = (root / "zarr.json").read_bytes() if index_claim_held else None
-    claims = [pair[1].acquire_exclusive_maintenance(product=GATED, run_id=MAINT)]
-    if index_claim_held:
-        domain = WriteDomain(product=GATED, category="resolved_index", name="current")
-        claims.append(pair[1].acquire_claim(product=GATED, domain=domain, owner_id=MAINT))
-    try:
+    with ExitStack() as stack:
+        stack.enter_context(hold_exclusive_maintenance(pair[1], GATED, MAINT))
+        if index_claim_held:
+            domain = WriteDomain(product=GATED, category="resolved_index", name="current")
+            index_claim = pair[1].acquire_claim(product=GATED, domain=domain, owner_id=MAINT)
+            stack.callback(index_claim.release)
         result = CliRunner().invoke(cli, args, env=_local_env(tmp_path))
-    finally:
-        for claim in reversed(claims):
-            claim.release()
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), "expected a rendered refusal, not a traceback"
     assert f"under exclusive maintenance by {MAINT}" in result.output
@@ -1013,15 +1030,15 @@ def _holder_product(tmp_path: Path, op: str):
     manager.record_span(product="s.zarr", run_id="ing", batch_id="b", group="F024", status="active", coverage=cover, meta={})  # fmt: skip
     manager.repo._writer("s.zarr", "ing", resume_existing=True).append(EVENT_RECORD_UPSERT, {"type": "chunk", "key": "F024/FWI/c/0/0/0", "size": 1, "timestamp": 1.0, "schema_version": SCHEMA_VERSION}, meta={}, flush=True)  # fmt: skip  # legacy chunk record: the facade has no producer
     manager.record_run_terminal(product="s.zarr", run_id="ing", output_path="", output_format="zarr", size=0, meta={}, status="complete")  # fmt: skip
-    records = lambda: [c.key for c in manager.list_chunks(product="s.zarr", chunk_type="chunk")]  # noqa: E731
-    spans = lambda: manager.list_chunks(product="s.zarr", chunk_type="span")  # noqa: E731
+    records = lambda: [c.key for c in manager.list_spans(product="s.zarr", chunk_type="chunk")]  # noqa: E731
+    spans = lambda: manager.list_spans(product="s.zarr", chunk_type="span")  # noqa: E731
     calls = {
         "create": lambda **kw: _create_zip(tmp_path, "s.zarr", out, **kw),
         "delete_chunks": lambda **kw: manager.execute_deletion(DeletionPlan([_sample_chunk("s.zarr")], 1, {"s.zarr"}, set()), **kw),
         "delete_spans": lambda **kw: manager.delete_spans(spans(), **kw),
     }  # fmt: skip
     archived = lambda: out.exists() and zipfile.ZipFile(out).read("F024/FWI/c/0/0/0") == chunk.read_bytes()  # fmt: skip  # noqa: E731
-    done = {"create": archived, "delete_chunks": lambda: not chunk.exists() and records() == [], "delete_spans": lambda: spans() == [] and not chunk.exists()}  # fmt: skip
+    done = {"create": archived, "delete_chunks": lambda: not chunk.exists() and records() == [], "delete_spans": lambda: spans() == () and not chunk.exists()}  # fmt: skip
     return calls[op], done[op], lambda: chunk.exists() and records() == ["F024/FWI/c/0/0/0"]
 
 
@@ -1029,12 +1046,12 @@ def _holder_product(tmp_path: Path, op: str):
 @pytest.mark.parametrize("case", ["holder", "other-holder-id", "no-claim", "writer-beside", "writer-owned-by-holder", "lost-after-acquire", "interrupt-after-acquire"])  # fmt: skip
 def test_holder_run_id_admits_only_the_owner_of_a_lone_exclusive_claim(tmp_path, monkeypatch, op, case):  # fmt: skip
     call, done, intact = _holder_product(tmp_path, op)
-    holder, claims = _claiming_manager(tmp_path, "s.zarr"), []
+    holder, claims, stack = _claiming_manager(tmp_path, "s.zarr"), [], ExitStack()
     if case != "no-claim":
-        claims.append(holder.acquire_exclusive_maintenance(product="s.zarr", run_id=MAINT))
+        claims.append(stack.enter_context(hold_exclusive_maintenance(holder, "s.zarr", MAINT)))
     if case in ("writer-beside", "writer-owned-by-holder"):
         claims.append(holder.acquire_claim(product="s.zarr", domain=_claim_domain("s.zarr"), owner_id="w" if case == "writer-beside" else MAINT))  # fmt: skip
-    listed = lambda: sorted((c.domain, c.owner_id) for c in holder.list_claims(product="s.zarr"))  # noqa: E731
+    listed = lambda: sorted((c.domain, c.owner_id) for c in holder.held_claims(product="s.zarr"))  # noqa: E731
     root = tmp_path / "s.zarr"
     tree = lambda: {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and "claims" not in p.parts}  # fmt: skip  # noqa: E731
     expected, before = listed(), tree()
@@ -1063,6 +1080,7 @@ def test_holder_run_id_admits_only_the_owner_of_a_lone_exclusive_claim(tmp_path,
     finally:
         for claim in claims:
             claim.release()
+        stack.close()
     lines = [json.loads(n) for f in sorted((root / ".firecube" / "runs").glob("*/events-*.jsonl")) for n in f.read_text().splitlines() if n]  # fmt: skip
     named = [e["event_type"] for e in lines if e.get("record", {}).get("meta", {}).get("holder_run_id") == MAINT]  # fmt: skip
     ok, recorded = case == "holder", [EVENT_MAINTENANCE_STARTED, EVENT_MAINTENANCE_COMPLETED]
@@ -1079,14 +1097,16 @@ def test_holder_run_id_on_a_plain_store_is_refused_and_writes_nothing(tmp_path, 
     tree = lambda: {p: p.read_bytes() for p in root.rglob("*") if p.is_file() and "claims" not in p.parts}  # fmt: skip  # noqa: E731
     create = lambda **kw: _create_zip(tmp_path, "plain.zarr", out, **kw)  # noqa: E731
     manager = _claiming_manager(tmp_path, "plain.zarr")
-    claim = manager.acquire_exclusive_maintenance(product="plain.zarr", run_id=owner) if owner else None  # fmt: skip
+    stack = ExitStack()
+    if owner:
+        stack.enter_context(hold_exclusive_maintenance(manager, "plain.zarr", owner))
     before = tree()  # taken after the acquire, which stamps .firecube/product.json
     try:
         with pytest.raises(ArchiveClaimError):
             create(holder_run_id=MAINT)
         assert not out.exists() and tree() == before
     finally:
-        claim and claim.release()  # type: ignore[unused-expression]
+        stack.close()
         manager.close()
     assert create().run_id is None and out.exists()
 
@@ -1114,21 +1134,20 @@ def _start_beta(beta: ChunkManager) -> None:
 
 def _assert_beta_left_nothing(tmp_path: Path, beta: ChunkManager, claims_before: list[str]) -> None:
     assert not (tmp_path / "cube.zarr" / ".firecube" / "runs" / "rb" / "run.json").exists()
-    assert [c.domain for c in beta.list_claims(product="beta")] == claims_before
+    assert [c.domain for c in beta.held_claims(product="beta")] == claims_before
 
 
 def test_second_label_is_refused_while_exclusive_claim_is_held(tmp_path: Path) -> None:
     alpha, beta = _label_managers(tmp_path)
-    claim = alpha.acquire_exclusive_maintenance(product="alpha", run_id=MAINT)
     try:
-        before = [c.domain for c in alpha.list_claims(product="alpha")]
-        with pytest.raises(FirecubeError):
-            beta.check_exclusive_maintenance(product="beta", owner_id="w")
-        with pytest.raises(FirecubeError):
-            _start_beta(beta)
-        _assert_beta_left_nothing(tmp_path, beta, before)
+        with hold_exclusive_maintenance(alpha, "alpha", MAINT):
+            before = [c.domain for c in alpha.held_claims(product="alpha")]
+            with pytest.raises(FirecubeError):
+                beta.check_exclusive_maintenance(product="beta", owner_id="w")
+            with pytest.raises(FirecubeError):
+                _start_beta(beta)
+            _assert_beta_left_nothing(tmp_path, beta, before)
     finally:
-        claim.release()
         alpha.close()
         beta.close()
 
@@ -1145,3 +1164,236 @@ def test_run_under_a_second_label_is_refused(tmp_path: Path) -> None:
     finally:
         alpha.close()
         beta.close()
+
+
+_ADMISSION_DRIVERS = {
+    "fsspec": (FsspecFilesystem, FsspecAtomicWriter),
+    "obstore": (ObstoreFilesystem, ObstoreAtomicWriter),
+}
+_REGION = WriteDomain(product=GATED, category="zarr_region", name="F024:slot=1")
+
+
+def _admit(manager: ChunkManager) -> None:
+    MaintenanceRun(manager, product=GATED, op=MAINTENANCE_OP_SCRUB, run_id=MAINT).admit()
+
+
+@pytest.mark.parametrize("driver", sorted(_ADMISSION_DRIVERS))
+def test_admission_makes_the_same_driver_calls_at_any_claim_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver: str
+) -> None:
+    """The admission makes the same driver calls with 10 as with 100 released region claims."""
+    # A run record rewrite and a claim renewal follow the wall clock, not the claim history:
+    # no heartbeat may fire in the counted window. The count keeps to this test's own directory.
+    monkeypatch.setitem(
+        cast(dict[str, Any], RunEventWriter.__init__.__kwdefaults__), "heartbeat_threshold_s", 1e9
+    )
+    monkeypatch.setitem(
+        cast(dict[str, Any], FilesystemClaimService.__init__.__kwdefaults__),
+        "heartbeat_interval_s",
+        10**9,
+    )
+    log = count_driver_requests(monkeypatch, *_ADMISSION_DRIVERS[driver], root=tmp_path)
+    calls: dict[int, int] = {}
+    for released in (10, 100):
+        root = tmp_path / str(released)
+        root.mkdir()
+        binding = make_test_binding(root, product=GATED, driver=driver)  # type: ignore[arg-type]
+        manager = ChunkManager(binding=binding, workspace=root)
+        try:
+            with manager.acquire_claim(product=GATED, domain=_REGION, owner_id="stamp"):
+                pass  # the first claim records the product label
+        finally:
+            manager.close()
+        # A driver without compare-delete leaves a released record behind; write those records.
+        for index in range(released):
+            domain = WriteDomain(GATED, "zarr_region", f"F024:slot={index}")
+            (root / GATED / ".firecube" / "claims" / domain.claim_name).write_text(
+                json.dumps(
+                    {
+                        "domain": domain.identifier,
+                        "owner_id": f"released-{index}",
+                        "acquired_at": 1.0,
+                        "last_heartbeat_at": 2.0,
+                        "state": "released",
+                        "revision": f"r{index}",
+                    }
+                )
+            )
+        assert len(_claim_records(root / GATED)) == released
+        manager = ChunkManager(binding=binding, workspace=root)
+        try:
+            log.clear()
+            _admit(manager)
+            calls[released] = sum(log.values())
+        finally:
+            manager.close()
+    assert calls[100] == calls[10], calls
+
+
+def _hold_live_attempt(manager: ChunkManager, run_id: str):
+    """Start `run_id` and hold a region claim for it, as an ingest attempt that is alive does."""
+    _start(manager, run_id)
+    return manager.acquire_claim(product=GATED, domain=_REGION, owner_id=run_id)
+
+
+def _attempt_markers(tmp_path: Path, run_id: str) -> list[dict[str, Any]]:
+    markers = (tmp_path / GATED / ".firecube" / "attempts").glob(f"{run_id}~*.json")
+    return [json.loads(path.read_text()) for path in markers]
+
+
+def test_admission_abandoned_live_refuses_while_the_attempt_holds_a_claim(pair, tmp_path):
+    """An attempt abandoned while it is alive keeps its tombstoned marker, and the admission refuses."""
+    attempt, operator = pair
+    held = _hold_live_attempt(attempt, "live-attempt")
+    try:
+        operator.abandon_run(product=GATED, run_id="live-attempt", reason="operator")
+        with pytest.raises(ExclusiveMaintenanceRefusedError):
+            _admit(operator)
+        assert [bool(marker["tomb"]) for marker in _attempt_markers(tmp_path, "live-attempt")] == [
+            True
+        ]
+    finally:
+        held.release()
+
+
+def test_admission_stale_run_live_claim_keeps_the_marker_of_a_live_attempt(pair, tmp_path):
+    """A stale run.json beside a fresh marker and claim refuses the admission and survives the sweep."""
+    attempt, operator = pair
+    held = _hold_live_attempt(attempt, "live-attempt")
+    try:
+        age_run(tmp_path / GATED / ".firecube" / "runs" / "live-attempt", 7200)
+        with pytest.raises(ExclusiveMaintenanceRefusedError):
+            _admit(operator)
+
+        swept = operator.abandon_stale_runs(product=GATED, reason="sweep", dry_run=False)
+
+        assert (swept.abandoned, swept.skipped_fresh) == ([], ["live-attempt"])
+        assert len(_attempt_markers(tmp_path, "live-attempt")) == 1
+        with pytest.raises(ExclusiveMaintenanceRefusedError):
+            _admit(operator)
+    finally:
+        held.release()
+
+
+@pytest.mark.parametrize(
+    "category,name",
+    [
+        ("maintenance", "archive_create"),
+        ("fresh_output", "product"),
+        ("zarr_region", "F024:slot=1"),
+    ],
+    ids=[
+        "live_archive_create_claim",
+        "live_fresh_output_claim",
+        "held_region_claim_of_a_marked_run",
+    ],
+)
+def test_admission_refuses_while_another_owner_holds_a_live_claim(pair, category, name):
+    """A live claim of another owner refuses the admission and the refusal names its owner."""
+    holder, operator = pair
+    if category == "zarr_region":
+        _start(holder, "holder")  # a region claim is held by a run that has a marker
+    with (
+        holder.acquire_claim(
+            product=GATED, domain=WriteDomain(GATED, category, name), owner_id="holder"
+        ),
+        pytest.raises(ExclusiveMaintenanceRefusedError) as refused,
+    ):
+        _admit(operator)
+    assert "holder" in str(refused.value)
+
+
+def test_admission_marker_beside_a_complete_run_still_refuses(pair, tmp_path):
+    """A marker left beside a complete run.json refuses: any marker present is a refusal."""
+    attempt, operator = pair
+    _start(attempt, "done-run")
+    marker = next((tmp_path / GATED / ".firecube" / "attempts").glob("done-run~*.json"))
+    saved = marker.read_bytes()
+    attempt.record_run_terminal(
+        product=GATED, run_id="done-run", output_path="", output_format="zarr", size=0,
+        meta={}, status="complete",
+    )  # fmt: skip
+    assert not marker.exists()
+    marker.write_bytes(saved)
+
+    with pytest.raises(ExclusiveMaintenanceRefusedError, match="done-run"):
+        _admit(operator)
+
+
+def test_errors_library_text_names_the_python_abandon_and_the_cli_command(pair):
+    """The library door shows the public call and the CLI command, never an internal class."""
+    attempt, operator = pair
+    _start(attempt, "stuck")
+
+    with pytest.raises(ExclusiveMaintenanceRefusedError) as refused:
+        _admit(operator)
+
+    text = str(refused.value)
+    assert "p.chunks.runs.abandon" in text, text
+    assert "firecube chunks runs abandon" in text, text
+    assert "ChunkManager" not in text, text
+
+
+@pytest.mark.parametrize(
+    "case", ["abandoned", "tombstoned", "live", "damaged", "tombstoned_damaged"]
+)
+def test_admission_refusal_names_the_sweep_for_a_tombstone_else_the_abandon(pair, tmp_path, case):
+    """An abandon leaves the marker and only the sweep removes it; other runs name their abandon."""
+    attempt, operator = pair
+    _start(attempt, "stuck")
+    if case == "abandoned":
+        operator.abandon_run(product=GATED, run_id="stuck", reason="operator")
+    if case.startswith("tombstoned"):  # the marker tombstoned while run.json still says started
+        marker = next((tmp_path / GATED / ".firecube" / "attempts").glob("stuck~*.json"))
+        marker.write_text(json.dumps({**json.loads(marker.read_text()), "tomb": True}))
+    if case.endswith("damaged"):
+        (tmp_path / GATED / ".firecube" / "runs" / "stuck" / "run.json").write_text("{not json")
+
+    with pytest.raises(ExclusiveMaintenanceRefusedError) as refused:
+        _admit(operator)
+
+    text, swept = render(refused.value), case in ("abandoned", "tombstoned")
+    assert ("--all-stale" in text) is swept, text
+    assert ("--run-id stuck" in text) is not swept, text
+
+
+@pytest.mark.parametrize("group", ["/", "F024"])
+def test_admission_refuses_an_append_claim_on_a_stored_group_without_a_marker(
+    pair, tmp_path, group
+):
+    """The admission reads `zarr_append` per stored group, the root and a created group alike."""
+    holder, operator = pair
+    zarr.open_group(str(tmp_path / GATED), mode="a").require_group("F024")
+    claim = holder.acquire_claim(
+        product=GATED, domain=_claim_domain(GATED, group), owner_id="holder"
+    )
+    try:
+        with pytest.raises(ExclusiveMaintenanceRefusedError, match="holder"):
+            _admit(operator)
+    finally:
+        claim.release()
+
+
+@pytest.mark.parametrize("case", ["live", "tombstoned"])
+def test_delete_is_refused_by_an_attempt_marker_that_holds_no_claim(pair, tmp_path, case):
+    """A delete refuses on a marker alone; a tombstone names the sweep, a live marker the abandon."""
+    attempt, operator = pair
+    _start(attempt, "marked")
+    if case == "tombstoned":
+        marker = next((tmp_path / GATED / ".firecube" / "attempts").glob("marked~*.json"))
+        marker.write_text(json.dumps({**json.loads(marker.read_text()), "tomb": True}))
+    assert not _claim_records(tmp_path / GATED)
+
+    with pytest.raises(ManifestError) as refused:
+        operator.delete_spans([_sample_span(GATED)], dry_run=False)
+
+    text = render(refused.value)
+    assert "marked" in text
+    assert ("--all-stale" in text) is (case == "tombstoned"), text
+    assert ("--run-id marked" in text) is (case == "live"), text
+
+
+def test_run_refuses_an_op_whose_claim_the_admission_does_not_read(pair):
+    """A per-operation claim missing from ADMISSION_CLAIM_DOMAINS would be a conflict nobody reads."""
+    with pytest.raises(ValueError, match="no_such_op"):
+        MaintenanceRun(pair[0], product=GATED, op="no_such_op", run_id="r", exclusive=False)

@@ -14,7 +14,7 @@
 
 """Deprecated import path for Firecube plugin names. It will be removed in v0.2.0.
 
-Import from `firecube.sdk` instead. The first name read through this module raises one
+Import from `firecube.plugin_sdk` instead. The first name read through this module raises one
 `DeprecationWarning` per process.
 """
 
@@ -61,11 +61,11 @@ if TYPE_CHECKING:
     from firecube.core.zarr.migration import (
         ABSENT,
         AttributePatch,
-        MetadataPlan,
-        MigrationStep,
         NodeView,
         ReleaseRecord,
         StoreView,
+        ZarrMetadataPlan,
+        ZarrMetadataRevision,
     )
     from firecube.ingestor.config.engine import EngineConfig, config_keys
     from firecube.ingestor.contracts.interfaces import (
@@ -171,8 +171,6 @@ __all__ = [
     "ItemManifestEntry",
     "LocalSourceFile",
     "ManifestError",
-    "MetadataPlan",
-    "MigrationStep",
     "MissingIrregularCoordinateError",
     "NoDiscoveredItemsError",
     "NodeView",
@@ -214,6 +212,8 @@ __all__ = [
     "WriteIntentRangeError",
     "ZarrArraySpec",
     "ZarrGroupSpec",
+    "ZarrMetadataPlan",
+    "ZarrMetadataRevision",
     "ZarrTemplateConfig",
     "assert_attrs_safe",
     "chunk_align_ranges",
@@ -275,11 +275,11 @@ _SOURCES: dict[str, tuple[str, ...]] = {
     "firecube.core.zarr.migration": (
         "ABSENT",
         "AttributePatch",
-        "MetadataPlan",
-        "MigrationStep",
         "NodeView",
         "ReleaseRecord",
         "StoreView",
+        "ZarrMetadataPlan",
+        "ZarrMetadataRevision",
     ),
     "firecube.ingestor.errors": (
         "ConfigurationError",
@@ -343,7 +343,7 @@ _SOURCES: dict[str, tuple[str, ...]] = {
 }
 # Names whose definition carries another name.
 _RENAMED = {"canonical_coordinate_value": "_canonical_coordinate_value"}
-# Names firecube.sdk does not carry, listed as in firecube.core.api so the warning imports nothing.
+# Names firecube.plugin_sdk does not carry, listed as in firecube.core.api so the warning imports nothing.
 _NOT_IN_SDK = frozenset(
     {
         "AppendStrategy",
@@ -376,11 +376,11 @@ _warned = False
 
 
 def _message(name: str) -> str:
-    text = (
-        f"{__name__} is deprecated and will be removed in v0.2.0. Import from firecube.sdk instead."
-    )
+    text = f"{__name__} is deprecated and will be removed in v0.2.0. Import from firecube.plugin_sdk instead."
     if name in _NOT_IN_SDK:
-        text += f" firecube.sdk does not carry {name}; open an issue if your plugin needs it."
+        text += (
+            f" firecube.plugin_sdk does not carry {name}; open an issue if your plugin needs it."
+        )
     return text
 
 

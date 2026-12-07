@@ -1,0 +1,762 @@
+# Copyright 2025-2026 EUMETSAT
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Attempt markers have their own crash windows, fallbacks, lifecycle and upgrade path.
+
+No other module covers `.firecube/attempts/<run id>~<attempt>.json`, the one marker of one
+attempt of a run (layout `ledger-v1`). There is no store mark: `.firecube/schema.json` names the
+layout. Every assertion reads files under `.firecube`, exit codes or request counts. The right
+answer to "is any run unfinished or damaged?" is the answer of the run's own record, so a test
+breaks the markers and checks the next writer's verdict against it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+import zipfile
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import patch
+
+import boto3
+import pytest
+from click.testing import CliRunner
+
+from firecube.cli.main import cli
+from firecube.core.archive._common import clear_target
+from firecube.core.controlplane import SpanCoverage
+from firecube.core.controlplane.events import RunEventWriter
+from firecube.core.controlplane.manager import ChunkManager
+from firecube.core.controlplane.types import RunAlreadyTerminalError
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
+from tests.helpers.ledger import FIXTURES, attempt_markers, ledger_entries, schema_doc
+from tests.helpers.older_release import release_tree, run_cli
+from tests.helpers.runs import damage_run, write_intact_run
+from tests.helpers.storage import make_test_binding
+from tests.unit._helpers.counting_fs import CountingMotoServer, admission_requests
+
+pytestmark = pytest.mark.integration
+
+PLUGIN = "direct_zarr_capable_test_plugin"
+KILLED = 99
+STORAGE = ["--storage-type", "local", "--storage-driver", "fsspec", "--write-mode", "direct"]
+ATTEMPTS = Path(".firecube/attempts")
+WRITES = ("create_if_absent", "write_atomic", "replace_atomic", "compare_replace", "publish_atomic")
+
+_KILL_CHILD = """\
+import functools, json, os, re, sys
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
+spec = json.loads(sys.argv[1])
+def hook(cls, name):
+    real = getattr(cls, name)
+    @functools.wraps(real)
+    def hooked(self, uri, *args, **kwargs):
+        mode = args[0] if args else kwargs.get("mode", "rb")
+        if re.search(spec["path"], uri.path) and (name != "open" or set(mode) & set("wa")):
+            os._exit(99)
+        return real(self, uri, *args, **kwargs)
+    setattr(cls, name, hooked)
+for name in spec["methods"]:
+    for cls in (FsspecFilesystem, FsspecAtomicWriter):
+        if hasattr(cls, name):
+            hook(cls, name)
+from firecube.cli.main import cli
+cli(spec["args"], prog_name="firecube")
+"""
+
+
+def _ingest_args(store: Path, slots: tuple[int, int] = (0, 100)) -> list[str]:
+    argv = ["ingest", PLUGIN, "--input-data", "file:///tmp", "--option", "no_progress=true"]
+    target = ["--target", store.as_uri(), "--product-name", "p", *STORAGE]
+    return [*argv, *target, "--slot-start", str(slots[0]), "--slot-end", str(slots[1])]
+
+
+def _ingest(store: Path, slots: tuple[int, int] = (0, 100)) -> Any:
+    return CliRunner().invoke(cli, _ingest_args(store, slots))
+
+
+def _kill_ingest(store: Path, methods: tuple[str, ...], path: str) -> int:
+    spec = {"args": _ingest_args(store), "methods": methods, "path": path}
+    return subprocess.run(
+        [sys.executable, "-c", _KILL_CHILD, json.dumps(spec)], capture_output=True, text=True
+    ).returncode
+
+
+def _preallocated(tmp_path: Path) -> Path:
+    store = tmp_path / "cube.zarr"
+    target = ["--target", store.as_uri(), "--product-name", "p", *STORAGE]
+    assert CliRunner().invoke(cli, ["zarr", "preallocate", PLUGIN, *target]).exit_code == 0
+    return store
+
+
+def _markers(store: Path) -> list[str]:
+    """The run ids of the attempt markers of ``store``, sorted."""
+    return sorted(marker["run_id"] for marker in attempt_markers(store))
+
+
+def _manager(tmp_path: Path, workspace: str, product: str = "cube.zarr", label: str = "p") -> Any:
+    binding = make_test_binding(tmp_path, product=product, label=label)
+    return ChunkManager(binding=binding, workspace=tmp_path / workspace)
+
+
+def _rec(store: Path, run_id: str, product: str = "p") -> dict[str, Any]:
+    record = {"product": product, "run_id": run_id, "output_path": store.as_uri(), "size": 0}
+    return record | {"output_format": "zarr", "meta": {"plugin": "t"}}
+
+
+def _cover(manager: ChunkManager, run_id: str, batch: str, slot: int) -> None:
+    """Record one span of ``run_id`` that covers the single slot ``slot`` of group ``g``."""
+    time_at = "2024-01-01T00:00:00"
+    meta = {"plugin": "t", "group": "g", "time_min": time_at, "time_max": time_at}
+    cover = SpanCoverage("g", ["g/a"], [[slot, slot]], True, time_min=time_at, time_max=time_at)
+    manager.record_span("p", run_id, batch, "g", "active", coverage=cover, meta=meta)
+
+
+@pytest.mark.parametrize(
+    ("window", "methods", "path", "next_slots", "refused"),
+    [
+        ("marker_before_start_event", ("open", *WRITES), r"slot=0-100/events-", (0, 100), True),
+        ("terminal_event_before_marker_removal", ("rm", "compare_delete"), r"/\.firecube/attempts/", (100, 200), False),
+    ],
+)  # fmt: skip
+def test_next_writer_after_a_kill_judges_the_run_by_its_own_record(
+    tmp_path: Path,
+    window: str,
+    methods: tuple[str, ...],
+    path: str,
+    next_slots: tuple[int, int],
+    refused: bool,
+) -> None:
+    """A kill inside the marker protocol never makes the next writer miss an unfinished run.
+
+    By the first segment write, `run.json` records the started run and its slot range, so a next
+    writer on a disjoint range is admitted and one on the same range is refused.
+    """
+    store = _preallocated(tmp_path)
+
+    assert _kill_ingest(store, methods, path) == KILLED
+
+    killed_run = next((store / ".firecube/runs").glob("*slot=0-100")).name
+    assert _markers(store) == [killed_run], window
+    next_writer = _ingest(store, next_slots)
+    assert (next_writer.exit_code != 0) is refused, next_writer.output
+    assert killed_run in next_writer.output or not refused
+
+
+@pytest.mark.parametrize(
+    ("broken", "unfinished"),
+    [("listing_fails", True), ("listing_fails", False), ("marker_unreadable", True)],
+)
+def test_store_with_broken_markers_gives_the_answer_of_the_run_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str, unfinished: bool
+) -> None:
+    """A failing or unreadable marker never reads as "no unfinished run"."""
+    store = _preallocated(tmp_path)
+    if unfinished:
+        write_intact_run(store, label="p", run_id="stuck", status="started")
+    assert _markers(store) == (["stuck"] if unfinished else [])
+    fired: list[str] = []
+    # The listing fails every time; the marked run's run.json fails once, so only the
+    # fallback's own read of it succeeds.
+    methods, pattern = {
+        "listing_fails": (("ls", "find"), r"/\.firecube/attempts/?$"),
+        "marker_unreadable": (("open", "read_bytes", "read_snapshot"), r"/runs/stuck/run\.json$"),
+    }[broken]
+    for name in methods:
+        real = getattr(FsspecFilesystem, name)
+
+        def failing(self: Any, uri: Any, *a: Any, _real: Any = real, **k: Any) -> Any:
+            mode = a[0] if a and isinstance(a[0], str) else "r"
+            once = broken == "marker_unreadable" and fired
+            if re.search(pattern, uri.path) and not set(mode) & set("wa") and not once:
+                fired.append(uri.path)
+                raise OSError("injected")
+            return _real(self, uri, *a, **k)
+
+        monkeypatch.setattr(FsspecFilesystem, name, failing)
+
+    result = _ingest(store, (100, 200))
+
+    assert fired, "the injected failure never fired"
+    assert (result.exit_code != 0) is unfinished, result.output
+    assert ("stuck" in result.output) is unfinished
+
+
+def test_ingest_whose_completion_read_back_fails_exits_zero_and_stays_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A completion whose entry exists but whose read-back failed, however often it was tried, exits 0 with a warning.
+
+    The ledger cannot be read until the ingest's failure path starts; then it can.
+    """
+    store = _preallocated(tmp_path)
+    numbered = len(ledger_entries(store))
+    created: list[str] = []
+    failed: list[str] = []
+    real_create = FsspecFilesystem.create_if_absent
+
+    def create(self: Any, uri: Any, *args: Any, **kwargs: Any) -> Any:
+        landed = real_create(self, uri, *args, **kwargs)
+        created.append(uri.path)
+        return landed
+
+    monkeypatch.setattr(FsspecFilesystem, "create_if_absent", create)
+    for name in ("read_bytes", "open", "read_snapshot"):
+        real = getattr(FsspecFilesystem, name)
+
+        def failing(self: Any, uri: Any, *a: Any, _real: Any = real, **k: Any) -> Any:
+            mode = a[0] if a and isinstance(a[0], str) else "r"
+            frames = traceback.extract_stack()
+            reading = "/.firecube/ledger/" in uri.path and not set(mode) & set("wa")
+            if reading and created and all(f.name != "register_run_failure" for f in frames):
+                failed.append(uri.path)
+                raise OSError("injected: the completion read-back failed")
+            return _real(self, uri, *a, **k)
+
+        monkeypatch.setattr(FsspecFilesystem, name, failing)
+
+    result = _ingest(store)
+
+    assert failed, "the read-back never failed"
+    assert result.exit_code == 0, result.output
+    assert re.search(r"warn", result.output, re.I), result.output
+    assert [e["kind"] for e in ledger_entries(store)[numbered:]] == ["complete"]
+    statuses = [json.loads(p.read_text())["status"] for p in (store / ".firecube/runs").glob("*/run.json")]  # fmt: skip
+    assert set(statuses) == {"complete"} and _markers(store) == []
+
+
+def test_clear_target_keeps_a_symlink_named_as_the_guard_and_never_follows_another(
+    tmp_path: Path,
+) -> None:
+    """A guard file stays whatever it is; any other symlink goes, and what it points to stays."""
+    outside = tmp_path / "outside"
+    (outside / "dir").mkdir(parents=True)
+    (outside / "dir" / "file").write_text("kept")
+    (outside / "guard-target").write_text("kept")
+    target = tmp_path / "restored.zarr"
+    (target / "sub").mkdir(parents=True)
+    (target / "sub" / ".firecube-claims.lock").symlink_to(outside / "guard-target")
+    (target / "other").symlink_to(outside / "dir")
+
+    clear_target(target, keep_run_id=None)
+
+    assert (target / "sub" / ".firecube-claims.lock").is_symlink()
+    assert not (target / "other").is_symlink() and not (target / "other").exists()
+    assert (outside / "dir" / "file").read_text() == "kept"
+
+
+@pytest.mark.slow
+def test_admission_after_the_second_ingest_reads_no_older_run_record(tmp_path: Path) -> None:
+    """On a store written by v0.1.8 the second new ingest writes data and admission reads no old run.json."""
+    store = tmp_path / "cube.zarr"
+    old = release_tree("v0.1.8")
+    flags = ["--target", store.as_uri(), "--product-name", "p", *STORAGE]
+    assert run_cli(old, "zarr", "preallocate", PLUGIN, *flags).returncode == 0
+    assert _ingest(store, (0, 100)).exit_code == 0
+    older = [p.name for p in (store / ".firecube/runs").iterdir()]
+    data = lambda: {  # noqa: E731
+        p: p.stat().st_mtime_ns for p in store.rglob("*") if ".firecube" not in p.parts
+    }
+    before = data()
+
+    assert _ingest(store, (100, 200)).exit_code == 0
+
+    assert data() != before
+    pattern = "/runs/(" + "|".join(re.escape(name) for name in older) + ")/run.json$"
+    assert admission_requests(store, "p").touching(pattern) == 0
+
+
+@pytest.mark.slow
+def test_store_written_by_v018_with_one_unfinished_run_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The first new writer on a v2 store refuses on the unfinished run its record shows."""
+    store = tmp_path / "cube.zarr"
+    old = release_tree("v0.1.8")
+    flags = ["--target", store.as_uri(), "--product-name", "p", *STORAGE]
+    assert run_cli(old, "zarr", "preallocate", PLUGIN, *flags).returncode == 0
+    assert run_cli(old, *_ingest_args(store, (0, 100))).returncode == 0
+    run_dir = next((store / ".firecube/runs").glob("*slot=0-100"))
+    (run_dir / "events-00001.jsonl").unlink()
+    record = json.loads((run_dir / "run.json").read_text())
+    (run_dir / "run.json").write_text(json.dumps({**record, "status": "started"}))
+
+    refused = _ingest(store, (0, 100))
+
+    assert refused.exit_code != 0
+    assert run_dir.name in refused.output
+
+
+def _old_store(tmp_path: Path, fixture: str) -> Path:
+    """A copy of the fixture store ``fixture``, written before the ledger layout existed."""
+    store = tmp_path / "store.zarr"
+    shutil.copytree(FIXTURES / fixture, store)
+    return store
+
+
+def test_run_started_between_another_writers_upgrade_scan_and_swap_stays_discoverable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second writer starts a run after the first finished its scan and before it swapped schema.json."""
+    store = _old_store(tmp_path, "v018-minimal")
+    first, second = (_manager(tmp_path, w, store.name, store.name) for w in ("w1", "w2"))
+    reached: list[str] = []
+    for name in WRITES:
+        for cls in (FsspecFilesystem, FsspecAtomicWriter):
+            real = getattr(cls, name, None)
+            if real is not None:
+
+                def barrier(self: Any, uri: Any, *a: Any, _real: Any = real, **k: Any) -> Any:
+                    if re.search(r"/schema\.json$", uri.path) and not reached:
+                        reached.append(uri.path)
+                        second.record_run_started(**_rec(store, "late", store.name))
+                    return _real(self, uri, *a, **k)
+
+                monkeypatch.setattr(cls, name, barrier)
+
+    first.record_run_started(**_rec(store, "first", store.name))
+
+    assert reached, "no writer reached the write of schema.json"
+    unfinished = second.unfinished_runs(product=store.name).runs
+    assert sorted(run.run_id for run in unfinished) == ["first", "late", "run-started"]
+    assert schema_doc(store)["layout"] == "ledger-v1"
+    for manager in (first, second):
+        manager.close()
+
+
+def test_pending_run_at_upgrade_is_unfinished_after_its_window(tmp_path: Path) -> None:
+    """A pending run.json at the first new writer's upgrade is still reported once it is damaged."""
+    store = tmp_path / "cube.zarr"
+    (store / ".firecube/runs/pending").mkdir(parents=True)
+    (store / ".firecube/runs/pending/run.json").touch()
+    binding = make_test_binding(tmp_path, product=store.name, label="p")
+    manager = ChunkManager(binding=binding, workspace=tmp_path)
+    record: dict[str, Any] = {"product": "p", "run_id": "first", "output_path": store.as_uri()}
+    record |= {"output_format": "zarr", "size": 0, "meta": {}}
+    manager.record_run_started(**record)
+    manager.record_run_terminal(**record, status="complete")
+
+    with patch("firecube.core.controlplane._run_state.time.time", return_value=time.time() + 121):
+        fast = manager.unfinished_runs(product="p").runs
+        full, _ = manager._scan_runs(product="p")
+    manager.close()
+
+    unfinished = [(r.run_id, r.status) for r in full if r.status != "complete"]
+    assert unfinished == [("pending", "damaged")]
+    assert [(r.run_id, r.status) for r in fast] == unfinished
+
+
+def _archive_of(tmp_path: Path) -> Path:
+    """A zip of a preallocated store, with an archived attempt marker injected."""
+    source = _preallocated(tmp_path)
+    archive = tmp_path / "made.zip"
+    made = CliRunner().invoke(
+        cli, ["archive", "create", "--target", source.as_uri(), "--archive", archive.as_uri()]
+    )
+    assert made.exit_code == 0, made.output
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr(str(ATTEMPTS / "archived-run~1.json"), '{"run_id":"archived-run"}')
+    return archive
+
+
+def _restore_args(archive: Path, target: Path, overwrite: bool) -> list[str]:
+    args = ["archive", "restore", "--archive", archive.as_uri(), "--target", target.as_uri()]
+    return [*args, *(["--overwrite", "--yes-i-really-mean-it"] if overwrite else [])]
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_restore_copies_no_archived_attempt_marker(tmp_path: Path, overwrite: bool) -> None:
+    """A restored store holds no attempt marker of the archive, and the next writer runs."""
+    archive = _archive_of(tmp_path)
+    target = tmp_path / "restored.zarr"
+    if overwrite:
+        shutil.copytree(_preallocated(tmp_path / "old"), target)
+    restored = CliRunner().invoke(cli, _restore_args(archive, target, overwrite))
+    assert restored.exit_code == 0, restored.output
+
+    assert _markers(target) == []
+    assert _ingest(target).exit_code == 0
+
+
+def test_restored_started_run_lists_started_is_not_unfinished_and_abandon_ends_it(
+    tmp_path: Path,
+) -> None:
+    """The archive holds a started run, its marker and an `active/` leftover; the restore keeps the run.json."""
+    archive, source = _archive_of(tmp_path), tmp_path / "cube.zarr"
+    live = _manager(tmp_path, "live")
+    live.record_run_started(**_rec(source, "live"))
+    (source / ".firecube/active").mkdir()
+    (source / ".firecube/active/live").write_text("{}")
+    kept = (".firecube/runs/live/", ".firecube/attempts/live~", ".firecube/active/live")
+    with zipfile.ZipFile(archive, "a") as zf:
+        for path in filter(Path.is_file, (source / ".firecube").rglob("*")):
+            if path.relative_to(source).as_posix().startswith(kept):
+                zf.write(path, path.relative_to(source).as_posix())
+    live.close()
+    target = tmp_path / "restored.zarr"
+    assert CliRunner().invoke(cli, _restore_args(archive, target, False)).exit_code == 0
+
+    assert _markers(target) == [] and not (target / ".firecube/active").exists()
+    restored = _manager(tmp_path, "restored", product="restored.zarr")
+    statuses = lambda: [r.status for r in restored.list_runs(product="p") if r.run_id == "live"]  # noqa: E731
+    assert statuses() == ["started"]
+    assert restored.unfinished_runs(product="p").runs == ()
+    restored.abandon_run(product="p", run_id="live", reason="restored without its attempt")
+    assert statuses() == ["abandoned"]
+    restored.close()
+    assert _ingest(target).exit_code == 0
+
+
+def test_restore_killed_after_clearing_the_target_keeps_its_marker_and_is_caught(
+    tmp_path: Path,
+) -> None:
+    """clear_target keeps the restore's own marker, so the next writer refuses its unfinished run."""
+    archive = _archive_of(tmp_path)
+    target = tmp_path / "restored.zarr"
+    shutil.copytree(_preallocated(tmp_path / "old"), target)
+    patch = (
+        "import os, firecube.core.archive.zip.archive as a;"
+        "real = a.clear_target;"
+        "a.clear_target = lambda *x, **k: (real(*x, **k), os._exit(99));"
+        "from firecube.cli.main import cli; import sys; cli(sys.argv[1:], prog_name='firecube')"
+    )
+    args = _restore_args(archive, target, True)
+    child = subprocess.run([sys.executable, "-c", patch, *args], capture_output=True, text=True)
+    assert child.returncode == KILLED, child.stderr
+
+    assert len(_markers(target)) == 1
+    assert _markers(target)[0].startswith("archive-restore-")
+    refused = _ingest(target)
+    assert refused.exit_code != 0
+    assert _markers(target)[0] in refused.output
+
+
+def _s3_store(server: CountingMotoServer, tmp_path: Path, driver: str) -> tuple[ChunkManager, Any]:
+    """A manager on an empty bucket of ``server``, and the boto3 client of that bucket."""
+    client = boto3.client(
+        "s3",
+        endpoint_url=server.endpoint,
+        aws_access_key_id="testing",
+        aws_secret_access_key="testing",
+        region_name="us-east-1",
+    )
+    client.create_bucket(Bucket="marker-bucket")
+    manager = ChunkManager(
+        binding=server.binding("marker-bucket", "p.zarr", driver=driver), workspace=tmp_path
+    )
+    return manager, client
+
+
+def _record(run_id: str) -> dict[str, Any]:
+    return {
+        "product": "p",
+        "run_id": run_id,
+        "output_path": "s3://marker-bucket/p.zarr",
+        "output_format": "zarr",
+        "size": 0,
+        "meta": {},
+    }
+
+
+def test_marked_s3_store_with_terminal_runs_reads_no_run_for_the_question(
+    tmp_path: Path,
+) -> None:
+    """On S3 with fsspec the question about a store with only terminal runs lists no run."""
+    with CountingMotoServer() as server:
+        manager, _ = _s3_store(server, tmp_path, "fsspec")
+        for run_id in ("one", "two"):
+            manager.record_run_started(**_record(run_id))
+            manager.record_run_terminal(**_record(run_id), status="complete")
+        server.clear()
+
+        answer = manager.unfinished_runs(product="p")
+        manager.close()
+
+    assert (answer.runs, answer.unreadable) == ((), ())
+    assert server.count(r"\.firecube/runs/") == 0, server.requests
+
+
+def test_obstore_store_reports_a_started_run_from_its_attempt_marker(
+    tmp_path: Path,
+) -> None:
+    """On obstore the one flat marker key of a started run is listed, and the question reports it."""
+    with CountingMotoServer() as server:
+        manager, client = _s3_store(server, tmp_path, "obstore")
+        manager.record_run_started(**_record("stuck"))
+        listed = client.list_objects_v2(Bucket="marker-bucket", Prefix="p.zarr/.firecube/attempts/")
+
+        unfinished = manager.unfinished_runs(product="p").runs
+        manager.close()
+
+    assert len(listed.get("Contents", [])) == 1
+    assert [run.run_id for run in unfinished] == ["stuck"]
+
+
+def test_layout_is_named_by_schema_json_and_no_store_mark_is_written(
+    tmp_path: Path,
+) -> None:
+    """`schema.json` is `{"schema_version": "v3", "layout": "ledger-v1"}`; `active/` never exists."""
+    store = _preallocated(tmp_path)
+    write_intact_run(store, label="p", run_id="stuck", status="started")
+
+    doc = schema_doc(store)
+    assert (doc["schema_version"], doc["layout"]) == ("v3", "ledger-v1")
+    assert not (store / ".firecube/active").exists()
+
+
+def test_run_ids_that_look_like_the_old_mark_get_distinct_decodable_markers(
+    tmp_path: Path,
+) -> None:
+    """Run ids `_mark.json`, `_x`, `%5Fmark.json` and `a~1` get four markers that name their run."""
+    store = _preallocated(tmp_path)
+    ids = ["_mark.json", "_x", "%5Fmark.json", "a~1"]
+    for run_id in ids:
+        write_intact_run(store, label="p", run_id=run_id, status="started")
+    manager = _manager(tmp_path, "ws")
+
+    unfinished = manager.unfinished_runs(product="p").runs
+    manager.close()
+
+    assert _markers(store) == sorted(ids)
+    assert len(list((store / ATTEMPTS).glob("*.json"))) == len(ids)
+    assert sorted(run.run_id for run in unfinished) == sorted(ids)
+
+
+def test_another_writers_question_reports_a_resume_that_continues_a_failed_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While `resume_existing` continues a run recorded as failed, the run is unfinished.
+
+    The ingest asks nothing itself. When the resumed run publishes its first non-terminal
+    `run.json`, the attempt marker of `redo` must already exist, and a second manager asks
+    the question right after that publication.
+    """
+    store = _preallocated(tmp_path)
+    record: dict[str, Any] = {"product": "p", "run_id": "redo", "output_path": store.as_uri()}
+    record |= {"output_format": "zarr", "size": 0, "meta": {}}
+    binding = make_test_binding(tmp_path, product=store.name, label="p")
+    manager = ChunkManager(binding=binding, workspace=tmp_path / "ws-failed")
+    manager.record_run_started(**record)
+    manager.record_run_failed(**record, error="boom")
+    manager.close()
+    assert "redo" not in _markers(store), "a failed run keeps no marker"
+
+    asked: list[list[str]] = []
+    marker_first: list[bool] = []
+
+    for name in ("create_if_absent", "compare_replace"):  # the only writes of a run.json
+        real = getattr(FsspecFilesystem, name)
+
+        def ask_after_first_publication(
+            self: Any, uri: Any, *a: Any, _real: Any = real, **k: Any
+        ) -> Any:
+            first = uri.path.endswith("/runs/redo/run.json") and not asked  # a[-1] is the data
+            first = first and json.loads(a[-1])["status"] == "started"
+            if first:
+                marker_first.append("redo" in _markers(store))
+            out = _real(self, uri, *a, **k)
+            if first:
+                other = ChunkManager(binding=binding, workspace=tmp_path / "ws-other")
+                asked.append([run.run_id for run in other.unfinished_runs(product="p").runs])
+                other.close()
+            return out
+
+        monkeypatch.setattr(FsspecFilesystem, name, ask_after_first_publication)
+    # A retried pod reuses its run id; the CLI offers no flag for it, so the id is fixed here.
+    monkeypatch.setattr("firecube._api.ingest.ensure_run_id", lambda **_: "redo")
+    args = _ingest_args(store)[:-4]  # without the slot range, so the run id stays as fixed
+    result = CliRunner().invoke(cli, [*args, "--option", "resume_existing=true"])
+
+    assert result.exit_code == 0, result.output
+    assert marker_first == [True], "the marker must exist before the first non-terminal run.json"
+    assert asked == [["redo"]], "the continued run must be reported while it runs"
+    assert "redo" not in _markers(store)
+
+
+def test_abandoned_live_run_stays_a_tombstone_and_its_completion_is_void(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An abandon leaves the live attempt's marker as a tombstone that its heartbeat keeps.
+
+    The question keeps reporting the run until its attempt exits or the sweep retires it, and
+    the late completion changes nothing: `run.json` stays abandoned.
+    """
+    monkeypatch.setitem(cast(dict[str, Any], RunEventWriter.__init__.__kwdefaults__), "heartbeat_threshold_s", 0.0)  # fmt: skip
+    store = tmp_path / "cube.zarr"
+    live, other = _manager(tmp_path, "live"), _manager(tmp_path, "other")
+    live.record_run_started(**_rec(store, "live"))
+
+    other.abandon_run(product="p", run_id="live", reason="r")
+
+    assert [bool(marker["tomb"]) for marker in attempt_markers(store)] == [True]
+    with contextlib.suppress(Exception):
+        _cover(live, "live", "b", 0)  # the live attempt writes again: its next heartbeat
+    assert [run.run_id for run in other.unfinished_runs(product="p").runs] == ["live"]
+    assert [bool(marker["tomb"]) for marker in attempt_markers(store)] == [True]
+    with pytest.raises(RunAlreadyTerminalError):
+        live.record_run_terminal(**_rec(store, "live"), status="complete")
+    assert json.loads((store / ".firecube/runs/live/run.json").read_text())["status"] == "abandoned"
+    for manager in (live, other):
+        manager.close()
+
+
+def test_two_attempts_of_one_run_id_neither_hide_nor_overwrite_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The restart's segments survive the old attempt's flush, and the old attempt's end hides nothing."""
+    monkeypatch.setitem(cast(dict[str, Any], RunEventWriter.__init__.__kwdefaults__), "segment_size", 1)  # fmt: skip
+    store = tmp_path / "cube.zarr"
+    old, new, asker = (_manager(tmp_path, name) for name in ("old", "new", "asker"))
+
+    def segments() -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in (store / ".firecube/runs/dup").glob("events-*")}
+
+    old.record_run_started(**_rec(store, "dup"))
+    _cover(old, "dup", "old-0", 0)
+    new.record_run_started(**_rec(store, "dup"))  # the restart
+    _cover(new, "dup", "new-0", 10)
+    before = segments()
+
+    with contextlib.suppress(Exception):
+        _cover(old, "dup", "old-1", 20)  # the old attempt flushes after the restart
+    assert {name: segments().get(name) for name in before} == before
+
+    with contextlib.suppress(Exception):
+        old.record_run_terminal(**_rec(store, "dup"), status="failed")  # the first attempt to end
+    assert [run.run_id for run in asker.unfinished_runs(product="p").runs] == ["dup"]
+    new.record_run_terminal(**_rec(store, "dup"), status="complete")
+    spans = asker.list_spans(product="p", chunk_type="span")
+    assert [span.slot_ranges for span in spans] == [((10, 11),)]
+    for manager in (old, new, asker):
+        manager.close()
+
+
+def test_complete_run_with_a_damaged_run_json_stays_complete_and_readable(
+    tmp_path: Path,
+) -> None:
+    """The entry of a completed run, not its `run.json`, decides that it is complete."""
+    store = tmp_path / "cube.zarr"
+    writer, reader = _manager(tmp_path, "writer"), _manager(tmp_path, "reader")
+    writer.record_run_started(**_rec(store, "ok"))
+    _cover(writer, "ok", "b", 3)
+    writer.record_run_terminal(**_rec(store, "ok"), status="complete")
+    damage_run(store / ".firecube/runs/ok", "run_json_not_json_with_segments")
+
+    assert [(run.run_id, run.status) for run in reader.list_runs(product="p")] == [
+        ("ok", "complete")
+    ]
+    assert [s.slot_ranges for s in reader.list_spans(product="p", chunk_type="span")] == [((3, 4),)]
+    assert list(reader.unfinished_runs(product="p").runs) == []
+    for manager in (writer, reader):
+        manager.close()
+
+
+def test_a_nested_run_id_is_reported_alike_by_the_question_and_the_listing(
+    tmp_path: Path,
+) -> None:
+    """The run `parent/child` is one flat marker, and the marker question and the full listing name it."""
+    store = tmp_path / "cube.zarr"
+    write_intact_run(store, label="p", run_id="parent/child", status="started")
+    manager = _manager(tmp_path, "ws")
+
+    assert [run.run_id for run in manager.unfinished_runs(product="p").runs] == ["parent/child"]
+    assert [run.run_id for run in manager.list_runs(product="p")] == ["parent/child"]
+    assert all(path.is_file() for path in (store / ATTEMPTS).iterdir())
+    manager.close()
+
+
+@pytest.mark.parametrize("failing_prefix", ["active", "attempts"])
+def test_failed_listing_of_a_marker_prefix_never_leaves_the_store_upgraded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_prefix: str
+) -> None:
+    """While the marker listing fails the upgrade commits nothing; once it works the next writer upgrades.
+
+    Phase one injects the failure. When it fired, `schema.json` must still be the old layout, the
+    old markers must stay, and the unfinished runs must be untouched, whatever the writer did with
+    the error. Only then is the injection cleared and the recovery checked.
+    """
+    store = _old_store(tmp_path, "branch-layout")
+    firecube = store / ".firecube"
+    unfinished = ("run-started", "run-damaged")
+    records = {r: (firecube / "runs" / r / "run.json").read_bytes() for r in unfinished}
+    old_schema = (firecube / "schema.json").read_bytes()
+    fired: list[str] = []
+    failing = [True]
+    for name in ("ls", "find"):
+        real = getattr(FsspecFilesystem, name)
+
+        def listing(self: Any, uri: Any, *a: Any, _real: Any = real, **k: Any) -> Any:
+            if failing and re.search(rf"/\.firecube/{failing_prefix}/?$", uri.path):
+                fired.append(uri.path)
+                raise OSError("injected")
+            return _real(self, uri, *a, **k)
+
+        monkeypatch.setattr(FsspecFilesystem, name, listing)
+
+    with contextlib.suppress(Exception):
+        _manager(tmp_path, "w1", store.name, store.name).record_run_started(
+            **_rec(store, "during", store.name)
+        )
+
+    # A writer must list `active/` to retire the old markers; `attempts/` it may never list.
+    assert fired or failing_prefix == "attempts", "the injected listing failure never fired"
+    if fired:
+        assert (firecube / "schema.json").read_bytes() == old_schema, "the upgrade committed"
+        assert {p.name for p in (firecube / "active").glob("run-*")} == set(unfinished)
+    assert {r: (firecube / "runs" / r / "run.json").read_bytes() for r in unfinished} == records
+
+    failing.clear()
+    after = _manager(tmp_path, "w2", store.name, store.name)
+    after.record_run_started(**_rec(store, "after", store.name))
+
+    assert schema_doc(store)["layout"] == "ledger-v1"
+    assert not (firecube / "active").exists()
+    assert {"run-started", "run-damaged"} <= set(_markers(store))
+    assert set(unfinished) <= {run.run_id for run in after.unfinished_runs(product=store.name).runs}
+    assert {r: (firecube / "runs" / r / "run.json").read_bytes() for r in unfinished} == records
+    after.close()
+
+
+def test_store_deleted_during_the_upgrade_scan_is_not_recreated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `.firecube/` removed after the upgrade scan listed `runs/` stays removed."""
+    store = _old_store(tmp_path, "v018-minimal")
+    scanned: list[str] = []
+    for name in ("ls", "find"):
+        real = getattr(FsspecFilesystem, name)
+
+        def listing(self: Any, uri: Any, *a: Any, _real: Any = real, **k: Any) -> Any:
+            found = _real(self, uri, *a, **k)
+            if re.search(r"/\.firecube/runs/?$", uri.path) and not scanned:
+                scanned.append(uri.path)
+                shutil.rmtree(store / ".firecube")
+            return found
+
+        monkeypatch.setattr(FsspecFilesystem, name, listing)
+
+    with contextlib.suppress(Exception):
+        _manager(tmp_path, "w1", store.name, store.name).record_run_started(
+            **_rec(store, "during", store.name)
+        )
+
+    assert scanned, "no writer listed runs/"
+    assert not (store / ".firecube").exists()

@@ -20,6 +20,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -89,10 +90,11 @@ class ConsolidatedTimeCoord:
 
 
 class RunEventWriter:
-    """Append immutable event segments for a single run.
+    """Append immutable event segments for a single run of a store written before the ledger.
 
     The constructor stamps the product label on a store without one. It raises
-    `ProductLabelMismatchError` when the store records another label.
+    `ProductLabelMismatchError` when the store records another label. The ledger layout
+    has its own writer, `_ledger.LedgerRunWriter`.
     """
 
     def __init__(
@@ -108,7 +110,14 @@ class RunEventWriter:
         run_stale_threshold_s: int = DEFAULT_RUN_STALE_THRESHOLD_S,
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
+        before_start: Callable[[], None] | None = None,
     ) -> None:
+        """Bind the writer to one run and write what a new run needs.
+
+        Args:
+            before_start: Called after the label check and before any run record, only
+                when the writer creates the run.
+        """
         self._fs = fs
         self._control_uri = control_uri
         self._product = product
@@ -147,19 +156,24 @@ class RunEventWriter:
 
         # Refuse another product's label before this writer makes a directory or a record.
         stamp_product_label(self._fs, control_uri, product)
-        try:
-            self._fs.makedirs(control_uri, exist_ok=True)  # pyright: ignore[reportAttributeAccessIssue]
-        except Exception:
-            _log.debug("makedirs failed for %s (non-fatal)", control_uri.to_str())
-        try:
-            self._fs.makedirs(self._run_uri, exist_ok=True)  # pyright: ignore[reportAttributeAccessIssue]
-        except Exception:
-            _log.debug("makedirs failed for %s (non-fatal)", self._run_uri.to_str())
+        if resume_meta is None and before_start is not None:
+            before_start()
+        self._open(resume_meta)
 
+    def _open(self, resume_meta: dict[str, Any] | None) -> None:
+        """Make the run's directory and its first records; a new run also gets `run.json`."""
+        self._make_run_dirs()
         self._part_index = self._discover_next_part_index()
         self._write_schema_file()
         if resume_meta is None:
             self._write_run_meta()
+
+    def _make_run_dirs(self) -> None:
+        for uri in (self._control_uri, self._run_uri):
+            try:
+                self._fs.makedirs(uri, exist_ok=True)  # pyright: ignore[reportAttributeAccessIssue]
+            except Exception:
+                _log.debug("makedirs failed for %s (non-fatal)", uri.to_str())
 
     @property
     def run_uri(self) -> str:
@@ -200,17 +214,26 @@ class RunEventWriter:
 
     def flush(self) -> None:
         """Write buffered events to a new segment file and update run metadata."""
+        if self._flush_segment():
+            self._write_run_meta()
+
+    def _flush_segment(self) -> bool:
+        """Write buffered events to a new segment; return whether there were any."""
         if not self._buffer:
-            return
-        part_uri = self._run_uri.join(f"events-{self._part_index:05d}.jsonl")
+            return False
         payload = "\n".join(json.dumps(item, separators=(",", ":")) for item in self._buffer)
-        payload = f"{payload}\n"
-        with self._fs.open(part_uri, "w") as handle:
-            handle.write(payload)
+        self._write_segment(self._segment_name(self._part_index), f"{payload}\n".encode())
         self._buffer.clear()
         self._part_index += 1
         self._event_index = 0
-        self._write_run_meta()
+        return True
+
+    def _segment_name(self, index: int) -> str:
+        return f"events-{index:05d}.jsonl"
+
+    def _write_segment(self, name: str, data: bytes) -> None:
+        with self._fs.open(self._run_uri.join(name), "w") as handle:
+            handle.write(data.decode("utf-8"))
 
     def finalize(
         self,
@@ -219,7 +242,7 @@ class RunEventWriter:
         error: str | None = None,
         timestamps_skipped: int = 0,
     ) -> None:
-        """Flush remaining events, mark the run as terminal, and write final metadata."""
+        """Flush remaining events, then write the final metadata."""
         self._status = status
         self._updated_at = time.time()
         self.flush()
@@ -228,6 +251,9 @@ class RunEventWriter:
             completed=True,
             timestamps_skipped=timestamps_skipped,
         )
+
+    def close(self) -> None:
+        """Release what the writer holds; the run's records stay as they are."""
 
     def _discover_next_part_index(self) -> int:
         try:
@@ -265,6 +291,23 @@ class RunEventWriter:
         completed: bool = False,
         timestamps_skipped: int = 0,
     ) -> None:
+        payload = self._run_meta_payload(
+            error=error, completed=completed, timestamps_skipped=timestamps_skipped
+        )
+        # Atomic replace: peer pods list runs (resume guard) while this run is
+        # live, and a plain open("w") exposes a 0-byte run.json between
+        # truncate and json.dump.
+        run_meta_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self._fs.atomic_writer.replace_atomic(self._run_meta_uri, run_meta_bytes)
+        self._last_meta_write = time.time()
+
+    def _run_meta_payload(
+        self,
+        *,
+        error: str | None = None,
+        completed: bool = False,
+        timestamps_skipped: int = 0,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "product": self._product,
@@ -286,10 +329,4 @@ class RunEventWriter:
             payload["slot_range"] = [int(self._slot_range[0]), int(self._slot_range[1])]
         if self._slot_group is not None:
             payload["slot_group"] = self._slot_group
-
-        # Atomic replace: peer pods list runs (resume guard) while this run is
-        # live, and a plain open("w") exposes a 0-byte run.json between
-        # truncate and json.dump.
-        run_meta_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        self._fs.atomic_writer.replace_atomic(self._run_meta_uri, run_meta_bytes)
-        self._last_meta_write = time.time()
+        return payload

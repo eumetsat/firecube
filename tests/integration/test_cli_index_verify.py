@@ -30,9 +30,8 @@ import pytest
 import zarr
 from click.testing import CliRunner
 
-from firecube.cli import index as index_cli
-from firecube.cli.index import _manager
 from firecube.cli.main import cli
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
     INDEX_CURRENT_FILENAME,
     INDEX_DIRNAME,
@@ -164,14 +163,21 @@ def test_verify_valid_record_is_read_only(
     cube.mkdir()
     record = _seed_record(cube)
     labels: list[str] = []
-    monkeypatch.setattr(index_cli, "_manager", lambda t, p: labels.append(p) or _manager(t, p))
+    real = ChunkManager.find_index_record
+
+    def spy(self: ChunkManager, *, product: str) -> ResolvedIndexRecord | None:
+        labels.append(product)
+        return real(self, product=product)
+
+    monkeypatch.setattr(ChunkManager, "find_index_record", spy)
     current_json = cube / ".firecube" / INDEX_DIRNAME / INDEX_CURRENT_FILENAME
     original_bytes = current_json.read_bytes()
     original_mtime = current_json.stat().st_mtime_ns
 
     result = CliRunner().invoke(cli, _verify_args(cube))
 
-    assert labels == ["test_product"]  # the recorded label, not "valid_cube"
+    # Every lookup uses the recorded label, not "valid_cube"; verify reads the record twice.
+    assert set(labels) == {"test_product"}
     with subtests.test(msg="test_verify_valid_record_exits_zero"):
         assert result.exit_code == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
         assert "VERIFIED" in result.stdout
@@ -286,7 +292,7 @@ def test_verify_unlabelled_store_refuses_with_adopt_recovery_command(tmp_path: P
     result = CliRunner().invoke(cli, _verify_args(cube))
 
     assert result.exit_code == 2, f"stdout={result.stdout!r} stderr={result.stderr!r}"
-    assert "firecube migrate adopt --target" in result.stderr
+    assert "firecube adopt --target" in result.stderr
 
 
 def test_verify_library_valid_record_never_calls_plugin_loader(tmp_path: Path) -> None:
@@ -300,7 +306,7 @@ def test_verify_library_valid_record_never_calls_plugin_loader(tmp_path: Path) -
     with open_product(
         f"file://{cube}", format="zarr", product_name="test_product", require_label=False
     ) as product:
-        verdict = verify_index_record(product, chunk_manager=product.manager, load_plugin=loader)
+        verdict = verify_index_record(product, load_plugin=loader)
 
     assert verdict.outcome == "verified"
     assert verdict.identity_hash == record.identity_hash
@@ -338,7 +344,7 @@ def test_verify_plugin_click_exception_from_index_spec_is_reraised_unchanged(
         def index_spec(self, ctx: object) -> None:
             raise click.ClickException("plugin says no")
 
-    monkeypatch.setattr("firecube.cli.index._load_plugin", lambda plugin, manager: _RaisingPlugin())
+    monkeypatch.setattr("firecube._api.zarr.build_plugin", lambda *a, **k: _RaisingPlugin())
 
     result = CliRunner().invoke(cli, _verify_args(cube, "--plugin", "index_spec_single"))
 

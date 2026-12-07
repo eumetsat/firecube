@@ -23,7 +23,7 @@ import pytest
 from firecube.core.storage.completion import StorageCompleter
 from firecube.ingestor.errors import ResumeConflictError
 from firecube.ingestor.runtime.engine import PipelineFailedBatchesError
-from firecube.sdk import ExecutionParams, GenericParquetIngestor, PluginContext
+from firecube.plugin_sdk import ExecutionParams, GenericParquetIngestor, PluginContext
 from tests.helpers.storage import make_test_context
 
 pytestmark = pytest.mark.integration
@@ -134,7 +134,7 @@ def test_claim_held_through_failed_promotion_and_released(tmp_path, monkeypatch)
     host = _Parquet()
 
     def fail_promotion(self, result, ctx):
-        claims = host._chunk_manager.list_claims(product="parquet_safety")
+        claims = host._chunk_manager.held_claims(product="parquet_safety")
         assert any(":fresh_output:" in c.domain for c in claims)
         raise OSError("promotion interrupted")
 
@@ -142,7 +142,7 @@ def test_claim_held_through_failed_promotion_and_released(tmp_path, monkeypatch)
     with pytest.raises(OSError, match="promotion interrupted"):
         host.run(_context(tmp_path, "staged"))
     assert [r.status for r in host._chunk_manager.list_runs(product="parquet_safety")] == ["failed"]
-    assert host._chunk_manager.list_claims(product="parquet_safety") == []
+    assert host._chunk_manager.held_claims(product="parquet_safety") == ()
     assert not list((tmp_path / "parquet_safety").glob("*.parquet"))
 
 

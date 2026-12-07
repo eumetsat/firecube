@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import click
 
+from firecube import Product
 from firecube.cli._shared_options import (
     all_products_flag,
     dry_run_flag,
@@ -27,9 +29,9 @@ from firecube.cli._shared_options import (
     target_uri_option,
     yes_flag,
 )
-from firecube.core.controlplane.types import ClaimInfo, ClearSweepResult
+from firecube.core.controlplane.types import ClaimInfo
 
-from ._manager import BoundProduct, scoped_products, target_product
+from ._manager import scoped_products, target_product
 
 
 @click.group("claims")
@@ -72,10 +74,10 @@ def list_cmd(
     short-lived locks written to .firecube/claims/ to coordinate concurrent
     writes. stale claims from crashed processes can block ingestion -- use
     claims clear to release them"""
-    rows: list[tuple[BoundProduct, ClaimInfo]] = [
+    rows: list[tuple[Product, ClaimInfo]] = [
         (product, claim)
-        for product in scoped_products(ctx, workspace, target, all_products)
-        for claim in product.manager.list_claims(product=product.label)
+        for product in scoped_products(ctx, target, all_products)
+        for claim in product.records.held_claims(order="listing")
     ]
     claims = [claim for _product, claim in rows]
 
@@ -112,7 +114,10 @@ def list_cmd(
         click.echo(f"{claim.product:<24} {state:<8} {claim.owner_id:<24} {claim.domain}")
     listed = list(dict.fromkeys(product for product, _claim in rows))
     if len(listed) > 1:
-        click.echo(f"Products: {', '.join(f'{p.label} ({p.uri.to_str()})' for p in listed)}")
+        click.echo(
+            "Products: "
+            + ", ".join(f"{p.label} ({p.identity.product_uri.to_str()})" for p in listed)
+        )
 
 
 @claims_group.command(
@@ -190,13 +195,19 @@ def clear_cmd(
     if dry_run and not all_stale:
         raise click.UsageError("--dry-run is only supported with --all-stale.")
 
-    product = target_product(ctx, workspace, target)
-    manager, product_name = product.manager, product.label
+    product = target_product(ctx, target)
+    product_name = product.label
 
     if all_stale:
         dry_run = dry_run or not yes_i_really_mean_it
-        result = manager.clear_stale_claims(product=product_name, dry_run=dry_run)
-        _echo_clear_sweep_result(result, dry_run=dry_run)
+        sweep = product.chunks.claims.clear_stale(dry_run=dry_run)
+        _echo_clear_sweep_result(
+            previewed=sweep.previewed,
+            cleared=sweep.cleared,
+            skipped_fresh=sweep.skipped_fresh,
+            skipped_missing=sweep.skipped_missing,
+            dry_run=dry_run,
+        )
         return
 
     if not yes_i_really_mean_it:
@@ -208,38 +219,45 @@ def clear_cmd(
 
     if domain_id is None:
         raise click.UsageError("Provide --domain when not using --all-stale.")
-    cleared = manager.clear_claim(product=product_name, domain_id=domain_id, force=force)
+    result = product.chunks.claims.clear(domain_id, force=force)
 
-    if not cleared:
+    if not result.cleared:
         raise click.ClickException(f"No claim found for product={product_name} domain={domain_id}")
 
     click.echo(f"Cleared claim for {domain_id}")
 
 
-def _echo_clear_sweep_result(result: ClearSweepResult, *, dry_run: bool) -> None:
-    if not result.previewed:
+def _echo_clear_sweep_result(
+    *,
+    previewed: Sequence[str],
+    cleared: Sequence[str],
+    skipped_fresh: Sequence[str],
+    skipped_missing: Sequence[str],
+    dry_run: bool,
+) -> None:
+    if not previewed:
         click.echo("No stale claims found")
         return
 
     click.echo("Previewed stale claims:")
-    for domain_id in result.previewed:
+    for domain_id in previewed:
         click.echo(f"  - {domain_id}")
 
     if dry_run:
         click.echo("Dry run only; no claims cleared.")
     else:
         click.echo("Cleared stale claims:")
-        if result.cleared:
-            for domain_id in result.cleared:
+        if cleared:
+            for domain_id in cleared:
                 click.echo(f"  - {domain_id}")
         else:
             click.echo("  - none")
 
-    click.echo(f"Skipped fresh claims: {len(result.skipped_fresh)}")
-    if result.skipped_fresh:
-        for domain_id in result.skipped_fresh:
+    click.echo(f"Skipped fresh claims: {len(skipped_fresh)}")
+    if skipped_fresh:
+        for domain_id in skipped_fresh:
             click.echo(f"  - {domain_id}")
-    click.echo(f"Skipped missing claims: {len(result.skipped_missing)}")
-    if result.skipped_missing:
-        for domain_id in result.skipped_missing:
+    click.echo(f"Skipped missing claims: {len(skipped_missing)}")
+    if skipped_missing:
+        for domain_id in skipped_missing:
             click.echo(f"  - {domain_id}")

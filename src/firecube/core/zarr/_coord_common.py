@@ -20,10 +20,11 @@ written with. Nothing here writes to a store.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import zarr
+from zarr.errors import ContainsArrayError
 
 from firecube.core.time.calendar import is_gregorian_axis
 from firecube.core.zarr._reserved_attrs import RESERVED_ARRAY_ATTRS
@@ -52,6 +53,35 @@ def existing_array(root: Any, array_path: str) -> Any | None:
     except KeyError:
         return None
     return None if isinstance(node, zarr.Group) else node
+
+
+def live_child_group(
+    root: zarr.Group, group_path: str, *, mode: Literal["r", "r+"] = "r"
+) -> zarr.Group | None:
+    """Return the group at *group_path* below *root*, or ``None`` when absent.
+
+    The group is opened by its own path with ``use_consolidated=False``, in the
+    root's Zarr format. A child reached as ``root[group]`` reads its own
+    consolidated image, if it carries one, and that image can be older than the
+    arrays. An empty *group_path* names *root* itself.
+
+    Raises:
+        ContainsArrayError: An array, not a group, is at *group_path*.
+    """
+    path = "/".join(part for part in f"{root.path}/{group_path}".split("/") if part)
+    zarr_format = root.metadata.zarr_format
+    try:
+        return zarr.open_group(
+            store=root.store, path=path, mode=mode, zarr_format=zarr_format, use_consolidated=False
+        )
+    except FileNotFoundError:
+        pass
+    # A Zarr format 2 array also fails the group open as not found; tell it from an absent path.
+    try:
+        zarr.open_array(store=root.store, path=path, mode="r", zarr_format=zarr_format)
+    except FileNotFoundError:
+        return None
+    raise ContainsArrayError(f"An array exists in store {root.store!r} at path {path!r}.")
 
 
 def array_schema_mismatches(

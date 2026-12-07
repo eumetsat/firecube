@@ -32,7 +32,11 @@ from typing import Any, ClassVar, cast, get_type_hints
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.claims import ClaimLossLatch, reporting_claim_loss
 from firecube.core.controlplane.metrics import collect_wal_metrics
-from firecube.core.controlplane.types import IndexEnsuredOutcome, WriteDomain
+from firecube.core.controlplane.types import (
+    IndexEnsuredOutcome,
+    RunCompletedFirstError,
+    WriteDomain,
+)
 from firecube.core.discovery import DiscoveryRequest, SourceItem, discover
 from firecube.core.errors import (
     ClaimLostError,
@@ -306,6 +310,11 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         ``finalize_pipeline`` — delegates to ``PipelineExecutor``.
 
     Attributes:
+        VERSION_ATTRIBUTE: The name of the root attribute that holds the dataset
+            version, or ``None`` (the default) for a plugin that names none. A
+            release of the product checks that attribute against its version. A
+            subclass that declares anything but ``None`` or a non-empty string
+            fails at class definition with ``TypeError``.
         time_dim_name: The firecube append/index dimension name written into
             the Zarr store. Defaults to ``"timestamp"`` for backward
             compatibility; mirrors the ``PRODUCT_NAME`` pattern. Not a
@@ -330,6 +339,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
     """
 
     PRODUCT_NAME: ClassVar[str]
+    VERSION_ATTRIBUTE: ClassVar[str | None] = None
     time_dim_name: ClassVar[str] = "timestamp"
     SOURCE_ITEMS: ClassVar[bool] = False
     output_format: ClassVar[str] = "zarr"
@@ -359,6 +369,16 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         super().__init_subclass__(**kwargs)
 
         validate_product_name_contract(cls)
+
+        version_attribute = cls.VERSION_ATTRIBUTE
+        if version_attribute is not None and not (
+            isinstance(version_attribute, str) and version_attribute
+        ):
+            raise TypeError(
+                f"{cls.__module__}.{cls.__name__} declares VERSION_ATTRIBUTE = "
+                f"{version_attribute!r}; it must be None or a non-empty string naming the "
+                "root attribute that holds the dataset version."
+            )
 
         e_keys = config_keys(EngineConfig)
         t_keys = config_keys(cls.template_config_class) if cls.template_config_class else set()
@@ -678,10 +698,15 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             "item_ids": sorted(item_ids),
         }
 
-    def _run_record_meta(self, ctx: PluginContext) -> dict[str, Any]:
-        """The meta of the run's started and failed records: slice meta, plugin, STAC provenance."""
+    def _span_meta(self, ctx: PluginContext) -> dict[str, Any]:
+        """The meta of the run's span records: slice meta and plugin, as each batch records it."""
         meta = self.slice_meta(ctx)
         meta.setdefault("plugin", self.name)
+        return meta
+
+    def _run_record_meta(self, ctx: PluginContext) -> dict[str, Any]:
+        """The meta of the run's started and failed records: slice meta, plugin, STAC provenance."""
+        meta = self._span_meta(ctx)
         stac_record = self.stac_discovery_record(ctx)
         if stac_record is not None:
             meta["stac_discovery"] = stac_record
@@ -1167,6 +1192,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             )
             findings["maintenance"] = self._maintenance_finding(product, run_id)
             findings["index"] = self._index_finding(plugin_ctx, product, run_id)
+            findings["window_alignment"] = self._window_alignment_finding(runtime_ctx, plugin_ctx)
             # The real runners' planner: the slot window filters the items first.
             batches = _create_batches_with_parallel_filter(
                 host=self,
@@ -1207,7 +1233,10 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         ).to_dict()
         manifest.update(dry_run=True, plan=plan)
         return IngestResult(
-            outputs=OutputPaths(primary=target), output_format=output_format, manifest=manifest
+            outputs=OutputPaths(primary=target),
+            output_format=output_format,
+            manifest=manifest,
+            run_id=run_id,
         )
 
     def _resume_guard_finding(
@@ -1225,6 +1254,40 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         try:
             self._chunk_manager.check_exclusive_maintenance(product=product, owner_id=run_id)
         except ProductUnderMaintenanceError as exc:
+            return {"status": "blocked", "reason": str(exc)}
+        return {"status": "pass", "reason": None}
+
+    def _window_alignment_finding(
+        self, runtime_ctx: RuntimeIngestContext, ctx: PluginContext
+    ) -> dict[str, Any]:
+        """Report a slot window that holds part of a stored chunk or shard, reading only.
+
+        A DirectZarr run with a slot window refuses that window at pod startup; this
+        judges the stored layout the same way, with no write session.
+        """
+        from firecube.core.zarr.guard.unit_ownership import require_window_owns_stored_units
+        from firecube.ingestor.runtime.zarr.direct_region_adapter import select_pod_written_specs
+        from firecube.ingestor.templates.direct_zarr import (
+            DirectZarrIngestor,
+            _open_zarr_root_for_read,
+        )
+
+        host: Any = self
+        window = _slot_range(runtime_ctx.execution)
+        if window is None or not isinstance(host, DirectZarrIngestor):
+            return {"status": "none", "reason": None}
+        specs = select_pod_written_specs(
+            host._cached_zarr_schema(ctx),
+            runtime_ctx.execution.slot_group,
+            time_coord_name=host._resolve_time_dim_name(),
+        )
+        root = _open_zarr_root_for_read(
+            host.resolve_output_uri(ctx, write_mode="direct"),
+            host._chunk_manager.storage_config,
+        )
+        try:
+            require_window_owns_stored_units(root, [path for path, _, _ in specs], window)
+        except ConfigurationError as exc:
             return {"status": "blocked", "reason": str(exc)}
         return {"status": "pass", "reason": None}
 
@@ -1254,14 +1317,14 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             except SchemaDriftError as exc:
                 return {"status": "conflict", "reason": str(exc)}
             return {"status": "unbounded", "reason": None}
-        stored = manager.get_resolved_index(product=product)
+        stored = manager.find_index_record(product=product)
         attrs_hash = manager.read_resolved_index_attrs_hash(product=product)
         declared = record.identity_hash
         if stored is None and attrs_hash is None:
             # A held claim refuses the run's acquire, even a stale one, and the run then
             # waits for a record that its holder never wrote.
             domain = WriteDomain(product=product, category="resolved_index", name="current")
-            holder = manager.repo.read_claim_by_domain(product=product, domain=domain.identifier)
+            holder = manager.find_claim(product=product, domain_id=domain.identifier)
             if holder is None:
                 return {"status": "would_create", "reason": None}
             state = "stale" if holder.stale else "live"
@@ -1297,8 +1360,13 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
 
         With ``ctx.execution.dry_run`` it returns a plan and writes nothing.
 
+        Args:
+            ctx: The run's context.
+
         Raises:
-            ConfigurationError: ``ctx.output_format`` names a format other than the class's.
+            ConfigurationError: ``ctx.output_format`` names a format other than the class's;
+                nothing is written.
+            ZarrFormatRefusedError: The Zarr target holds v2 metadata; nothing is written.
         """
         if ctx.storage is None or ctx.storage.output is None:
             raise ValueError(
@@ -1311,6 +1379,12 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
 
         output_format = type(self).output_format
         _refuse_other_output_format(type(self), ctx)
+        if output_format == "zarr":
+            # Run admission: every run kind passes here once, before any claim or record.
+            from firecube.core.zarr.metadata_documents import refuse_v2_metadata
+
+            output = ctx.storage.output
+            refuse_v2_metadata(output.fs(), output.product.product_uri)
 
         product = _output_product_name(ctx, self.name)
         if self._owns_chunk_manager:
@@ -1358,8 +1432,10 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         execution_result = IngestResult(
             outputs=OutputPaths(primary=str(runtime_ctx.target or "")),
             output_format=str(runtime_ctx.output_format or ""),
+            run_id=run_id,
         )
         run_started_recorded = False
+        terminal_recorded = False
         producer: dict[str, Any] | None = None
         # Every claim of this run reports its loss here: claims taken on this thread
         # through `reporting_claim_loss`, worker claims by explicit attachment.
@@ -1408,8 +1484,9 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
 
                 # 5. Runtime control-plane lifecycle. The producer is captured once;
                 # the failure record below carries the same record. It stays out of
-                # slice_meta: register_run copies that into span records and into the
-                # force-reingest query, which matches prior spans on every meta key.
+                # slice_meta and out of the span meta: register_run copies the span meta
+                # into span records and into the force-reingest query, which matches prior
+                # spans on every meta key.
                 producer = capture_producer(
                     plugin_name=self.name,
                     plugin_cls=type(self),
@@ -1462,6 +1539,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                             outputs=OutputPaths(primary=str(runtime_ctx.target)),
                             output_format=str(runtime_ctx.output_format or ""),
                             metrics={},
+                            run_id=run_id,
                         )
                     else:
                         execution_result = self._firecube_engine.finalize(runtime_ctx, state, self)
@@ -1500,12 +1578,24 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                         run_id=run_id,
                         product=product,
                         slice_meta=slice_meta,
+                        span_meta=self._span_meta(runtime_plugin_ctx),
                         force_reingest=runtime_ctx.force_reingest,
                         record_spans=not execution_result.spans_recorded,
                     )
+                terminal_recorded = True
 
                 return execution_result
         except Exception as exc:
+            if terminal_recorded:
+                # The run's terminal record took effect; a later step, such as a claim
+                # release, records no failure and leaves the run complete.
+                self._log.warning(
+                    "Run %s is complete, but a step after its terminal record failed: %s. "
+                    "The stale sweep or a claim clear finishes it.",
+                    run_id,
+                    exc,
+                )
+                return execution_result
             # Record a terminal failure only for runs that reached "started" but
             # never reached a terminal WAL event. After the output-completion
             # reorder above, execution_result.registered becomes True only after
@@ -1513,21 +1603,35 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             # A batch that failed for another reason after a claim was lost still names
             # the lost claim, from the run's latch.
             lost = _claim_loss_behind(exc) or claim_latch.error()
+            completed_first: RunCompletedFirstError | None = None
             if run_started_recorded and not execution_result.registered:
                 with contextlib.suppress(Exception):
                     slice_meta = self._run_record_meta(runtime_plugin_ctx)
                     failure_meta = {**slice_meta, "producer": producer}
                     if lost is not None:
                         failure_meta["lost_claim"] = lost.domain
-                    self._span_recorder.register_run_failure(
-                        run_id=run_id,
-                        product=product,
-                        output_path=str(runtime_ctx.target or ""),
-                        output_format=str(runtime_ctx.output_format or ""),
-                        slice_meta=failure_meta,
-                        error=str(exc),
-                    )
+                    try:
+                        self._span_recorder.register_run_failure(
+                            run_id=run_id,
+                            product=product,
+                            output_path=str(runtime_ctx.target or ""),
+                            output_format=str(runtime_ctx.output_format or ""),
+                            slice_meta=failure_meta,
+                            error=str(exc),
+                        )
+                    except RunCompletedFirstError as found:
+                        completed_first = found
                     execution_result.registered = True
+            if completed_first is not None:
+                # The run's completion took effect before the error, so no failure is
+                # recorded (decision of 2026-11-23).
+                self._log.warning(
+                    "Run %s is complete by its ledger entry, but a step after it failed: %s. %s",
+                    run_id,
+                    exc,
+                    completed_first,
+                )
+                return execution_result
             if exc.__cause__ is None and lost is not None and lost is not exc:
                 # The run is recorded failed; name the lost claim as the root cause.
                 exc.__cause__ = lost

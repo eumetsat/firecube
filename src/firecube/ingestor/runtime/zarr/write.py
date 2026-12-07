@@ -30,6 +30,9 @@ import zarr
 from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec
 from zarr.registry import get_codec_class
 
+from firecube.core.zarr._coord_common import live_child_group
+from firecube.ingestor.runtime.zarr.root_group import refuse_reserved_attrs_of_group
+
 if TYPE_CHECKING:
     from firecube.core.filesystem.store_factory import ZarrStoreHandle
 
@@ -304,12 +307,12 @@ def _open_preflight_compare_group(
             zarr_format=cast(Literal[3], zarr_format),
             use_consolidated=False,
         )
-        return cast(Any, root[str(group)])
     # FileNotFoundError: fs layer when the final target doesn't exist yet
-    # (fresh staged run). KeyError: zarr group-indexing when the group doesn't
-    # exist in an existing store.
-    except (FileNotFoundError, KeyError):
+    # (fresh staged run).
+    except FileNotFoundError:
         return None
+    # The group is read live; ``None`` when it does not exist in an existing store.
+    return live_child_group(root, str(group))
 
 
 def _preflight_compare_static_vars(
@@ -419,7 +422,7 @@ def _restore_group_attrs(
     attrs: dict[str, Any],
     zarr_format: int,
 ) -> None:
-    """Restore first-write group attrs after xarray append metadata handling."""
+    """Restore the stored group attrs as a whole after an append."""
     root = zarr.open_group(
         **zarr_store.zarr_kwargs(),
         mode="r+",
@@ -482,7 +485,9 @@ def write_dataset_to_zarr(
             zarr_format=zarr_format,
             use_consolidated=False,
         )
-        zarr_group = cast(Any, root[group_name])
+        zarr_group = cast(Any, live_child_group(root, group_name, mode="r+"))
+        if zarr_group is None:
+            raise KeyError(group_name)
 
         validate_time_array_schema(
             ds,
@@ -547,6 +552,9 @@ def write_dataset_to_zarr(
             _consolidate_metadata_best_effort(effective_store, logger=logger)
         return
 
+    # Nothing is written yet. The root document holds the index mirror, as in DirectZarr.
+    refuse_reserved_attrs_of_group(group, ds.attrs)
+
     effective_shard_shape: dict[str, int] | None = shard_shape
     effective_chunk_shape: dict[str, int] | None = chunk_shape
 
@@ -603,6 +611,11 @@ def write_dataset_to_zarr(
                 "Dask is required for chunked Zarr export. Install dask[array] or disable chunking."
             ) from exc
 
+    # zarr's "w" deletes everything under the group path; under the root group that
+    # path is the whole store, `.firecube/` included. A first write there creates its
+    # arrays with "a" instead, which leaves every other key of the store alone.
+    to_zarr_mode = "a" if mode == "w" and not str(group).strip("/") else mode
+
     ds_to_write = ds
     pre_write_group_attrs: dict[str, Any] | None = None
     if mode == "a":
@@ -611,6 +624,19 @@ def write_dataset_to_zarr(
             group=group,
             zarr_format=zarr_format,
         )
+    elif to_zarr_mode != mode:
+        # xarray replaces the group attributes with the dataset's. A root first write
+        # publishes the stored keys together with the plugin's, the plugin's value
+        # winning, so a failed write never leaves the stored keys dropped.
+        stored_attrs = _snapshot_group_attrs(
+            zarr_store=zarr_store,
+            group=group,
+            zarr_format=zarr_format,
+        )
+        if stored_attrs:
+            ds_to_write = ds.copy(deep=False)
+            ds_to_write.attrs = {**stored_attrs, **ds.attrs}
+    if mode == "a":
         if preflight_compare_zarr_store is not None:
             _preflight_compare_static_vars(
                 ds,
@@ -652,10 +678,6 @@ def write_dataset_to_zarr(
             chunk_shape=effective_chunk_shape,
         )
 
-    # zarr's "w" deletes everything under the group path; under the root group that
-    # path is the whole store, `.firecube/` included. A first write there creates its
-    # arrays with "a" instead, which leaves every other key of the store alone.
-    to_zarr_mode = "a" if mode == "w" and not str(group).strip("/") else mode
     to_zarr_common: dict[str, Any] = {
         **zarr_kwargs,
         "group": group,
@@ -678,7 +700,7 @@ def write_dataset_to_zarr(
         else:
             ds_to_write.to_zarr(**to_zarr_common)
 
-    if mode == "a" and pre_write_group_attrs is not None:
+    if pre_write_group_attrs is not None:
         _restore_group_attrs(
             zarr_store=zarr_store,
             group=group,

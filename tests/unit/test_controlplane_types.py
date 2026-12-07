@@ -203,7 +203,7 @@ def test_manifest_record_identity_and_wire_format(subtests: Any, tmp_path: Path)
         assert recovered.items is None
 
     with table_row(subtests, "item_manifest_entry_is_exported_from_sdk", tmp_path):
-        from firecube.sdk import ItemManifestEntry as SdkEntry
+        from firecube.plugin_sdk import ItemManifestEntry as SdkEntry
 
         assert SdkEntry is ItemManifestEntry
 

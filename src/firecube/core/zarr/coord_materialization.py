@@ -522,6 +522,15 @@ def materialize_regular_coord_array(
     A calendar coordinate gets ``units`` and ``calendar`` before its values,
     and ``firecube_preallocated`` and the identity hash last.
 
+    The marker and the values go in one order per branch. A grid coordinate
+    gets its values first and ``firecube_preallocated`` after them, so a run
+    interrupted between the two leaves values without the marker. An observed
+    coordinate gets ``firecube_coord_managed`` (`stamp_coord_managed_marker`)
+    before any value, so a run interrupted after it leaves a marked
+    coordinate with NaT holes. That state is not corruption:
+    `reconcile_observed_regular_coord_values` fills the NaT slots on a re-run
+    and refuses a slot that holds another value.
+
     *target*, when given, is the `RegularCoordTarget` that
     `check_regular_coord_rematerialization` returned for the same group, axis
     and spec; it replaces resolving the encoding and nominal values again.

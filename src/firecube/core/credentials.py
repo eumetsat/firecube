@@ -20,8 +20,10 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True, slots=True)
 class Credentials:
-    """Credentials are immutable and set once at the run boundary via `from_storage_config()`
-    or `from_storage_config_or_default()`. No mid-run credential rotation is supported."""
+    """S3 credentials, immutable once built.
+
+    Set them through `StorageDriverConfig.from_options()` or, from a `StorageConfig`,
+    `StorageDriverConfig.from_storage_config()`. No mid-run rotation is supported."""
 
     access_key: str | None = field(default=None, repr=False)
     secret_key: str | None = field(default=None, repr=False)

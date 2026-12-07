@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 ALLOWED_TEMPLATES_FIRECUBE_PREFIXES = (
-    "firecube.sdk",
+    "firecube.plugin_sdk",
     "firecube.core.archive.tensogram._compat",  # require_tensogram guard, out of sdk
     "firecube.core.controlplane.types",  # WriteDomain, out of sdk
     "firecube.core.index_resolve",  # group identity hash helper, out of sdk
@@ -50,7 +50,7 @@ ALLOWED_TEMPLATES_FIRECUBE_PREFIXES = (
 )
 
 ALLOWED_PLUGINS_FIRECUBE_PREFIXES = (
-    "firecube.sdk",
+    "firecube.plugin_sdk",
     "firecube.ingestor.extensions",
     "firecube.plugins",
 )
@@ -152,3 +152,77 @@ def test_zarr_core_is_imported_only_by_the_compat_shim() -> None:
         and (imports := _zarr_core_imports(ast.parse(path.read_text(encoding="utf-8"))))
     }
     assert not offenders, f"zarr.core imports outside {ZARR_COMPAT_SHIM}: {offenders}"
+
+
+MAINTENANCE_PACKAGES = (
+    "firecube.maintenance.release",
+    "firecube.maintenance.archive",
+    "firecube.maintenance.zarr.metadata",
+    "firecube.maintenance.zarr.upgrade",
+    "firecube.maintenance.zarr.rechunk",
+    "firecube.maintenance._run",  # the shared run context; a module in no listed package is skipped
+)
+
+
+def test_maintenance_cycle_free_between_release_archive_metadata_upgrade_rechunk() -> None:
+    """No import cycle among the five maintenance packages and the shared run module (canon 10, last edge).
+
+    Nodes are the five packages and the module ``firecube.maintenance._run``; a module belongs to the longest matching prefix. An edge is any import
+    statement of one package that resolves into another: top-level, function-local and under
+    ``if TYPE_CHECKING:`` alike, because the dependency direction is a layout rule and a typing-only edge
+    breaks it too. Relative imports are resolved. There is no allowlist: a cycle is cut, not listed.
+    """
+    src = Path("src")
+
+    def owner(module: str) -> str | None:
+        hits = [p for p in MAINTENANCE_PACKAGES if module == p or module.startswith(p + ".")]
+        return max(hits, key=len) if hits else None
+
+    edges: dict[tuple[str, str], list[str]] = {}
+    for path in sorted((src / "firecube" / "maintenance").rglob("*.py")):
+        parts = path.relative_to(src).with_suffix("").parts
+        here = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+        source = owner(here)
+        if source is None:
+            continue
+        base = here.split(".") if parts[-1] == "__init__" else here.split(".")[:-1]
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                targets = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                prefix = base[: len(base) - (node.level - 1)] if node.level else []
+                head = ".".join([*prefix, *([node.module] if node.module else [])])
+                targets = [head] + [f"{head}.{a.name}" for a in node.names]
+            else:
+                continue
+            first_target: dict[str, str] = {}
+            for target in targets:
+                dest = owner(target)
+                if dest is not None and dest != source:
+                    first_target.setdefault(dest, target)
+            for dest, target in first_target.items():
+                edges.setdefault((source, dest), []).append(f"{path}:{node.lineno} -> {target}")
+
+    cycles: set[tuple[str, ...]] = set()
+
+    def walk(trail: list[str]) -> None:
+        for a, b in edges:
+            if a != trail[-1]:
+                continue
+            if b == trail[0]:
+                start = trail.index(min(trail))
+                cycles.add(tuple(trail[start:] + trail[:start]))
+            elif b not in trail:
+                walk([*trail, b])
+
+    for package in MAINTENANCE_PACKAGES:
+        walk([package])
+
+    report = [
+        " => ".join(
+            f"{a} -> {b}: {'; '.join(edges[(a, b)])}"
+            for a, b in zip(c, (*c[1:], c[0]), strict=True)
+        )
+        for c in sorted(cycles)
+    ]
+    assert not report, "import cycles among maintenance packages:\n" + "\n".join(report)

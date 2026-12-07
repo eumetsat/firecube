@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 34 1040 350" role="img" aria-labelledby="title desc">
+<title id="title">Firecube parallelism models</title>
+<desc id="desc">Firecube parallelism models: pipeline workers, Parquet files, append-Zarr runs for separate products, direct-Zarr slot workers, and staged upload workers.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#7d8693"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#4b5563} .ok{fill:#1d7a4c;font-weight:700} .bad{fill:#c0281d;font-weight:700} .H{font-size:21px;font-weight:700} .h{font-size:17px} .s{font-size:15px}</style></defs>
+<rect x="0" y="34" width="1040" height="350" fill="#ffffff"/>
+<rect x="28" y="62" width="190" height="294" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<text x="123" y="94" text-anchor="middle" class="H">Pipeline</text>
+<text x="123" y="119" text-anchor="middle" class="h mu">inside one run</text>
+<text x="123" y="334" text-anchor="middle" class="s">parse / decode / prepare</text>
+<rect x="230" y="62" width="190" height="294" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<text x="325" y="94" text-anchor="middle" class="H">Parquet</text>
+<text x="325" y="119" text-anchor="middle" class="h mu">independent files</text>
+<text x="325" y="334" text-anchor="middle" class="s">parallel prep + writes</text>
+<rect x="432" y="62" width="190" height="294" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<text x="527" y="94" text-anchor="middle" class="H">Append Zarr</text>
+<text x="527" y="119" text-anchor="middle" class="h mu">separate products</text>
+<text x="527" y="334" text-anchor="middle" class="s">same product serializes</text>
+<rect x="634" y="62" width="190" height="294" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<text x="729" y="94" text-anchor="middle" class="H">Direct Zarr</text>
+<text x="729" y="119" text-anchor="middle" class="h mu">same group slots</text>
+<text x="729" y="334" text-anchor="middle" class="s">chunk-aligned ranges</text>
+<rect x="836" y="62" width="190" height="294" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<text x="931" y="94" text-anchor="middle" class="H">Staged upload</text>
+<text x="931" y="119" text-anchor="middle" class="h mu">after pipeline</text>
+<text x="931" y="334" text-anchor="middle" class="s">upload_workers</text>
+<rect x="58" y="152" width="92" height="32" rx="5" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="104" y="173" text-anchor="middle" class="s">worker</text>
+<path d="M150 168 H186" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="58" y="202" width="92" height="32" rx="5" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="104" y="223" text-anchor="middle" class="s">worker</text>
+<path d="M150 218 H186" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="58" y="252" width="92" height="32" rx="5" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="104" y="273" text-anchor="middle" class="s">worker</text>
+<path d="M150 268 H186" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="264" y="156" width="118" height="36" rx="5" fill="#f3f1ff" stroke="#6f62d2" stroke-width="2"/>
+<text x="323" y="179" text-anchor="middle" class="s m">part-0001</text>
+<rect x="264" y="212" width="118" height="36" rx="5" fill="#f3f1ff" stroke="#6f62d2" stroke-width="2"/>
+<text x="323" y="235" text-anchor="middle" class="s m">part-0002</text>
+<rect x="264" y="268" width="118" height="36" rx="5" fill="#f3f1ff" stroke="#6f62d2" stroke-width="2"/>
+<text x="323" y="291" text-anchor="middle" class="s m">part-0003</text>
+<rect x="468" y="160" width="112" height="38" rx="5" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="524" y="184" text-anchor="middle" class="s">product: A</text>
+<rect x="468" y="242" width="112" height="38" rx="5" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="524" y="266" text-anchor="middle" class="s">product: B</text>
+<path d="M524 198 V236" fill="none" stroke="#4b5563" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="668" y="168" width="50" height="64" rx="4" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="693" y="206" text-anchor="middle" class="h b">0</text>
+<rect x="718" y="168" width="50" height="64" rx="4" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="743" y="206" text-anchor="middle" class="h b">1</text>
+<rect x="768" y="168" width="50" height="64" rx="4" fill="#fff4ed" stroke="#ff7043" stroke-width="2"/>
+<text x="793" y="206" text-anchor="middle" class="h b">2</text>
+<rect x="872" y="160" width="108" height="38" rx="5" fill="#fff8df" stroke="#d6a400" stroke-width="2"/>
+<text x="926" y="184" text-anchor="middle" class="s">workspace</text>
+<rect x="872" y="232" width="108" height="38" rx="5" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="926" y="256" text-anchor="middle" class="s">target</text>
+<path d="M926 198 V226" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+</svg>

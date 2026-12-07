@@ -28,11 +28,12 @@ FORBIDDEN_PREFIXES = [
     "firecube.ingestor.registry",
     "firecube.ingestor.types",
     "firecube.ingestor.utils",
+    "firecube.maintenance",
 ]
 
 ALLOWED_PREFIXES = [
     "firecube.ingestor.extensions",
-    "firecube.sdk",
+    "firecube.plugin_sdk",
 ]
 
 PLUGIN_ROOTS = (

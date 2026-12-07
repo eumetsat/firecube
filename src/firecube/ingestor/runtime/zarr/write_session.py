@@ -41,8 +41,9 @@ releasing it after `close` is the caller's cleanup, not an operation.
 to the guarded write, the metadata authority and the promotion plan. Today
 `admit_write` takes no unit lock (the region writer still does), the scope of
 `schema_claim` yields the `HeldClaim` a metadata authority is adopted from,
-and `verify_promotion` runs the staged-coverage check. `record_write_result`
-is the sink the region writer reports each payload write to.
+and `verify_promotion` merges the target's stored cells into partly written
+units, then runs the staged-coverage check. `record_write_result` is the sink
+the region writer reports each payload write to.
 
 A staged session built with its workspace URI also holds the authority the
 workspace's seeded metadata is written under (`staged_seeding_authority`): a
@@ -57,21 +58,23 @@ store: a staged run holds no cross-process claim at promotion, so only this
 process's threads are excluded. `staged_promotion_units` hands promotion the
 units the run proved written and the absent ones, as object keys, with a
 ``zarr.json`` publisher bound to that authority, the arrays whose
-uncovered data objects promotion refuses, and the managed time coordinates
-whose seeded chunks promotion leaves alone. The publisher never drops an
+uncovered data objects promotion refuses, the managed time coordinates
+whose seeded chunks promotion leaves alone, and the merged units promotion
+puts conditionally. The publisher never drops an
 attribute the target array already has: markers such as engine ownership live
 only in the target, and the run's workspace copy may be a shell without them.
 """
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import enum
 import functools
 import json
 import threading
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
-from typing import Any
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from zarr.buffer import default_buffer_prototype
 
@@ -100,6 +103,10 @@ from firecube.core.zarr.guard.unit_ownership import (
     staged_unit_object_keys,
 )
 from firecube.core.zarr.region_writer import RegionZarrWriter
+from firecube.ingestor.runtime.zarr.staged_metadata import StoredCellsMerge, merge_stored_cells
+
+if TYPE_CHECKING:
+    from firecube.core.storage.uri import StorageUri
 
 
 def _target_array_document(store: Any, path: str) -> dict[str, Any] | None:
@@ -152,7 +159,9 @@ def _publish_promoted_document(
     The target's current document is read, merged with *payload* by
     `_merge_promoted_document` and put in one `update_document` operation,
     so a writer of this process that grows the array or stamps an attribute
-    meanwhile is never reverted. Returns ``False`` when the merge left the
+    meanwhile is never reverted. The node lock excludes the threads of this
+    process only: no claim stands behind *authority*, so another process is
+    not excluded. Returns ``False`` when the merge left the
     target's document as it was and nothing was written.
     """
     return update_document(
@@ -167,7 +176,8 @@ def _merge_promoted_document(key: str, payload: bytes, current: bytes | None) ->
     *payload* as is. For two arrays: the larger axis-0 extent (promotion never
     shrinks an array), the target's attributes plus the keys only *payload*
     has (target markers such as engine ownership live only there), the rest
-    from *payload*. ``None`` when that equals the current document, so an
+    from *payload*. A target equal or shorter on axis 0 takes no structural
+    comparison. ``None`` when that equals the current document, so an
     unchanged document is not rewritten.
 
     Raises:
@@ -258,7 +268,8 @@ class StagedWriteLedger:
     """Slot writes of one staged run: touched before dispatch, written after success.
 
     Promotion copies whole workspace objects over the target, so before it
-    every touched unit must have been written in every cell. ``arrays``
+    every touched unit must have been written, or merged with the target's
+    stored cells, in every cell. ``arrays``
     names the arrays whose every promoted data object a ledger entry must cover.
     """
 
@@ -302,6 +313,9 @@ class ZarrWriteSession:
         workspace_uri: str | None = None,
         open_final_store: Callable[[], tuple[str, Any]] | None = None,
         claim_latch: ClaimLossLatch | None = None,
+        written_slots: Mapping[str, Sequence[tuple[int, int]]] | None = None,
+        open_final_filesystem: Callable[[], tuple[StorageUri, Any] | None] | None = None,
+        write_empty_chunks: bool = False,
     ) -> None:
         """Build the session; no I/O.
 
@@ -312,6 +326,15 @@ class ZarrWriteSession:
         units.
 
         ``claim_latch`` is the run's claim loss latch; without it the session makes its own.
+
+        ``written_slots`` maps each group to the merged half-open slot ranges complete runs
+        wrote. A resume skips those slots; ``None`` skips none.
+
+        ``open_final_filesystem`` returns the target product root and its storage
+        filesystem, or ``None`` when no output storage is bound. A staged run
+        outside a slot window that has it, and ``open_final_store``, merges the
+        target's stored cells into its partly written units. ``write_empty_chunks``
+        is the setting the run's payload writes apply.
         """
         self.product = product
         self.run_id = run_id
@@ -324,6 +347,10 @@ class ZarrWriteSession:
         self._drain_timeout = drain_timeout
         self._workspace_uri = workspace_uri
         self._open_final_store = open_final_store
+        self._open_final_filesystem = open_final_filesystem
+        self._write_empty_chunks = write_empty_chunks
+        # {object key: validator} of the units verified promotion merged; read-only after it.
+        self._merged_units: dict[str, str | None] = {}
         # (target URI, target store, authority over it): from verified promotion to close.
         self._publishing: tuple[str, Any, MetadataAuthority] | None = None
         self._cond = threading.Condition()
@@ -339,6 +366,12 @@ class ZarrWriteSession:
         self._written_units: dict[str, dict[str, set[Unit]]] = {}
         self._absent_units: dict[str, dict[str, set[Unit]]] = {}
         self._seeded_coordinates: dict[str, set[str]] = {}
+        # Read-only after construction: ranges by group, sorted, for the bisect of slot_written.
+        self._written_slots: dict[str, tuple[tuple[int, int], ...]] = {
+            group: tuple(sorted((int(start), int(end)) for start, end in ranges))
+            for group, ranges in (written_slots or {}).items()
+            if ranges
+        }
         # Store-wide, so seeding may write the workspace root document too.
         self._seeding_authority = (
             MetadataAuthority.process_local(RegionZarrWriter(workspace_uri).metadata_scope())
@@ -360,6 +393,19 @@ class ZarrWriteSession:
     @property
     def staged(self) -> bool:
         return self.write_mode == "staged"
+
+    @property
+    def skips_written_slots(self) -> bool:
+        """True when this run skips slots, because a complete run wrote some."""
+        return bool(self._written_slots)
+
+    def slot_written(self, group: str, slot: int) -> bool:
+        """Tell whether a complete run wrote `slot` of `group`, so this resume skips it. No I/O."""
+        ranges = self._written_slots.get(group)
+        if not ranges:
+            return False
+        at = bisect.bisect_right(ranges, slot, key=lambda found: found[0]) - 1
+        return at >= 0 and ranges[at][0] <= slot < ranges[at][1]
 
     @contextlib.contextmanager
     def admit_write(self) -> Iterator[None]:
@@ -421,8 +467,16 @@ class ZarrWriteSession:
         When the check passes, a staged session that knows its final target
         takes the authority over it that promotion publishes metadata under.
 
+        Before the check, a staged session outside a slot window that knows its
+        target's filesystem merges the target's stored cells into each unit the
+        run wrote only in part (`merge_stored_cells`). A merged unit passes the
+        check, and promotion puts it conditionally on the target object the
+        merge read. The ledger, and so coverage and spans, keep only the run's
+        own writes.
+
         Raises:
             ClaimLostError: A claim of this run was lost, before or during the drain, so the run promotes nothing.
+            ConfigurationError: A unit the run wrote only in part stays unmerged.
         """
         with self._cond:
             self._claim_latch.raise_if_set()
@@ -437,11 +491,43 @@ class ZarrWriteSession:
                 self._release_seeding_authority()
         ledger = self._ledger
         if ledger.store_uri is not None and ledger.touched:
+            touched, written = list(ledger.touched), list(ledger.written)
+            merge = self._merge_stored_cells(ledger.store_uri, touched, written)
+            self._merged_units = dict(merge.validators)
             require_staged_units_fully_written(
-                self._open_root(ledger.store_uri), list(ledger.touched), list(ledger.written)
+                self._open_root(ledger.store_uri),
+                touched,
+                written,
+                merged=frozenset(merge.validators),
+                notes=merge.notes,
             )
         self._claim_latch.raise_if_set()
         self._hold_publishing_authority()
+
+    def _merge_stored_cells(
+        self, store_uri: str, touched: list[StagedSlotWrite], written: list[StagedSlotWrite]
+    ) -> StoredCellsMerge:
+        """Merge the target's stored cells into the run's partly written units, when it may.
+
+        A session that is not staged, runs in a slot window, or knows no target
+        filesystem or store merges nothing.
+        """
+        if not self.staged or self.window is not None or self._open_final_store is None:
+            return StoredCellsMerge()
+        final = None if self._open_final_filesystem is None else self._open_final_filesystem()
+        if final is None:
+            return StoredCellsMerge()
+        target_uri, filesystem = final
+        _, target_store = self._open_final_store()
+        return merge_stored_cells(
+            workspace_uri=store_uri,
+            touched=touched,
+            written=written,
+            target_uri=target_uri,
+            filesystem=filesystem,
+            target_store=target_store,
+            write_empty_chunks=self._write_empty_chunks,
+        )
 
     def _hold_publishing_authority(self) -> None:
         """Take the ``PROCESS_LOCAL`` authority over the whole final target store."""
@@ -546,7 +632,13 @@ class ZarrWriteSession:
         coordinate-managed. The session checks each coordinate seeding
         reported in the workspace, and the coordinate of each group holding
         an array this run wrote when the workspace holds it. It reads each
-        such coordinate document from the target once.
+        such coordinate document from the target once and lists nothing. A
+        coordinate that seeding reported is classified even when the run
+        wrote no array of its group.
+
+        ``conditional_units`` maps the object key of each unit verified
+        promotion merged to the validator of the target object the merge
+        read; such a unit is in ``written`` and never in ``absent``.
 
         Returns:
             ``None`` when the session is not staged or knows no final target
@@ -597,6 +689,7 @@ class ZarrWriteSession:
                 publish_metadata=functools.partial(_publish_promoted_document, authority, store),
                 ledger_arrays=frozenset(ledger.arrays),
                 managed_coordinates=self._managed_coordinates(workspace, time_coord_name, store),
+                conditional_units=dict(self._merged_units) or None,
             )
 
     def _managed_coordinates(
@@ -673,7 +766,8 @@ class ZarrWriteSession:
         require_target_within_clipped_units(
             root, touched, functools.partial(_target_array_shape, target_store)
         )
-        return proved, frozenset(keys(absent_units) & proved)
+        # A merged unit always holds a workspace object and is a put, never a delete.
+        return proved, frozenset((keys(absent_units) & proved) - self._merged_units.keys())
 
     def final_root(self, ctx: Any) -> Any | None:
         """The FINAL target, read-only (engine-owned values live only there)."""

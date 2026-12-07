@@ -2,9 +2,9 @@
 
 This reference covers the context object passed to plugin hooks, the storage
 sessions it exposes, batch inputs, and the result and metrics types. Import
-all symbols from `firecube.sdk`.
+all symbols from `firecube.plugin_sdk`.
 
-{{ render_api_summary("firecube.sdk", [
+{{ render_api_summary("firecube.plugin_sdk", [
     "PluginContext",
     "StorageContext",
     "ExecutionParams",
@@ -20,14 +20,16 @@ all symbols from `firecube.sdk`.
 
 ## PluginContext
 
-::: firecube.sdk.PluginContext
+::: firecube.plugin_sdk.PluginContext
     options:
         show_bases: false
         members:
+          - sources
           - source
           - target
           - in_memory
           - output_format
+          - execution
           - storage
           - temp_root
           - force_reingest
@@ -41,13 +43,13 @@ all symbols from `firecube.sdk`.
 
 ## StorageContext
 
-::: firecube.sdk.StorageContext
+::: firecube.plugin_sdk.StorageContext
     options:
         show_bases: false
 
 ## ExecutionParams
 
-::: firecube.sdk.ExecutionParams
+::: firecube.plugin_sdk.ExecutionParams
     options:
         show_bases: false
 
@@ -56,27 +58,27 @@ all symbols from `firecube.sdk`.
 `GenericParquetIngestor` and `DirectZarrIngestor` receive a `PipelineBatch`.
 `GenericZarrIngestor` receives the batch's source items directly.
 
-::: firecube.sdk.PipelineBatch
+::: firecube.plugin_sdk.PipelineBatch
 
 ## Run State
 
-::: firecube.sdk.PipelineRunState
+::: firecube.plugin_sdk.PipelineRunState
 
 ## Results
 
-::: firecube.sdk.IngestResult
+::: firecube.plugin_sdk.IngestResult
 
-::: firecube.sdk.PipelineResult
+::: firecube.plugin_sdk.PipelineResult
 
-::: firecube.sdk.OutputPaths
+::: firecube.plugin_sdk.OutputPaths
 
 ## Metrics
 
-::: firecube.sdk.ResultMetrics
+::: firecube.plugin_sdk.ResultMetrics
 
-::: firecube.sdk.PipelineMetrics
+::: firecube.plugin_sdk.PipelineMetrics
 
-::: firecube.sdk.StorageMetrics
+::: firecube.plugin_sdk.StorageMetrics
 
 ## See Also
 

@@ -30,6 +30,7 @@ from zarr.errors import GroupNotFoundError
 
 from firecube.core.errors import Message
 from firecube.core.filesystem.store_factory import ZarrStoreHandle
+from firecube.core.zarr._coord_common import live_child_group
 from firecube.core.zarr.time_decode import decode_time_array, encode_time_array
 from firecube.ingestor.errors import ConfigurationError, SchemaDriftError, SchemaDriftReingestError
 
@@ -239,18 +240,19 @@ def validate_existing_time_array_schema(
         root = zarr.open_group(**handle.zarr_kwargs(), mode="r", use_consolidated=False)
     except (FileNotFoundError, GroupNotFoundError):
         return
-    if group in root:
-        is_root = not str(group).strip("/")
-        # `root[""]` reloads the consolidated snapshot, so the root uses the live handle.
-        node = root if is_root else root[group]
-        if is_root and not any(True for _ in root.array_keys()):
-            # The root document exists before any cube array does, and a failed-batch
-            # repair of a fresh root group keeps it: a root without arrays is new.
-            return
-        validate_time_array_schema(
-            ds,
-            node,
-            store_uri=handle.target_uri,
-            time_dim=time_dim,
-            state_var_name=state_var_name,
-        )
+    is_root = not str(group).strip("/")
+    # `root[""]` reloads the consolidated snapshot, so the root uses the live handle.
+    node = root if is_root else live_child_group(root, group)
+    if node is None:
+        return
+    if is_root and not any(True for _ in root.array_keys()):
+        # The root document exists before any cube array does, and a failed-batch
+        # repair of a fresh root group keeps it: a root without arrays is new.
+        return
+    validate_time_array_schema(
+        ds,
+        node,
+        store_uri=handle.target_uri,
+        time_dim=time_dim,
+        state_var_name=state_var_name,
+    )

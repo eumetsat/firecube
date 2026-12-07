@@ -40,7 +40,9 @@ def _v(spec: str, **kwargs) -> np.ndarray:
 @pytest.mark.integration
 @pytest.mark.filterwarnings("ignore:Object at")
 @pytest.mark.filterwarnings("ignore:Consolidated metadata is currently not part")
-def test_release_archives_read_back_through_xarray_backup_chain(tmp_path, subtests) -> None:
+def test_release_artifacts_read_back_through_xarray_and_an_incremental_chain(
+    tmp_path, subtests
+) -> None:
     product = tmp_path / "P.zarr"
     first = np.arange(8, dtype="float64").reshape(2, 4)
     second = first.copy()
@@ -50,10 +52,10 @@ def test_release_archives_read_back_through_xarray_backup_chain(tmp_path, subtes
     )
     target = ["--target", product.as_uri()]
     full, incremental = tmp_path / "P-1.0.0.zip", tmp_path / "P-1.1.0.zip"
-    _cli("migrate", "adopt", *target, "--product-name", "P")
-    _cli("release", "create", "1.0.0", *target, "--archive", full.as_uri())
+    _cli("adopt", *target, "--product-name", "P")
+    _cli("release", "create", "1.0.0", *target, "--output", full.as_uri())
     zarr.open_array(product / "v", mode="r+")[1, :] = 100.0
-    _cli("release", "create", "1.1.0", *target, "--archive", incremental.as_uri())
+    _cli("archive", "create", *target, "--archive", incremental.as_uri(), "--since", "1.0.0")
     chain = {"group": "/", "consolidated": False, "zarr_format": 3}
 
     with subtests.test("full archive opens through zip:: and holds the values at the cut"):
@@ -73,14 +75,18 @@ def test_release_archives_read_back_through_xarray_backup_chain(tmp_path, subtes
         assert "v/c/0/0" in zf_full.namelist()
         assert "v/c/0/0" not in zf_incremental.namelist()
         assert "v/c/1/0" in zf_incremental.namelist()
+    with subtests.test("store artifact opens through xarray and holds the values at its cut"):
+        store_artifact = tmp_path / "P-1.1.0"
+        _cli("release", "create", "1.1.0", *target, "--output", store_artifact.as_uri())
+        np.testing.assert_array_equal(_v(str(store_artifact), consolidated=False), second)
     with subtests.test("consolidated product: archive opens with consolidated=True"):
         values = np.arange(4, dtype="float64")
         cons = tmp_path / "C.zarr"
         xr.Dataset({"v": ("x", values)}).to_zarr(cons, zarr_format=3, consolidated=True)
         cons_target = ["--target", cons.as_uri()]
         cons_zip = tmp_path / "C-1.0.0.zip"
-        _cli("migrate", "adopt", *cons_target, "--product-name", "C")
-        _cli("release", "create", "1.0.0", *cons_target, "--archive", cons_zip.as_uri())
+        _cli("adopt", *cons_target, "--product-name", "C")
+        _cli("release", "create", "1.0.0", *cons_target, "--output", cons_zip.as_uri())
         np.testing.assert_array_equal(
             _v(f"zip::{cons_zip}", **{**chain, "consolidated": True}), values
         )

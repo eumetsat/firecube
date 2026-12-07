@@ -62,6 +62,8 @@ def test_archive_create_passes_product_session_without_storage_config(
             source.as_uri(),
             "--archive",
             archive.as_uri(),
+            "--archive-format",
+            "tensogram",
         ],
     )
 

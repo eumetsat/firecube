@@ -1,52 +1,37 @@
 # Observability
 
-Firecube is a batch CLI, not a long-running service. One `firecube ingest`
-command emits signals while it runs and flushes what it can before the process
-exits.
+Operators and plugin authors learn here which signals a command emits and which page explains each.
 
-Start with metrics, then logs, then traces:
+Firecube is a batch command, not a service. One `firecube ingest` emits three signals while it runs. Each signal leaves the process in a way that suits a short life.
 
-- **Metrics** answer how much work happened and how the run performed.
-- **Logs** explain what happened during the command.
-- **Traces** show where time was spent across phases and batches.
+The figure follows the three signals of one ingest to the system that receives each.
 
 <figure markdown="span">
-  ![Firecube ingest emits Pushgateway-compatible metrics, structured logs, and OpenTelemetry traces.](../../assets/images/firecube-observability-signals.svg){ width="860" }
-  <figcaption markdown="span">Firecube buffers metrics during the run and pushes them at the end when configured. Logs go to stderr while command output stays on stdout. Traces are exported through OpenTelemetry.</figcaption>
+  ![One ingest emits three signals. Metrics go to a Pushgateway once, when the run ends. Logs stream to stderr. Spans go to an OTLP endpoint.](../../assets/images/firecube-observability-signals-light.svg#only-light){ width="860" }
+  ![One ingest emits three signals. Metrics go to a Pushgateway once, when the run ends. Logs stream to stderr. Spans go to an OTLP endpoint.](../../assets/images/firecube-observability-signals-dark.svg#only-dark){ width="860" }
+  <figcaption markdown="span">One command emits metrics, logs and spans. Each signal leaves the process in the way that suits a short command.</figcaption>
 </figure>
 
-## Batch Model
+## The Three Signals
 
-Firecube does not expose a `/metrics` endpoint. A scrape interval can miss a
-short command, so Firecube uses a batch-friendly model:
+The table compares the signals. Start with the signal that answers your question.
 
-- metrics are buffered during the command and pushed to a Prometheus
-  Pushgateway at the end when configured;
-- logs are written as the command runs;
-- traces are recorded while spans are active and flushed before exit.
+| Signal | Answers | Leaves Firecube | Active when |
+|---|---|---|---|
+| [Metrics](metrics.md) | How much work ran, and how long each phase took. | One push to a Pushgateway when the run ends. | A Pushgateway URL is set. |
+| [Logs](logs.md) | What happened during the command. | A stream to stderr while the command runs. | Always. |
+| [Traces](traces.md) | Where the time went across phases and batches. | An OTLP HTTP export. The command flushes the last spans before it exits. | `OTEL_EXPORTER_OTLP_ENDPOINT` is set. |
 
-ChunkManager is separate from observability. Use ChunkManager operations when
-you need to inspect resume state, stuck runs, claims, or cleanup records.
+## Commands And Plugins
 
-## Where To Start
+Every command group of the CLI starts logging and tracing before it runs. An ingest also emits the run metrics and the spans of its phases.
 
-Use [Metrics](metrics.md) when you need run counts, durations, storage errors,
-or product-specific counters and gauges.
+A plugin adds product metrics and spans through [`ctx.telemetry`][firecube.plugin_sdk.PluginContext.telemetry]. Firecube owns the exporters and the log handlers. [Add Plugin Telemetry](../../guides/plugins/observability.md) states the contract.
 
-Use [Logs](logs.md) when you need command events, error messages, debug output,
-or machine-readable stderr.
+Run state, claims and cleanup records live in the control plane. [Control Plane](../control-plane.md) explains them.
 
-Use [Traces](traces.md) when you need timing across phases, batches, workers, or
-external orchestrator jobs.
+## What's Next
 
-Plugin authors emit product-specific metrics and spans through
-`ctx.telemetry`. See [Plugin Observability](../../guides/plugins/observability.md) for the
-plugin contract.
-
-## Next Steps
-
-- **[Metrics](metrics.md)** — configure Pushgateway metrics and plugin metric emission
-- **[Logs](logs.md)** — understand stdout/stderr and JSON log fields
-- **[Traces](traces.md)** — configure OTLP tracing and run correlation
-- **[Observability Reference](../../reference/observability.md)** — complete metric, environment-variable, label, and span reference
-- **[Add Plugin Telemetry](../../guides/plugins/observability.md)** — emit custom metrics and spans from a plugin
+- **Task:** [Enable Observability](../../operations/enable-observability.md) routes to the tasks that push metrics, export traces and set the log format.
+- **Next concept:** [Metrics](metrics.md) explains the buffer, the push and the labels.
+- **Reference:** [Observability Reference](../../reference/observability.md) lists every metric, label, span and environment variable.

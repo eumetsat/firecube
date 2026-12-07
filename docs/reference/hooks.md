@@ -6,14 +6,14 @@ subclass `BaseIngestor` directly and implement `_process_batch`.
 
 DirectZarr plugins add the index contract on the template page. See
 [Plugin Templates](templates.md#directzarringestor) and
-[Index Specification](parallelism.md).
+[Index Specification](index-specification.md).
 
 Firecube does not yet expose a public storage-writer protocol for custom
 output code. A new external custom pipeline cannot be implemented using only
 stable, typed public storage APIs. Do not import the concrete storage session
 from an internal module as a workaround.
 
-{{ render_api_summary("firecube.sdk", [
+{{ render_api_summary("firecube.plugin_sdk", [
     "BaseIngestor",
     "BaseIngestor.discover_source_files",
     "BaseIngestor._process_batch",
@@ -37,7 +37,7 @@ from an internal module as a workaround.
 
 ## Base Class
 
-::: firecube.sdk.BaseIngestor
+::: firecube.plugin_sdk.BaseIngestor
     options:
         members: false
 
@@ -55,37 +55,37 @@ from an internal module as a workaround.
 
 ## Core Hooks
 
-::: firecube.sdk.BaseIngestor.discover_source_files
+::: firecube.plugin_sdk.BaseIngestor.discover_source_files
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor._process_batch
+::: firecube.plugin_sdk.BaseIngestor._process_batch
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.resolve_output_uri
+::: firecube.plugin_sdk.BaseIngestor.resolve_output_uri
     options:
         inherited_members: true
 
 ## Batch Shaping
 
-::: firecube.sdk.BaseIngestor.filter_item
+::: firecube.plugin_sdk.BaseIngestor.filter_item
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.item_size_bytes
+::: firecube.plugin_sdk.BaseIngestor.item_size_bytes
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.get_batch_groups
+::: firecube.plugin_sdk.BaseIngestor.get_batch_groups
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.prepare_batch_data
+::: firecube.plugin_sdk.BaseIngestor.prepare_batch_data
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.cleanup_batch_data
+::: firecube.plugin_sdk.BaseIngestor.cleanup_batch_data
     options:
         inherited_members: true
 
@@ -94,60 +94,62 @@ from an internal module as a workaround.
 Cooperative hooks: overrides of `batch_setup` and `batch_teardown` must call
 `super()` so mixins in the class hierarchy run their own setup and teardown.
 
-::: firecube.sdk.BaseIngestor.batch_setup
+::: firecube.plugin_sdk.BaseIngestor.batch_setup
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.batch_teardown
+::: firecube.plugin_sdk.BaseIngestor.batch_teardown
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.on_pipeline_start
+::: firecube.plugin_sdk.BaseIngestor.on_pipeline_start
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.on_batch_success
+::: firecube.plugin_sdk.BaseIngestor.on_batch_success
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.on_batch_failure
+::: firecube.plugin_sdk.BaseIngestor.on_batch_failure
     options:
         inherited_members: true
 
 ## Validation And Metadata
 
-::: firecube.sdk.BaseIngestor.slice_meta_keys
+::: firecube.plugin_sdk.BaseIngestor.slice_meta_keys
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.slice_meta
+::: firecube.plugin_sdk.BaseIngestor.slice_meta
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.validation_group
+::: firecube.plugin_sdk.BaseIngestor.validation_group
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.catalog_group_info
+::: firecube.plugin_sdk.BaseIngestor.catalog_group_info
     options:
         inherited_members: true
 
-::: firecube.sdk.BaseIngestor.default_aggregate_metrics
+::: firecube.plugin_sdk.BaseIngestor.default_aggregate_metrics
     options:
         inherited_members: true
 
 ## Runtime Context
 
-`RuntimeIngestContext` is the engine-owned context used to run the pipeline.
-It is not the context type passed to plugin hooks and must not be reused
-across runs.
+The engine builds `RuntimeIngestContext` to run the pipeline. Do not reuse it across runs.
+Two helpers take it: `resolve_output_uri` and `default_aggregate_metrics`.
+`resolve_output_uri` also accepts a `PluginContext`.
+The other hooks on this page receive a `PluginContext`, except `item_size_bytes`, `slice_meta_keys` and `catalog_group_info`.
+Those three take no context. This page makes no claim about the internal methods of the engine.
 
-::: firecube.sdk.RuntimeIngestContext
+::: firecube.plugin_sdk.RuntimeIngestContext
 
 ## See Also
 
 - [Custom pipeline plugins](../guides/plugins/base-ingestor.md)
 - [Plugin extensions](../guides/plugins/extensions.md)
 - [Context & Results](context.md)
-- [Index Specification](parallelism.md)
-- [Package and Register a Plugin](../guides/plugins/contract.md)
+- [Index Specification](index-specification.md)
+- [Package And Register A Plugin](../guides/plugins/contract.md)

@@ -93,8 +93,8 @@ def test_malformed_cf_units_fails_loudly() -> None:
     """A malformed units/calendar must surface, not be swallowed.
 
     Silent except-swallowing in this builder previously hid the 1970-epoch
-    coverage bug; DESIGN.md "Risks To Avoid" records that the bare-except was
-    removed on purpose. Bad time metadata must fail loudly so the operator
+    coverage bug; DESIGN.md "Risks To Avoid" forbids a bare
+    ``except Exception: pass``. Bad time metadata must fail loudly so the operator
     fixes it, rather than degrade coverage bounds silently.
     """
     builder = AppendCoverageBuilder(time_dim_name="time")

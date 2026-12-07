@@ -16,16 +16,14 @@
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 import functools
-import inspect
 import logging
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn, cast
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import click
 
+from firecube import open_product
 from firecube.cli._errors import echo_rendered, render
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._formatter import FirecubeGroup
@@ -45,13 +43,9 @@ from firecube.core.errors import (
 )
 from firecube.core.time.calendar import is_gregorian_like
 from firecube.ingestor.registry import loader as ingestor_loader
-from firecube.operations import ChunkManager, open_product
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
-    from firecube.operations import IndexVerification
-    from firecube.sdk import PluginContext
+    from firecube import IndexVerification, Product
 
 logger = logging.getLogger(__name__)
 
@@ -61,21 +55,9 @@ def index() -> None:
     """Inspect resolved-index control-plane records."""
 
 
-def _manager(target: str, product_name: str) -> ChunkManager:
-    product_uri = parse_and_validate_uri(target, param_hint="--target")
-    with open_product(
-        product_uri, format="zarr", product_name=product_name, require_label=False
-    ) as product:
-        binding = product.session.binding
-    workspace = Path.cwd()
-    if product_uri.protocol == "file":
-        workspace = Path(product_uri.path).parent
-    return ChunkManager(binding=binding, workspace=workspace)
-
-
-def _load_record(manager: ChunkManager, product_name: str) -> Any | None:
+def _load_record(product: Product) -> Any | None:
     try:
-        return manager.get_resolved_index(product=product_name)
+        return product.records.find_index_record()
     except ManifestError as exc:
         click.echo(render(exc), err=True)
         raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc
@@ -86,37 +68,26 @@ def _exit_no_record() -> NoReturn:
     raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
 
 
-def _load_plugin(plugin: str, manager: ChunkManager) -> Any:
+def _plugin_class(plugin: str) -> type | None:
+    """Return the class registered under `plugin`, or `None` when no plugin has that name."""
     plugins = (
         ingestor_loader.AVAILABLE_INGESTORS
         if plugin in ingestor_loader.AVAILABLE_INGESTORS
         else ingestor_loader.discover_ingestors()
     )
-    if plugin not in plugins:
-        raise click.ClickException(f"Unknown plugin '{plugin}'.")
-    ingestor_cls = cast(Any, plugins[plugin])
-    # Signature-based dispatch (not bare `except TypeError`) so a plugin-side
-    # TypeError from a broken `__init__` propagates to the operator.
-    try:
-        sig = inspect.signature(ingestor_cls.__init__)
-    except (TypeError, ValueError):
-        return ingestor_cls()
-    if "chunk_manager" in sig.parameters:
-        return ingestor_cls(chunk_manager=manager)
-    return ingestor_cls()
+    return plugins.get(plugin)
 
 
-def _configurer(
-    target: str, options: tuple[tuple[str, object], ...]
-) -> Callable[[Any, str], PluginContext]:
-    """Return the callable that configures a loaded plugin with the `--option` values."""
+def _unknown_plugin(plugin: str) -> click.ClickException:
+    return click.ClickException(f"Unknown plugin '{plugin}'.")
 
-    def configure(ingestor: Any, run_id: str) -> PluginContext:
-        from firecube.cli.zarr._common import _configure_ingestor_for_cli
 
-        return _configure_ingestor_for_cli(ingestor, target=target, options=options, run_id=run_id)
+def _options(plugin: str | None, option: tuple[tuple[str, object], ...]) -> dict[str, object]:
+    """Return the `--option` values, coerced against the plugin's schema when it is registered."""
+    from firecube.cli.zarr._common import plugin_options
 
-    return configure
+    plugin_cls = _plugin_class(plugin) if plugin is not None and option else None
+    return dict(option) if plugin_cls is None else plugin_options(plugin_cls, option)
 
 
 def _group_rows(index_payload: dict[str, Any]) -> list[tuple[str, str, str]]:
@@ -264,50 +235,45 @@ def show_cmd(target: str, output_format: str, derived: bool) -> None:
 
     uri = parse_and_validate_uri(target, param_hint="--target")
     with open_product(uri, format="zarr") as product:
-        product_name = product.label
-    manager = _manager(target, product_name)
-    try:
-        record = _load_record(manager, product_name)
-        if record is None:
-            _exit_no_record()
-        if output_format == "json":
-            click.echo(record.to_json_bytes().decode("utf-8"))
+        record = _load_record(product)
+    if record is None:
+        _exit_no_record()
+    if output_format == "json":
+        click.echo(record.to_json_bytes().decode("utf-8"))
+        return
+    click.echo(f"schema_version: {record.schema_version}")
+    click.echo(f"recorded_at: {record.recorded_at}")
+    click.echo(f"recorded_by_run_id: {record.recorded_by_run_id}")
+    click.echo(f"identity_hash: {record.identity_hash}")
+    click.echo("groups:")
+    click.echo("  group kind size")
+    for group_name, kind, size in _group_rows(record.index):
+        click.echo(f"  {group_name} {kind} {size}")
+    if derived:
+        groups = record.index.get("groups", {})
+        if not isinstance(groups, dict):
             return
-        click.echo(f"schema_version: {record.schema_version}")
-        click.echo(f"recorded_at: {record.recorded_at}")
-        click.echo(f"recorded_by_run_id: {record.recorded_by_run_id}")
-        click.echo(f"identity_hash: {record.identity_hash}")
-        click.echo("groups:")
-        click.echo("  group kind size")
-        for group_name, kind, size in _group_rows(record.index):
-            click.echo(f"  {group_name} {kind} {size}")
-        if derived:
-            groups = record.index.get("groups", {})
-            if not isinstance(groups, dict):
-                return
-            any_regular = False
-            for group_name, group_payload in sorted(groups.items()):
-                if not isinstance(group_payload, dict):
-                    continue
-                coords = _derived_coordinates_for_group(group_name, group_payload)
-                if coords is None:
-                    click.echo(
-                        f"  note: group {group_name!r} is not a regular_time axis; "
-                        "--derived is a no-op for this group",
-                        err=True,
-                    )
-                    continue
-                any_regular = True
-                click.echo(_derived_coordinates_label_for_group(group_name, group_payload))
-                for coord in coords:
-                    click.echo(f"  {coord}")
-            if not any_regular:
+        any_regular = False
+        for group_name, group_payload in sorted(groups.items()):
+            if not isinstance(group_payload, dict):
+                continue
+            coords = _derived_coordinates_for_group(group_name, group_payload)
+            if coords is None:
                 click.echo(
-                    "note: no regular_time groups found; --derived produced no output",
+                    f"  note: group {group_name!r} is not a regular_time axis; "
+                    "--derived is a no-op for this group",
                     err=True,
                 )
-    finally:
-        manager.close()
+                continue
+            any_regular = True
+            click.echo(_derived_coordinates_label_for_group(group_name, group_payload))
+            for coord in coords:
+                click.echo(f"  {coord}")
+        if not any_regular:
+            click.echo(
+                "note: no regular_time groups found; --derived produced no output",
+                err=True,
+            )
 
 
 @index.command(
@@ -336,40 +302,34 @@ See also: firecube zarr index show, firecube zarr index rebuild
 def verify_cmd(target: str, plugin: str | None, option: tuple[tuple[str, object], ...]) -> None:
     """Verify the current resolved-index record and mirrored root attr."""
 
+    from firecube.cli.zarr._common import removed_key_as_usage_error
     from firecube.ingestor.runtime.index_record import IndexRecordError
-    from firecube.operations import verify_index_record
 
     if option and plugin is None:
         raise click.UsageError("--option requires --plugin")
     uri = parse_and_validate_uri(target, param_hint="--target")
+    options = _options(plugin, option)
     with open_product(uri, format="zarr") as product:
-        manager, product_name = _manager(target, product.label), product.label
         try:
-            load_plugin = (
-                functools.partial(_load_plugin, plugin, manager) if plugin is not None else None
-            )
-            try:
-                verification = verify_index_record(
-                    product,
-                    chunk_manager=manager,
-                    plugin_name=plugin,
-                    load_plugin=load_plugin,
-                    configure=_configurer(target, option),
-                )
-            except IndexRecordError as exc:
-                # A plugin's own ClickException reaches the operator unchanged.
-                cause = exc.__cause__
-                if isinstance(cause, click.ClickException):
-                    raise cause  # noqa: B904 - re-raise the plugin's exception as it was raised
-                raise
-            _render_verification(
-                verification,
-                rebuild=Operation(
-                    "rebuild_index", target=target, plugin=plugin, product_name=product_name
-                ),
-            )
-        finally:
-            manager.close()
+            with removed_key_as_usage_error():
+                verification = product.zarr.index.verify(plugin, options=options or None)
+        except IndexRecordError as exc:
+            # A plugin's own ClickException reaches the operator unchanged.
+            cause = exc.__cause__
+            if isinstance(cause, click.ClickException):
+                raise cause  # noqa: B904 - re-raise the plugin's exception as it was raised
+            raise
+        except ValueError as exc:
+            # The method builds the plugin only after the record checks; the name is resolved then.
+            if plugin is not None and _plugin_class(plugin) is None:
+                raise _unknown_plugin(plugin) from exc
+            raise
+        _render_verification(
+            verification,
+            rebuild=Operation(
+                "rebuild_index", target=target, plugin=plugin, product_name=product.label
+            ),
+        )
 
 
 def _render_verification(verification: IndexVerification, *, rebuild: Operation) -> None:
@@ -463,30 +423,24 @@ def rebuild_cmd(
 ) -> None:
     """Rebuild the resolved-index record from a plugin declaration; `--dry-run` writes nothing."""
 
-    from firecube.operations import rebuild_index_record
+    from firecube.cli.zarr._common import removed_key_as_usage_error
 
     uri = parse_and_validate_uri(target, param_hint="--target")
     with open_product(
         uri, format="zarr", product_name=product_name, require_label=False
     ) as product:
-        manager = _manager(target, product_name)
+        if _plugin_class(plugin) is None:
+            raise _unknown_plugin(plugin)
         try:
-            ingestor = _load_plugin(plugin, manager)
-            try:
-                rebuild_index_record(
-                    product,
-                    ingestor,
-                    plugin_name=plugin,
-                    chunk_manager=manager,
-                    logger=logger,
+            with removed_key_as_usage_error():
+                product.zarr.index.rebuild(
+                    plugin,
+                    options=_options(plugin, option),
+                    dry_run=dry_run,
                     report=echo_rendered,
                     warn=functools.partial(echo_rendered, err=True),
-                    configure=_configurer(target, option),
-                    dry_run=dry_run,
+                    logger=logger,
                 )
-            except ResolvedIndexConflictError as exc:
-                # The library has already echoed the conflict through ``warn``.
-                raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc
-        finally:
-            with contextlib.suppress(Exception):
-                manager.close()
+        except ResolvedIndexConflictError as exc:
+            # The library has already echoed the conflict through ``warn``.
+            raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc

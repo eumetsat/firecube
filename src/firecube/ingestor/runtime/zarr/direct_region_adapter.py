@@ -62,6 +62,24 @@ def open_zarr_array(root: Any, path: str) -> Any | None:
         return None
 
 
+def select_pod_written_specs(
+    schema: Sequence[ZarrGroupSpec], slot_group: str | None, *, time_coord_name: str
+) -> list[tuple[str, ZarrGroupSpec, ZarrArraySpec]]:
+    """Select the time-indexed arrays a run writes slots of, in the groups its window covers.
+
+    Return ``(group/array path, group spec, array spec)`` per array. Engine-owned arrays,
+    the time coordinate and static arrays are left out. A ``slot_group`` of ``None`` covers
+    every group.
+    """
+    return [
+        (f"{group_spec.group}/{arr_spec.name}", group_spec, arr_spec)
+        for group_spec in schema
+        if slot_group is None or group_spec.group == slot_group
+        for arr_spec in group_spec.arrays
+        if is_pod_written_slot_array(arr_spec, time_coord_name=time_coord_name)
+    ]
+
+
 class DirectRegionAdapter:
     """One batch's view of a DirectZarr schema and intents as guarded-write checks."""
 
@@ -231,13 +249,7 @@ class DirectRegionAdapter:
         preallocate marker. An unmarked coordinate, which pods do write, is
         left out as well. Static arrays have no slots.
         """
-        return [
-            (f"{group_spec.group}/{arr_spec.name}", group_spec, arr_spec)
-            for group_spec in self._schema
-            if slot_group is None or group_spec.group == slot_group
-            for arr_spec in group_spec.arrays
-            if is_pod_written_slot_array(arr_spec, time_coord_name=self._coord_name)
-        ]
+        return select_pod_written_specs(self._schema, slot_group, time_coord_name=self._coord_name)
 
     def require_window_owns_stored_units(self, ctx: Any) -> None:
         """Refuse a slot window that holds part of a stored chunk or shard of the target.
@@ -359,7 +371,8 @@ class DirectRegionAdapter:
     ) -> tuple[list[StagedSlotWrite], list[StagedSlotWrite]]:
         """Slot writes of a staged batch: ``(touched, written on success)``.
 
-        A strided row selection is touched but never counts as written, so a
+        Only ``region`` and ``1d`` intents of pod-written arrays enter either
+        list; a ``timestamp`` intent never does. A strided row selection is touched but never counts as written, so a
         unit it lands in is refused rather than promoted half-filled. Pass
         *intents* through :meth:`absolute_slots` first: a negative slot raises
         ``ValueError``.

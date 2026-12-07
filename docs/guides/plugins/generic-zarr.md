@@ -15,7 +15,7 @@ for the write and concurrency model.
 
 ## Edit The Plugin Class
 
-Follow [Create a Plugin](create-a-plugin.md), select `zarr` and the `xarray`
+Follow [Create A Plugin](create-a-plugin.md), select `zarr` and the `xarray`
 write strategy, then [install the plugin](install-a-plugin.md).
 
 Edit `src/firecube_my_plugin/ingestor.py`. Keep the generated registration and
@@ -108,7 +108,7 @@ from typing import Any, ClassVar
 
 import xarray as xr
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     GenericZarrIngestor,
     PluginContext,
     register_ingestor,
@@ -145,8 +145,7 @@ class MyPlugin(GenericZarrIngestor):
 
 See the [Plugin Templates](../../reference/templates.md#genericzarringestor)
 for the exact hook signature and optional group, path, and writer
-customizations, or [Firecube 101: NetCDF To Zarr](../../showcase/netcdf-to-zarr.ipynb)
-for a notebook that creates a plugin and checks the written store.
+customizations.
 
 When one local file path is not enough, these guides show `read_dataset` for
 the layout and, where needed, the `build_dataset` change that goes with it:
@@ -160,13 +159,8 @@ the layout and, where needed, the `build_dataset` change that goes with it:
 
 ## Verify
 
-First check registration and configuration:
-
-```bash
-cd firecube-my-plugin
-firecube plugins describe my_plugin
-firecube ingest my_plugin --show-options
-```
+First check the registration as in
+[Verify The Installation](install-a-plugin.md#verify-the-installation).
 
 Then ingest a small, representative input supported by the product reader:
 
@@ -199,31 +193,18 @@ If built-in discovery does not include the product's source names, pass
 
 ## Write At The Store Root
 
-`GenericZarrIngestor` writes into the group `default`, because the inherited
-`get_batch_groups` returns `["default"]`. To write at the store root, override
-`get_batch_groups` and return `["/"]`:
-
-```python
-    def get_batch_groups(self, items: list[Any], ctx: PluginContext) -> list[str]:
-        return ["/"]
-```
-
-Firecube then calls `build_dataset` with `group="/"`. Return the whole dataset
-from that call.
-
-The verification step then opens the root, not the `default` group. Leave out
-the `group=` argument:
-
-```python
-print(xr.open_zarr("/tmp/my_plugin_out.zarr", consolidated=False))
-```
+To write the dataset at the store root instead of the group `default`, follow
+[Write The Cube At The Store Root](multi-group-writes.md#write-the-cube-at-the-store-root).
 
 ## Common Mistakes
 
 | Mistake | Fix |
 |---|---|
 | Leaving `TIME_DIM` empty | Ingestion stops with `TIME_DIM is not set`. Set it to the time dimension `read_dataset` returns. |
-| `TIME_DIM` names a dimension the dataset does not have | `build_dataset` raises `ValueError` listing the dimensions it found. Set `TIME_DIM` to that name, or rename the dimension in `read_dataset`. |
+| `TIME_DIM` names a dimension the dataset does not have | The run rejects that dataset with a configuration error before it writes it. Batches that succeeded earlier can remain in the store. The message lists the dimensions it found, as `Found dims: [...]`. Set `TIME_DIM` to that name, or rename the dimension in `read_dataset`. |
+| No data variable of the dataset carries `TIME_DIM`, for example when only static variables remain | The run fails with the same configuration error, and the message lists the dimensions it found. Give at least one data variable the `TIME_DIM` dimension in `read_dataset`. |
+| The dataset has `TIME_DIM` as a dimension but no coordinate variable of that name | The run fails with a configuration error that names the missing coordinate variable. Add the time coordinate in `read_dataset`. |
+| `build_dataset` returns `None`, or the time dimension has length 0 | The batch is a quiet no-op. It writes nothing and ends as an empty span. Check the source files if you expected data. |
 | Returning data read lazily after the file closed | Call `.load()` inside the `with` block. |
 | Returning incompatible schemas from different files | Normalize dimensions, coordinates, variables, and data types in `read_dataset`. |
 | `xarray.MergeError: conflicting values for variable` | A variable without `TIME_DIM` differs between files of one batch. If it varies per file, add `TIME_DIM` to its dimensions in `read_dataset`; otherwise make the files agree. |
@@ -234,14 +215,20 @@ print(xr.open_zarr("/tmp/my_plugin_out.zarr", consolidated=False))
 | Starting another append writer for the same group | Keep appends to one group serialized. |
 | Opening the target store from a hook while workers are writing | Wrap the access in `with self.write_lock:` so it waits for the current batch write. |
 
+A configuration error from `build_dataset` ends the run as a failed batch. The
+CLI reports that batch. In Python, `Product.ingest` raises
+`PipelineFailedBatchesError`, and its `first_failure` attribute holds the
+configuration error.
+
 ## Next Steps
 
 - **[GenericZarrIngestor (Append)](../../concepts/output-formats/zarr/generic-append.md)** — understand ordering and serialized group writes
-- **[Quickstart](../../quickstart/index.md)** — run an installed NetCDF-to-Zarr plugin
-- **[Firecube 101: NetCDF To Zarr](../../showcase/netcdf-to-zarr.ipynb)** — inspect the example plugin and verify its stored values
-- **[Route Writes To Multiple Groups](multi-group-writes.md)** — write more than the single default group
+- **[Quickstart](../../getting-started/index.md)** — run an installed NetCDF-to-Zarr plugin
+- **[Run An Ingest](../../getting-started/learn/run-an-ingest.md)** — open the written cube and inspect its stored values
+- **[Choose The Groups Of A Store](multi-group-writes.md)** — write more than the single default group, or write at the store root
+- **[Append Datasets With A Calendar](append-with-a-calendar.md)** — append datasets on a non-Gregorian CF calendar
 - **[Configure Zarr Chunking](configure-zarr-chunking.md)** — set chunk shape, and from there compression and sharding, before the first real run
 - **[Add Plugin Configuration Options](add-config-options.md)** — declare typed options the plugin validates before ingestion
-- **[NetCDF Preparation](../../reference/core-utilities.md#firecube.sdk.prepare_netcdf_for_zarr)** and **[String Normalization](../../reference/core-utilities.md#firecube.sdk.normalize_string_vars)** — prepare arrays for writing
+- **[NetCDF Preparation](../../reference/core-utilities.md#firecube.plugin_sdk.prepare_netcdf_for_zarr)** and **[String Normalization](../../reference/core-utilities.md#firecube.plugin_sdk.normalize_string_vars)** — prepare arrays for writing
 - **[Add Plugin Telemetry](observability.md)** — emit metrics and use standard module logging
 - **[Plugin Templates](../../reference/templates.md)** — look up the public template types

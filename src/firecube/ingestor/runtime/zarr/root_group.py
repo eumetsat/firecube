@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from firecube.core.errors import ConfigurationError, Message
@@ -54,15 +54,26 @@ def refuse_root_group_attrs(schema: Iterable[Any]) -> None:
         ConfigurationError: The root group (``""`` or ``"/"``) declares a key of `RESERVED_ROOT_ATTRS`.
     """
     for spec in schema:
-        if not spec.attrs or canonical_array_path(spec.group):
-            continue
-        reserved = sorted(RESERVED_ROOT_ATTRS.intersection(spec.attrs))
-        if reserved:
-            raise ConfigurationError(
-                Message(
-                    "The root group {group!r} cannot declare the attributes {reserved}: they "
-                    "hold firecube's index mirror. Remove them from ZarrGroupSpec.attrs.",
-                    group=spec.group,
-                    reserved=reserved,
-                )
+        refuse_reserved_attrs_of_group(spec.group, spec.attrs)
+
+
+def refuse_reserved_attrs_of_group(group: str, attrs: Mapping[str, Any] | None) -> None:
+    """Refuse the attributes of the root group that carry the name of a firecube index-mirror attribute.
+
+    A named group is not checked.
+
+    Raises:
+        ConfigurationError: `group` is the root group and `attrs` holds a key of `RESERVED_ROOT_ATTRS`.
+    """
+    if not attrs or canonical_array_path(group):
+        return
+    reserved = sorted(RESERVED_ROOT_ATTRS.intersection(attrs))
+    if reserved:
+        raise ConfigurationError(
+            Message(
+                "The root group {group!r} cannot declare the attributes {reserved}: they "
+                "hold firecube's index mirror. Remove them from ZarrGroupSpec.attrs.",
+                group=group,
+                reserved=reserved,
             )
+        )

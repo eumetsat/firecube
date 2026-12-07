@@ -24,14 +24,28 @@ def build_dataset(self, group, items, ctx):
     return dataset
 ```
 
-Metric `kind` is `"counter"` or `"gauge"`. Keep metric names stable and label
-values low-cardinality. File paths, timestamps, run IDs, and error text should
-not be labels.
+Set `kind` to `"counter"` for a value that only increases. Set it to `"gauge"`
+for a value that can fall. Keep metric names stable.
 
 Check `ctx.telemetry is not None` before calling the facade. Telemetry can be
 absent when a hook is invoked outside a configured Firecube run. See the
 [Observability Reference](../../reference/observability.md) for the complete
 metric and span surface.
+
+## Keep Label Values Low-Cardinality
+
+Do not put an unbounded value in `meta`. Each distinct label value creates a
+new time series in Prometheus. Unbounded values include:
+
+- run IDs and batch IDs
+- file paths, URIs and timestamps
+- exception messages and stack traces
+
+Use a bounded value such as `status` or `group`. Firecube turns a `meta` key
+into a label only when the key is in the label allowlist. Firecube drops every
+other key. If the plugin needs another bounded label, ask the operator to extend
+the allowlist, as the
+[Observability Reference](../../reference/observability.md#labels) describes.
 
 ## Keep Runtime Configuration Separate
 

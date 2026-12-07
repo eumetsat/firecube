@@ -22,7 +22,7 @@ import xarray as xr
 import zarr
 from click.testing import CliRunner
 
-import firecube.cli.advise as advise_module
+import firecube._api.advise as advise_module
 from firecube.cli.main import cli
 from firecube.core.cf import CFFinding, CFReport, CFSeverity
 from firecube.core.zarr.io import ZarrIO
@@ -75,7 +75,7 @@ def test_s3_uri_infers_storage_type(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(ZarrIO, "open_group", fake_open_group)
     monkeypatch.setattr(ZarrIO, "open_dataset", fake_open_dataset)
     monkeypatch.setattr("firecube.core.product.open._recorded_label", lambda *a, **k: None)
-    monkeypatch.setitem(advise_module._COMPLIANCE_PROFILE_VALIDATORS, "cf-18", fake_validator)
+    monkeypatch.setitem(advise_module._PROFILE_VALIDATORS, "cf-18", fake_validator)
 
     result = _invoke_compliance(
         ["--profile", "cf-18", "-t", "s3://bucket/x.zarr", "-g", "g", "--format", "json"]
@@ -158,7 +158,7 @@ def test_strict_warnings_exit_3(monkeypatch, tmp_path: Path) -> None:
 
     store = tmp_path / "cube.zarr"
     xr.Dataset({"x": ("t", [1, 2])}).to_zarr(store, group="g1", zarr_format=3)
-    monkeypatch.setitem(advise_module._COMPLIANCE_PROFILE_VALIDATORS, "cf-18", warning_only)
+    monkeypatch.setitem(advise_module._PROFILE_VALIDATORS, "cf-18", warning_only)
     args = ["--profile", "cf-18", "-t", store.as_uri(), "-g", "g1"]
 
     assert _invoke_compliance(args).exit_code == 0

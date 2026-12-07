@@ -30,7 +30,7 @@ from firecube.ingestor.types.context import (
     RuntimeIngestContext,
     StorageContext,
 )
-from firecube.sdk import IngestResult, OutputPaths, ResultMetrics
+from firecube.plugin_sdk import IngestResult, OutputPaths, ResultMetrics
 
 
 class _FakeHost:

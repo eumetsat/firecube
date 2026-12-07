@@ -22,21 +22,17 @@ from pathlib import Path
 
 import click
 
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
+from firecube.cli._observability import start_observability
 from firecube.cli._shared_options import (
     storage_driver_option,
     storage_type_option,
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.core import observability
-from firecube.core.intake import (
-    build_catalog_source_specs,
-    build_intake_catalog,
-    discover_catalog_groups,
-)
+from firecube.core.errors import ConfigurationError
 from firecube.ingestor.registry.loader import discover_ingestors
-from firecube.operations import StorageDriverConfig, open_product
 
 log = logging.getLogger("firecube.cli")
 
@@ -108,14 +104,12 @@ def intake(
     source specs and optional storage_options placeholders. Requires
     --target, --output, and --collection-id.
     """
-    observability.init_observability("firecube-catalog-intake")
+    start_observability(ctx, "firecube-catalog-intake")
 
     # Ensure plugins are discovered before we try to instantiate the ingestor.
     plugins = discover_ingestors()
     if plugin not in plugins:
         raise click.ClickException(f"Unknown plugin: {plugin}")
-
-    ingestor_cls = plugins[plugin]
 
     target_uri = parse_and_validate_uri(target, param_hint="--target")
     storage_type = apply_smart_default(target_uri, storage_type)
@@ -137,37 +131,18 @@ def intake(
     product = ctx.with_resource(
         open_product(target_uri, format="zarr", driver=driver_config, require_label=False)
     )
-    session = product.session
 
-    store_uri = product.identity.product_uri.to_str()
-
-    # Instantiate ingestor and let Firecube discover/annotate catalog groups.
-    ingestor = ingestor_cls()
-    groups = discover_catalog_groups(store_uri, storage_session=session)
-    source_specs = build_catalog_source_specs(
-        plugin_name=plugin,
-        product=target_uri.to_str(),
-        store_uri=store_uri,
-        groups=groups,
-        group_info_resolver=getattr(ingestor, "catalog_group_info", None),
-        storage_session=session,
-    )
-    if not source_specs:
-        raise click.ClickException(
-            f"No catalogable dataset groups found for plugin '{plugin}' under product '{target_uri.to_str()}'."
+    try:
+        catalog_dict = product.catalog.intake(
+            plugin,
+            collection_id=collection_id,
+            include_storage_options=include_storage_options,
         )
-
-    catalog_name = plugin
-    catalog_description = f"Firecube product '{target_uri.to_str()}' for plugin '{plugin}'."
-    catalog_dict = build_intake_catalog(
-        catalog_name=catalog_name,
-        catalog_description=catalog_description,
-        collection_id=collection_id,
-        store_uri=store_uri,
-        sources=source_specs,
-        include_storage_options=include_storage_options,
-        anonymous=storage_config.anonymous,
-    )
+    except ConfigurationError as exc:
+        # Only the library's own empty-catalog refusal is handled here; a plugin's goes on.
+        if not getattr(exc, "no_catalogable_groups", False):
+            raise
+        raise click.ClickException(str(exc)) from exc
 
     # Dump YAML safely; fall back to JSON if PyYAML is unavailable.
     try:

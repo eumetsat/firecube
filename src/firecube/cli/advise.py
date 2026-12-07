@@ -17,13 +17,14 @@
 from __future__ import annotations
 
 import json as _json
-from collections.abc import Callable
+from typing import Any
 
 import click
-import zarr
 
+from firecube import StorageDriverConfig, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._exit_codes import ExitCode
+from firecube.cli._observability import start_observability
 from firecube.cli._shared_options import (
     format_option,
     storage_driver_option,
@@ -31,15 +32,8 @@ from firecube.cli._shared_options import (
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.core import observability
-from firecube.core.cf import CFReport
-from firecube.core.cf.validator import validate_cf18
-from firecube.operations import StorageDriverConfig, open_product
 
-_ROOT_GROUP_ALIASES = frozenset({".", "/", ""})
-_COMPLIANCE_PROFILE_VALIDATORS: dict[str, Callable[..., CFReport]] = {
-    "cf-18": validate_cf18,
-}
+# The profiles `ProductAdvise.compliance` runs, each with the name its report prints.
 _COMPLIANCE_PROFILE_LABELS = {
     "cf-18": "CF-1.8",
 }
@@ -53,7 +47,7 @@ def advise(ctx: click.Context) -> None:
     Read-only helpers for configuring ingestion. Use advise batch-size to get
     a recommended pipeline_batch_size before running large ingestion jobs.
     """
-    observability.init_observability("firecube-advise")
+    start_observability(ctx, "firecube-advise")
     ctx.ensure_object(dict)
 
 
@@ -108,20 +102,22 @@ def batch_size(
     product = ctx.with_resource(
         open_product(target_uri, format="zarr", driver=driver_config, require_label=False)
     )
-    identity, session = product.identity, product.session
 
-    root = session.zarr.open_group(identity.product_uri, mode="r")
     try:
-        grp = root[group_path]
+        advice = product.advise.batch_size(group=group_path)
     except KeyError as exc:
+        # Only the library's group-path refusals are handled here; any other error goes on.
+        if not getattr(exc, "group_path_refusal", False):
+            raise
         click.echo(f"Error opening store: {exc}", err=True)
         raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc
+    except ValueError as exc:
+        if not getattr(exc, "group_path_refusal", False):
+            raise
+        click.echo(str(exc), err=True)
+        raise click.exceptions.Exit(ExitCode.CHECK_FAILED) from exc
 
-    if not isinstance(grp, zarr.Group):
-        click.echo(f"Path '{group_path}' is not a Zarr group.", err=True)
-        raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
-
-    time_chunk_size = _find_time_chunk_size(grp)
+    time_chunk_size = advice.time_chunk_size
 
     if time_chunk_size is None:
         click.echo(f"No time dimension found in group '{group_path}'. Any batch size is valid.")
@@ -129,28 +125,17 @@ def batch_size(
 
     if time_chunk_size == 1:
         click.echo(
-            "Recommended: --option pipeline_batch_size=10  (any size works; time chunk is 1)\n"
-            "Rationale: Time chunk size is 1. Any batch size is safely aligned. Recommend 10 for throughput."
+            f"Recommended: --option pipeline_batch_size={advice.recommended}  "
+            "(any size works; time chunk is 1)\n"
+            "Rationale: Time chunk size is 1. Any batch size is safely aligned. "
+            f"Recommend {advice.recommended} for throughput."
         )
     else:
         click.echo(
-            f"Recommended: --option pipeline_batch_size={time_chunk_size}\n"
+            f"Recommended: --option pipeline_batch_size={advice.recommended}\n"
             f"Rationale: Time chunk size is {time_chunk_size}. "
             "Aligning batch size avoids partial-chunk write overhead."
         )
-
-
-def _find_time_chunk_size(grp: zarr.Group) -> int | None:
-    """Return the time-axis chunk size from the first data array, or *None*."""
-    for _name, arr in grp.arrays():
-        chunks = arr.chunks
-        if not isinstance(chunks, tuple) or len(chunks) == 0:
-            continue
-        # In this codebase the time dimension is always axis 0 for
-        # multi-dimensional data arrays (shape length > 1).
-        if len(chunks) > 1:
-            return chunks[0]
-    return None
 
 
 @advise.command(
@@ -170,7 +155,7 @@ See also: firecube zarr validate
 @click.option(
     "--profile",
     required=True,
-    type=click.Choice(sorted(_COMPLIANCE_PROFILE_VALIDATORS)),
+    type=click.Choice(sorted(_COMPLIANCE_PROFILE_LABELS)),
     help="compliance profile to run",
 )
 @target_uri_option(tier="inspect")
@@ -225,80 +210,60 @@ def compliance(
     product = ctx.with_resource(
         open_product(target_uri, format="zarr", driver=driver_config, require_label=False)
     )
-    identity, session = product.identity, product.session
-
-    xr_group = "" if group_path in _ROOT_GROUP_ALIASES else group_path
 
     try:
-        root = session.zarr.open_group(identity.product_uri, mode="r")
-        if xr_group:
-            node = root[xr_group]
-            if not isinstance(node, zarr.Group):
-                raise click.ClickException(
-                    f"Path '{group_path}' is a Zarr array, not a group. "
-                    "Specify a group path (for example '/' or 'F024/FWI')."
-                )
+        report = product.advise.compliance(profile=profile, group=group_path)
     except KeyError as exc:
+        # Only the library's group-path refusals are handled here; any other error goes on.
+        if not getattr(exc, "group_path_refusal", False):
+            raise
         raise click.ClickException(f"Group '{group_path}' not found in Zarr cube.") from exc
-
-    try:
-        ds = session.zarr.open_dataset(
-            identity.product_uri,
-            group=xr_group,
-            decode_times=False,
-        )
-    except KeyError as exc:
-        raise click.ClickException(f"Group '{group_path}' not found in Zarr cube.") from exc
-
-    try:
-        report = _COMPLIANCE_PROFILE_VALIDATORS[profile](ds, product=target, group=group_path)
-    finally:
-        ds.close()
+    except ValueError as exc:
+        if not getattr(exc, "group_path_refusal", False):
+            raise
+        raise click.ClickException(str(exc)) from exc
 
     if output_format == "json":
-        _render_compliance_json(report, profile=profile)
+        _render_compliance_json(report, profile=profile, product=target)
     else:
-        _render_compliance_text(report, profile=profile)
+        _render_compliance_text(report, profile=profile, product=target)
 
-    summary = report.summary
-    if summary.errors > 0:
+    if report.errors > 0:
         raise click.exceptions.Exit(ExitCode.CHECK_FAILED)
-    if strict and (summary.warnings > 0 or summary.info > 0):
+    if strict and (report.warnings > 0 or report.info > 0):
         raise click.exceptions.Exit(ExitCode.STRICT_WARNINGS)
 
 
-def _render_compliance_text(report: CFReport, *, profile: str) -> None:
+def _render_compliance_text(report: Any, *, profile: str, product: str) -> None:
     label = _COMPLIANCE_PROFILE_LABELS[profile]
-    click.echo(f"{label} advisor \u2014 product={report.product} group={report.group}")
+    click.echo(f"{label} advisor \u2014 product={product} group={report.group}")
 
     for finding in report.findings:
-        sev_tag = f"[{finding.severity.value}]"
+        sev_tag = f"[{finding.severity}]"
         click.echo(f"{sev_tag:<10}{finding.id}: {finding.message}")
         if finding.suggested_fix:
             click.echo(f"          \u2192 {finding.suggested_fix}")
 
-    summary = report.summary
     if not report.findings:
         click.echo(f"No findings \u2014 {label} structural checks passed.")
         return
 
     click.echo(
-        f"Summary: {summary.errors} error{'s' if summary.errors != 1 else ''}, "
-        f"{summary.warnings} warning{'s' if summary.warnings != 1 else ''}, "
-        f"{summary.info} info."
+        f"Summary: {report.errors} error{'s' if report.errors != 1 else ''}, "
+        f"{report.warnings} warning{'s' if report.warnings != 1 else ''}, "
+        f"{report.info} info."
     )
 
 
-def _render_compliance_json(report: CFReport, *, profile: str) -> None:
-    summary = report.summary
+def _render_compliance_json(report: Any, *, profile: str, product: str) -> None:
     payload = {
         "profile": profile,
-        "product": report.product,
+        "product": product,
         "group": report.group,
         "findings": [
             {
                 "id": f.id,
-                "severity": f.severity.value,
+                "severity": f.severity,
                 "target": f.target,
                 "message": f.message,
                 "suggested_fix": f.suggested_fix,
@@ -306,9 +271,9 @@ def _render_compliance_json(report: CFReport, *, profile: str) -> None:
             for f in report.findings
         ],
         "summary": {
-            "errors": summary.errors,
-            "warnings": summary.warnings,
-            "info": summary.info,
+            "errors": report.errors,
+            "warnings": report.warnings,
+            "info": report.info,
         },
     }
     click.echo(_json.dumps(payload, indent=2))

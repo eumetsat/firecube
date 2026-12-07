@@ -119,7 +119,7 @@ def test_indexed_region_per_slot_claims_appear_in_control_plane(tmp_path: Path) 
     """Each per-slot claim must be visible in the on-disk control plane while held.
 
     Wraps a real ``ChunkManager.acquire_claim(...)`` per slot, sampling
-    ``manager.list_claims(product=...)`` inside the slot context to verify the
+    ``manager.held_claims(product=...)`` inside the slot context to verify the
     expected ``WriteDomain`` identifier is recorded.  Also confirms data
     correctness so the claim wrapping does not interfere with writes.
     """
@@ -149,7 +149,7 @@ def test_indexed_region_per_slot_claims_appear_in_control_plane(tmp_path: Path) 
         @contextmanager
         def _tracking():
             with inner as handle:
-                active = manager.list_claims(product=product)
+                active = manager.held_claims(product=product)
                 observed.append(
                     (group_name, ts_index, {claim.domain for claim in active}),
                 )

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 470" width="900" height="423" role="img" aria-labelledby="t d"><title id="t">The order in which Firecube calls the hooks of one run</title><desc id="d">Firecube calls the hooks of a plugin in order. Planning hooks run first on the main thread. Each batch runs its five batch hooks on a worker thread. The main thread then calls on_batch_success or on_batch_failure.</desc><style>
+:root{--alt:#242833;--fg:#e6e8eb;--muted:#9aa3ad;--line:#4a5060;--card:#1b1e25;--ef:#4a2413;--es:#ff8a5c;--pf:#4a3a0a;--ps:#f8b038}
+text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:var(--fg);font-size:12px}
+.m{font-family:"DejaVu Sans Mono",ui-monospace,monospace}
+.c{text-anchor:middle}.e{text-anchor:end}.b{font-weight:700}
+.n{fill:var(--muted);font-size:11px}.nm{font-family:"DejaVu Sans Mono",ui-monospace,monospace;font-size:10px;fill:var(--muted)}
+.lane{fill:var(--alt);fill-opacity:.6;stroke:var(--line);stroke-width:1.2}
+.eng{fill:var(--ef);stroke:var(--es);stroke-width:1.5}.plg{fill:var(--pf);stroke:var(--ps);stroke-width:1.5}
+.grp{fill:none;stroke:var(--muted);stroke-width:1.3;stroke-dasharray:6 4}
+.wire{fill:none;stroke:var(--muted);stroke-width:1.6}.dash{stroke-dasharray:5 4}.ah{fill:var(--muted)}
+.halo{paint-order:stroke;stroke:var(--card);stroke-width:3px;stroke-linejoin:round}
+.lab{font-size:11.5px;fill:var(--fg)}
+</style><defs><marker id="ah" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>
+
+<rect class="lane" x="4" y="8" width="992" height="218" rx="12"/>
+<text x="16" y="26" class="b">Main thread</text>
+
+<path class="wire dash" d="M560 52V38H982" marker-end="url(#ah)"/>
+<path class="wire" d="M989 29V47"/>
+<text x="650" y="32" class="lab halo">dry run stops here: no batch runs</text>
+
+<rect class="eng" x="24" y="52" width="112" height="46" rx="6"/><text class="c" x="80" y="79">Validate options</text>
+<text class="n c" x="80" y="114">DirectZarr: bind index,</text><text class="n c" x="80" y="127">validate schema</text>
+
+<rect class="plg" x="158" y="52" width="172" height="46" rx="6"/><text class="c m" x="244" y="79">discover_source_files</text>
+<text class="n c" x="244" y="114">once</text>
+
+<rect class="plg" x="352" y="52" width="120" height="46" rx="6"/><text class="c m" x="412" y="72">filter_item</text><text class="c m" x="412" y="88">item_size_bytes</text>
+<text class="n c" x="412" y="114">each item, in that order</text>
+
+<rect class="plg" x="494" y="52" width="132" height="46" rx="6"/><text class="c m" x="560" y="79">get_batch_groups</text>
+<text class="n c" x="560" y="114">each batch</text>
+
+<rect class="plg" x="648" y="52" width="134" height="46" rx="6"/><text class="c m" x="715" y="79">on_pipeline_start</text>
+<text class="n c" x="715" y="114">once</text>
+
+<rect class="plg" x="804" y="52" width="172" height="72" rx="6"/><text class="c m" x="890" y="70">on_batch_success</text><text class="c n" x="890" y="84">or</text><text class="c m" x="890" y="99">on_batch_failure</text><text class="n c" x="890" y="115">after each batch</text>
+
+<rect class="eng" x="856" y="158" width="120" height="60" rx="6"/><text class="c" x="916" y="178">Complete output</text><text class="c" x="916" y="192">and write the</text><text class="c" x="916" y="206">terminal record</text>
+
+<path class="wire" d="M137 75H156" marker-end="url(#ah)"/><path class="wire" d="M331 75H350" marker-end="url(#ah)"/><path class="wire" d="M473 75H492" marker-end="url(#ah)"/><path class="wire" d="M627 75H646" marker-end="url(#ah)"/>
+<path class="wire" d="M668 98V244H216V338" marker-end="url(#ah)"/><text x="440" y="238" class="lab halo c">start batches</text>
+<path class="wire" d="M815 340V126" marker-end="url(#ah)"/><text x="807" y="190" class="lab halo e">batch result</text>
+<path class="wire" d="M905 126V156" marker-end="url(#ah)"/><text x="913" y="141" class="lab halo">after the last</text><text x="913" y="154" class="lab halo">batch</text>
+
+<text x="24" y="150" class="n b">Key</text>
+<rect class="eng" x="24" y="160" width="16" height="11" rx="2"/><text x="46" y="170" class="lab">Firecube step</text>
+<rect class="plg" x="180" y="160" width="16" height="11" rx="2"/><text x="202" y="170" class="lab">Plugin hook</text>
+<path class="wire" d="M24 190H50" marker-end="url(#ah)"/><text x="58" y="194" class="lab">next call, in order</text>
+<path class="wire dash" d="M180 190H206" marker-end="url(#ah)"/><text x="214" y="194" class="lab">dry run path</text>
+
+<rect class="lane" x="4" y="262" width="992" height="196" rx="12"/>
+<text x="16" y="282" class="b">Worker threads</text>
+<text x="16" y="296" class="n" style="font-size:12px">when <tspan class="m" style="font-size:10.5px">pipeline_workers</tspan></text>
+<text x="16" y="310" class="n" style="font-size:12px">is 2 or more</text>
+
+<rect class="grp" x="150" y="298" width="742" height="146" rx="10"/>
+<text x="232" y="318" class="b">Batch step, for each batch</text>
+
+<rect class="plg" x="166" y="340" width="100" height="46" rx="6"/><text class="c m" x="216" y="367">batch_setup</text>
+<rect class="plg" x="288" y="340" width="148" height="46" rx="6"/><text class="c m" x="362" y="367">prepare_batch_data</text>
+<rect class="plg" x="458" y="340" width="100" height="46" rx="6"/><text class="c" x="508" y="367">build hook</text>
+<text class="nm c" x="508" y="400">build_dataset</text><text class="n c" x="508" y="412">or</text><text class="nm c" x="508" y="424">build_write_intents</text>
+<rect class="grp" x="570" y="328" width="310" height="96" rx="8"/>
+<rect class="plg" x="580" y="340" width="148" height="46" rx="6"/><text class="c m" x="654" y="367">cleanup_batch_data</text>
+<rect class="plg" x="750" y="340" width="120" height="46" rx="6"/><text class="c m" x="810" y="367">batch_teardown</text>
+<text class="lab c" x="725" y="412"><tspan class="m" style="font-size:11px">finally</tspan>: runs on success and on failure</text>
+<path class="wire" d="M267 363H286" marker-end="url(#ah)"/><path class="wire" d="M437 363H456" marker-end="url(#ah)"/><path class="wire" d="M559 363H578" marker-end="url(#ah)"/><path class="wire" d="M729 363H748" marker-end="url(#ah)"/>
+</svg>

@@ -25,7 +25,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import ClassVar
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     BaseIngestor,
     OutputPaths,
     PipelineBatch,

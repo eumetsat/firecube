@@ -45,6 +45,8 @@ def test_write_groups_enters_claim_before_schema_initialization(monkeypatch) -> 
     calls: list[str] = []
 
     class _Writer:
+        extent_changed = False
+
         def ensure_group(self, group: str, **kwargs) -> None:
             calls.append("ensure_group")
 

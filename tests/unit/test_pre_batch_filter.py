@@ -25,7 +25,7 @@ from firecube.core.index_spec import IndexSpec, ItemInfo, RegularTimeAxis
 from firecube.ingestor.errors import ConfigurationError
 from firecube.ingestor.runtime import engine as engine_module
 from firecube.ingestor.runtime.engine import _create_batches_with_parallel_filter
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     PipelineBatch,

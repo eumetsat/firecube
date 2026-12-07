@@ -2,22 +2,21 @@
 
 This reference covers the template classes plugin authors subclass and the
 members each template expects. Import all symbols from
-`firecube.sdk`.
+`firecube.plugin_sdk`.
 
 Plugins that own the complete batch pipeline subclass `BaseIngestor` directly.
 See [Hooks & Lifecycle](hooks.md) for that surface.
 
-{{ render_api_summary("firecube.sdk", [
+{{ render_api_summary("firecube.plugin_sdk", [
     "register_ingestor",
     "GenericZarrIngestor",
     "GenericParquetIngestor",
     "DirectZarrIngestor",
-    "GenericTensogramIngestor",
 ]) }}
 
 ## Registration
 
-::: firecube.sdk.register_ingestor
+::: firecube.plugin_sdk.register_ingestor
 
 Every concrete plugin class must also declare a non-empty
 `PRODUCT_NAME: ClassVar[str]`. Firecube checks this when the class is defined.
@@ -31,7 +30,7 @@ Subclass `GenericZarrIngestor` and implement `build_dataset`. The template
 appends the returned dataset to the target Zarr store along the time
 dimension, once per write group per batch.
 
-::: firecube.sdk.GenericZarrIngestor
+::: firecube.plugin_sdk.GenericZarrIngestor
     options:
         show_bases: false
         inherited_members: true
@@ -64,14 +63,14 @@ defaults to `"timestamp"`. It is a class declaration, not a `--option` field.
 When the target store already exists, Firecube verifies the declared dimension
 against the store before writing:
 
-::: firecube.sdk.verify_dim_compatibility
+::: firecube.plugin_sdk.verify_dim_compatibility
 
 ## GenericParquetIngestor
 
 Subclass `GenericParquetIngestor` and implement `build_dataset`. The remaining
 methods are optional customizations.
 
-::: firecube.sdk.GenericParquetIngestor
+::: firecube.plugin_sdk.GenericParquetIngestor
     options:
         show_bases: false
         inherited_members: true
@@ -81,32 +80,16 @@ methods are optional customizations.
           - output_relpath
           - write_parquet
 
-`ParquetTemplateConfig` currently declares `parquet_partition_by` and
+`ParquetTemplateConfig` declares `parquet_partition_by` and
 `parquet_row_group_size`, but the default writer does not apply either field;
 see the [Configuration Reference](config.md#parquettemplateconfig).
-
-## GenericTensogramIngestor
-
-Subclass `GenericTensogramIngestor` and implement `build_dataset`. The
-template writes each batch through the Tensogram strategy.
-
-::: firecube.sdk.GenericTensogramIngestor
-    options:
-        show_bases: false
-        inherited_members: true
-        members:
-          - build_dataset
-          - get_batch_groups
-
-Options are declared through
-[`TensogramTemplateConfig`](config.md#tensogramtemplateconfig).
 
 ## DirectZarrIngestor
 
 Subclass `DirectZarrIngestor` and implement `index_spec`, `inspect_item`,
 `zarr_schema`, and `build_write_intents`.
 
-::: firecube.sdk.DirectZarrIngestor
+::: firecube.plugin_sdk.DirectZarrIngestor
     options:
         show_bases: false
         inherited_members: true
@@ -127,17 +110,17 @@ array shape, and `resolved_index(ctx).position(group, coordinate)` when a write
 needs the slot index for a timestamp value.
 
 For parallel writes across disjoint slot ranges, see
-[Parallelism](parallelism.md).
+[How Parallel Writes Stay Safe](../concepts/parallel-writes/index.md).
 
 ### Schema And Write Types
 
-::: firecube.sdk.ZarrGroupSpec
+::: firecube.plugin_sdk.ZarrGroupSpec
 
-::: firecube.sdk.ZarrArraySpec
+::: firecube.plugin_sdk.ZarrArraySpec
 
-::: firecube.sdk.WriteIntent
+::: firecube.plugin_sdk.WriteIntent
 
-::: firecube.sdk.IndexedWrite
+::: firecube.plugin_sdk.IndexedWrite
 
 ## See Also
 

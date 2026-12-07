@@ -23,23 +23,27 @@ from click.testing import CliRunner
 from firecube.cli.chunks._common import parse_time_range
 from firecube.cli.chunks._list import list_cmd
 from firecube.cli.main import cli
-from firecube.core.controlplane.types import ChunkInfo
+from firecube.core.controlplane.types import SpanInfo
 from tests.helpers.chunks import bound
 from tests.unit.test_chunk_manager_queries import feb_30_cli_args
 
 
 class _FakeManager:
-    def __init__(self, entries: list[ChunkInfo]):
+    def __init__(self, entries: list[SpanInfo]):
         self._entries = entries
         self.calls: list[dict] = []
 
-    def list_chunks(self, **kwargs):  # pragma: no cover - exercised via click command
+    def list_spans(self, **kwargs):  # pragma: no cover - exercised via click command
         self.calls.append(dict(kwargs))
         return list(self._entries)
 
+    def list_spans_with_duplicates(self, **kwargs) -> tuple:
+        self.calls.append(dict(kwargs))
+        return tuple(self._entries), ()
 
-def _span_chunk() -> ChunkInfo:
-    return ChunkInfo(
+
+def _span_chunk() -> SpanInfo:
+    return SpanInfo(
         key="span_test_product_run_batch_F120",
         product="TEST_PRODUCT.zarr",
         chunk_type="span",
@@ -135,7 +139,7 @@ def test_parse_time_range_accepts_iso_datetimes_with_colons():
 
 def test_chunks_list_json_calls_span_payload_once_per_row(monkeypatch):
     class _CountingChunk:
-        def __init__(self, inner: ChunkInfo) -> None:
+        def __init__(self, inner: SpanInfo) -> None:
             self._inner = inner
             self.record_reads = 0
 
@@ -166,9 +170,9 @@ def test_chunks_list_include_replaced_requests_history_from_manager(monkeypatch)
     seen: dict[str, object] = {}
 
     class _RecordingManager(_FakeManager):
-        def list_chunks(self, **kwargs):
+        def list_spans_with_duplicates(self, **kwargs):
             seen.update(kwargs)
-            return super().list_chunks(**kwargs)
+            return super().list_spans_with_duplicates(**kwargs)
 
     runner = CliRunner()
     monkeypatch.setattr(
@@ -184,6 +188,38 @@ def test_chunks_list_include_replaced_requests_history_from_manager(monkeypatch)
     result = runner.invoke(list_cmd, ["--format", "json"], obj={})
     assert result.exit_code == 0, result.output
     assert seen.get("include_replaced") is False
+
+
+def test_chunks_list_warns_on_stderr_of_duplicates_and_leaves_stdout_unchanged(monkeypatch):
+    """The duplicate-span warning names both runs and the recovery, and never reaches stdout."""
+    older = _span_chunk()
+    older.meta = {"group": "F120", "run_id": "run-old"}
+    newer = _span_chunk()
+    newer.meta = {"group": "F120", "run_id": "run-new"}
+
+    class _DuplicatesManager(_FakeManager):
+        def list_spans_with_duplicates(self, **kwargs):
+            return tuple(self._entries), ((older, newer),)
+
+    def invoke(manager: _FakeManager):
+        monkeypatch.setattr(
+            "firecube.cli.chunks._list.scoped_products", lambda *args, **kwargs: [bound(manager)]
+        )
+        return CliRunner().invoke(list_cmd, ["--format", "json"], obj={})
+
+    clean = invoke(_FakeManager([newer]))
+    duplicated = invoke(_DuplicatesManager([newer]))
+
+    assert clean.exit_code == 0 and duplicated.exit_code == 0, duplicated.output
+    assert clean.stderr == ""
+    assert "run-old" in duplicated.stderr and "run-new" in duplicated.stderr
+    assert "group F120" in duplicated.stderr
+    assert "force_reingest=true" in duplicated.stderr
+    warning = " ".join(duplicated.stderr.split())
+    assert "replace both spans with one" not in warning, warning
+    assert "refuses either span alone" not in warning, warning
+    assert duplicated.stdout == clean.stdout
+    assert json.loads(duplicated.stdout)[0]["key"] == newer.key
 
 
 def test_chunks_list_time_range_over_feb_30_span_exits_nonzero_naming_it(

@@ -59,7 +59,7 @@ and broad refactors from behavior changes when that makes review clearer.
 
 Prefer small, explicit changes that match the existing module boundaries.
 
-- A plugin imports every Firecube name from `firecube.sdk`. The modules
+- A plugin imports every Firecube name from `firecube.plugin_sdk`. The modules
   `firecube.ingestor.api` and `firecube.core.api` are deprecated until v0.2.0.
 - Do not add deep plugin imports into runtime or core internals.
 - Do not call `fsspec.filesystem(...)` directly in write-domain code; use the

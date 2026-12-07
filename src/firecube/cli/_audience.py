@@ -25,6 +25,8 @@ USER_FACING_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("zarr", "multires"),
         ("zarr", "preallocate"),
         ("zarr", "slots"),
+        ("zarr", "upgrade"),
+        ("zarr", "rechunk"),
         ("parquet", "validate"),
         ("parquet", "consolidate"),
         ("plugins", "list"),
@@ -60,18 +62,23 @@ OPERATOR_FACING_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("catalog", "intake"),
         ("zarr", "index", "show"),
         ("zarr", "index", "verify"),
+        ("zarr", "metadata", "set"),
+        ("zarr", "metadata", "apply"),
+        ("zarr", "metadata", "list"),
+        ("zarr", "metadata", "revisions"),
+        ("zarr", "metadata", "consolidate"),
+        ("adopt",),
         ("snapshot", "take"),
         ("snapshot", "list"),
         ("snapshot", "show"),
         ("snapshot", "diff"),
-        ("migrate", "run"),
-        ("migrate", "list"),
-        ("migrate", "status"),
-        ("migrate", "adopt"),
+        ("snapshot", "restore"),
         ("release", "create"),
         ("release", "list"),
         ("release", "show"),
         ("release", "verify"),
+        ("release", "diff"),
+        ("release", "export"),
     }
 )
 
@@ -81,9 +88,12 @@ TIER_1_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("chunks", "delete-span"),
         ("archive", "create"),
         ("archive", "restore"),
-        ("migrate", "run"),
-        ("migrate", "adopt"),
+        ("adopt",),
+        ("zarr", "metadata", "set"),
+        ("zarr", "metadata", "apply"),
+        ("snapshot", "restore"),
         ("release", "create"),
+        ("zarr", "upgrade"),
     }
 )
 
@@ -99,6 +109,7 @@ TIER_3_PATHS: frozenset[tuple[str, ...]] = frozenset(
         ("chunks", "compact", "rebuild"),
         ("chunks", "snapshots", "rebuild"),
         ("zarr", "preallocate"),
+        ("zarr", "metadata", "consolidate"),
     }
 )
 
@@ -122,7 +133,6 @@ GROUP_AUDIENCE: dict[str, Literal["user", "operator"]] = {
     "plugins": "user",
     "catalog": "operator",
     "snapshot": "operator",
-    "migrate": "operator",
     "release": "operator",
 }
 

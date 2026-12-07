@@ -32,6 +32,7 @@ from firecube.core.controlplane.types import (
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
     ResolvedIndexRecord,
+    SlotIndexModelRecord,
 )
 from firecube.core.index_resolve import resolve_index_spec
 from firecube.core.index_spec import IndexSpec, ItemInfo, RegularTimeAxis
@@ -41,7 +42,7 @@ from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.registry import loader
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     PipelineBatch,
     PluginContext,
@@ -138,6 +139,25 @@ def _index_current_path(target_dir: Path) -> Path:
 
 def _legacy_current_path(target_dir: Path) -> Path:
     return target_dir / ".firecube" / SLOT_INDEX_DIRNAME / SLOT_INDEX_CURRENT_FILENAME
+
+
+def _seed_legacy_record(target_dir: Path, *, run_id: str) -> None:
+    """Write the legacy slot-index record as a pre-resolved-index writer left it."""
+    model = SlotIndexModel(
+        name="legacy_only_v1",
+        epoch="2026-01-01T00:00:00Z",
+        groups={"data": SlotAxis(cadence_s=1, mode="exact")},
+    )
+    record = SlotIndexModelRecord(
+        model=model,
+        identity_hash=model.identity_hash,
+        schema_version="v1",
+        recorded_at="2026-01-01T00:00:00+00:00",
+        recorded_by_run_id=run_id,
+    )
+    legacy = _legacy_current_path(target_dir)
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(record.to_json_bytes())
 
 
 def _plugin_ctx() -> Any:
@@ -242,16 +262,7 @@ def test_zarr_slots_resolved_index_staleness_tri_state(
     assert "legacy slot-index" not in fresh_fd.err.lower()
 
     legacy_target = tmp_path / "state-b-legacy.zarr"
-    legacy_manager = _manager(legacy_target)
-    legacy_manager.ensure_slot_index_model(
-        product=PRODUCT_NAME,
-        model=SlotIndexModel(
-            name="legacy_only_v1",
-            epoch="2026-01-01T00:00:00Z",
-            groups={"data": SlotAxis(cadence_s=1, mode="exact")},
-        ),
-        run_id="legacy-seed",
-    )
+    _seed_legacy_record(legacy_target, run_id="legacy-seed")
     legacy = runner.invoke(cli, _slots_args(legacy_target))
     legacy_fd = capfd.readouterr()
     assert legacy.exit_code == 0, legacy.output
@@ -304,11 +315,6 @@ def test_repro_slots_legacy_warning_prints_runnable_rebuild_command(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     target = tmp_path / "legacy.zarr"
-    model = SlotIndexModel(
-        name="legacy_only_v1",
-        epoch="2026-01-01T00:00:00Z",
-        groups={"data": SlotAxis(cadence_s=1, mode="exact")},
-    )
-    _manager(target).ensure_slot_index_model(product=PRODUCT_NAME, model=model, run_id="seed")
+    _seed_legacy_record(target, run_id="seed")
     CliRunner().invoke(cli, _slots_args(target))
     assert parse_hint(capfd.readouterr().err, "firecube zarr index rebuild")

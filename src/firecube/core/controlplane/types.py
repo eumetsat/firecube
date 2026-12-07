@@ -15,7 +15,7 @@
 """Domain types and constants for the Firecube control plane.
 
 Defines the data structures used throughout the control-plane subsystem:
-WriteDomain, ChunkEvent, ClaimInfo, RunInfo, SpanCoverage, ChunkInfo,
+WriteDomain, ChunkEvent, ClaimInfo, RunInfo, SpanCoverage, SpanInfo,
 DeletionPlan, and the build_span_entry factory function.
 """
 
@@ -31,16 +31,32 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
+from firecube.core.controlplane._run_state import is_damaged_status, is_terminal_status
 from firecube.core.errors import ManifestError
 from firecube.core.slot_index import SlotAxis, SlotIndexModel
 
 SCHEMA_VERSION = "v2"
+RUN_EVENT_SCHEMA_VERSION: Final = "v3"
+"""The event-level `schema_version` every run event is written with; v0.1.8 refuses it."""
+READABLE_RUN_EVENT_SCHEMA_VERSIONS: Final = frozenset({SCHEMA_VERSION, RUN_EVENT_SCHEMA_VERSION})
+"""The event-level `schema_version` values a reader accepts."""
+LAYOUT_SCHEMA_VERSION: Final = "v3"
+"""The `schema_version` of `schema.json` for the layout `LEDGER_LAYOUT`."""
+LEDGER_LAYOUT: Final = "ledger-v1"
+"""The `layout` that `schema.json` names for the numbered ledger and its attempt markers."""
 CONTROL_DIRNAME = ".firecube"
-LATEST_POINTER = "LATEST.json"
-COMPACT_DIRNAME = "compact"
+ACTIVE_DIRNAME = "active"
+"""The marker directory of a store written before the ledger; no ledger writer uses it."""
+LEDGER_DIRNAME = "ledger"
+ATTEMPTS_DIRNAME = "attempts"
+CHECKPOINT_DIRNAME: Final = "checkpoint"
+"""The directory of the checkpoint of the ledger: its hint, manifests and blocks."""
+CHECKPOINT_HINT_FILENAME: Final = "_hint.json"
+"""The file inside `CHECKPOINT_DIRNAME` that names the newest checkpoint."""
 RUNS_DIRNAME = "runs"
 CLAIMS_DIRNAME = "claims"
 METADATA_DIRNAME = "metadata"
+BLOB_ALGORITHM: Final = "sha256"
 RELEASES_DIRNAME = "releases"
 INVENTORIES_DIRNAME = "inventories"
 SCHEMA_FILENAME = "schema.json"
@@ -83,12 +99,13 @@ INDEX_ENSURED_OUTCOMES = frozenset(
 
 STATE_DELETED_BY_FIRECUBE: Final[int] = 2
 
+
 # NOTE: legacy slot-index attrs live in core/slot_index.py alongside SlotIndexModel; resolved-index attrs live here alongside ResolvedIndexRecord. Both follow the pattern "co-locate reserved attr constants with the type that uses them".
 INDEX_DIRNAME = "index"
 INDEX_CURRENT_FILENAME = "current.json"
 RESOLVED_INDEX_ATTR = "firecube_resolved_index"
 RESOLVED_INDEX_IDENTITY_HASH_ATTR = "firecube_resolved_index_identity_hash"
-# Root attrs that only the maintenance executors write: the last migration and the current release.
+# Root attrs that only the maintenance executors write: the last modifier and the current release.
 LAST_MODIFIER_ATTR = "firecube_last_modifier"
 RELEASE_ATTR = "firecube_release"
 
@@ -96,21 +113,39 @@ MAINTENANCE_OP_DELETE = "delete"
 MAINTENANCE_OP_SCRUB = "scrub"
 MAINTENANCE_OP_ARCHIVE_RESTORE = "archive_restore"
 MAINTENANCE_OP_ARCHIVE_CREATE = "archive_create"
-MAINTENANCE_OP_MIGRATE = "migrate"
+MAINTENANCE_OP_ZARR_METADATA_REVISION = "zarr_metadata_revision"
+MAINTENANCE_OP_ZARR_UPGRADE = "zarr_upgrade"
+MAINTENANCE_OP_ZARR_RECHUNK = "zarr_rechunk"
 MAINTENANCE_OP_ADOPT = "adopt"
 MAINTENANCE_OP_RELEASE_CREATE = "release_create"
+MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE = "zarr_metadata_consolidate"
+MAINTENANCE_OP_SNAPSHOT_RESTORE = "snapshot_restore"
 MAINTENANCE_OPS = frozenset(
     {
         MAINTENANCE_OP_DELETE,
         MAINTENANCE_OP_SCRUB,
         MAINTENANCE_OP_ARCHIVE_RESTORE,
         MAINTENANCE_OP_ARCHIVE_CREATE,
-        MAINTENANCE_OP_MIGRATE,
+        MAINTENANCE_OP_ZARR_METADATA_REVISION,
+        MAINTENANCE_OP_ZARR_UPGRADE,
+        MAINTENANCE_OP_ZARR_RECHUNK,
         MAINTENANCE_OP_ADOPT,
         MAINTENANCE_OP_RELEASE_CREATE,
+        MAINTENANCE_OP_ZARR_METADATA_CONSOLIDATE,
+        MAINTENANCE_OP_SNAPSHOT_RESTORE,
     }
 )
 RUN_JOURNAL_FILENAME = "plan.json"
+RUN_JOURNAL_SCHEMA_VERSION: Final = "v1"
+"""The schema version of every run journal envelope this version writes and reads."""
+METADATA_REVISION_RUN_PREFIX: Final = "zarr-metadata-revision-"
+"""The prefix of every Zarr metadata revision run id."""
+SNAPSHOT_RESTORE_RUN_PREFIX: Final = "snapshot-restore-"
+"""The prefix of every snapshot restore run id."""
+ARCHIVE_CREATE_RUN_PREFIX: Final = "archive-create-"
+"""The prefix of every archive create run id."""
+ARCHIVE_CREATE_JOURNAL_KIND: Final = "archive-create"
+"""The `kind` an archive create run's journal names."""
 MAINTENANCE_KIND = "maintenance"
 
 
@@ -312,7 +347,7 @@ class ChunkEvent:
     def to_dict(self) -> dict[str, Any]:
         """Serialize the event to a JSON-compatible dict for WAL storage."""
         payload = {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": RUN_EVENT_SCHEMA_VERSION,
             "event_id": self.event_id,
             "event_type": self.event_type,
             "product": self.product,
@@ -427,10 +462,16 @@ class AbandonSweepResult:
     """Result of a bulk stale-run abandonment operation.
 
     Attributes:
-        previewed: Run ids that were stale when the sweep listed them.
-        abandoned: Run ids the sweep recorded as abandoned.
-        skipped_fresh: Run ids whose heartbeat refreshed before the abandon.
+        previewed: Run ids that were stale when the sweep listed them. A dry run leaves out
+            a run whose exclusive maintenance claim is fresh in the claim listing.
+        abandoned: Run ids the sweep abandoned that have no live attempt left in the marker
+            listing it captured at its start. A restart after that capture is not in the listing.
+        skipped_fresh: Run ids whose heartbeat refreshed before the abandon, whose
+            exclusive maintenance claim is fresh, or that a live attempt in the captured
+            marker listing still runs.
         skipped_already_terminal: Run ids that were terminal or gone before the abandon.
+        skipped_damaged: Run ids whose run record is damaged. Their age cannot be trusted, so
+            the sweep leaves them; abandon each by its id.
         released_claims: Claim domains the sweep deletes, sorted: stale claims whose owner
             resolves to one terminal run alone. A dry run lists those it would delete.
         skipped_claims: Claim domains of terminal runs the sweep leaves, sorted: fresh,
@@ -442,8 +483,34 @@ class AbandonSweepResult:
     abandoned: list[str] = field(default_factory=list)
     skipped_fresh: list[str] = field(default_factory=list)
     skipped_already_terminal: list[str] = field(default_factory=list)
+    skipped_damaged: list[str] = field(default_factory=list)
     released_claims: list[str] = field(default_factory=list)
     skipped_claims: list[str] = field(default_factory=list)
+
+
+class RunAlreadyTerminalError(ManifestError):
+    """A run's run.json is terminal already, so this process records no outcome for it.
+
+    Another process abandoned or finished the run. The refusing call writes nothing.
+    """
+
+
+class RunCompletedFirstError(RunAlreadyTerminalError):
+    """A failure was asked for an attempt whose own completion had already taken effect.
+
+    The run stays complete: `run.json` records the completion and no failure is numbered.
+    """
+
+
+class CommitOutcomeUnknownError(ManifestError):
+    """The attempt's terminal entry may exist, but reading the ledger back failed.
+
+    The attempt keeps its pending token; its next terminal record looks for that entry first.
+    """
+
+
+class LayoutUnknownError(ManifestError):
+    """The store's `schema.json` names a layout this version does not write; nothing is written."""
 
 
 @dataclass(slots=True)
@@ -470,18 +537,71 @@ class RunInfo:
     slot_group: str | None = None
     timestamps_skipped: int = 0
     """Number of timestamps skipped (already present) during this run, when known."""
+    ledger_number: int | None = None
+    """The number of the ledger entry that decides the run's state; None when no entry decides it."""
 
     @property
     def stale(self) -> bool:
-        """True if a non-terminal run has not been updated within the stale threshold."""
-        if self.is_terminal:
+        """True if a started run has not been updated within the stale threshold.
+
+        A damaged run is never stale, because its age cannot be trusted.
+        """
+        if self.is_terminal or self.is_damaged:
             return False
         return (time.time() - float(self.updated_at)) > float(self.stale_threshold_s)
 
     @property
     def is_terminal(self) -> bool:
         """True if the run status is complete, failed, or abandoned."""
-        return self.status in {"complete", "failed", "abandoned"}
+        return is_terminal_status(self.status)
+
+    @property
+    def is_damaged(self) -> bool:
+        """True if the run record cannot be read as a valid record; `error` says why."""
+        return is_damaged_status(self.status)
+
+
+@dataclass(frozen=True, slots=True)
+class UnfinishedRuns:
+    """The answer to "is any run of the product unfinished or damaged?".
+
+    Attributes:
+        runs: Each run that is started or damaged.
+        unreadable: `(run_id, error)` for each run that storage could not read.
+    """
+
+    runs: tuple[RunInfo, ...]
+    unreadable: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RunProducer:
+    """The producer record of a run, as its `run_started` event holds it.
+
+    Attributes:
+        plugin: The plugin name the record holds; empty when it holds none.
+        details: The whole producer record, read-only.
+    """
+
+    plugin: str
+    details: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class KeyWrite:
+    """The completed run whose journal last wrote one attribute key.
+
+    Attributes:
+        run_id: The run that wrote the key.
+        started_at: When that run started; the latest start decides.
+        digest: The digest of the value the run wrote.
+        restore: True when a snapshot restore wrote it, False for a metadata revision.
+    """
+
+    run_id: str
+    started_at: float
+    digest: str
+    restore: bool
 
 
 @dataclass(slots=True)
@@ -584,8 +704,11 @@ def build_span_entry(
 
 
 @dataclass
-class ChunkInfo:
-    """Materialized current or historical control-plane record."""
+class SpanInfo:
+    """Materialized current or historical control-plane record.
+
+    `record` stores slot ranges inclusive; `slot_ranges` reports them half-open.
+    """
 
     key: str
     product: str
@@ -624,15 +747,55 @@ class ChunkInfo:
             return 0
         return int(span.get("timestamps_written", 0))
 
+    @property
+    def slot_ranges(self) -> tuple[tuple[int, int], ...]:
+        """Return the slots the record stores as half-open `(start, end)` ranges, in stored order.
+
+        The record stores inclusive `[first, last]` pairs. The view skips an entry that is
+        not two integers, or that ends before it starts.
+        """
+        payload = self.record.get("span") if isinstance(self.record, dict) else None
+        entries = payload.get("time_index_ranges") if isinstance(payload, dict) else None
+        ranges: list[tuple[int, int]] = []
+        for entry in entries if isinstance(entries, (list, tuple)) else ():
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                continue
+            try:
+                first, last = int(entry[0]), int(entry[1])
+            except (TypeError, ValueError):
+                continue
+            if first <= last:
+                ranges.append((first, last + 1))
+        return tuple(ranges)
+
+
+@dataclass(frozen=True, slots=True)
+class SpanListing:
+    """A span listing and the duplicate active spans found in the same read.
+
+    Attributes:
+        spans: The records every filter admits, oldest first, as `list_spans` returns them.
+        duplicates: Each pair of active spans of one group that store a common slot.
+            The older span comes first. Pairs are ordered by their older span, oldest first.
+    """
+
+    spans: tuple[SpanInfo, ...]
+    duplicates: tuple[tuple[SpanInfo, SpanInfo], ...]
+
 
 @dataclass
 class DeletionPlan:
-    """Plan for chunk deletion operations."""
+    """Plan for chunk deletion operations.
 
-    chunks: list[ChunkInfo]
+    `bases` maps a product to the ledger head its chunks were read at; its removal is
+    planned on those records and checks every later entry.
+    """
+
+    chunks: list[SpanInfo]
     total_size: int
     products_affected: set[str]
     manifest_files: set[str]
+    bases: dict[str, int] = field(default_factory=dict)
 
     @property
     def count(self) -> int:

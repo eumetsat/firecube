@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Final
 
 import click
 
-from firecube.operations import StorageUri
+from firecube import StorageUri
 
 if TYPE_CHECKING:
     from firecube.core.discovery import StacCollectionUri

@@ -27,7 +27,7 @@ from tests.helpers.rows import table_row
 
 REMOVED_MESSAGE = (
     "zarr_multi_res during ingest has been removed; "
-    "run 'ZarrMultiresBuilder.build <target>' after ingestion instead."
+    "run 'p.zarr.multires <target>' after ingestion instead."
 )
 
 

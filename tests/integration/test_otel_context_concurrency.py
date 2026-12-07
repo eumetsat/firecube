@@ -20,8 +20,7 @@ through an attempt-1 (which may raise) followed by a retry attempt-2 on the
 same captured context. After each task, a *marker* span is recorded with no
 context attached.
 
-The three properties verified are exactly the ones called out by §14 point 4
-of ``plans/TODO.md`` (concurrency and race-condition coverage):
+The three properties verified are:
 
 1. **Sibling isolation** — each task's work spans parent to ITS captured run
    context, never a sibling task's run. Cross-thread context bleed would be

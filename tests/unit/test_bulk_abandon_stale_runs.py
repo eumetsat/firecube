@@ -24,7 +24,7 @@ Covers:
 - Crash-recovery idempotency: partial abandon followed by a rerun.
 - Concurrent-operator idempotency: two overlapping --all-stale sweeps against
   the same product must not double-abandon any run.
-- Orphan run directory (segments present, run.json missing) behavior lock.
+- Damaged run directory (segments present, run.json missing): skipped and reported.
 - Enumeration-cost regression (CountingFilesystem): sweep must bound the number
   of runs-directory listings independent of stale count S.
 """
@@ -39,7 +39,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from click.testing import CliRunner
 
+from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
     EVENT_RUN_ABANDONED,
@@ -48,6 +50,9 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.storage.uri import StorageUri
+from tests.helpers.ledger import attempt_markers, ledger_entries
+from tests.helpers.maintenance import hold_exclusive_maintenance
+from tests.helpers.runs import write_intact_run
 from tests.helpers.storage import make_test_binding
 from tests.unit._helpers.counting_fs import CountingFilesystem, make_counting_local_fs
 
@@ -92,6 +97,24 @@ def _counting_manager(
 def _runs_ls_count(counting_fs: _PathCountingFilesystem) -> int:
     """Count list calls targeting the ``.firecube/runs`` directory."""
     return sum(1 for path in counting_fs.ls_paths if path.endswith("/.firecube/runs"))
+
+
+def _before_each_settle(monkeypatch: pytest.MonkeyPatch, hook: Any) -> None:
+    """Call ``hook(view)`` right before the sweep settles a stale attempt of the ledger layout.
+
+    Settling an attempt is the ledger's abandon step: it tombstones the attempt's marker and
+    numbers the abandon entry. A store written before the ledger is upgraded by the sweep
+    itself, so this is the window between the sweep's listing and its first mutation.
+    """
+    from firecube.core.controlplane import manager as manager_module
+
+    real = manager_module.settle_attempt
+
+    def settle(fs: Any, ledger: Any, control: Any, view: Any) -> Any:
+        hook(view)
+        return real(fs, ledger, control, view)
+
+    monkeypatch.setattr(manager_module, "settle_attempt", settle)
 
 
 def _runs_dir(tmp_path: Path, product: str) -> Path:
@@ -249,56 +272,41 @@ def test_race_run_becomes_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         tmp_path, product=product, run_id=r_other, status="started", updated_at=now - 7200
     )
 
-    manager.repo._ensure_bound()
-    wal_reader = manager.repo._wal_reader
-    assert wal_reader is not None
-    original_read_run_entry = wal_reader.read_run_entry
-    read_counts = {r_race: 0}
+    # The run is finished by its own process between the sweep's reads and its abandon: the
+    # completion entry lands before the sweep tombstones the marker it listed.
+    finisher = _manager(tmp_path)
+    completed: list[str] = []
 
-    def racy_read_run_entry(
-        *, product: str, run_dir: StorageUri, run_uri: str, run_id: str | None = None
-    ) -> dict[str, Any] | None:
-        if run_id == r_race:
-            read_counts[r_race] += 1
-        # Call #1 for r_race is the preview inside list_stale_runs; leave state
-        # untouched so both runs appear in ``previewed``. Trigger on the first
-        # targeted re-check to simulate a concurrent finalizer flipping r_race
-        # to terminal between preview and mutation.
-        if run_id == r_race and read_counts[r_race] == 2:
-            _write_run_json(
-                tmp_path,
+    def complete_elsewhere(view: Any) -> None:
+        if view.run_id == r_race:
+            finisher.record_run_terminal(
                 product=product,
                 run_id=r_race,
+                output_path=str(tmp_path / product),
+                output_format="zarr",
+                size=1,
+                meta={},
                 status="complete",
-                updated_at=time.time(),
-                completed_at=time.time(),
             )
-        return original_read_run_entry(
-            product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
-        )
+            completed.append(r_race)
 
-    abandon_attempts: list[str] = []
-    original_abandon_run = manager.repo.abandon_run
-
-    def tracked_abandon_run(
-        *, product: str, run_id: str, reason: str, meta: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        abandon_attempts.append(run_id)
-        return original_abandon_run(product=product, run_id=run_id, reason=reason, meta=meta)
-
-    monkeypatch.setattr(wal_reader, "read_run_entry", racy_read_run_entry)
-    monkeypatch.setattr(manager.repo, "abandon_run", tracked_abandon_run)
+    _before_each_settle(monkeypatch, complete_elsewhere)
 
     try:
         result = manager.abandon_stale_runs(product=product, reason="race-test", dry_run=False)
     finally:
         manager.close()
+        finisher.close()
 
+    assert completed == [r_race], "the completion never landed between the listing and the abandon"
     assert r_race in result.previewed and r_other in result.previewed
     assert r_race in result.skipped_already_terminal
     assert r_race not in result.abandoned
-    assert r_race not in abandon_attempts
     assert r_other in result.abandoned
+    terminal = [e["kind"] for e in ledger_entries(tmp_path / product) if e["run_id"] == r_race]
+    assert terminal == ["complete"], "the run needs exactly one terminal entry, its completion"
+    race_json = json.loads((_run_dir(tmp_path, product, r_race) / "run.json").read_text("utf-8"))
+    assert race_json["status"] == "complete"
 
     race_events = _read_wal_event_types(tmp_path, product, r_race)
     assert EVENT_RUN_ABANDONED not in race_events
@@ -324,43 +332,15 @@ def test_race_run_receives_fresh_heartbeat(tmp_path: Path, monkeypatch: pytest.M
         tmp_path, product=product, run_id=r_other, status="started", updated_at=now - 7200
     )
 
-    manager.repo._ensure_bound()
-    wal_reader = manager.repo._wal_reader
-    assert wal_reader is not None
-    original_read_run_entry = wal_reader.read_run_entry
-    read_counts = {r_race: 0}
+    # After the upgrade the staleness of a run follows the `hb` of its attempt marker,
+    # not run.json. The live pod renews that heartbeat after the sweep listed the markers.
+    def renew(view: Any) -> None:
+        if view.run_id == r_race:
+            (marker,) = (tmp_path / product / ".firecube" / "attempts").glob(f"{r_race}~*.json")
+            document = json.loads(marker.read_text(encoding="utf-8"))
+            marker.write_text(json.dumps({**document, "hb": time.time()}), encoding="utf-8")
 
-    def racy_read_run_entry(
-        *, product: str, run_dir: StorageUri, run_uri: str, run_id: str | None = None
-    ) -> dict[str, Any] | None:
-        if run_id == r_race:
-            read_counts[r_race] += 1
-        # Trigger on the first targeted re-check, not the preview inside
-        # list_stale_runs; otherwise r_race would be filtered out of
-        # ``previewed`` and the race condition would never be exercised.
-        if run_id == r_race and read_counts[r_race] == 2:
-            _write_run_json(
-                tmp_path,
-                product=product,
-                run_id=r_race,
-                status="started",
-                updated_at=time.time(),
-            )
-        return original_read_run_entry(
-            product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
-        )
-
-    abandon_attempts: list[str] = []
-    original_abandon_run = manager.repo.abandon_run
-
-    def tracked_abandon_run(
-        *, product: str, run_id: str, reason: str, meta: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        abandon_attempts.append(run_id)
-        return original_abandon_run(product=product, run_id=run_id, reason=reason, meta=meta)
-
-    monkeypatch.setattr(wal_reader, "read_run_entry", racy_read_run_entry)
-    monkeypatch.setattr(manager.repo, "abandon_run", tracked_abandon_run)
+    _before_each_settle(monkeypatch, renew)
 
     try:
         result = manager.abandon_stale_runs(product=product, reason="race-test", dry_run=False)
@@ -370,8 +350,10 @@ def test_race_run_receives_fresh_heartbeat(tmp_path: Path, monkeypatch: pytest.M
     assert r_race in result.previewed and r_other in result.previewed
     assert r_race in result.skipped_fresh
     assert r_race not in result.abandoned
-    assert r_race not in abandon_attempts
     assert r_other in result.abandoned
+    markers = {m["run_id"]: m for m in attempt_markers(tmp_path / product)}
+    assert not markers[r_race].get("tomb"), "the renewed attempt was tombstoned"
+    assert r_race not in {e["run_id"] for e in ledger_entries(tmp_path / product)}
 
     race_events = _read_wal_event_types(tmp_path, product, r_race)
     assert EVENT_RUN_ABANDONED not in race_events
@@ -452,25 +434,21 @@ def test_partial_abandon_crash_recoverable_on_rerun(
             tmp_path, product=product, run_id=rid, status="started", updated_at=now - 7200
         )
 
-    original_abandon_run = manager.repo.abandon_run
     call_count = {"n": 0}
     crash_after = 3
 
-    def crashing_abandon_run(
-        *, product: str, run_id: str, reason: str, meta: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    def crash(_: Any) -> None:  # the process dies before it settles its fourth attempt
         call_count["n"] += 1
         if call_count["n"] > crash_after:
             raise RuntimeError(f"simulated crash after {crash_after} abandonments")
-        return original_abandon_run(product=product, run_id=run_id, reason=reason, meta=meta)
 
-    monkeypatch.setattr(manager.repo, "abandon_run", crashing_abandon_run)
+    _before_each_settle(monkeypatch, crash)
 
     try:
         with pytest.raises(RuntimeError, match=f"simulated crash after {crash_after}"):
             manager.abandon_stale_runs(product=product, reason="first-pass", dry_run=False)
     finally:
-        monkeypatch.setattr(manager.repo, "abandon_run", original_abandon_run)
+        monkeypatch.undo()
 
     abandoned_after_crash = []
     still_started_after_crash = []
@@ -494,9 +472,17 @@ def test_partial_abandon_crash_recoverable_on_rerun(
         manager.close()
 
     assert sorted(second.abandoned) == sorted(still_started_after_crash)
-    assert sorted(second.previewed) == sorted(still_started_after_crash)
+    # The crash left the tombstoned markers of the three runs it abandoned: only the sweep removes
+    # a marker, so the rerun lists them again, abandons nothing more for them and removes them.
+    assert sorted(second.previewed) == sorted(stale_ids)
+    assert sorted(second.skipped_already_terminal) == sorted(abandoned_after_crash)
     assert second.skipped_fresh == []
     assert set(second.abandoned).isdisjoint(abandoned_after_crash)
+    assert attempt_markers(tmp_path / product) == [], "the rerun left a marker behind"
+    abandon_entries = [
+        e["run_id"] for e in ledger_entries(tmp_path / product) if e["kind"] == "abandon"
+    ]
+    assert sorted(abandon_entries) == sorted(stale_ids), "one abandon entry per run, none twice"
 
     total_abandoned = set(abandoned_after_crash) | set(second.abandoned)
     assert total_abandoned == set(stale_ids)
@@ -525,7 +511,7 @@ def test_concurrent_all_stale_sweeps_are_idempotent(
     operator A is about to call ``abandon_run`` on the 5th stale run, operator
     B's full sweep runs first, then A resumes.
 
-    Operator B's ``list_stale_runs`` is captured up-front so its preview holds
+    Operator B's ``stale_runs`` is captured up-front so its preview holds
     all 10 stale runs — as it would if both operators listed at nearly the
     same wall time in a real race. The mutation-time re-check inside each
     sweep is what must actually keep the sweeps idempotent.
@@ -551,31 +537,32 @@ def test_concurrent_all_stale_sweeps_are_idempotent(
             tmp_path, product=product, run_id=rid, status="started", updated_at=now - 7200
         )
 
-    cached_b_preview = manager_b.list_stale_runs(product=product)
-    assert len(cached_b_preview) == n_stale
-    assert sorted(run.run_id for run in cached_b_preview) == sorted(stale_ids)
+    # The first write upgrades the store; B lists the attempt markers right after, so both
+    # operators hold the same listing of ten stale attempts.
+    manager_a.repo.open_for_writing(product)
+    cached_b_markers = manager_b.repo.attempt_markers(product)
+    assert sorted(view.run_id for view in cached_b_markers) == sorted(stale_ids)
+    monkeypatch.setattr(manager_b.repo, "attempt_markers", lambda _product: list(cached_b_markers))
 
-    def cached_list_runs_for_b(*, product: str, **_: Any) -> list[Any]:
-        return list(cached_b_preview)
-
-    monkeypatch.setattr(manager_b.repo, "list_runs", cached_list_runs_for_b)
-
-    original_a_abandon_run = manager_a.repo.abandon_run
     a_call_count = {"n": 0}
     b_result_holder: dict[str, Any] = {}
     trigger_at = 5
+    in_b = {"running": False}
 
-    def racy_a_abandon_run(
-        *, product: str, run_id: str, reason: str, meta: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    def race(_: Any) -> None:
+        if in_b["running"]:  # B's own settles are not A's
+            return
         a_call_count["n"] += 1
         if a_call_count["n"] == trigger_at and "result" not in b_result_holder:
-            b_result_holder["result"] = manager_b.abandon_stale_runs(
-                product=product, reason="op-b-sweep", dry_run=False
-            )
-        return original_a_abandon_run(product=product, run_id=run_id, reason=reason, meta=meta)
+            in_b["running"] = True
+            try:
+                b_result_holder["result"] = manager_b.abandon_stale_runs(
+                    product=product, reason="op-b-sweep", dry_run=False
+                )
+            finally:
+                in_b["running"] = False
 
-    monkeypatch.setattr(manager_a.repo, "abandon_run", racy_a_abandon_run)
+    _before_each_settle(monkeypatch, race)
 
     try:
         result_a = manager_a.abandon_stale_runs(product=product, reason="op-a-sweep", dry_run=False)
@@ -633,14 +620,13 @@ def test_concurrent_all_stale_sweeps_are_idempotent(
         )
 
 
-def test_orphan_run_directory_handling(tmp_path: Path) -> None:
-    """Behavior lock: sweep handling of orphan run dirs (segments, no run.json).
+def test_sweep_skips_and_reports_damaged_run_directory(tmp_path: Path) -> None:
+    """The sweep never abandons a damaged run on the ground of age.
 
-    An "orphan" is a run directory that WalReader.read_run_entry synthesizes when
-    segment files exist but run.json is missing (``error="missing_run_meta"``).
-    Task 8 will rewrite ``_get_run_entry`` to route through ``read_run_entry``;
-    this test pins the current end-to-end sweep outcome so that migration cannot
-    silently change how orphans are cleaned up.
+    A run directory with segments and no run.json is damaged: its age cannot be
+    trusted. The sweep leaves it untouched, writes no run.json for it and lists it
+    in `AbandonSweepResult.skipped_damaged`, while the readable stale runs beside
+    it are abandoned as before.
     """
     manager = _manager(tmp_path)
     product = "product.zarr"
@@ -665,30 +651,15 @@ def test_orphan_run_directory_handling(tmp_path: Path) -> None:
     finally:
         manager.close()
 
-    all_ids = set(stale_ids) | {orphan_id}
-    assert set(result.previewed) == all_ids, (
-        "Behavior lock: orphan runs appear in previewed because status='orphaned' "
-        "is non-terminal and updated_at derived from segment mtime is > threshold "
-        "(WalReader.build_orphan_run_entry + RunInfo.is_terminal)."
-    )
-    assert set(result.abandoned) == all_ids, (
-        "Behavior lock: orphan runs are abandoned via abandon_run → "
-        "record_run_terminal(status='abandoned') per current implementation "
-        "(_wal_writer.abandon_run does not special-case status='orphaned')."
-    )
+    assert orphan_id not in result.abandoned, "a damaged run must not be swept on age"
+    assert set(result.abandoned) == set(stale_ids)
+    assert set(result.previewed) == set(stale_ids)
+    assert result.skipped_damaged == [orphan_id]
     assert result.skipped_fresh == []
     assert result.skipped_already_terminal == []
 
-    orphan_meta_path = orphan_dir / "run.json"
-    assert orphan_meta_path.exists(), (
-        "Behavior lock: abandoning an orphan materializes run.json via "
-        "RunEventWriter.finalize → _write_run_meta."
-    )
-    orphan_payload = json.loads(orphan_meta_path.read_text(encoding="utf-8"))
-    assert orphan_payload["status"] == "abandoned"
-
-    orphan_events = _read_wal_event_types(tmp_path, product, orphan_id)
-    assert EVENT_RUN_ABANDONED in orphan_events
+    assert not (orphan_dir / "run.json").exists(), "the sweep must not materialize a run.json"
+    assert EVENT_RUN_ABANDONED not in _read_wal_event_types(tmp_path, product, orphan_id)
 
 
 def test_enumeration_bounded_by_stale_count(tmp_path: Path) -> None:
@@ -820,7 +791,7 @@ def test_sweep_releases_claims_of_abandoned_runs(tmp_path: Path) -> None:
             stack.enter_context(manager.acquire_claim(product=product, domain=domain, owner_id=rid))
             _set_heartbeat(tmp_path, domain.identifier, 1000 if rid == "old" else 0)
         result = manager.abandon_stale_runs(product=product, reason="r", dry_run=False)
-        assert [c.owner_id for c in manager.list_claims(product=product)] == ["new"]
+        assert [c.owner_id for c in manager.held_claims(product=product)] == ["new"]
         assert result.abandoned == ["old"]
         assert result.released_claims == [f"{product}:zarr_region:old"]
 
@@ -834,7 +805,7 @@ def test_sweep_releases_claims_left_by_an_abandoned_run(tmp_path: Path) -> None:
         with manager.acquire_claim(product=product, domain=domain, owner_id="run-r:grp"):
             _set_heartbeat(tmp_path, domain.identifier, 1000)
             result = manager.abandon_stale_runs(product=product, reason="finish", dry_run=False)
-            assert manager.list_claims(product=product) == []
+            assert manager.held_claims(product=product) == ()
             assert result.released_claims == [domain.identifier]
     finally:
         manager.close()
@@ -849,7 +820,7 @@ def test_sweep_resolves_no_owner_of_live_slot_claims(tmp_path: Path) -> None:
             fs.reset()
             manager.abandon_stale_runs(product=_P, reason="r", dry_run=False)
             ls_counts.append(fs.counts["ls"])
-            kept.append(len(manager.list_claims(product=_P)))
+            kept.append(len(manager.held_claims(product=_P)))
     assert kept == [2, 20]
     assert ls_counts[0] == ls_counts[1], f"ls calls grow with claims (2 vs 20): {ls_counts}"
 
@@ -865,12 +836,18 @@ def test_sweep_releases_only_stale_claims(tmp_path: Path) -> None:
 def test_sweep_keeps_a_claim_renewed_before_its_delete(tmp_path, monkeypatch):
     with ExitStack() as stack:
         manager, _, (domain,) = _seed(stack, tmp_path, [("done", 1000)])
-        abandon = manager.repo.abandon_run
-        renew = lambda **kw: (_set_heartbeat(tmp_path, domain, 0), abandon(**kw))[1]  # noqa: E731
-        monkeypatch.setattr(manager.repo, "abandon_run", renew)
+        listing = ChunkManager._list_claims_to_release
+
+        def renew_after_listing(self: ChunkManager, **kwargs: Any) -> Any:
+            claims = listing(self, **kwargs)
+            _set_heartbeat(tmp_path, domain, 0)  # the holder renews before the sweep deletes
+            return claims
+
+        # The manager is slotted, so the class method is patched, not the instance.
+        monkeypatch.setattr(ChunkManager, "_list_claims_to_release", renew_after_listing)
         result = manager.abandon_stale_runs(product=_P, reason="r", dry_run=False)
         assert (result.released_claims, result.skipped_claims) == ([], [domain])
-        assert [c.domain for c in manager.list_claims(product=_P)] == [domain]
+        assert [c.domain for c in manager.held_claims(product=_P)] == [domain]
 
 
 def test_dry_run_previews_claim_releases(tmp_path: Path) -> None:
@@ -879,4 +856,471 @@ def test_dry_run_previews_claim_releases(tmp_path: Path) -> None:
         result = manager.abandon_stale_runs(product=_P, reason="r", dry_run=True)
         assert (result.previewed, result.abandoned) == (["old"], [])
         assert (result.released_claims, result.skipped_claims) == (sorted(held[:2]), held[2:])
-        assert len(manager.list_claims(product=_P)) == 3
+        assert len(manager.held_claims(product=_P)) == 3
+
+
+def test_sweep_reports_the_claim_of_an_owner_that_names_a_terminal_and_an_unfinished_run(
+    tmp_path: Path,
+) -> None:
+    """Owner `done:grp` names the terminal run `done` and the fresh started run `done:grp`.
+
+    The owner is ambiguous, so the stale claim stays held and the sweep reports it in
+    `skipped_claims`; it neither releases it nor leaves it unreported.
+    """
+    now = time.time()
+    _write_run_json(
+        tmp_path,
+        product=_P,
+        run_id="done",
+        status="complete",
+        updated_at=now - 7200,
+        completed_at=now,
+    )
+    _write_run_json(tmp_path, product=_P, run_id="done:grp", status="started", updated_at=now - 60)
+    domain = WriteDomain(product=_P, category="zarr_region", name="grp")
+    with ExitStack() as stack:
+        manager = _manager(tmp_path)
+        stack.callback(manager.close)
+        stack.enter_context(manager.acquire_claim(product=_P, domain=domain, owner_id="done:grp"))
+        _set_heartbeat(tmp_path, domain.identifier, 1000)
+        result = manager.abandon_stale_runs(product=_P, reason="r", dry_run=False)
+        assert [c.domain for c in manager.held_claims(product=_P)] == [domain.identifier]
+    assert result.abandoned == []
+    assert result.released_claims == []
+    assert result.skipped_claims == [domain.identifier]
+
+
+@pytest.mark.parametrize("how", ["sweep", "abandon_command"])
+def test_run_abandoned_by_another_process_loses_or_tombstones_its_marker(
+    tmp_path: Path, how: str
+) -> None:
+    """The sweep removes the marker of a stale run it abandons; the abandon command tombstones it.
+
+    The marker is the one the run's own writer left, so the fixture holds a real marker before
+    the abandon, and its heartbeat is a long time old. Only the sweep, which retires the claims
+    of the attempt first, removes a marker that its own attempt does not remove.
+    """
+    store = tmp_path / "cube.zarr"
+    for run_id in ("gone", "kept"):
+        write_intact_run(store, label="p", run_id=run_id, status="started")
+    path = store / ".firecube/runs/gone/run.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**record, "updated_at": time.time() - 864000}), encoding="utf-8")
+    for marker in (store / ".firecube/attempts").glob("*.json"):
+        document = json.loads(marker.read_text(encoding="utf-8"))
+        if document["run_id"] == "gone":
+            marker.write_text(json.dumps({**document, "hb": 1.0}), encoding="utf-8")
+
+    def markers() -> dict[str, bool]:
+        return {m["run_id"]: bool(m["tomb"]) for m in attempt_markers(store)}
+
+    assert markers() == {"gone": False, "kept": False}, "the writer must have left both markers"
+    if how == "sweep":
+        manager = ChunkManager(
+            binding=make_test_binding(tmp_path, product=store.name, label="p"),
+            workspace=tmp_path / "workspace",
+        )
+        try:
+            assert manager.abandon_stale_runs(product="p", reason="r", dry_run=False).abandoned == [
+                "gone"
+            ]
+        finally:
+            manager.close()
+    else:
+        flags = ["--target", store.as_uri(), "--run-id", "gone", "--reason", "r"]
+        result = CliRunner().invoke(
+            cli, ["chunks", "runs", "abandon", *flags, "--yes-i-really-mean-it"]
+        )
+        assert result.exit_code == 0, result.output
+
+    assert json.loads(path.read_text(encoding="utf-8"))["status"] == "abandoned"
+    assert markers() == ({"kept": False} if how == "sweep" else {"gone": True, "kept": False})
+
+
+def _live_maintenance_run(tmp_path: Path, stack: ExitStack) -> tuple[ChunkManager, ChunkManager]:
+    """Process one holds the exclusive claim and a started run that looks stale on disk.
+
+    Returns the holder and a second manager on the same product. `stack` releases the claim.
+    """
+    holder, other = _manager(tmp_path), _manager(tmp_path)
+    handle = stack.enter_context(hold_exclusive_maintenance(holder, _P, "rel-run"))
+    try:
+        handle._stop.set()  # no real renewal may undo a heartbeat a test ages on disk
+        if handle._thread is not None:
+            handle._thread.join()
+        holder.record_maintenance_started(product=_P, run_id="rel-run", op="release_create")
+        path = _run_dir(tmp_path, _P, "rel-run") / "run.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["updated_at"] = time.time() - 7200
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        for marker in (tmp_path / _P / ".firecube" / "attempts").glob("rel-run~*.json"):
+            document = json.loads(marker.read_text(encoding="utf-8"))  # stale by its heartbeat
+            marker.write_text(json.dumps({**document, "hb": time.time() - 7200}), encoding="utf-8")
+    except BaseException:
+        stack.close()
+        raise
+    return holder, other
+
+
+def _run_status(tmp_path: Path, run_id: str) -> str:
+    return json.loads((_run_dir(tmp_path, _P, run_id) / "run.json").read_text("utf-8"))["status"]
+
+
+def test_sweep_skips_a_stale_run_whose_exclusive_claim_is_fresh(tmp_path: Path) -> None:
+    stack = ExitStack()
+    holder, other = _live_maintenance_run(tmp_path, stack)
+    try:
+        preview = other.abandon_stale_runs(product=_P, reason="sweep", dry_run=True)
+        result = other.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
+    finally:
+        stack.close()
+        holder.close()
+        other.close()
+    assert "rel-run" not in preview.previewed, "a run with a fresh claim is not previewed"
+    assert result.skipped_fresh == ["rel-run"]
+    assert result.abandoned == []
+    assert _run_status(tmp_path, "rel-run") == "started"
+
+
+def test_sweep_does_not_abandon_on_a_claim_listing_that_aged_during_the_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = ExitStack()
+    holder, other = _live_maintenance_run(tmp_path, stack)
+    domain = "product.zarr:maintenance:exclusive"
+    _set_heartbeat(tmp_path, domain, 1000)
+    listing = other.repo.list_product_claims
+
+    def list_then_heartbeat(**kwargs: Any) -> list[Any]:
+        claims = listing(**kwargs)  # the snapshot shows a stale claim
+        _set_heartbeat(tmp_path, domain, 0)  # the holder renews before the sweep acts
+        return claims
+
+    monkeypatch.setattr(other.repo, "list_product_claims", list_then_heartbeat)
+    try:
+        result = other.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
+    finally:
+        stack.close()
+        holder.close()
+        other.close()
+    assert result.abandoned == []
+    assert result.skipped_fresh == ["rel-run"]
+    assert _run_status(tmp_path, "rel-run") == "started"
+
+
+def test_sweep_skips_a_run_whose_stale_claim_heartbeat_moved_but_is_still_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = ExitStack()
+    holder, other = _live_maintenance_run(tmp_path, stack)
+    domain = "product.zarr:maintenance:exclusive"
+    _set_heartbeat(tmp_path, domain, 1000)
+    listing = other.repo.list_product_claims
+
+    def list_then_move_heartbeat(**kwargs: Any) -> list[Any]:
+        claims = listing(**kwargs)
+        _set_heartbeat(tmp_path, domain, 500)  # renewed, yet older than the 120 s threshold
+        return claims
+
+    monkeypatch.setattr(other.repo, "list_product_claims", list_then_move_heartbeat)
+    try:
+        result = other.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
+    finally:
+        stack.close()
+        holder.close()
+        other.close()
+    assert result.abandoned == []
+    assert result.skipped_fresh == ["rel-run"]
+    assert _run_status(tmp_path, "rel-run") == "started"
+
+
+def test_clear_stale_claims_skips_a_claim_whose_heartbeat_moved_but_is_still_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path)
+    domain = WriteDomain(product=_P, category="zarr_region", name="moved")
+    listing = manager.repo.list_stale_claims
+
+    def list_then_move_heartbeat(**kwargs: Any) -> list[Any]:
+        claims = listing(**kwargs)
+        _set_heartbeat(tmp_path, domain.identifier, 500)  # renewed, yet older than 120 s
+        return claims
+
+    with manager.acquire_claim(product=_P, domain=domain, owner_id="moved"):
+        _set_heartbeat(tmp_path, domain.identifier, 1000)
+        monkeypatch.setattr(manager.repo, "list_stale_claims", list_then_move_heartbeat)
+        attempts: list[str] = []
+        monkeypatch.setattr(
+            manager.repo.claims, "release_claim_if_unchanged", lambda **kw: attempts.append("x")
+        )
+        result = manager.clear_stale_claims(product=_P, dry_run=False)
+        assert attempts == [], "a claim whose heartbeat moved is not offered for release"
+        assert [c.domain for c in manager.held_claims(product=_P)] == [domain.identifier]
+        assert result.previewed == [domain.identifier]
+        assert result.skipped_fresh == [domain.identifier]
+        assert result.cleared == []
+    manager.close()
+
+
+@pytest.mark.parametrize("outcome", ["completed", "failed"])
+def test_record_after_another_process_abandoned_the_run_raises_and_changes_nothing(
+    tmp_path: Path, outcome: str
+) -> None:
+    from firecube.core.errors import FirecubeError
+
+    stack = ExitStack()
+    holder, other = _live_maintenance_run(tmp_path, stack)
+    try:
+        _set_heartbeat(tmp_path, "product.zarr:maintenance:exclusive", 1000)  # the claim is stale
+        assert other.abandon_stale_runs(product=_P, reason="gone", dry_run=False).abandoned == [
+            "rel-run"
+        ]
+        run_dir = _run_dir(tmp_path, _P, "rel-run")
+        before = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+        kwargs: dict[str, Any] = {"product": _P, "run_id": "rel-run", "op": "release_create"}
+        record = getattr(holder, f"record_maintenance_{outcome}")
+        if outcome == "failed":
+            kwargs["error"] = "boom"
+        with pytest.raises(FirecubeError, match="abandoned") as raised:
+            record(**kwargs)
+        after = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+    finally:
+        stack.close()
+        holder.close()
+        other.close()
+    error = raised.value
+    assert type(error).__name__ == "RunAlreadyTerminalError"  # the named control-plane error
+    assert "ManifestError" in [cls.__name__ for cls in type(error).__mro__]
+    assert after == before, "run.json and the event segments stay as the abandon left them"
+    assert _run_status(tmp_path, "rel-run") == "abandoned"
+
+
+def test_sweep_skips_a_run_whose_run_json_turns_corrupt_during_the_abandon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep never abandons a damaged run on age alone, and the content of a run
+    record never makes it raise. A run whose run.json turns unreadable after the sweep's
+    last damage check, inside the abandon, is skipped and named as damaged: it keeps the
+    corrupt bytes, is not recorded abandoned and has no abandonment event."""
+    manager = _manager(tmp_path)
+    run_dir = _write_run_json(
+        tmp_path, product=_P, run_id="stale-1", status="started", updated_at=time.time() - 7200
+    )
+    corrupted: list[str] = []
+
+    def corrupt(view: Any) -> None:
+        (run_dir / "run.json").write_text("{not json", encoding="utf-8")
+        corrupted.append(view.run_id)
+
+    _before_each_settle(monkeypatch, corrupt)
+    try:
+        result = manager.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
+    finally:
+        manager.close()
+    assert corrupted == ["stale-1"], "the corruption must land right before the abandon is settled"
+    assert result.skipped_damaged == ["stale-1"]
+    assert result.abandoned == []
+    assert result.skipped_fresh == []
+    assert result.skipped_already_terminal == []
+    assert (run_dir / "run.json").read_text(encoding="utf-8") == "{not json"
+    assert EVENT_RUN_ABANDONED not in _read_wal_event_types(tmp_path, _P, "stale-1")
+
+
+def test_abandon_run_on_a_corrupt_run_json_by_id_still_recovers_it(tmp_path: Path) -> None:
+    manager = _manager(tmp_path)
+    run_dir = _write_run_json(
+        tmp_path, product=_P, run_id="stale-1", status="started", updated_at=time.time() - 7200
+    )
+    (run_dir / "run.json").write_text("{not json", encoding="utf-8")
+    try:
+        outcome = manager.abandon_run(product=_P, run_id="stale-1", reason="recover")
+    finally:
+        manager.close()
+    assert outcome["abandoned"] is True
+    assert _run_status(tmp_path, "stale-1") == "abandoned"
+    assert EVENT_RUN_ABANDONED in _read_wal_event_types(tmp_path, _P, "stale-1")
+
+
+def test_sweep_skips_run_json_that_turns_corrupt_after_the_claim_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path)
+    run_dir = _write_run_json(
+        tmp_path, product=_P, run_id="stale-1", status="started", updated_at=time.time() - 7200
+    )
+    listing = ChunkManager._list_claims_to_release
+
+    def corrupt_after_listing(self: ChunkManager, **kwargs: Any) -> Any:
+        claims = listing(self, **kwargs)
+        (run_dir / "run.json").write_text("{not json", encoding="utf-8")
+        return claims
+
+    # The manager is slotted, so the class method is patched, not the instance.
+    monkeypatch.setattr(ChunkManager, "_list_claims_to_release", corrupt_after_listing)
+    try:
+        result = manager.abandon_stale_runs(product=_P, reason="sweep", dry_run=False)
+    finally:
+        manager.close()
+    assert result.abandoned == []
+    assert result.skipped_damaged == ["stale-1"]
+    assert (run_dir / "run.json").read_text(encoding="utf-8") == "{not json"
+    assert [p.name for p in run_dir.iterdir()] == ["run.json"], "no event segment is written"
+
+
+@pytest.mark.parametrize("damage", ["corrupt_run_json", "deleted_run_json", "invalid_field"])
+@pytest.mark.parametrize("outcome", ["completed", "failed"])
+def test_record_refuses_an_unreadable_run_record_beside_event_segments_and_changes_nothing(
+    tmp_path: Path, outcome: str, damage: str
+) -> None:
+    from firecube.core.errors import ControlPlaneCorruptionError
+
+    holder = _manager(tmp_path)
+    try:
+        holder.record_maintenance_started(product=_P, run_id="rel-run", op="release_create")
+        holder.record_span(product=_P, run_id="rel-run", batch_id="b", group="g", status="active")
+        run_dir = _run_dir(tmp_path, _P, "rel-run")
+        run_json = run_dir / "run.json"
+        if damage == "corrupt_run_json":
+            run_json.write_text("{not json", encoding="utf-8")
+        elif damage == "invalid_field":
+            payload = json.loads(run_json.read_text(encoding="utf-8"))
+            payload.update(status="abandoned", updated_at="not-a-timestamp")
+            run_json.write_text(json.dumps(payload), encoding="utf-8")
+        else:
+            run_json.unlink()
+        assert any(p.name != "run.json" for p in run_dir.iterdir()), "event segments must exist"
+        before = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+        kwargs: dict[str, Any] = {"product": _P, "run_id": "rel-run", "op": "release_create"}
+        if outcome == "failed":
+            kwargs["error"] = "boom"
+        with pytest.raises(ControlPlaneCorruptionError):
+            getattr(holder, f"record_maintenance_{outcome}")(**kwargs)
+        after_refusal = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+    finally:
+        holder.close()  # must not publish the queued event over the unreadable record
+    after_close = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+    assert after_refusal == before, "run.json and every event segment stay byte-identical"
+    assert after_close == before, "closing the manager publishes no segment and rewrites nothing"
+
+
+@pytest.mark.parametrize("outcome", ["completed", "failed"])
+def test_record_with_no_run_json_and_no_segments_still_records(
+    tmp_path: Path, outcome: str
+) -> None:
+    holder = _manager(tmp_path)
+    try:
+        kwargs: dict[str, Any] = {"product": _P, "run_id": "fresh-run", "op": "release_create"}
+        if outcome == "failed":
+            kwargs["error"] = "boom"
+        getattr(holder, f"record_maintenance_{outcome}")(**kwargs)
+    finally:
+        holder.close()
+    status = json.loads((_run_dir(tmp_path, _P, "fresh-run") / "run.json").read_text("utf-8"))[
+        "status"
+    ]
+    assert status == ("complete" if outcome == "completed" else "failed")
+
+
+@pytest.mark.parametrize("outcome", ["terminal_complete", "terminal_failed", "failed"])
+def test_run_record_after_another_manager_abandoned_the_run_raises_and_keeps_it_abandoned(
+    tmp_path: Path, outcome: str
+) -> None:
+    """The run's own terminal records refuse once a second manager abandoned the run.
+
+    The refusal is `RunAlreadyTerminalError`; run.json and the event segments stay as the
+    abandon left them, before and after both managers close. The abandon itself released
+    the claim the run owned, so the claim listing is empty throughout. The maintenance records
+    already refuse the same way (see the test above); this pins the ingest-family records
+    `record_run_terminal` and `record_run_failed`.
+    """
+    from firecube.core.controlplane.types import RunAlreadyTerminalError
+
+    first, second = _manager(tmp_path), _manager(tmp_path)
+    domain = WriteDomain(product=_P, category="zarr_region", name="run-a:slot=0")
+    common: dict[str, Any] = {
+        "product": _P,
+        "run_id": "run-a",
+        "output_path": str(tmp_path / _P),
+        "output_format": "zarr",
+        "size": 0,
+        "meta": {},
+    }
+    run_dir = _run_dir(tmp_path, _P, "run-a")
+    before: dict[str, bytes] = {}
+    after: dict[str, bytes] = {}
+    claims: list[Any] = []
+    try:
+        first.record_run_started(**common)
+        with first.acquire_claim(product=_P, domain=domain, owner_id="run-a:grp"):
+            second.abandon_run(product=_P, run_id="run-a", reason="operator")
+            before = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+            with pytest.raises(RunAlreadyTerminalError):
+                if outcome == "failed":
+                    first.record_run_failed(**common, error="boom")
+                else:
+                    status = "complete" if outcome == "terminal_complete" else "failed"
+                    first.record_run_terminal(**common, status=status)
+            claims = list(first.held_claims(product=_P))
+        after = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+    finally:
+        first.close()  # closing flushes cached writers, so a queued event would surface here
+        second.close()
+    after_close = {p.name: p.read_bytes() for p in run_dir.iterdir()}
+    assert after == before, "run.json and the event segments stay as the abandon left them"
+    assert after_close == before, "closing both managers publishes no event over the abandon"
+    assert _run_status(tmp_path, "run-a") == "abandoned"
+    assert claims == [], "the abandon released the claim the run owned"
+
+
+def test_sweep_live_restart_does_not_report_a_run_live_under_a_newer_attempt(
+    tmp_path: Path,
+) -> None:
+    """A run started again by a second process is live; the sweep skips it and does not abandon it.
+
+    The first process's attempt marker is old on disk, the second process's is fresh. The sweep
+    settles the old attempt only, so the run is listed as skipped fresh, numbers nothing in the
+    ledger, and the second process still completes it.
+    """
+    store = tmp_path / _P
+    common: dict[str, Any] = {
+        "product": _P,
+        "run_id": "r",
+        "output_path": str(store),
+        "output_format": "zarr",
+        "size": 1,
+        "meta": {},
+    }
+
+    def run_kinds() -> list[str]:
+        return [e["kind"] for e in ledger_entries(store) if e["run_id"] == "r"]
+
+    first, second = _manager(tmp_path), _manager(tmp_path)
+    try:
+        first.record_run_started(**common)
+        second.record_run_started(**common)
+        old = [m for m in attempt_markers(store) if m["tomb"]]
+        assert [m["run_id"] for m in old] == ["r"], "the restart tombstones the first attempt"
+        for path in (store / ".firecube/attempts").glob("r~*.json"):
+            document = json.loads(path.read_text(encoding="utf-8"))
+            if document["tomb"]:
+                path.write_text(json.dumps({**document, "hb": 1.0}), encoding="utf-8")
+        assert run_kinds() == ["abandon"]
+        live = [m for m in attempt_markers(store) if not m["tomb"]]
+        assert len(live) == 1, "the restart leaves exactly one untombstoned attempt"
+
+        result = second.abandon_stale_runs(product=_P, reason="r", dry_run=False)
+
+        assert result.abandoned == []
+        assert result.skipped_fresh == ["r"]
+        left = [(m["attempt"], m["tomb"]) for m in attempt_markers(store)]
+        assert left == [(live[0]["attempt"], False)], (
+            "the sweep still settles the old attempt, and only the newer live marker remains"
+        )
+        assert run_kinds() == ["abandon"], "the sweep numbers nothing for a live run"
+        assert _run_status(tmp_path, "r") == "started"
+        second.record_run_terminal(**common, status="complete")
+    finally:
+        first.close()
+        second.close()
+    assert run_kinds() == ["abandon", "complete"]
+    assert _run_status(tmp_path, "r") == "complete"

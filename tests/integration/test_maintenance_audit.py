@@ -36,7 +36,7 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.core.archive.tensogram.converter import zarr_to_tgm
-from firecube.core.controlplane import ChunkInfo, ChunkManager
+from firecube.core.controlplane import ChunkManager, SpanInfo
 from firecube.core.controlplane.types import (
     EVENT_MAINTENANCE_COMPLETED,
     EVENT_MAINTENANCE_FAILED,
@@ -48,7 +48,7 @@ from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.core.product.open import open_product
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
-from firecube.ingestor.runtime import archive as lib
+from firecube.maintenance import archive as lib
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.integration
@@ -168,7 +168,7 @@ def test_delete_spans_creates_audit_run_record(tmp_path):
             status="complete",
         )
 
-        spans = manager.list_chunks(product=product, chunk_type="span")
+        spans = manager.list_spans(product=product, chunk_type="span")
         assert len(spans) == 1
         result = manager.delete_spans(spans, dry_run=False)
         assert result["dry_run"] is False
@@ -196,7 +196,7 @@ def test_execute_deletion_manifest_errors_complete_with_error_details(tmp_path):
     product = "product.zarr"
     manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
 
-    bad_chunk = ChunkInfo(
+    bad_chunk = SpanInfo(
         key="F024/FWI/c/0/0/0",
         product=product,
         chunk_type="chunk",
@@ -207,7 +207,7 @@ def test_execute_deletion_manifest_errors_complete_with_error_details(tmp_path):
 
     original_remove = manager.repo.remove_from_manifest
 
-    def _boom(manifest_uri: str, chunks_to_remove):
+    def _boom(manifest_uri: str, chunks_to_remove, *, base=None):
         raise RuntimeError("simulated mutation failure")
 
     plan = DeletionPlan(
@@ -335,10 +335,9 @@ def _zip_create_args(tmp_path: Path) -> list[str]:
     _make_dataset().to_zarr(product, group="F024")
     manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
     try:
-        manager.record_run_started(
-            product="product.zarr", run_id="seed", output_path=str(product),
-            output_format="zarr", size=0, meta={},
-        )  # fmt: skip
+        seed = {"product": "product.zarr", "run_id": "seed", "output_path": str(product), "output_format": "zarr", "size": 0, "meta": {}}  # fmt: skip
+        manager.record_run_started(**seed)
+        manager.record_run_terminal(**seed, status="complete")
     finally:
         manager.close()
     out = (tmp_path / "out.zip").as_uri()

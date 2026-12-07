@@ -22,7 +22,7 @@ from firecube.ingestor.templates.config import (
     validate_zarr_template_config,
     validate_zarr_writer_dict,
 )
-from firecube.sdk import IngestContext, ZarrTemplateConfig
+from firecube.plugin_sdk import IngestContext, ZarrTemplateConfig
 
 
 def test_time_encoding_is_rejected_when_binding_template_options():

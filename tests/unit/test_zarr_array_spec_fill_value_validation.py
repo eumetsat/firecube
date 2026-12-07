@@ -19,7 +19,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from firecube.sdk import ZarrArraySpec
+from firecube.plugin_sdk import ZarrArraySpec
 
 pytestmark = pytest.mark.unit
 

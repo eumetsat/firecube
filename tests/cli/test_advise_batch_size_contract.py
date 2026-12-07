@@ -15,8 +15,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+import pytest
 import zarr
 from click.testing import CliRunner
 
@@ -76,3 +77,32 @@ def test_missing_group_clean_error(tmp_path: Path) -> None:
     assert "Error opening store:" in result.output
     assert "definitely-missing" in result.output
     assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_array_at_group_path_reports_not_a_group(
+    tmp_path: Path, zarr_format: Literal[2, 3]
+) -> None:
+    store_path = tmp_path / "array.zarr"
+    root = zarr.open_group(str(store_path), mode="w", zarr_format=zarr_format)
+    root.create_array("x", shape=(4,), chunks=(2,), dtype="i4")
+
+    result = _invoke_batch_size(["-t", store_path.as_uri(), "-g", "x"])
+
+    assert result.exit_code == 1
+    assert "Path 'x' is not a Zarr group." in result.output
+    assert "Traceback" not in result.output
+
+
+def test_group_image_older_than_an_array_does_not_hide_its_time_chunk(tmp_path: Path) -> None:
+    """The advice reads the live group: an image without array `x`, made after it, gives no chunk size."""
+    store_path = tmp_path / "image.zarr"
+    group = zarr.open_group(str(store_path), mode="w").create_group("g1")
+    group.create_array("y", shape=(4,), dtype="i4", chunks=(4,))
+    zarr.consolidate_metadata(str(store_path), path="g1")
+    group.create_array("x", shape=(6, 2), dtype="i4", chunks=(3, 2))
+
+    result = _invoke_batch_size(["-t", store_path.as_uri(), "-g", "g1"])
+
+    assert result.exit_code == 0, result.output
+    assert "Recommended: --option pipeline_batch_size=3" in result.output

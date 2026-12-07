@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import re
 from collections.abc import Callable, Iterable, Iterator
@@ -26,9 +27,9 @@ import pytest
 import zarr
 from click.testing import CliRunner
 
+from firecube.cli._resolve import resolve_storage_config
 from firecube.cli.main import cli
 from firecube.core.product.open import open_product
-from firecube.core.runtime import resolve_storage_config
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.ingestor.contracts.interfaces import PreallocateHost
 from firecube.ingestor.registry import loader as _loader
@@ -41,7 +42,7 @@ from firecube.ingestor.runtime.preallocate import (
 from firecube.ingestor.templates.config import TemplateConfig
 from firecube.ingestor.templates.direct_zarr import DirectZarrIngestor
 from firecube.ingestor.types.context import IngestContext, PluginContext
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     ConfigurationError,
     IndexSpec,
     ItemInfo,
@@ -432,3 +433,26 @@ def test_preallocate_product_refuses_window_beyond_extent_before_creating_arrays
     context = excinfo.value.context
     assert (context.group, "slot_end" in context.options) == ("data", True)
     assert not (target_path / "data").exists()
+
+
+@pytest.mark.contract
+def test_errors_product_preallocate_window_beyond_extent_raises_the_public_slot_window_error(
+    tmp_path: Path,
+) -> None:
+    import firecube
+
+    assert importlib.util.find_spec("firecube.errors"), "firecube.errors does not exist"
+    public = importlib.import_module("firecube.errors").SlotWindowError
+    uri = (tmp_path / "out.zarr").as_uri()
+
+    with (
+        firecube.open_product(
+            uri, format="zarr", require_label=False, product_name="python_caller_product"
+        ) as product,
+        pytest.raises(ConfigurationError) as excinfo,
+    ):
+        product.zarr.preallocate(
+            "direct_zarr_capable_test_plugin", write_mode="direct", slot_start=0, slot_end=1001
+        )
+
+    assert type(excinfo.value) is public, type(excinfo.value).__module__

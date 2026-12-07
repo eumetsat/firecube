@@ -28,7 +28,7 @@ from firecube.core.archive.tensogram._compat import require_tensogram
 from firecube.core.errors import FirecubeError
 from firecube.ingestor.runtime.tensogram.strategy import TensogramWriteStrategy
 from firecube.ingestor.templates.config import TensogramTemplateConfig
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     BaseIngestor,
     OutputPaths,
     PipelineBatch,

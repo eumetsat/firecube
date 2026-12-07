@@ -22,21 +22,23 @@ from __future__ import annotations
 
 import click
 
+from firecube.cli._observability import start_observability
 from firecube.cli.snapshot._inspect import diff, list_cmd, show
+from firecube.cli.snapshot._restore import restore
 from firecube.cli.snapshot._take import take
-from firecube.core import observability
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
 @click.pass_context
 def snapshot(ctx: click.Context) -> None:
-    """capture and compare the metadata snapshots of a product
+    """capture, compare and restore the metadata snapshots of a product
 
     A snapshot stores the exact bytes of every Zarr metadata document of a
     product, never a chunk. Use snapshot take to capture one, snapshot list
-    and snapshot show to read them, and snapshot diff to compare two.
+    and snapshot show to read them, snapshot diff to compare two, and
+    snapshot restore to put one back.
     """
-    observability.init_observability("firecube-snapshot")
+    start_observability(ctx, "firecube-snapshot")
     ctx.ensure_object(dict)
 
 
@@ -44,5 +46,6 @@ snapshot.add_command(take)
 snapshot.add_command(list_cmd)
 snapshot.add_command(show)
 snapshot.add_command(diff)
+snapshot.add_command(restore)
 
 __all__ = ["snapshot"]

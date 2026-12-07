@@ -31,6 +31,8 @@ import xarray as xr
 
 from firecube.core.storage.session import StorageSession, storage_config_from_binding
 from firecube.core.time.calendar import is_calendar_valued
+from firecube.core.uris import storage_uri_from_target
+from firecube.core.zarr._coord_common import live_child_group
 from firecube.core.zarr.guard.chunk_geometry import chunk_index_to_region
 from firecube.core.zarr.time_decode import (
     decode_or_passthrough,
@@ -43,8 +45,10 @@ from firecube.ingestor.errors import (
     DuplicateExistingTimestampsError,
     InsertRefusedError,
     IntegrityGuardError,
+    ResumeConflictError,
 )
 from firecube.ingestor.runtime.zarr.alignment import AlignmentMonitor
+from firecube.ingestor.runtime.zarr.append_order import StoredCoordinates, normalise_store_uri
 from firecube.ingestor.runtime.zarr.resume_cache import (
     ResumeCacheEntry,
     drop_resume_cache_entry,
@@ -64,11 +68,21 @@ if TYPE_CHECKING:
 
 
 def _verify_dataset_has_time_dim(ds: xr.Dataset, time_dim_name: str) -> None:
-    if time_dim_name not in ds.dims:
+    """Raise ConfigurationError unless a data variable carries the time dimension and a coordinate indexes it."""
+    found = f"Found dims: {sorted(str(dim) for dim in ds.dims)}."
+    if time_dim_name not in ds.dims or not any(
+        time_dim_name in var.dims for var in ds.data_vars.values()
+    ):
         raise ConfigurationError(
             f"Plugin declared time_dim_name={time_dim_name!r} but the dataset "
-            f"from build_dataset() does not contain that dimension. "
-            f"Found dims: {sorted(str(dim) for dim in ds.dims)}."
+            f"from build_dataset() does not contain that dimension on any data "
+            f"variable. {found}"
+        )
+    if time_dim_name not in ds.variables:
+        raise ConfigurationError(
+            f"Plugin declared time_dim_name={time_dim_name!r} but the dataset "
+            f"from build_dataset() has no coordinate variable for that dimension. "
+            f"{found}"
         )
 
 
@@ -179,6 +193,35 @@ class AppendClassification:
     new_values: list[Any]
 
 
+@dataclass(frozen=True, slots=True)
+class _StateSlots:
+    """The timestamp-state array of one group, read only at the slots a caller asks for.
+
+    Each call reads the store and keeps nothing, because another writer can change a
+    state in place between batches.
+
+    Attributes:
+        array: The opened state array; ``None`` for a legacy store whose stored timestamps
+            are all present.
+        length: Number of state slots.
+    """
+
+    array: Any | None
+    length: int
+
+    def between(self, start: int, stop: int) -> np.ndarray:
+        """Read the states of slots ``start`` to ``stop``; a stop past the end is clipped."""
+        if self.array is None:
+            return np.ones(max(0, min(stop, self.length) - start), dtype=np.uint8)
+        return np.asarray(self.array[start:stop])
+
+    def at(self, indices: list[int]) -> np.ndarray:
+        """Read the states of the given slots, each below ``length``."""
+        if self.array is None:
+            return np.ones(len(indices), dtype=np.uint8)
+        return np.asarray(self.array.oindex[np.asarray(indices, dtype=np.intp)])
+
+
 def _contains_nat(values: np.ndarray) -> bool:
     array = np.asarray(values)
     if array.dtype.kind == "m":
@@ -262,7 +305,6 @@ class AppendResumeService:
         self,
         *,
         read_source_uri: str | None,
-        read_storage_options: dict[str, Any] | None,
         resume_existing: bool,
         append_dim: str,
         chunk_shape: dict[str, int] | None,
@@ -275,10 +317,21 @@ class AppendResumeService:
         storage_config: StorageConfig | None = None,
         read_zarr_store: ZarrStoreHandle | None = None,
         time_dim_name: str | None = None,
+        coordinates: StoredCoordinates | None = None,
+        final_target_uri: str | None = None,
     ) -> None:
+        """Bind the service to one append call.
+
+        Args:
+            resume_existing: The run writes onto a stored product; the first write of a group
+                that reads as absent then lists the group first.
+            final_target_uri: The store that listing reads, through ``resume_session`` or
+                ``session``; ``None`` lists ``read_source_uri``.
+        """
+        self._coordinates = coordinates
+        self._final_target_uri = final_target_uri
         self._read_source_uri = read_source_uri
         self._write_target_uri: str | None = None
-        self._read_storage_options = read_storage_options
         self._read_zarr_store = read_zarr_store
         self._resume_existing = resume_existing
         self._append_dim = time_dim_name or append_dim
@@ -299,6 +352,7 @@ class AppendResumeService:
         self._first_write: bool = True
         self._cached: ResumeCacheEntry | None = None
         self._existing_time: int = 0
+        self.extent_grew: bool = False
 
     def init_group(self) -> None:
         """Reset per-group state before processing a new group."""
@@ -384,6 +438,8 @@ class AppendResumeService:
             )
             self.mode = "a"
         else:
+            if self._resume_existing:
+                self._refuse_keys_under_absent_group(str(group))
             self.mode = "w"
             if self._chunk_shape and self._append_dim in self._chunk_shape:
                 self.chunk_len = int(self._chunk_shape[self._append_dim])
@@ -408,8 +464,13 @@ class AppendResumeService:
         self.chunk_len = int(chunks[chunk_idx])
 
     def advance_cursor(self, count: int) -> int:
-        """Advance write cursor by *count*.  Returns the start index."""
+        """Advance write cursor by *count*.  Returns the start index.
+
+        Call it after an append write; it marks that the run grew the stored extent.
+        """
         start_i = self.write_cursor
+        if count:
+            self.extent_grew = True
         self.write_cursor += int(count)
         return start_i
 
@@ -478,12 +539,12 @@ class AppendResumeService:
                 handle=self._read_zarr_store,
                 source_uri=self._read_source_uri,
                 primary_array_path=primary_array_path,
-                read_options=self._read_storage_options,
                 storage_config=storage_config,
                 sharded=is_sharded,
             )
             return exists, dim_names, shape, chunks
 
+        # Only a missing node reads as absent; any other read error propagates.
         try:
             var_dims_list: list[str] = [str(dim) for dim in getattr(ds[primary_var], "dims", ())]
             dim_names, shape, chunks = _read_array_meta_from_store(
@@ -493,8 +554,39 @@ class AppendResumeService:
                 sharded=self._shard_shape is not None or self._sharding,
             )
             return True, dim_names, shape, chunks
-        except Exception:
+        except (FileNotFoundError, KeyError):
             return False, None, None, None
+
+    def _refuse_keys_under_absent_group(self, group: str) -> None:
+        """Refuse to restart a non-root group that reads as absent but holds keys on the target.
+
+        One driver listing of the group decides; a listing error propagates and never reads as absence.
+
+        Raises:
+            ResumeConflictError: A key exists under the group on the listed store.
+            ValueError: No store URI or storage session is bound to list the group.
+        """
+        group_path = group.strip("/")
+        if not group_path:
+            return
+        target = self._final_target_uri or self._read_source_uri
+        session = self._resume_session
+        if target is None or session is None:
+            raise ValueError(
+                f"A resume or force-reingest that writes group {group_path!r} first needs a "
+                "store URI and a storage session to list the group"
+            )
+        group_uri = storage_uri_from_target(target).join(group_path)
+        first_key = next(iter(session.find(group_uri)), None)
+        if first_key is None:
+            return
+        raise ResumeConflictError(
+            f"Group {group_path!r} at {group_uri.to_str()} has no readable metadata of its "
+            f"primary array but holds stored keys, {first_key.to_str()} among them. The run "
+            "would restart the group over them, so it stops. Restore the group's metadata or "
+            "remove its keys. A resume needs list permission on the target to tell an absent "
+            "group from an unreadable one."
+        )
 
     def _effective_chunk(
         self,
@@ -615,10 +707,10 @@ class AppendResumeService:
         write = self._write_target_uri
         if read is None or write is None:
             return False
-        return _normalise_store_uri(read) != _normalise_store_uri(write)
+        return normalise_store_uri(read) != normalise_store_uri(write)
 
-    def _read_state_array(self, group: zarr.Group) -> np.ndarray:
-        """Read the timestamp-state array named by the constructor.
+    def _state_slots(self, group: zarr.Group) -> _StateSlots:
+        """Open the timestamp-state array named by the constructor, reading no slot yet.
 
         On the write target, ``prepare_write`` upgrades legacy groups through
         ``ensure_existing`` before any classification, so a missing array there
@@ -628,11 +720,11 @@ class AppendResumeService:
         target, which this run never writes before upload), ``ensure_existing``
         cannot have upgraded it. A store written before the state array existed
         had no deletions, so every stored timestamp is present; that legacy case
-        is answered with an all-present array and a warning. The array itself is
+        is answered with all slots present and a warning. The array itself is
         created on upload or on the next direct write.
         """
         try:
-            return np.asarray(cast(Any, group[self._state_var_name])[:])
+            array = cast(Any, group[self._state_var_name])
         except KeyError as exc:
             array_path = f"{group.path}/{self._state_var_name}"
             if self._reads_from_distinct_store():
@@ -645,12 +737,31 @@ class AppendResumeService:
                     array_path,
                     length,
                 )
-                return np.ones(length, dtype=np.uint8)
+                return _StateSlots(array=None, length=length)
             raise AppendOverwriteRefused(
                 refused_timestamps=[],
                 reason="state_array_missing",
                 array_path=array_path,
             ) from exc
+        return _StateSlots(array=array, length=int(array.shape[0]))
+
+    def _read_state_array(self, group: zarr.Group) -> np.ndarray:
+        """Read the whole timestamp-state array; ``_state_slots`` states the legacy rules."""
+        slots = self._state_slots(group)
+        return slots.between(0, slots.length)
+
+    def _stored_append_values(
+        self, group: zarr.Group, append_dim: str, time_arr: Any
+    ) -> np.ndarray:
+        """Return the stored append coordinate through the run's copy when one is bound."""
+        store_uri = (
+            self._read_zarr_store.target_uri
+            if self._read_zarr_store is not None
+            else self._read_source_uri
+        )
+        if self._coordinates is None or store_uri is None:
+            return np.asarray(time_arr[:])
+        return self._coordinates.values(store_uri, group.path, append_dim, time_arr)
 
     def read_indexed_append_coordinate(
         self,
@@ -665,8 +776,16 @@ class AppendResumeService:
         The state array is ``self._state_var_name``; its absence raises
         ``AppendOverwriteRefused(reason="state_array_missing")``.
         """
+        coord = self._index_append_coordinate(group, append_dim)
+        coord.state = self._read_state_array(group)
+        return coord
+
+    def _index_append_coordinate(
+        self, group: zarr.Group, append_dim: str
+    ) -> IndexedAppendCoordinate:
+        """Index the stored append coordinate as ``read_indexed_append_coordinate`` does, without state."""
         time_arr = cast(Any, group[append_dim])
-        raw_values = np.asarray(time_arr[:])
+        raw_values = self._stored_append_values(group, append_dim, time_arr)
         coord_attrs = dict(time_arr.attrs)
         units = coord_attrs.get("units")
         try:
@@ -680,9 +799,8 @@ class AppendResumeService:
                 f"dtype={str(raw_values.dtype)!r} units={units!r}: {exc}"
             ) from exc
         values = _normalise_time_values(values, target="ns")
-        state = self._read_state_array(group)
         if values.size == 0:
-            return IndexedAppendCoordinate(values=values, value_to_index={}, state=state)
+            return IndexedAppendCoordinate(values=values, value_to_index={})
 
         diagnostics: list[str] = []
         # ``missing_time_mask`` covers datetime64 NaT and, for an object array of
@@ -727,7 +845,6 @@ class AppendResumeService:
             values=values,
             value_to_index=value_to_index,
             duplicate_diagnostics=diagnostics,
-            state=state,
             is_sorted=is_sorted,
         )
 
@@ -743,8 +860,10 @@ class AppendResumeService:
 
         This method is intentionally read-only: it inspects the coordinate and
         timestamp-state arrays, then returns the mode a later writer may use.
+        It reads the state only at the stored slots the batch overlaps.
         """
-        coord = self.read_indexed_append_coordinate(group, self._append_dim)
+        coord = self._index_append_coordinate(group, self._append_dim)
+        state_slots = self._state_slots(group)
         original_batch_values = np.asarray(batch_values)
 
         if coord.duplicate_diagnostics and _has_duplicate_non_nat_values(coord.values):
@@ -839,8 +958,10 @@ class AppendResumeService:
             )
 
         overwrite_slice = slice(min_store_idx, max_store_idx + 1)
+        overlap_states = state_slots.between(min_store_idx, max_store_idx + 1)
         overlap_state_by_index = {
-            i: int(coord.state[i]) for i in range(min_store_idx, max_store_idx + 1)
+            i: int(overlap_states[i - min_store_idx])
+            for i in range(min_store_idx, max_store_idx + 1)
         }
         if len(overlap_indices) == len(batch_key_list):
             return AppendClassification(
@@ -915,11 +1036,14 @@ class AppendResumeService:
         """Classify an attached dataset batch against the current Zarr group."""
         root = self._open_read_root()
         assert root is not None
+        zarr_group = live_child_group(root, str(group))
+        if zarr_group is None:
+            raise KeyError(str(group))
         batch_values = np.asarray(ds[self._append_dim].values)
         batch_attrs = dict(ds[self._append_dim].attrs)
         return self.classify_incoming(
             batch_values,
-            cast(Any, root[str(group)]),
+            zarr_group,
             batch_attrs=batch_attrs,
             allow_refill_plus_append=allow_refill_plus_append,
         )
@@ -935,6 +1059,7 @@ class AppendResumeService:
         treated as ABSENT (refillable) and are NEVER reported as overlaps. Only
         state=1 (``present``) slots count as a real duplicate that must be
         silently filtered from the incoming batch under ``resume_existing``.
+        It reads the state only at the stored slots of overlapping values.
 
         Args:
             incoming_values: Normalized incoming timestamp values (as produced
@@ -953,15 +1078,16 @@ class AppendResumeService:
         if not incoming_values:
             return set()
 
-        coord = self.read_indexed_append_coordinate(group, self._append_dim)
+        coord = self._index_append_coordinate(group, self._append_dim)
+        state_slots = self._state_slots(group)
         values_arr = coord.values
-        state_arr = coord.state
 
-        if values_arr.size == 0 or state_arr.size == 0:
+        if values_arr.size == 0 or state_slots.length == 0:
             return set()
 
         is_datetime_coord = values_arr.dtype.kind == "M"
-        normalized_to_state: dict[Any, int] = {}
+        # The last stored slot of a value wins, as it did when every state was read.
+        normalized_to_index: dict[Any, int] = {}
         for idx in range(int(values_arr.size)):
             raw = values_arr[idx]
             if is_datetime_coord:
@@ -975,9 +1101,16 @@ class AppendResumeService:
                     normalized = normalized.tz_convert("UTC").tz_localize(None)
             else:
                 normalized = raw.item() if hasattr(raw, "item") else raw
-            if idx < int(state_arr.size):
-                normalized_to_state[normalized] = int(state_arr[idx])
-        return {v for v in incoming_values if normalized_to_state.get(v) == 1}
+            if idx < state_slots.length:
+                normalized_to_index[normalized] = idx
+        overlapping = {
+            v: normalized_to_index[v] for v in incoming_values if v in normalized_to_index
+        }
+        if not overlapping:
+            return set()
+        slots = sorted(set(overlapping.values()))
+        stored_states = dict(zip(slots, (int(s) for s in state_slots.at(slots)), strict=True))
+        return {v for v, idx in overlapping.items() if stored_states[idx] == 1}
 
     def compute_state_aware_skip_set(
         self,
@@ -1002,9 +1135,8 @@ class AppendResumeService:
         root = self._open_read_root(missing_ok=True)
         if root is None:
             return set()
-        try:
-            grp = cast(Any, root[str(group)])
-        except KeyError:
+        grp = live_child_group(root, str(group))
+        if grp is None:
             return set()
 
         incoming = _extract_append_values(ds, self._append_dim)
@@ -1229,14 +1361,6 @@ class AppendCoverageBuilder:
         if chunk_len_used is not None:
             entry["chunk_len_used"] = int(chunk_len_used)
         return entry
-
-
-def _normalise_store_uri(uri: str) -> str:
-    """Compare store URIs by path, tolerating ``file://`` prefixes and trailing slashes."""
-    text = str(uri).strip()
-    if text.startswith("file://"):
-        text = text[len("file://") :]
-    return text.rstrip("/")
 
 
 def verify_post_write_integrity(

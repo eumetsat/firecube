@@ -1,81 +1,75 @@
-# Maintenance Operations
+# Before You Run A Maintenance Command
 
-Use maintenance operations to change the metadata of a finished Zarr product
-and to keep a record of each state you hand over. They do not write a chunk.
-Two options of `release create` read chunk objects: `--archive` reads them to
-archive them, and `--retain-versions` lists their versions.
+Operators read this page once before they run a command that changes a finished product. After it, you know the rules that every such command shares.
 
-Every maintenance command reads the product label back from the store. A store
-that Firecube did not write records no label, and the command exits 2. Run
-`migrate adopt` on such a store first. A real `migrate run` and `release create`
-also need the control plane that adoption writes.
+A maintenance command changes a product that already holds data. The table names each command and the task that owns it.
 
-## Prerequisites
+## Before You Begin
 
-- Install Firecube, then activate its virtual environment:
-
-  ```bash
-  source .venv/bin/activate
-  ```
-
+- Install Firecube. Activate its virtual environment with `source .venv/bin/activate`.
 - Make sure that you can write to the product.
-- Stop every writer of the product before you run `migrate adopt`,
-  `migrate run` or `release create`.
+- Stop every writer of the product. [Exclusive Maintenance](../../concepts/maintenance-runs.md) names the writers that the claim refuses and the writers it cannot stop.
+- Pass the product URI with `--target`. If the product is on S3, configure the storage credentials first.
+- Make sure that the store records a product label. See [Product Label](#product-label).
 
-`migrate run` and `release create` take the exclusive maintenance claim of the
-product. The claim refuses a Firecube writer that checks it and starts afterwards.
-`firecube zarr multires` and `firecube zarr consolidate-time-coord` check it
-once, when they start. See
-[Scheduling And Write Safety](../../concepts/orchestration/write-safety.md#exclusive-maintenance)
-for the other writers that check it.
+## Commands
 
-The claim does not stop these writers:
+Each command changes a finished product. Every command of the table takes `--target`, except `firecube zarr metadata revisions`.
 
-- a process that already writes, including the process of an abandoned run
-- a command that a plugin adds under `firecube plugins`
-- any process outside Firecube
-
-`migrate adopt` takes no claim. Only you can keep the writers away from it.
-
-If a crash leaves the claim in place, follow
-[Recover Runs And Claims](../chunk-manager/recover.md).
-
-## Command Groups
-
-| Command group | Use it for |
+| Command | Use it to |
 |---|---|
-| `firecube snapshot` | Capture the metadata documents of a product and compare two captures. |
-| `firecube migrate` | Give a foreign store a control plane, and change attributes in the metadata documents with a recorded, repeatable step. |
-| `firecube release` | Name one state of the metadata, and detect later whether it changed. Optionally keep the chunk bytes of the state in a zip archive, or as object versions on S3. |
+| `firecube adopt` | Give a store that Firecube did not write a control plane and a label. |
+| `firecube snapshot` | Capture the metadata documents of a product, compare two captures and restore one. |
+| `firecube zarr metadata` | Change attributes in the metadata documents, or list the installed Zarr metadata revisions. |
+| `firecube zarr index` | Show, verify and rebuild the resolved index. |
+| `firecube zarr upgrade` | Convert a Zarr v2 store to Zarr v3 in place. |
+| `firecube zarr rechunk` | Copy a product into a new layout. |
+| `firecube zarr multires` | Add coarser layers for viewers. |
+| `firecube zarr consolidate-time-coord` | Rewrite the time coordinate into dense chunks. |
+| `firecube release` | Name one state of the metadata and detect later whether it changed. |
+| `firecube archive` | Pack a product into an archive and restore it. |
 
-Every command except `firecube migrate list` needs `-t/--target`. Only
-`firecube migrate adopt` also needs `--product-name`, because it records the
-label.
+**Pages:** [Adopt A Foreign Store](../zarr/adopt-a-foreign-store.md) · [Take A Snapshot](../snapshots/take.md) · [Change Zarr Metadata](../zarr/change-metadata.md) · [Rebuild The Resolved Index](../zarr/resolved-index/rebuild.md) · [Run The Zarr v2 To v3 Upgrade](../zarr/upgrade/run.md) · [Plan And Run A Rechunk](../zarr/rechunk/plan-and-run.md) · [Build Multiresolution Layers](../zarr/multires.md) · [Consolidate The Time Coordinate](../zarr/consolidate-time-coord.md) · [Create A Copied Release](../releases/create-a-copied-release.md) · [Create A Full Archive](../archive/create-a-full-archive.md)
 
-## Preview And Ask For Confirmation
+## Product Label
 
-Five maintenance commands take `--dry-run`: `snapshot take`, `migrate run`,
-`migrate adopt`, `release create` and `zarr multires`. `release create` also
-takes it together with `--archive`. A dry run writes nothing. It makes the
-refusals that the page of that command lists. `zarr index rebuild` takes
-`--dry-run` too. See
-[Inspect And Manage The Resolved Index](../firecube-index.md).
+A command that changes the product reads its label back from the store. If the store records none, the command exits 2 and leaves the store unchanged. The message names `firecube adopt` as the fix.
 
-The dry runs of `migrate run`, `migrate adopt` and `zarr preallocate` do not
-check for a held exclusive maintenance claim. They exit 0 while the real run
-exits 1. A clean preview of those three commands is no proof that the product is free.
+These commands need no recorded label:
 
-Three commands ask for confirmation: `migrate run`, `migrate adopt` and
-`release create`. On a terminal, the command asks a question. Off a terminal,
-the command exits 2 until you add `--yes-i-really-mean-it`. `--dry-run` skips
-the question.
+- `firecube adopt`, which records the label
+- `firecube zarr index rebuild`
+- `firecube archive create` and `firecube archive restore`
 
-## Next Steps
+`firecube adopt` and `firecube zarr index rebuild` require `--product-name`. [Product Label](../../concepts/product-label.md) owns the rules of the label.
 
-- **[Snapshot Metadata](snapshot.md)** — capture, list, show and compare snapshots
-- **[Adopt A Foreign Store](adopt-a-foreign-store.md)** — give a store that Firecube did not write a control plane
-- **[Migrate Metadata](migrate.md)** — change an attribute with a metadata-only step
-- **[Create A Release](create-a-release.md)** — name a state of the metadata
-- **[Verify A Release](verify-a-release.md)** — detect drift since a release
-- **[Migrate An Adopted Store](migrate-an-adopted-store.md)** — tutorial: take an adopted xarray store through a change and a release
-- **[Write A Migration Step](../../guides/plugins/write-a-migration-step.md)** — plugin authors: ship your own step
+## Dry Runs
+
+A dry run reads the product and reports the plan. The store stays unchanged. `--dry-run` runs the same admission as the real run for these commands:
+
+- `adopt`, `snapshot restore` and `release create`
+- `zarr metadata set`, `zarr metadata apply` and `zarr metadata consolidate`
+- `zarr upgrade`, `zarr rechunk` and `zarr multires`
+- `archive create` and `archive restore`
+
+If another claim, an unfinished run or a damaged run blocks the real run, the dry run exits 1. The message names the claim owner or the run. A command that has nothing to do reports it only after the admission.
+
+`snapshot take`, `zarr consolidate-time-coord` and `zarr index rebuild` take `--dry-run` too.
+
+## Confirmation
+
+These commands ask for confirmation before they change the store:
+
+- `adopt` and `release create`
+- `zarr metadata set` and `zarr metadata apply`
+- `snapshot restore` and `zarr upgrade`
+
+On a terminal, the command asks a question. Off a terminal, the command exits 2 until you add `--yes-i-really-mean-it`. `--dry-run` skips the question.
+
+`archive create` and `archive restore` ask only when you enable overwrite. `--overwrite` enables it for both. For `archive create`, the key `overwrite` in the `[archive]` configuration also enables it. `--dry-run` does not skip the question for these two commands.
+
+## What's Next
+
+- **Concept:** [Exclusive Maintenance](../../concepts/maintenance-runs.md) explains how a maintenance run keeps other writers away.
+- **Task:** [Recover After A Killed Maintenance Command](../recover/recover-after-a-killed-maintenance-command.md) frees a product after a kill.
+- **Reference:** [CLI Reference](../../reference/cli.md) lists every option.

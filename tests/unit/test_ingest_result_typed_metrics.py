@@ -14,7 +14,13 @@
 
 from pathlib import Path
 
-from firecube.sdk import IngestResult, OutputPaths, PipelineMetrics, ResultMetrics, StorageMetrics
+from firecube.plugin_sdk import (
+    IngestResult,
+    OutputPaths,
+    PipelineMetrics,
+    ResultMetrics,
+    StorageMetrics,
+)
 
 
 def test_empty_ingest_result_constructs() -> None:

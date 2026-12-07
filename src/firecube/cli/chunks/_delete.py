@@ -15,68 +15,26 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import click
 
+from firecube import ChunkDeletionResult, Product
 from firecube.cli._errors import render
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._shared_options import all_products_flag, target_uri_option
-from firecube.core.controlplane.types import ChunkInfo, DeletionPlan
 
 from ._common import confirm_deletion, parse_datetime, parse_meta_filters, parse_time_range
-from ._manager import BoundProduct, require_one_scope, scoped_products, target_product
-
-# The execute_deletion result keys summed, and joined, across the stores of one command.
-_COUNTS = (
-    "would_delete_chunks",
-    "would_delete_size_bytes",
-    "deleted_chunks",
-    "deleted_size_bytes",
-    "records_without_storage",
-)
-_LISTS = ("products", "storage_errors", "manifest_errors")
+from ._manager import require_one_scope, scoped_products, target_product
 
 
-def _store_plan(
-    product: BoundProduct,
-    patterns: list[str | None],
-    selection: dict[str, Any],
-    *,
-    include_metadata: bool,
-) -> DeletionPlan | None:
-    """Plan the deletion in one store, its keys unique across patterns; `None` when none match.
-
-    Raises:
-        UnparseableSpanBoundsError: A `--time-range` filter meets a span whose bounds do not parse.
-    """
-    chunks: list[ChunkInfo] = []
-    manifests: set[str] = set()
-    seen: set[str] = set()
-    for p in patterns:
-        if selection["time_overlaps"] is not None:
-            # The deletion plan leaves unparseable spans out silently; this query makes
-            # the same selection, date window included, but refuses them.
-            product.manager.list_chunks(
-                pattern=p, product=product.label, refuse_unparseable=True, **selection
-            )
-        plan = product.manager.create_deletion_plan(
-            pattern=p, product=product.label, include_metadata=include_metadata, **selection
-        )
-        manifests.update(plan.manifest_files)
-        for chunk in plan.chunks:
-            if chunk.key not in seen:
-                seen.add(chunk.key)
-                chunks.append(chunk)
-    if not chunks:
-        return None
-    return DeletionPlan(
-        chunks=chunks,
-        total_size=sum(chunk.size for chunk in chunks),
-        products_affected={product.label},
-        manifest_files=manifests,
-    )
+def _echo_size(prefix: str, bytes_count: int) -> None:
+    """Print a positive byte count in GB from 1 GB up, else in MB; print nothing for 0."""
+    if bytes_count > 0:
+        size_mb = bytes_count / (1024 * 1024)
+        size_gb = bytes_count / (1024 * 1024 * 1024)
+        click.echo(f"{prefix}{size_gb:.1f} GB" if size_gb >= 1 else f"{prefix}{size_mb:.1f} MB")
 
 
 def _no_match_message(*, record_time_options: list[str], time_range: str | None) -> str:
@@ -247,18 +205,23 @@ def delete_cmd(
         after_dt = parse_datetime(start_str.strip())
         before_dt = parse_datetime(end_str.strip())
 
-    selection: dict[str, Any] = {
-        "before": before_dt,
-        "after": after_dt,
-        "chunk_type": chunk_type,
-        "meta": meta,
-        "time_overlaps": time_range_dt,
-    }
-    planned: list[tuple[BoundProduct, DeletionPlan]] = []
-    for product in scoped_products(ctx, workspace, target, all_products, product_filesystem=True):
-        plan = _store_plan(product, pattern or [None], selection, include_metadata=include_metadata)
-        if plan is not None:
-            planned.append((product, plan))
+    products = scoped_products(ctx, target, all_products)
+    plans = [
+        (
+            product,
+            product.chunks.delete_plan(
+                pattern=pattern,
+                before=before_dt,
+                after=after_dt,
+                time_overlaps=time_range_dt,
+                chunk_type=chunk_type,
+                meta=meta,
+                include_metadata=include_metadata,
+            ),
+        )
+        for product in products
+    ]
+    planned = [(product, plan) for product, plan in plans if plan.count]
 
     if not planned:
         click.echo(
@@ -277,71 +240,67 @@ def delete_cmd(
         )
         return
 
-    def display(product: BoundProduct) -> str:
-        return f"{product.label} ({product.uri.to_str()})" if all_products else product.label
+    def display(product: Product) -> str:
+        uri = product.identity.product_uri
+        return f"{product.label} ({uri.to_str()})" if all_products else product.label
 
-    summary = DeletionPlan(
-        chunks=[chunk for _product, plan in planned for chunk in plan.chunks],
-        total_size=sum(plan.total_size for _product, plan in planned),
-        products_affected={display(product) for product, _plan in planned},
-        manifest_files=set(),
-    )
     if (
         not yes_i_really_mean_it
         and not dry_run
-        and not confirm_deletion(summary, manifest_only=manifest_only, storage_only=storage_only)
+        and not confirm_deletion(
+            count=sum(plan.count for _product, plan in planned),
+            total_size=sum(plan.total_size for _product, plan in planned),
+            products_affected={display(product) for product, _plan in planned},
+            manifest_only=manifest_only,
+            storage_only=storage_only,
+        )
     ):
         click.echo("Aborted.")
         return
 
-    result: dict[str, Any] = dict.fromkeys(_COUNTS, 0) | {key: [] for key in _LISTS}
-    for product, plan in planned:
-        # The filesystem bound to the product deletes its objects; no [storage] base is used.
-        outcome = product.manager.execute_deletion(
-            plan,
-            delete_storage=not manifest_only,
-            delete_manifest=not storage_only,
-            storage_config=None,
-            dry_run=dry_run,
-        )
-        for key in _COUNTS:
-            result[key] += outcome.get(key, 0)
-        for key in _LISTS:
-            result[key].extend(outcome.get(key, []))
-        if outcome.get("products_affected"):
-            result["products"].append(display(product))
-
     if dry_run:
+        # The plans hold the whole preview; a dry run touches no store again.
         click.echo("\nDRY RUN - Would delete:")
-        click.echo(f"  Chunks: {result['would_delete_chunks']:,}")
-        bytes_count = result["would_delete_size_bytes"]
-        if bytes_count > 0:
-            size_mb = bytes_count / (1024 * 1024)
-            size_gb = bytes_count / (1024 * 1024 * 1024)
-            click.echo(f"  Size: {size_gb:.1f} GB" if size_gb >= 1 else f"  Size: {size_mb:.1f} MB")
-        if result["products"]:
-            click.echo(f"  Products: {', '.join(result['products'])}")
+        click.echo(f"  Chunks: {sum(plan.count for _product, plan in planned):,}")
+        _echo_size("  Size: ", sum(plan.total_size for _product, plan in planned))
+        click.echo(f"  Products: {', '.join(display(product) for product, _plan in planned)}")
         if not manifest_only:
-            _echo_records_without_storage(result["records_without_storage"])
+            _echo_records_without_storage(
+                sum(plan.records_without_storage for _product, plan in planned)
+            )
         return
 
-    click.echo(f"\nDeleted {result['deleted_chunks']:,} chunks")
-    bytes_count = result["deleted_size_bytes"]
-    if bytes_count > 0:
-        size_mb = bytes_count / (1024 * 1024)
-        size_gb = bytes_count / (1024 * 1024 * 1024)
-        click.echo(f"Size: {size_gb:.1f} GB" if size_gb >= 1 else f"Size: {size_mb:.1f} MB")
-    if not manifest_only:
-        _echo_records_without_storage(result["records_without_storage"])
+    results: list[ChunkDeletionResult] = []
+    try:
+        for product, plan in planned:
+            results.append(
+                product.chunks.delete(plan, manifest_only=manifest_only, storage_only=storage_only)
+            )
+    except Exception:
+        # A refusal at a later product leaves the earlier ones deleted: say what they lost.
+        if results:
+            _echo_deletion_summary(results, manifest_only=manifest_only)
+        raise
+    _echo_deletion_summary(results, manifest_only=manifest_only)
 
-    if result["storage_errors"]:
-        click.echo(f"\nStorage errors: {len(result['storage_errors'])}")
-        for error in result["storage_errors"][:5]:
+
+def _echo_deletion_summary(results: Sequence[ChunkDeletionResult], *, manifest_only: bool) -> None:
+    """Print what the finished deletions removed, and the errors they met."""
+    click.echo(f"\nDeleted {sum(r.deleted_chunks for r in results):,} chunks")
+    _echo_size("Size: ", sum(r.deleted_size_bytes for r in results))
+    if not manifest_only:
+        _echo_records_without_storage(sum(r.records_without_storage for r in results))
+
+    storage_errors = [error for r in results for error in r.storage_errors]
+    if storage_errors:
+        click.echo(f"\nStorage errors: {len(storage_errors)}")
+        for error in storage_errors[:5]:
             click.echo(f"  - {error}")
 
-    if result["manifest_errors"]:
-        click.echo(f"\nManifest errors: {len(result['manifest_errors'])}")
-        for error in result["manifest_errors"]:
+    manifest_errors = [error for r in results for error in r.manifest_errors]
+    if manifest_errors:
+        click.echo(f"\nManifest errors: {len(manifest_errors)}")
+        for error in manifest_errors:
             click.echo(f"  - {error}")
 
 
@@ -412,86 +371,79 @@ def delete_span_cmd(
     removes data written as part of a particular ingestion span or run.
     CAUTION: data removed from storage cannot be recovered -- use --dry-run
     first"""
-    product = target_product(ctx, workspace, target)
-    manager, product_name = product.manager, product.label
-    meta = parse_meta_filters(meta_filters) if meta_filters else {}
-    if run_id:
-        meta["run_id"] = run_id
-    if batch_id:
-        meta["batch_id"] = batch_id
-    if group_name:
-        meta["group"] = group_name
-
-    spans = manager.list_chunks(
-        product=product_name,
-        chunk_type="span",
-        meta=meta or None,
+    # An empty value, such as an unset shell variable, must not select every span.
+    for flag, value in (("--run-id", run_id), ("--batch-id", batch_id), ("--group", group_name)):
+        if value is not None and not value.strip():
+            raise click.UsageError(
+                f"{flag} is empty. Give it a value, or leave the option out to select every span."
+            )
+    product = target_product(ctx, target)
+    plan = product.chunks.delete_span_plan(
+        run_id=run_id,
+        batch_id=batch_id,
+        group=group_name,
+        meta=parse_meta_filters(meta_filters) if meta_filters else None,
         include_replaced=include_replaced,
     )
 
-    if not spans:
+    if not plan.count:
         click.echo("No span records found matching criteria.")
         return
 
     if not yes_i_really_mean_it and not dry_run:
         click.echo(
-            f"About to delete chunks for {len(spans):,} span records (product={product_name})."
+            f"About to delete chunks for {plan.count:,} span records (product={product.label})."
         )
         if not click.confirm("Continue?"):
             click.echo("Aborted.")
             return
 
     try:
-        result = manager.delete_spans(
-            spans,
-            dry_run=dry_run,
+        result = product.chunks.delete_span(
+            plan,
+            time_dim=time_dim,
             force=force,
             yes_i_really_mean_it=yes_i_really_mean_it,
-            update_manifest=not dry_run,
-            update_state=not dry_run,
-            time_dim_name=time_dim,
+            dry_run=dry_run,
         )
     except ValueError as exc:
         raise click.ClickException(render(exc)) from exc
 
     if dry_run:
-        if result.get("region_filled_spans", 0):
+        if result.region_filled_spans:
             click.echo(
-                f"DRY RUN: would NaN-fill {result.get('region_filled_spans', 0):,} spans "
-                f"and delete {result.get('deleted_keys', 0):,} chunk keys from storage"
+                f"DRY RUN: would NaN-fill {result.region_filled_spans:,} spans "
+                f"and delete {result.deleted_keys:,} chunk keys from storage"
             )
         else:
             click.echo(
-                f"DRY RUN: would delete {result.get('deleted_keys', 0):,} chunk keys from storage "
-                f"across {result.get('deleted_spans', 0):,} spans"
+                f"DRY RUN: would delete {result.deleted_keys:,} chunk keys from storage "
+                f"across {result.deleted_spans:,} spans"
             )
     else:
-        if result.get("region_filled_spans", 0):
+        if result.region_filled_spans:
             click.echo(
-                f"NaN-filled {result.get('region_filled_spans', 0):,} spans and deleted "
-                f"{result.get('deleted_keys', 0):,} chunk keys from storage"
+                f"NaN-filled {result.region_filled_spans:,} spans and deleted "
+                f"{result.deleted_keys:,} chunk keys from storage"
             )
         else:
             click.echo(
-                f"Deleted {result.get('deleted_keys', 0):,} chunk keys from storage across "
-                f"{result.get('deleted_spans', 0):,} spans"
+                f"Deleted {result.deleted_keys:,} chunk keys from storage across "
+                f"{result.deleted_spans:,} spans"
             )
 
-    warnings_out = result.get("warnings") or []
-    if warnings_out:
-        click.echo(f"\nWarnings: {len(warnings_out)}")
-        for w in warnings_out[:10]:
+    if result.warnings:
+        click.echo(f"\nWarnings: {len(result.warnings)}")
+        for w in result.warnings[:10]:
             click.echo(f"  - {render(w)}")
 
-    collateral = result.get("collateral_spans") or []
-    if collateral and not dry_run:
-        click.echo(f"\nCollateral spans marked replaced: {len(collateral)}")
-        for key in collateral[:10]:
+    if result.collateral_spans and not dry_run:
+        click.echo(f"\nCollateral spans marked replaced: {len(result.collateral_spans)}")
+        for key in result.collateral_spans[:10]:
             click.echo(f"  - {key}")
 
-    errors = result.get("errors") or []
-    if errors:
-        click.echo(f"\nErrors: {len(errors)}")
-        for err in errors[:10]:
+    if result.errors:
+        click.echo(f"\nErrors: {len(result.errors)}")
+        for err in result.errors[:10]:
             click.echo(f"  - {render(err)}")
         raise click.exceptions.Exit(ExitCode.CHECK_FAILED)

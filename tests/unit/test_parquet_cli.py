@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from firecube.cli.parquet import _list_parquet_files
+from firecube._api.parquet import _list_parquet_files
 from firecube.core.storage.uri import StorageUri
 
 
@@ -31,7 +31,7 @@ class _FakeFs:
     def isdir(self, uri: StorageUri) -> bool:
         return uri in self._directories
 
-    def find(self, uri: StorageUri) -> list[StorageUri]:
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
         prefix = f"{uri.path.rstrip('/')}/"
         return sorted(
             (entry for entry in self._files if entry.path.startswith(prefix)),
@@ -42,6 +42,9 @@ class _FakeFs:
         raise NotImplementedError
 
     def read_bytes(self, uri: StorageUri) -> bytes:
+        raise NotImplementedError
+
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
         raise NotImplementedError
 
     def rm(self, uri: StorageUri, recursive: bool = False) -> None:

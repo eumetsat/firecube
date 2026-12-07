@@ -15,7 +15,11 @@
 """Architecture constraint tests: Core Independence.
 
 Enforces:
-1. `firecube.core` must NOT import `firecube.ingestor` or `firecube.plugins`.
+1. `firecube.core` must NOT import `firecube.ingestor`, `firecube.maintenance` or `firecube.plugins`.
+2. `firecube.core` must NOT import `firecube._api` or `firecube.cli`: the public
+   `Product` class and the command line sit above core. This module enforces the
+   `firecube._api` half. The `firecube.cli` half is enforced by
+   `test_cli_boundary.py::test_no_firecube_cli_import_below_cli`.
 """
 
 import ast
@@ -44,6 +48,47 @@ def get_imports(file_path: Path) -> list[str]:
     return imports
 
 
+def get_product_imports(file_path: Path) -> list[str]:
+    """Return the imports of a file that reach `firecube._api`, in every form.
+
+    Relative imports are resolved against the package of the file (its directory, for
+    a plain module and for an `__init__.py` alike). `from firecube import _product`
+    and `from .. import _product` count. `firecube._apis` does not.
+    """
+    try:
+        tree = ast.parse(file_path.read_text())
+    except SyntaxError:
+        return []
+
+    package = ["firecube", *file_path.relative_to(PROJECT_ROOT / "src" / "firecube").parent.parts]
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - (node.level - 1)] if node.level else []
+            base = [*base, *(node.module.split(".") if node.module else [])]
+            names = [".".join(base)] + [".".join([*base, alias.name]) for alias in node.names]
+        else:
+            continue
+        found.extend(n for n in names if n == "firecube._api" or n.startswith("firecube._api."))
+    return found
+
+
+def test_core_does_not_import_product():
+    """Ensure no core module imports `firecube._api`."""
+    core_dir = PROJECT_ROOT / "src" / "firecube" / "core"
+
+    offenders = [
+        f"{path.relative_to(PROJECT_ROOT)}: imports {imp}"
+        for path in sorted(core_dir.rglob("*.py"))
+        if "tests" not in path.parts
+        for imp in get_product_imports(path)
+    ]
+
+    assert offenders == []
+
+
 def test_core_independence():
     """Ensure firecube.core does not depend on ingestor or plugins."""
     core_dir = PROJECT_ROOT / "src" / "firecube" / "core"
@@ -60,13 +105,16 @@ def test_core_independence():
             ) and imp.startswith("firecube.ingestor"):
                 pytest.fail(f"Layer violation in {path.relative_to(PROJECT_ROOT)}: imports {imp}")
 
+            if imp.startswith("firecube.maintenance"):
+                pytest.fail(f"Layer violation in {path.relative_to(PROJECT_ROOT)}: imports {imp}")
+
             if imp.startswith("firecube.plugins"):
                 pytest.fail(f"Layer violation in {path.relative_to(PROJECT_ROOT)}: imports {imp}")
             if imp.split(".")[0] == "click":
                 pytest.fail(f"Click violation in {path.relative_to(PROJECT_ROOT)}: imports {imp}")
 
             # Strict API usage check
-            if "register_ingestor" in imp and "firecube.sdk" not in imp:
+            if "register_ingestor" in imp and "firecube.plugin_sdk" not in imp:
                 pytest.fail(
-                    f"API violation in {path.relative_to(PROJECT_ROOT)}: imports register_ingestor from {imp}. Must use firecube.sdk."
+                    f"API violation in {path.relative_to(PROJECT_ROOT)}: imports register_ingestor from {imp}. Must use firecube.plugin_sdk."
                 )

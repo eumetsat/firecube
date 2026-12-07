@@ -23,7 +23,8 @@ never a chunk. Layout below .firecube/metadata/:
   refs/latest.json          the id of the newest record, published last
 
 Blobs, manifests and records are created once and never rewritten. Records and
-refs name other files by id, never by an absolute path. Only the ChunkManager
+refs name other files by id, never by an absolute path. A record may name a digest
+inventory under .firecube/releases/inventories/, taken with it. Only the ChunkManager
 facade writes through the functions here; read-only previews also call
 `latest_snapshot_id` and `plan_snapshot`. `take_snapshot_for_product` takes or
 previews a snapshot of an open product; callers use it rather than the pieces.
@@ -32,10 +33,10 @@ previews a snapshot of an open product; callers use it rather than the pieces.
 from __future__ import annotations
 
 import json
-import posixpath
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast, overload
 
 from firecube.core.controlplane._content_addressed import (
@@ -47,21 +48,24 @@ from firecube.core.controlplane._content_addressed import (
     sha256_hex,
 )
 from firecube.core.controlplane.product_label import check_product_label
+from firecube.core.controlplane.snapshot_diff import NodeDiff as NodeDiff
+from firecube.core.controlplane.snapshot_diff import SnapshotDiff as SnapshotDiff
+from firecube.core.controlplane.snapshot_diff import diff_snapshots as diff_snapshots
+from firecube.core.controlplane.snapshot_inventory import take_paired_inventory
 from firecube.core.controlplane.types import (
+    BLOB_ALGORITHM,
     CONTROL_DIRNAME,
     METADATA_DIRNAME,
+    Inventory,
     canonical_json_bytes,
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError
 from firecube.core.filesystem.protocol import StorageFilesystemFull
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.metadata_documents import (
-    ABSENT,
     MetadataDocument,
     MetadataDocumentKind,
-    NodeView,
     enumerate_metadata_documents,
-    parse_node_document,
 )
 
 if TYPE_CHECKING:
@@ -76,13 +80,11 @@ CONSISTENCY_OBSERVATION: Final = "observation"
 CONSISTENCY_COHERENT: Final = "coherent"
 
 BLOBS_DIRNAME: Final = "blobs"
-BLOB_ALGORITHM: Final = "sha256"
 MANIFESTS_DIRNAME: Final = "manifests"
 RECORDS_DIRNAME: Final = "records"
 REFS_DIRNAME: Final = "refs"
 LATEST_REF_FILENAME: Final = "latest.json"
 
-_DIGEST_PREFIX: Final = f"{BLOB_ALGORITHM}:"
 _CONSISTENCIES: Final = frozenset({CONSISTENCY_OBSERVATION, CONSISTENCY_COHERENT})
 _CONTROL_KINDS: Final = frozenset(
     {
@@ -91,20 +93,6 @@ _CONTROL_KINDS: Final = frozenset(
         MetadataDocumentKind.FIRECUBE_SLOT_INDEX,
     }
 )
-_NODE_DOCUMENT_KINDS: Final = frozenset(
-    {
-        MetadataDocumentKind.V3_GROUP,
-        MetadataDocumentKind.V3_ARRAY,
-        MetadataDocumentKind.V3_UNPARSED,
-        MetadataDocumentKind.V2_GROUP,
-        MetadataDocumentKind.V2_ARRAY,
-        MetadataDocumentKind.V2_ATTRS,
-    }
-)
-_V3_NODE: Final = "zarr.json"
-_V2_ARRAY: Final = ".zarray"
-_V2_GROUP: Final = ".zgroup"
-_V2_ATTRS: Final = ".zattrs"
 _INCLUDED_KINDS: Final = tuple(sorted(kind.value for kind in MetadataDocumentKind))
 
 
@@ -138,6 +126,8 @@ class SnapshotRecord:
         taken_at: Unix time in seconds when capture started.
         consistency: ``observation`` or ``coherent``.
         included_kinds: The document kinds the capture reads.
+        inventory: The id of the digest inventory taken with the snapshot, or ``None``
+            when the snapshot has none.
     """
 
     snapshot_id: str
@@ -148,6 +138,7 @@ class SnapshotRecord:
     taken_at: float
     consistency: SnapshotConsistency
     included_kinds: tuple[str, ...]
+    inventory: str | None = None
 
 
 @dataclass(frozen=True)
@@ -161,56 +152,6 @@ class Snapshot:
 
     record: SnapshotRecord
     documents: tuple[ManifestEntry, ...]
-
-
-@dataclass(frozen=True)
-class NodeDiff:
-    """The parsed differences of one Zarr node between two snapshots.
-
-    A pair holds the before and the after value. ``ABSENT`` marks a key one side lacks.
-
-    Attributes:
-        path: Node path, ``""`` for the root.
-        attributes_added: Attributes only the after side holds.
-        attributes_removed: Attributes only the before side holds.
-        attributes_changed: Attributes both sides hold with different JSON values.
-        dimension_names: The changed dimension names, or ``None`` when equal.
-        fill_value: The changed fill value, or ``None`` when equal.
-        physical: The changed storage keys.
-        extensions: The changed keys outside the core keys of the format.
-    """
-
-    path: str
-    attributes_added: Mapping[str, Any]
-    attributes_removed: Mapping[str, Any]
-    attributes_changed: Mapping[str, tuple[Any, Any]]
-    dimension_names: tuple[Any, Any] | None
-    fill_value: tuple[Any, Any] | None
-    physical: Mapping[str, tuple[Any, Any]]
-    extensions: Mapping[str, tuple[Any, Any]]
-
-
-@dataclass(frozen=True)
-class SnapshotDiff:
-    """The differences between two snapshots.
-
-    Attributes:
-        before: The id of the earlier snapshot.
-        after: The id of the later snapshot.
-        added: Paths only the after snapshot holds.
-        removed: Paths only the before snapshot holds.
-        changed: Paths both hold with different bytes.
-        nodes: The parsed differences of nodes present on both sides, sorted by path.
-        unparsed: Changed document paths whose node does not parse; they keep the path-level diff.
-    """
-
-    before: str
-    after: str
-    added: tuple[str, ...]
-    removed: tuple[str, ...]
-    changed: tuple[str, ...]
-    nodes: tuple[NodeDiff, ...]
-    unparsed: tuple[str, ...]
 
 
 def metadata_root(product_root: StorageUri) -> StorageUri:
@@ -314,6 +255,8 @@ class SnapshotPlan:
         blobs: The number of distinct document contents; an existing blob is not rewritten.
         manifest_recorded: Whether a recorded snapshot names the manifest already, so
             no blob and no manifest would be written.
+        inventory_objects: The number of objects the digest inventory would list, or
+            ``None`` when the snapshot takes no inventory.
     """
 
     parent: str | None
@@ -321,6 +264,7 @@ class SnapshotPlan:
     documents: int
     blobs: int
     manifest_recorded: bool
+    inventory_objects: int | None = None
 
 
 def latest_snapshot_id(fs: StorageFilesystemFull, product_root: StorageUri) -> str | None:
@@ -340,10 +284,12 @@ def plan_snapshot(
     documents: Sequence[MetadataDocument],
     *,
     records: Iterable[SnapshotRecord],
+    inventory: Inventory | None = None,
 ) -> SnapshotPlan:
     """Plan a snapshot of *documents* against the recorded *records*; write nothing.
 
     *documents* are the captured documents, as `captured_documents` returns them.
+    *inventory*, when given, is the digest inventory the snapshot would write.
 
     Raises:
         ControlPlaneCorruptionError: ``refs/latest.json`` does not parse or names no id.
@@ -356,6 +302,7 @@ def plan_snapshot(
         documents=len(documents),
         blobs=len({document.digest for document in documents}),
         manifest_recorded=any(record.manifest == manifest_id for record in records),
+        inventory_objects=None if inventory is None else len(inventory.objects),
     )
 
 
@@ -380,6 +327,7 @@ def take_snapshot_for_product(
     dry_run: Literal[False] = ...,
     trigger: str,
     consistency: SnapshotConsistency,
+    inventory: bool = ...,
 ) -> SnapshotRecord: ...
 
 
@@ -390,6 +338,7 @@ def take_snapshot_for_product(
     dry_run: Literal[True],
     trigger: str,
     consistency: SnapshotConsistency,
+    inventory: bool = ...,
 ) -> SnapshotPreview: ...
 
 
@@ -399,6 +348,7 @@ def take_snapshot_for_product(
     dry_run: bool = False,
     trigger: str,
     consistency: SnapshotConsistency,
+    inventory: bool = False,
 ) -> SnapshotRecord | SnapshotPreview:
     """Snapshot the metadata documents of an open product, or preview the snapshot.
 
@@ -412,6 +362,8 @@ def take_snapshot_for_product(
         trigger: Why the snapshot is taken; a non-empty string stored in the record.
         consistency: ``observation``; a ``coherent`` snapshot needs a run id and is
             refused here.
+        inventory: Also take a digest inventory, hashing every object in blocks, and name it
+            in the record. It is exact only while no other writer runs. A dry run hashes too.
 
     Returns:
         The new `SnapshotRecord`, or the `SnapshotPreview` of a dry run.
@@ -419,7 +371,8 @@ def take_snapshot_for_product(
     Raises:
         ValueError: *trigger* is empty, or *consistency* does not fit a snapshot with no run id.
         ProductLabelMismatchError: The store records another label.
-        ManifestError: The label stamp, a run or claim record cannot be read.
+        ManifestError: The label stamp, a run or claim record cannot be read, or the
+            inventory is refused as `take_paired_inventory` refuses it. Nothing is written.
         ControlPlaneCorruptionError: ``refs/latest.json`` does not parse.
     """
     _check_take(run_id=None, trigger=trigger, consistency=consistency)
@@ -428,13 +381,22 @@ def take_snapshot_for_product(
     manager = product.manager
     if not dry_run:
         return manager.take_snapshot(
-            product.label, run_id=None, trigger=trigger, consistency=consistency
+            product.label,
+            run_id=None,
+            trigger=trigger,
+            consistency=consistency,
+            inventory=inventory,
         )
+    capture = partial(manager.enumerate_metadata_documents, product.label)
+    documents = capture()
+    take = partial(manager.take_digest_inventory, product.label)
+    taken = take_paired_inventory(documents, take, capture) if inventory else None
     plan = plan_snapshot(
         fs,
         product.identity.product_uri,
-        manager.enumerate_metadata_documents(product.label),
+        documents,
         records=manager.list_snapshots(product.label),
+        inventory=taken,
     )
     return SnapshotPreview(plan=plan, label_recorded=stamped is not None)
 
@@ -470,22 +432,37 @@ def take_snapshot(
     trigger: str,
     consistency: SnapshotConsistency,
     verify_holder: Callable[[], None],
+    take_inventory: Callable[[], Inventory] | None = None,
+    write_inventory: Callable[[Inventory], str] | None = None,
 ) -> SnapshotRecord:
     """Capture the store's metadata documents and publish a new record as ``refs/latest.json``.
 
     A coherent snapshot calls *verify_holder* before and after the capture, so a refusal
     writes nothing. Blobs and a manifest that already exist are not rewritten.
 
+    *take_inventory* pairs an inventory with the capture, as `take_paired_inventory` does,
+    before the second holder check. *write_inventory* writes it before the record names it.
+
     Raises:
-        ValueError: The arguments do not fit *consistency*.
+        ValueError: The arguments do not fit *consistency*, or one inventory callable comes alone.
+        ManifestError: The inventory is refused; nothing is written.
         ControlPlaneCorruptionError: ``refs/latest.json`` does not parse; nothing is written.
     """
+    if (take_inventory is None) != (write_inventory is None):
+        raise ValueError("take_inventory and write_inventory are given together or not at all")
     _check_take(run_id=run_id, trigger=trigger, consistency=consistency)
     coherent = consistency == CONSISTENCY_COHERENT
     if coherent:
         verify_holder()
     taken_at = time.time()
     documents = captured_documents(enumerate_metadata_documents(fs, product_root))
+    inventory = None
+    if take_inventory is not None:
+        inventory = take_paired_inventory(
+            documents,
+            take_inventory,
+            lambda: captured_documents(enumerate_metadata_documents(fs, product_root)),
+        )
     if coherent:
         verify_holder()
 
@@ -510,6 +487,8 @@ def take_snapshot(
         "consistency": consistency,
         "scope": {"included_kinds": list(_INCLUDED_KINDS)},
     }
+    if inventory is not None and write_inventory is not None:
+        payload["inventory"] = write_inventory(inventory)
     record_raw = canonical_json_bytes(payload)
     snapshot_id = sha256_hex(record_raw)
     create(fs, _record_uri(root, snapshot_id), record_raw)
@@ -527,6 +506,10 @@ def _record_from_payload(
         consistency = payload["consistency"]
         if consistency not in _CONSISTENCIES:
             raise ValueError(f"consistency {consistency!r}")
+        # Only an absent key means no inventory; a present value must be an id.
+        inventory = None
+        if "inventory" in payload:
+            inventory = require_id(payload["inventory"], what="inventory")
         return SnapshotRecord(
             snapshot_id=snapshot_id,
             parent=None if parent is None else require_id(parent, what="snapshot"),
@@ -536,6 +519,7 @@ def _record_from_payload(
             taken_at=float(payload["taken_at"]),
             consistency=consistency,
             included_kinds=tuple(str(kind) for kind in payload["scope"]["included_kinds"]),
+            inventory=inventory,
         )
     except (KeyError, TypeError, ValueError, ManifestError) as exc:
         raise ControlPlaneCorruptionError(
@@ -614,134 +598,3 @@ def list_records(fs: StorageFilesystemFull, root: StorageUri) -> list[SnapshotRe
         if suffix == "json" and HEX_ID.fullmatch(stem):
             records.append(read_record(fs, root, stem))
     return sorted(records, key=lambda record: (record.taken_at, record.snapshot_id))
-
-
-def _blob_id(entry: ManifestEntry) -> str:
-    if not entry.digest.startswith(_DIGEST_PREFIX):
-        raise ControlPlaneCorruptionError(
-            f"manifest entry {entry.path} has digest {entry.digest!r}"
-        )
-    return entry.digest[len(_DIGEST_PREFIX) :]
-
-
-def _json_equal(before: Any, after: Any) -> bool:
-    if before is ABSENT or after is ABSENT:
-        return before is after
-    return canonical_json_bytes({"value": before}) == canonical_json_bytes({"value": after})
-
-
-def _changed_keys(
-    before: Mapping[str, Any], after: Mapping[str, Any]
-) -> dict[str, tuple[Any, Any]]:
-    changed: dict[str, tuple[Any, Any]] = {}
-    for key in sorted({*before, *after}):
-        old, new = before.get(key, ABSENT), after.get(key, ABSENT)
-        if not _json_equal(old, new):
-            changed[key] = (old, new)
-    return changed
-
-
-def _attribute_map(view: NodeView) -> Mapping[str, Any]:
-    if view.attributes is ABSENT:
-        return {}
-    if not isinstance(view.attributes, dict):
-        raise ValueError(f"the attributes of node {view.path!r} are not a JSON object")
-    return view.attributes
-
-
-def _facet(before: Any, after: Any) -> tuple[Any, Any] | None:
-    return None if _json_equal(before, after) else (before, after)
-
-
-def _node_diff(before: NodeView, after: NodeView) -> NodeDiff | None:
-    old_attrs, new_attrs = _attribute_map(before), _attribute_map(after)
-    changed = _changed_keys(old_attrs, new_attrs)
-    diff = NodeDiff(
-        path=after.path,
-        attributes_added={k: new for k, (old, new) in changed.items() if old is ABSENT},
-        attributes_removed={k: old for k, (old, new) in changed.items() if new is ABSENT},
-        attributes_changed={
-            k: (old, new)
-            for k, (old, new) in changed.items()
-            if old is not ABSENT and new is not ABSENT
-        },
-        dimension_names=_facet(before.dimension_names, after.dimension_names),
-        fill_value=_facet(before.fill_value, after.fill_value),
-        physical=_changed_keys(before.physical, after.physical),
-        extensions=_changed_keys(before.extensions, after.extensions),
-    )
-    facets = (diff.dimension_names, diff.fill_value)
-    if not changed and facets == (None, None) and not (diff.physical or diff.extensions):
-        return None
-    return diff
-
-
-def _nodes(entries: Iterable[ManifestEntry]) -> dict[str, dict[str, ManifestEntry]]:
-    nodes: dict[str, dict[str, ManifestEntry]] = {}
-    for entry in entries:
-        if entry.kind in _NODE_DOCUMENT_KINDS:
-            node = nodes.setdefault(posixpath.dirname(entry.path), {})
-            node[posixpath.basename(entry.path)] = entry
-    return nodes
-
-
-def _entry_digest(entry: ManifestEntry | None) -> str | None:
-    return None if entry is None else entry.digest
-
-
-def _view(node: Mapping[str, ManifestEntry], read: Callable[[str], bytes]) -> NodeView:
-    """Parse a node from its captured documents; raise ``ValueError`` when it does not parse."""
-
-    def document(entry: ManifestEntry) -> MetadataDocument:
-        raw = read(_blob_id(entry))
-        return MetadataDocument(path=entry.path, kind=entry.kind, raw=raw, digest=entry.digest)
-
-    primary = node.get(_V3_NODE) or node.get(_V2_ARRAY) or node.get(_V2_GROUP)
-    if primary is None:
-        raise ValueError("the node has no node document")
-    v2 = primary.kind in {MetadataDocumentKind.V2_ARRAY, MetadataDocumentKind.V2_GROUP}
-    attrs = node.get(_V2_ATTRS) if v2 else None
-    return parse_node_document(document(primary), attrs=None if attrs is None else document(attrs))
-
-
-def diff_snapshots(before: Snapshot, after: Snapshot, read: Callable[[str], bytes]) -> SnapshotDiff:
-    """Diff two snapshots by path, then parse each node whose documents changed.
-
-    *read* returns a blob's bytes by id. A node that does not parse on either side
-    keeps only its path-level diff, listed under ``unparsed``.
-    """
-    old = {entry.path: entry for entry in before.documents}
-    new = {entry.path: entry for entry in after.documents}
-    changed = sorted(
-        path for path in old.keys() & new.keys() if old[path].digest != new[path].digest
-    )
-
-    old_nodes, new_nodes = _nodes(before.documents), _nodes(after.documents)
-    nodes: list[NodeDiff] = []
-    unparsed: list[str] = []
-    for node_path in sorted(old_nodes.keys() & new_nodes.keys()):
-        old_node, new_node = old_nodes[node_path], new_nodes[node_path]
-        touched = sorted(
-            posixpath.join(node_path, name)
-            for name in old_node.keys() | new_node.keys()
-            if _entry_digest(old_node.get(name)) != _entry_digest(new_node.get(name))
-        )
-        if not touched:
-            continue
-        try:
-            diff = _node_diff(_view(old_node, read), _view(new_node, read))
-        except (ValueError, RecursionError):
-            unparsed.extend(touched)
-            continue
-        if diff is not None:
-            nodes.append(diff)
-
-    return SnapshotDiff(
-        before=before.record.snapshot_id,
-        after=after.record.snapshot_id,
-        added=tuple(sorted(new.keys() - old.keys())),
-        removed=tuple(sorted(old.keys() - new.keys())),
-        changed=tuple(changed),
-        nodes=tuple(nodes),
-        unparsed=tuple(unparsed),
-    )

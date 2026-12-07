@@ -51,8 +51,8 @@ import pytest
 from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
+    RUN_EVENT_SCHEMA_VERSION,
     RUNS_DIRNAME,
-    SCHEMA_VERSION,
 )
 from firecube.core.errors import ControlPlaneCorruptionError
 from tests.helpers.storage import make_test_binding
@@ -64,7 +64,7 @@ _GROUP = "F024"
 _TIME_MIN = "2024-01-01T00:00:00"
 _TIME_MAX = "2024-01-02T00:00:00"
 _WRITER_THREAD_COUNT = 8
-"""Number of writer threads (must be >= 8 per TODO §14 point 3)."""
+"""Number of writer threads (at least 8)."""
 
 _SPANS_PER_WRITER = 18
 """Spans recorded by each writer thread. With the run_started and
@@ -141,7 +141,7 @@ def _run_writer(
             outcome.events_recorded += 1
             for span_index in range(_SPANS_PER_WRITER):
                 # Per-writer group name keeps span keys unique across threads
-                # so the active-span dedupe in ``list_chunks`` never collapses
+                # so the active-span dedupe in ``list_spans`` never collapses
                 # spans from different writers.
                 group_name = f"{_GROUP}-{run_id}-{span_index:02d}"
                 manager.record_span(
@@ -262,9 +262,9 @@ def _parse_wal_events(tmp_path: Path) -> list[dict[str, Any]]:
                 raise AssertionError(
                     f"WAL segment {path} contains malformed JSON at line {line_no}: {exc}"
                 ) from exc
-            assert event.get("schema_version") == SCHEMA_VERSION, (
+            assert event.get("schema_version") == RUN_EVENT_SCHEMA_VERSION, (
                 f"WAL event in {path}:{line_no} has unexpected schema_version "
-                f"{event.get('schema_version')!r}; expected {SCHEMA_VERSION!r}"
+                f"{event.get('schema_version')!r}; expected {RUN_EVENT_SCHEMA_VERSION!r}"
             )
             events.append(event)
     return events
@@ -320,14 +320,16 @@ def _span_keyset(spans: list[Any]) -> set[tuple[str, str]]:
 
 
 def _collect_live_projection(tmp_path: Path) -> tuple[list[Any], list[Any]]:
-    """Read live ``list_runs`` + ``list_chunks`` via a fresh ChunkManager."""
+    """Read live ``list_runs`` + ``list_spans`` via a fresh ChunkManager."""
     verifier = ChunkManager(
         binding=make_test_binding(tmp_path, product=_PRODUCT),
         workspace=tmp_path / "workspace-verify-live",
     )
     try:
         runs = verifier.list_runs(product=_PRODUCT)
-        spans = verifier.list_chunks(product=_PRODUCT, chunk_type="span", include_replaced=True)
+        spans = list(
+            verifier.list_spans(product=_PRODUCT, chunk_type="span", include_replaced=True)
+        )
         return runs, spans
     finally:
         verifier.close()
@@ -339,7 +341,9 @@ def _collect_snapshot_projection(tmp_path: Path) -> list[Any]:
         workspace=tmp_path / "workspace-verify-snapshot",
     )
     try:
-        return verifier.list_chunks(product=_PRODUCT, chunk_type="span", include_replaced=False)
+        return list(
+            verifier.list_spans(product=_PRODUCT, chunk_type="span", include_replaced=False)
+        )
     finally:
         verifier.close()
 
@@ -389,13 +393,13 @@ def _span_keyset_with_dupes(spans: list[Any]) -> list[tuple[str, str]]:
     ]
 
 
-def _rebuild_compact(tmp_path: Path) -> dict[str, Any]:
+def _write_checkpoint(tmp_path: Path) -> None:
     rebuilder = ChunkManager(
         binding=make_test_binding(tmp_path, product=_PRODUCT),
         workspace=tmp_path / "workspace-rebuild",
     )
     try:
-        return rebuilder.rebuild_compact(_PRODUCT)
+        rebuilder.write_checkpoint(_PRODUCT)
     finally:
         rebuilder.close()
 
@@ -404,13 +408,14 @@ def _assert_snapshot_rebuild_matches_live(
     tmp_path: Path,
     live_spans: list[Any],
 ) -> None:
-    """rebuild_compact, then re-read; the snapshot must mirror the live WAL projection."""
-    rebuild_result = _rebuild_compact(tmp_path)
-    expected_records = _WRITER_THREAD_COUNT * (1 + _SPANS_PER_WRITER)
-    assert rebuild_result.get("records") == expected_records, (
-        f"rebuild_compact reported {rebuild_result.get('records')!r} records; "
-        f"expected {expected_records} "
-        f"({_WRITER_THREAD_COUNT} run records + {_WRITER_THREAD_COUNT * _SPANS_PER_WRITER} span records)"
+    """write_checkpoint, then re-read; the answers must mirror the live projection."""
+    _write_checkpoint(tmp_path)
+    hint = tmp_path / _PRODUCT / ".firecube" / "checkpoint" / "_hint.json"
+    assert hint.is_file(), "write_checkpoint wrote no checkpoint/_hint.json"
+    numbers = sorted(int(p.stem) for p in (hint.parent.parent / "ledger").glob("*/*.json"))
+    assert numbers == list(range(1, _WRITER_THREAD_COUNT + 1)), "one number per run, no gap"
+    assert json.loads(hint.read_text())["N"] == _WRITER_THREAD_COUNT, (
+        "checkpoint is not at the head"
     )
 
     snapshot_spans = _collect_snapshot_projection(tmp_path)
@@ -534,7 +539,7 @@ def test_torn_wal_segment_raises_controlplane_corruption_error(
     )
     try:
         with pytest.raises(ControlPlaneCorruptionError) as exc_info:
-            verifier.list_chunks(product=_PRODUCT, include_replaced=True)
+            verifier.list_spans(product=_PRODUCT, include_replaced=True)
         message = str(exc_info.value)
         assert "Corrupt WAL event" in message, (
             f"Expected 'Corrupt WAL event' in the corruption error message; got: {message!r}"

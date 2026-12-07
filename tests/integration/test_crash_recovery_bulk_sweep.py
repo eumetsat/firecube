@@ -18,7 +18,7 @@ This test exercises the full operator-facing recovery flow after a crash
 leaves stale claims and non-terminal runs behind. Phases 2/5 assert the
 compaction guard blocks rebuild; Phase 6 asserts rebuild succeeds once
 non-terminal state is resolved. A companion test pins the T5 cache-wiring
-bound (1 ls of runs/ per enforce()) end-to-end.
+bound (no ls of runs/ per enforce() on the ledger, one when a failed run holds spans) end-to-end.
 """
 
 from __future__ import annotations
@@ -34,10 +34,11 @@ import pytest
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
-from firecube.core.controlplane import ChunkManager
+from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.controlplane.types import EVENT_RUN_ABANDONED, WriteDomain
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.storage.uri import StorageUri
+from firecube.ingestor.errors import ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
 from tests.helpers.storage import make_test_binding
 from tests.unit._helpers.counting_fs import CountingFilesystem, make_counting_local_fs
@@ -198,8 +199,8 @@ def test_crash_recovery_full_flow(tmp_path: Path) -> None:
     assert result.stderr.startswith("Error:"), result.stderr
     # Claims block BEFORE runs (see repo.py::_assert_compaction_allowed), so the
     # first message we see mentions the claims. Both branches contain the
-    # "cannot rebuild compact cache" prefix.
-    assert "cannot rebuild compact cache" in result.stderr.lower()
+    # "cannot rebuild checkpoint" prefix.
+    assert "cannot rebuild checkpoint" in result.stderr.lower()
 
     # --- Phase 3: claim sweep -- 3 cleared, 2 preserved ---
     result = runner.invoke(
@@ -287,7 +288,7 @@ def test_crash_recovery_full_flow(tmp_path: Path) -> None:
         f"output={result.output!r} exc={result.exception!r}"
     )
     assert result.stderr.startswith("Error:"), result.stderr
-    assert "cannot rebuild compact cache" in result.stderr.lower()
+    assert "cannot rebuild checkpoint" in result.stderr.lower()
 
     # --- Phase 6: simulate live pods releasing claims + finishing runs;
     #             final rebuild succeeds. ---
@@ -326,7 +327,62 @@ def test_crash_recovery_full_flow(tmp_path: Path) -> None:
         f"rebuild should succeed after full recovery; exit={result.exit_code} "
         f"output={result.output!r} exc={result.exception!r}"
     )
-    assert "Rebuilt compact cache" in result.output
+    assert "Rebuilt checkpoint" in result.output
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("run_stale_threshold_s", "0"),
+        ("run_stale_threshold_s", -1),
+        ("updated_at", float("nan")),
+        ("run_stale_threshold_s", True),
+        ("run_stale_threshold_s", float("inf")),
+        ("run_stale_threshold_s", float("nan")),
+        ("updated_at", True),
+        ("updated_at", 0),
+        ("updated_at", -1),
+    ],
+    ids=[
+        "threshold_zero_string",
+        "threshold_negative",
+        "updated_at_nan",
+        "threshold_boolean",
+        "threshold_infinite",
+        "threshold_nan",
+        "updated_at_boolean",
+        "updated_at_zero",
+        "updated_at_negative",
+    ],
+)
+def test_the_sweep_never_abandons_a_started_run_with_an_unusable_age(
+    tmp_path: Path, field: str, value: Any
+) -> None:
+    """A stale threshold that is not a positive number, or an updated_at that is not finite,
+    leaves the run's age unknown: the record is damaged and only its id abandons it."""
+    run_dir = _write_run(
+        tmp_path, product=PRODUCT, run_id="odd-age", status="started", updated_at=time.time() - 7200
+    )
+    payload = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    (run_dir / "run.json").write_text(json.dumps({**payload, field: value}), encoding="utf-8")
+    before = (run_dir / "run.json").read_bytes()
+    target = ("--target", _product_uri(tmp_path, PRODUCT), "--workspace", str(tmp_path / "ws"))
+
+    swept = CliRunner().invoke(
+        cli,
+        ["chunks", "runs", "abandon", *target, "--all-stale", "--reason", "sweep", "--yes-i-really-mean-it"],
+    )  # fmt: skip
+
+    assert swept.exit_code == 0, swept.output
+    assert (run_dir / "run.json").read_bytes() == before, "the sweep rewrote the run"
+    assert "odd-age" in swept.output and "damaged" in swept.output.lower(), swept.output
+    listed = CliRunner().invoke(cli, ["chunks", "runs", "list", *target, "-f", "json"])
+    # The sweep is a writing entry point: it upgrades the old store first and the
+    # fence run is the only run it adds.
+    assert {run["run_id"]: run["status"] for run in json.loads(listed.stdout)} == {
+        "odd-age": "damaged",
+        "ledger-upgrade": "complete",
+    }, listed.output
 
 
 # --- Test 2: T5 op-count assertion (end-to-end enforce()) ---------------------
@@ -351,9 +407,20 @@ def _make_ctx(**options: Any) -> MagicMock:
     return ctx
 
 
-def test_enforce_reads_runs_directory_once_after_recovery(tmp_path: Path) -> None:
-    """After crash-recovery, a subsequent ingest's ResumeGuard.enforce() must
-    read `.firecube/runs/` at most ONCE per invocation (T5 cache scope).
+@pytest.mark.parametrize(
+    ("failed_run_holds_spans", "listings"),
+    [(False, 0), (True, 1)],
+    ids=["the_ledger_decides", "failed_run_with_spans_reads_the_history_once"],
+)
+def test_enforce_reads_runs_directory_once_after_recovery(
+    tmp_path: Path, failed_run_holds_spans: bool, listings: int
+) -> None:
+    """A subsequent ingest's ResumeGuard.enforce() lists `.firecube/runs/` as often as it must.
+
+    The ledger answers the refused plain rerun (bounds: C + 2 + s + t), so a store that no
+    failed run left spans in lists `runs/` not at all. A failed run that recorded spans is
+    what the ledger cannot decide: the guard reads the history, once per invocation (T5 cache
+    scope), and refuses the plain rerun.
 
     This is an integration-level regression check that complements the unit
     test in tests/unit/test_resume_guard_enforce_op_counts.py -- it verifies
@@ -383,6 +450,16 @@ def test_enforce_reads_runs_directory_once_after_recovery(tmp_path: Path) -> Non
                 size=1,
                 meta=meta,
             )
+            failed = failed_run_holds_spans and i == 5
+            if failed:
+                cover = SpanCoverage(
+                    group="g",
+                    arrays=["g/v"],
+                    time_index_ranges=[[0, 7]],
+                    time_min="2024-01-01T00:00:00Z",
+                    time_max="2024-01-01T23:00:00Z",
+                )
+                manager.record_span(product, run_id, "b", "g", "active", coverage=cover, meta=meta)
             manager.record_run_terminal(
                 product=product,
                 run_id=run_id,
@@ -390,7 +467,8 @@ def test_enforce_reads_runs_directory_once_after_recovery(tmp_path: Path) -> Non
                 output_format="zarr",
                 size=1,
                 meta=meta,
-                status="complete",
+                status="failed" if failed else "complete",
+                error="boom" if failed else None,
             )
 
         counting_fs.reset()
@@ -402,11 +480,15 @@ def test_enforce_reads_runs_directory_once_after_recovery(tmp_path: Path) -> Non
             log=logging.getLogger(__name__),
             slice_meta_keys=(),
         )
-        guard.enforce(ctx=_make_ctx(), product=product)
+        if failed_run_holds_spans:
+            with pytest.raises(ResumeConflictError, match="run-005"):
+                guard.enforce(ctx=_make_ctx(), product=product)
+        else:
+            guard.enforce(ctx=_make_ctx(), product=product)
 
         runs_ls_count = sum(1 for path in counting_fs.ls_paths if path.endswith("/.firecube/runs"))
-        assert runs_ls_count == 1, (
-            f"ResumeGuard.enforce() must list .firecube/runs exactly once "
+        assert runs_ls_count == listings, (
+            f"ResumeGuard.enforce() must list .firecube/runs {listings} time(s) "
             f"(cache-scope wiring); observed {runs_ls_count} ls calls. "
             f"All ls paths: {counting_fs.ls_paths}"
         )

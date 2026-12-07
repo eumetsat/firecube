@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import datetime
 import json
-from collections.abc import Mapping
 from typing import Any
 
 import click
 
+from firecube import SnapshotPlan, SnapshotRecord
 from firecube.core.controlplane.metadata_snapshots import (
     ManifestEntry,
     NodeDiff,
@@ -30,7 +30,6 @@ from firecube.core.controlplane.metadata_snapshots import (
     SnapshotDiff,
 )
 from firecube.core.zarr.metadata_documents import ABSENT
-from firecube.operations import SnapshotPlan, SnapshotRecord
 
 _MAX_VALUE_CHARS = 120
 _DIGEST_SHOWN = len("sha256:") + 12
@@ -57,6 +56,7 @@ def record_payload(record: SnapshotRecord) -> dict[str, Any]:
         "taken_at": record.taken_at,
         "consistency": record.consistency,
         "included_kinds": list(record.included_kinds),
+        "inventory": record.inventory,
     }
 
 
@@ -77,47 +77,9 @@ def snapshot_payload(snapshot: Snapshot) -> dict[str, Any]:
     }
 
 
-def _pair_payload(pair: tuple[Any, Any]) -> dict[str, Any]:
-    """Return ``{"before": ..., "after": ...}``; the key of an absent side is left out."""
-    before, after = pair
-    payload: dict[str, Any] = {}
-    if before is not ABSENT:
-        payload["before"] = before
-    if after is not ABSENT:
-        payload["after"] = after
-    return payload
-
-
-def _pairs_payload(pairs: Mapping[str, tuple[Any, Any]]) -> dict[str, Any]:
-    return {key: _pair_payload(pair) for key, pair in pairs.items()}
-
-
-def _node_payload(node: NodeDiff) -> dict[str, Any]:
-    return {
-        "path": node.path,
-        "attributes_added": dict(node.attributes_added),
-        "attributes_removed": dict(node.attributes_removed),
-        "attributes_changed": _pairs_payload(node.attributes_changed),
-        "dimension_names": None
-        if node.dimension_names is None
-        else _pair_payload(node.dimension_names),
-        "fill_value": None if node.fill_value is None else _pair_payload(node.fill_value),
-        "physical": _pairs_payload(node.physical),
-        "extensions": _pairs_payload(node.extensions),
-    }
-
-
 def diff_payload(diff: SnapshotDiff) -> dict[str, Any]:
     """Return the JSON-ready fields of a diff; a side a key lacks has no ``before`` or ``after``."""
-    return {
-        "before": diff.before,
-        "after": diff.after,
-        "added": list(diff.added),
-        "removed": list(diff.removed),
-        "changed": list(diff.changed),
-        "nodes": [_node_payload(node) for node in diff.nodes],
-        "unparsed": list(diff.unparsed),
-    }
+    return diff.to_dict()
 
 
 def echo_record(record: SnapshotRecord) -> None:
@@ -129,6 +91,7 @@ def echo_record(record: SnapshotRecord) -> None:
     click.echo(f"Consistency:  {record.consistency}")
     click.echo(f"Trigger:      {record.trigger}")
     click.echo(f"Run:          {record.run_id or '-'}")
+    click.echo(f"Inventory:    {record.inventory or 'none'}")
 
 
 def plan_payload(plan: SnapshotPlan, *, label_recorded: bool) -> dict[str, Any]:
@@ -140,6 +103,7 @@ def plan_payload(plan: SnapshotPlan, *, label_recorded: bool) -> dict[str, Any]:
         "documents": plan.documents,
         "blobs": plan.blobs,
         "manifest_recorded": plan.manifest_recorded,
+        "inventory_objects": plan.inventory_objects,
         "label_recorded": label_recorded,
     }
 
@@ -157,6 +121,10 @@ def echo_plan(plan: SnapshotPlan, *, label: str, label_recorded: bool) -> None:
         click.echo(
             f"Would write:  up to {plan.blobs} blobs, one manifest, one record and "
             "refs/latest.json; an existing blob is kept"
+        )
+    if plan.inventory_objects is not None:
+        click.echo(
+            f"Inventory:    would write one digest inventory of {plan.inventory_objects} objects"
         )
 
 

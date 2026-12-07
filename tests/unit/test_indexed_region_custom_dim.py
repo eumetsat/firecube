@@ -22,6 +22,7 @@ from firecube.ingestor.templates.direct_zarr import WriteIntent
 
 class _RecordingWriter:
     instances: ClassVar[list["_RecordingWriter"]] = []
+    extent_changed = False
 
     def __init__(
         self,

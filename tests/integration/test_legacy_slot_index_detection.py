@@ -42,6 +42,7 @@ from firecube.core.controlplane.types import (
     INDEX_DIRNAME,
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
+    SlotIndexModelRecord,
 )
 from firecube.core.errors import LegacyIndexRecordError
 from firecube.core.index_spec import IndexSpec, ItemInfo, RegularTimeAxis
@@ -51,7 +52,7 @@ from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.registry import loader
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     PipelineBatch,
     PluginContext,
@@ -159,16 +160,23 @@ def _plugin_ctx() -> Any:
     )
 
 
-def _seed_legacy_record(manager: ChunkManager) -> None:
-    manager.ensure_slot_index_model(
-        product=PRODUCT_NAME,
-        model=SlotIndexModel(
-            name="legacy_only_v1",
-            epoch="2026-01-01T00:00:00Z",
-            groups={"data": SlotAxis(cadence_s=1, mode="exact")},
-        ),
-        run_id="legacy-seed",
+def _seed_legacy_record(target_dir: Path) -> None:
+    """Write the legacy slot-index record as a pre-resolved-index writer left it."""
+    model = SlotIndexModel(
+        name="legacy_only_v1",
+        epoch="2026-01-01T00:00:00Z",
+        groups={"data": SlotAxis(cadence_s=1, mode="exact")},
     )
+    record = SlotIndexModelRecord(
+        model=model,
+        identity_hash=model.identity_hash,
+        schema_version="v1",
+        recorded_at="2026-01-01T00:00:00+00:00",
+        recorded_by_run_id="legacy-seed",
+    )
+    legacy = _legacy_current_path(target_dir)
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(record.to_json_bytes())
 
 
 def _preallocate_args(target_dir: Path) -> list[str]:
@@ -192,7 +200,7 @@ def _preallocate_args(target_dir: Path) -> list[str]:
 def test_helper_passes_when_both_records_present(tmp_path: Path) -> None:
     target_dir = tmp_path / "both-records.zarr"
     manager = _manager(target_dir)
-    _seed_legacy_record(manager)
+    _seed_legacy_record(target_dir)
 
     from firecube.core.index_resolve import resolve_index_spec
 
@@ -215,7 +223,7 @@ def test_helper_passes_when_both_records_present(tmp_path: Path) -> None:
 def test_direct_zarr_startup_raises_on_legacy_only_cube(tmp_path: Path) -> None:
     target_dir = tmp_path / "startup-legacy-only.zarr"
     manager = _manager(target_dir)
-    _seed_legacy_record(manager)
+    _seed_legacy_record(target_dir)
 
     ingestor = _DetectionPlugin(chunk_manager=manager)
     ctx = cast(Any, _plugin_ctx())
@@ -250,9 +258,7 @@ def test_direct_zarr_startup_succeeds_on_fresh_cube(tmp_path: Path) -> None:
 
 def test_preallocate_cli_fails_on_legacy_only_cube(tmp_path: Path) -> None:
     target_dir = tmp_path / "preallocate-legacy-only.zarr"
-    manager = _manager(target_dir)
-    _seed_legacy_record(manager)
-    manager.close()
+    _seed_legacy_record(target_dir)
 
     result = CliRunner().invoke(cli, _preallocate_args(target_dir))
 
@@ -274,7 +280,7 @@ def test_preallocate_cli_succeeds_on_fresh_cube(tmp_path: Path) -> None:
 
 def test_repro_legacy_rebuild_command_quotes_target_with_space(tmp_path: Path) -> None:
     target_dir = tmp_path / "target with space.zarr"
-    _seed_legacy_record(_manager(target_dir))
+    _seed_legacy_record(target_dir)
     args = _preallocate_args(target_dir)
     args[args.index("--target") + 1] = f"file://{target_dir}"  # as_uri() would encode the space
     result = CliRunner().invoke(cli, args)

@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import subprocess
+import sys
 from contextlib import contextmanager
 from typing import Any
 
@@ -112,6 +115,106 @@ def test_shutdown_idempotent(monkeypatch):
     assert tracing._TRACER_PROVIDER is None
 
 
+_RECONFIGURE_SCRIPT = """
+import json, logging, io, os
+os.environ["OTEL_DEBUG"] = "true"
+os.environ.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+from opentelemetry import trace
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from firecube.core.observability import tracing
+
+log = io.StringIO()
+logging.getLogger().addHandler(logging.StreamHandler(log))
+exporters = []
+def make_exporter():
+    exporters.append(InMemorySpanExporter())
+    return exporters[-1]
+tracing.ConsoleSpanExporter = make_exporter
+
+rounds = []
+for i in range(2):
+    tracing.configure_tracing("probe")
+    with tracing.span(f"round-{i}"):
+        pass
+    processors = trace.get_tracer_provider()._active_span_processor._span_processors
+    rounds.append({
+        "processors": len(processors),
+        "spans": [s.name for s in exporters[-1].get_finished_spans()],
+    })
+    tracing.shutdown_tracing()
+print(json.dumps({"rounds": rounds, "already_shutdown": log.getvalue().lower().count("already shutdown")}))
+"""
+
+
+def test_reconfigure_after_shutdown_keeps_one_live_processor():
+    # Subprocess: the module fixture stubs trace.set_tracer_provider, and
+    # OpenTelemetry sets the global provider only once per process.
+    result = subprocess.run(
+        [sys.executable, "-c", _RECONFIGURE_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+
+    report = json.loads(result.stdout.strip().splitlines()[-1])
+
+    assert report["already_shutdown"] == 0
+    assert [r["processors"] for r in report["rounds"]] == [1, 1]
+    assert [r["spans"] for r in report["rounds"]] == [["round-0"], ["round-1"]]
+
+
+_HOST_PROVIDER_SCRIPT = """
+import json, os
+os.environ.pop("OTEL_DEBUG", None)
+os.environ.pop("OTEL_EXPORTER_OTLP_ENDPOINT", None)
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from firecube.core.observability import tracing
+
+host_exporter = InMemorySpanExporter()
+host_provider = TracerProvider()
+host_provider.add_span_processor(SimpleSpanProcessor(host_exporter))
+trace.set_tracer_provider(host_provider)
+
+rounds = []
+for i in range(2):
+    tracing.configure_tracing("probe")
+    with tracing.span(f"firecube-{i}"):
+        pass
+    tracing.shutdown_tracing()
+    with trace.get_tracer("host").start_as_current_span(f"host-{i}"):
+        pass
+    rounds.append({
+        "global_is_host": trace.get_tracer_provider() is host_provider,
+        "host_spans": [s.name for s in host_exporter.get_finished_spans()],
+    })
+print(json.dumps(rounds))
+"""
+
+
+def test_host_tracer_provider_survives_two_command_cycles():
+    # Subprocess: OpenTelemetry sets the global provider once per process, and the
+    # host application installs its provider before firecube configures tracing.
+    result = subprocess.run(
+        [sys.executable, "-c", _HOST_PROVIDER_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+
+    rounds = json.loads(result.stdout.strip().splitlines()[-1])
+
+    assert [r["global_is_host"] for r in rounds] == [True, True]
+    assert [name for name in rounds[-1]["host_spans"] if name.startswith("host-")] == [
+        "host-0",
+        "host-1",
+    ]
+
+
 def test_ingest_cli_opens_operator_span(monkeypatch, tmp_path):
     spans: list[tuple[str, dict[str, Any] | None]] = []
 
@@ -132,7 +235,7 @@ def test_ingest_cli_opens_operator_span(monkeypatch, tmp_path):
     monkeypatch.setattr(cli_main, "span", record_span)
     monkeypatch.setattr(observability_module, "init_observability", lambda service_name: None)
     monkeypatch.setattr(cli_main, "discover_ingestors", lambda: {"probe": ProbeIngestor})
-    monkeypatch.setattr(cli_main.ProductResolver, "resolve", staticmethod(fail_after_span))
+    monkeypatch.setattr(cli_main, "open_product", fail_after_span)
 
     result = CliRunner().invoke(
         cli_main.cli,

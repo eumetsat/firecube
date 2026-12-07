@@ -67,7 +67,7 @@ from firecube.core.errors import SchemaDriftError
 from firecube.core.zarr._sealing_markers import ATTR_COORD_MANAGED, ATTR_PREALLOCATED
 from firecube.core.zarr.region_writer import RegionZarrWriter
 from firecube.ingestor.registry import loader as _loader
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexSpec,
     ItemInfo,

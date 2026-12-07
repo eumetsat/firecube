@@ -21,6 +21,7 @@ passes unchanged; any other exception prints one `Error:` line and exits with th
 
 from __future__ import annotations
 
+import errno
 import os
 import traceback
 from collections.abc import Callable, Iterator
@@ -40,12 +41,33 @@ from firecube.core.observability.logging import debug_enabled
 # Packages whose exceptions mean a remote storage call failed, wherever they sit in the chain.
 _REMOTE_CLIENT_PACKAGES = frozenset({"aiobotocore", "botocore"})
 
+# obstore exceptions that report a failed storage call. The conflict and unsupported-feature
+# errors are not here: the filesystem drivers read them as answers, not as failures.
+_OBSTORE_MODULE = "obstore.exceptions"
+_OBSTORE_STORAGE_ERRORS = frozenset(
+    {"GenericError", "PermissionDeniedError", "UnauthenticatedError", "NotFoundError"}
+)
+
 # OS errors about a path: it is missing, of the wrong kind, or not accessible.
 _OS_PATH_ERRORS: tuple[type[OSError], ...] = (
     FileNotFoundError,
     IsADirectoryError,
     NotADirectoryError,
     PermissionError,
+)
+
+# OS error numbers that mean the storage failed a read or a write: it is full, over quota,
+# read-only, failing or unreachable. An OSError without an error number is not one.
+_STORAGE_ERRNOS = frozenset(
+    {
+        errno.ENOSPC,
+        errno.EDQUOT,
+        errno.EFBIG,
+        errno.EROFS,
+        errno.EIO,
+        errno.ESTALE,
+        errno.ETIMEDOUT,
+    }
 )
 
 # The frames whose local `ctx` is the context of the command that runs in them.
@@ -86,11 +108,39 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
         current = current.__cause__
 
 
+def _refusal_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Yield the explicit-cause chain of `exc`, then that of its `first_failure`, when it has one.
+
+    A run whose batches failed keeps the first batch's error there, so a refusal of the
+    configuration stays visible without changing the exception's own chain.
+    """
+    yield from _chain(exc)
+    first = getattr(exc, "first_failure", None)
+    if isinstance(first, BaseException):
+        yield from _chain(first)
+
+
 def _is_remote_client_error(exc: BaseException) -> bool:
     """Return whether `exc` is an exception class of botocore or aiobotocore, or derives from one."""
     return any(
         cls.__module__.partition(".")[0] in _REMOTE_CLIENT_PACKAGES for cls in type(exc).__mro__
     )
+
+
+def _is_obstore_storage_error(exc: BaseException) -> bool:
+    """Return whether `exc` is an obstore exception that reports a failed storage call.
+
+    It matches by class name, so the check imports nothing from the optional extra.
+    """
+    return any(
+        cls.__module__ == _OBSTORE_MODULE and cls.__name__ in _OBSTORE_STORAGE_ERRORS
+        for cls in type(exc).__mro__
+    )
+
+
+def _is_storage_os_error(exc: BaseException) -> bool:
+    """Return whether `exc` is an OSError whose error number says the storage failed."""
+    return isinstance(exc, OSError) and exc.errno in _STORAGE_ERRNOS
 
 
 def _is_zarr_not_found(exc: BaseException) -> bool:
@@ -106,21 +156,28 @@ def classify(exc: BaseException) -> ExitCode:
     The first matching rung wins:
 
     - 130: an interrupt or `click.Abort`.
-    - 2: a `ConfigurationError`.
-    - 4: an `OptionalExtraMissingError` or a botocore error anywhere in the chain.
+    - 2: a `ConfigurationError`, anywhere in the chain or in the first failed batch's error.
+    - 4: an `OptionalExtraMissingError`, a botocore error, an obstore storage error or a
+      storage `OSError`, such as a full disk, anywhere in the chain.
     - 4: a `StorageError` or a `StoragePreflightError`.
     - 1: any other `FirecubeError`, or zarr's missing-node error.
     - 4: a missing or inaccessible path.
-    - 70: anything else.
+    - 70: anything else, such as another `OSError` without a storage error number.
     """
     from firecube.ingestor.runtime.preflight import StoragePreflightError
 
     if isinstance(exc, click.Abort | KeyboardInterrupt):
         return ExitCode.INTERRUPTED
-    if isinstance(exc, ConfigurationError):
-        return ExitCode.USAGE
     chain = list(_chain(exc))
-    if any(isinstance(e, OptionalExtraMissingError) or _is_remote_client_error(e) for e in chain):
+    if any(isinstance(e, ConfigurationError) for e in _refusal_chain(exc)):
+        return ExitCode.USAGE
+    if any(
+        isinstance(e, OptionalExtraMissingError)
+        or _is_remote_client_error(e)
+        or _is_obstore_storage_error(e)
+        or _is_storage_os_error(e)
+        for e in chain
+    ):
         return ExitCode.RUNTIME_ERROR
     if isinstance(exc, StorageError | StoragePreflightError):
         return ExitCode.RUNTIME_ERROR

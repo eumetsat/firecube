@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 import click
 
+from firecube import Product, StorageDriverConfig, StorageUri, open_product
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import render
 from firecube.cli._shared_options import (
@@ -30,7 +31,22 @@ from firecube.cli._shared_options import (
     target_uri_option,
 )
 from firecube.cli._uri_policy import apply_smart_default, parse_and_validate_uri
-from firecube.operations import Product, StorageDriverConfig, open_product
+
+
+def parse_output(output: str) -> StorageUri:
+    """Admit ``--output``: the URI rule, and a ``.zip`` artifact only on a local path.
+
+    Raises:
+        click.BadParameter: The value fails the URI rule.
+        click.UsageError: The value is a remote ``.zip`` URI.
+    """
+    output_uri = parse_and_validate_uri(output, param_hint="--output")
+    if output_uri.is_remote() and output_uri.path.rstrip("/").lower().endswith(".zip"):
+        raise click.UsageError(
+            "Invalid value for '--output': a zip artifact is a local file:// URI; "
+            "name a directory to write a Zarr store to s3."
+        )
+    return output_uri
 
 
 def echo_json(payload: Any) -> None:

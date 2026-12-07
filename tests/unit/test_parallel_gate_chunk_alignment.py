@@ -26,7 +26,7 @@ import pytest
 from firecube.core.index_spec import IndexSpec, ItemInfo, RegularTimeAxis
 from firecube.ingestor.runtime.parallel_gate import validate_parallel_capability
 from firecube.ingestor.templates.direct_zarr import ZarrArraySpec, ZarrGroupSpec
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     PipelineBatch,
     PipelineResult,

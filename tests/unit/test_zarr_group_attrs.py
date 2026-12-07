@@ -47,6 +47,7 @@ from firecube.core.zarr.guard.metadata_authority import (
     MetadataAuthorityError,
     MetadataScope,
     create_or_open_array,
+    delete_raw,
     ensure_group,
     hold_authority,
     publish_document,
@@ -61,7 +62,7 @@ from firecube.ingestor.templates.direct_zarr import (
     _compute_schema_hash,
     _setup_global_zarr_schema,
 )
-from firecube.sdk import ZarrArraySpec, ZarrGroupSpec
+from firecube.plugin_sdk import ZarrArraySpec, ZarrGroupSpec
 from tests.helpers.storage import make_test_binding
 
 _ATTRS = {"title": "demo dataset", "owner": "team-x"}
@@ -251,12 +252,12 @@ def test_claim_scope_bounds_the_authority(tmp_path: Path) -> None:
         claim_domain=domain.identifier,
         owner_id="run-1",
     ) as auth:
-        held = [claim.domain for claim in manager.list_claims(product=product)]
+        held = [claim.domain for claim in manager.held_claims(product=product)]
         assert auth.active and auth.basis is AuthorityBasis.CLAIM
         set_attributes(auth, root, "g/a", {"k": 1})
 
     assert held == [domain.identifier]
-    assert manager.list_claims(product=product) == []
+    assert manager.held_claims(product=product) == ()
     assert not auth.active
     with pytest.raises(MetadataAuthorityError, match="was released"):
         set_attributes(auth, root, "g/a", {"k": 2})
@@ -443,6 +444,84 @@ def test_publish_raw_refuses_a_payload_of_the_wrong_format(
         )
 
     assert not (tmp_path / "n").exists()
+
+
+@pytest.mark.unit
+def test_delete_raw_removes_only_where_the_stored_digest_is_the_expected_one(
+    tmp_path: Path,
+) -> None:
+    _local_root(tmp_path)
+    store = LocalStore(tmp_path)
+    auth = MetadataAuthority.process_local(_scope(tmp_path))
+    existing = (tmp_path / "g" / "zarr.json").read_bytes()
+    for expect in (metadata_document_digest(b"{}"), ABSENT):  # stale digest; ABSENT over a document
+        with pytest.raises(DocumentPreconditionError):
+            delete_raw(auth, store, "g/zarr.json", expect=expect)
+    assert (tmp_path / "g" / "zarr.json").read_bytes() == existing
+
+    delete_raw(auth, store, "g/zarr.json", expect=metadata_document_digest(existing))
+    delete_raw(auth, store, "g/zarr.json", expect=ABSENT)  # nothing left: a no-op
+
+    assert not (tmp_path / "g" / "zarr.json").exists()
+    assert (tmp_path / "g" / "a" / "zarr.json").exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["zarr.json", *sorted(_V2_DOCS)])
+def test_delete_raw_admits_each_metadata_document_name(tmp_path: Path, name: str) -> None:
+    auth = MetadataAuthority.process_local(_scope(tmp_path))
+    data = _GROUP_DOC if name == "zarr.json" else json.dumps(_V2_DOCS[name]).encode()
+    (tmp_path / "n").mkdir()
+    (tmp_path / "n" / name).write_bytes(data)
+
+    delete_raw(auth, LocalStore(tmp_path), f"n/{name}", expect=metadata_document_digest(data))
+
+    assert not (tmp_path / "n" / name).exists()
+
+
+@pytest.mark.unit
+def test_delete_raw_refuses_a_missing_or_released_authority_and_a_non_document_key(
+    tmp_path: Path,
+) -> None:
+    _local_root(tmp_path)
+    store = LocalStore(tmp_path)
+    existing = (tmp_path / "g" / "zarr.json").read_bytes()
+    digest = metadata_document_digest(existing)
+    with hold_authority(_scope(tmp_path), claim=None) as released:
+        pass
+
+    with pytest.raises(MetadataAuthorityError, match="no MetadataAuthority"):
+        delete_raw(None, store, "g/zarr.json", expect=digest)
+    with pytest.raises(MetadataAuthorityError, match="was released"):
+        delete_raw(released, store, "g/zarr.json", expect=digest)
+    live = MetadataAuthority.process_local(_scope(tmp_path))
+    chunk = tmp_path / "g" / "a" / "c" / "0"
+    chunk.parent.mkdir(parents=True, exist_ok=True)
+    chunk.write_bytes(b"chunk-payload")
+    with pytest.raises(ValueError, match="not a metadata document key"):
+        delete_raw(live, store, "g/a/c/0", expect=metadata_document_digest(b"chunk-payload"))
+
+    assert (tmp_path / "g" / "zarr.json").read_bytes() == existing
+    assert chunk.read_bytes() == b"chunk-payload"
+
+
+@pytest.mark.unit
+def test_delete_raw_on_an_fsspec_store_does_not_expand_a_glob_in_the_key() -> None:
+    import uuid
+
+    from zarr.storage import FsspecStore
+
+    from firecube.core.zarr._zarr_compat import sync
+
+    store = FsspecStore.from_url(f"memory://delete-raw-{uuid.uuid4().hex}/root")
+    auth = MetadataAuthority.process_local(MetadataScope("memory://product", backing=store))
+    for node in ("g*", "gx"):
+        publish_raw(auth, store, f"{node}/zarr.json", _GROUP_DOC, expect=ABSENT)
+
+    delete_raw(auth, store, "g*/zarr.json", expect=metadata_document_digest(_GROUP_DOC))
+
+    assert not sync(store.exists("g*/zarr.json"))
+    assert sync(store.exists("gx/zarr.json"))
 
 
 @pytest.mark.unit

@@ -52,7 +52,7 @@ from typing import Any, ClassVar
 import cftime
 import numpy as np
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     IndexedWrite,
     IndexSpec,

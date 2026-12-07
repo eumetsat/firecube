@@ -19,11 +19,24 @@ from pathlib import Path
 
 import click
 
+from firecube import Product, SpanInfo
 from firecube.cli._shared_options import all_products_flag, format_option, target_uri_option
-from firecube.core.controlplane.types import ChunkInfo
 
 from ._common import parse_datetime, parse_meta_filters, parse_time_range
-from ._manager import BoundProduct, scoped_products
+from ._manager import scoped_products
+
+
+def _duplicate_spans_warning(label: str, older: SpanInfo, newer: SpanInfo) -> str:
+    """Name two active spans of one group that store a common slot, and the recovery."""
+    group = (older.meta or {}).get("group")
+    older_run = (older.meta or {}).get("run_id")
+    newer_run = (newer.meta or {}).get("run_id")
+    return (
+        f"Warning: duplicate active spans in group {group} of product {label}: "
+        f"the spans of runs {older_run} and {newer_run} store common slots. "
+        "The listing can leave one of the two out. "
+        "Ingest these slots again with --option force_reingest=true on this Firecube version."
+    )
 
 
 @click.command(
@@ -116,17 +129,17 @@ def list_cmd(
     time_range_dt = parse_time_range(time_range)
     meta = parse_meta_filters(meta_filters) if meta_filters else None
 
-    products = scoped_products(ctx, workspace, target, all_products)
-    rows: list[tuple[BoundProduct, ChunkInfo]] = []
+    products = scoped_products(ctx, target, all_products)
+    rows: list[tuple[Product, SpanInfo]] = []
     # Two patterns can match one key. A key is unique within its store only.
-    seen: set[tuple[BoundProduct, str]] = set()
+    seen: set[tuple[Product, str]] = set()
+    # Each pattern's read finds the same pairs; each pair is warned of once.
+    duplicates: dict[tuple[Product, str, str], tuple[SpanInfo, SpanInfo]] = {}
     for p in pattern or (None,):
-        matched = [
-            (product, chunk)
-            for product in products
-            for chunk in product.manager.list_chunks(
+        matched: list[tuple[Product, SpanInfo]] = []
+        for product in products:
+            listing = product.records.list_spans_with_duplicates(
                 pattern=p,
-                product=product.label,
                 before=before_dt,
                 after=after_dt,
                 chunk_type=chunk_type,
@@ -135,7 +148,9 @@ def list_cmd(
                 include_replaced=include_replaced,
                 refuse_unparseable=True,
             )
-        ]
+            matched.extend((product, chunk) for chunk in listing.spans)
+            for older, newer in listing.duplicates:
+                duplicates.setdefault((product, older.key, newer.key), (older, newer))
         # Newest first across stores, as one manager's listing orders its products; stable.
         matched.sort(key=lambda row: row[1].timestamp, reverse=True)
         for product, chunk in matched:
@@ -143,6 +158,9 @@ def list_cmd(
                 continue
             seen.add((product, chunk.key))
             rows.append((product, chunk))
+
+    for (product, _older_key, _newer_key), (older, newer) in duplicates.items():
+        click.echo(_duplicate_spans_warning(product.label, older, newer), err=True)
 
     if limit:
         rows = rows[:limit]
@@ -337,4 +355,7 @@ def list_cmd(
     total_size_mb = sum(chunk.size_mb for chunk in all_chunks)
     click.echo(f"\nSummary: {len(all_chunks):,} chunks, {total_size_mb:.1f} MB total")
     if len(listed) > 1:
-        click.echo(f"Products: {', '.join(f'{p.label} ({p.uri.to_str()})' for p in listed)}")
+        click.echo(
+            "Products: "
+            + ", ".join(f"{p.label} ({p.identity.product_uri.to_str()})" for p in listed)
+        )

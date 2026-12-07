@@ -97,7 +97,8 @@ class AppendStrategy:
         # the strategy testable in isolation.
         #
         # `resume_existing` and `force_reingest` are SEPARATE flags per
-        # §7-Phase 3.1 split-bypass semantics: `resume_existing` bypasses
+        # Split-bypass semantics (see `plans/DONE.md`, "Phase 3.1 — Parallel Ingestion
+        # Hardening"): `resume_existing` bypasses
         # non-terminal reservations, `force_reingest` bypasses completed
         # reservations for state-aware region overwrite. Do NOT collapse.
         self._store = store

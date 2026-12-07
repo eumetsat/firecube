@@ -14,12 +14,16 @@
 
 import json
 import subprocess
+from dataclasses import FrozenInstanceError
 
 import pytest
 import zarr
 from click.testing import CliRunner
 
+import firecube
+from firecube._api.advise import GroupNotFoundError, NotAGroupError
 from firecube.cli.main import cli
+from firecube.core.errors import ConfigurationError
 
 _LOCAL_STORAGE_FLAGS = ["--storage-type", "local", "--storage-driver", "fsspec"]
 
@@ -220,3 +224,40 @@ def test_advise_compliance_cf18_root_group_does_not_hit_array_check(tmp_path):
     assert r.returncode in {0, 1}, combined
     assert "array, not a group" not in combined
     assert "Traceback" not in combined
+
+
+@pytest.mark.contract
+def test_compliance_method_reports_findings_and_refuses_bad_input(clean_cube, broken_cube):
+    with firecube.open_product(clean_cube, format="zarr", require_label=False) as p:
+        clean = p.advise.compliance(profile="cf-18", group=".")
+    with firecube.open_product(broken_cube, format="zarr", require_label=False) as p:
+        broken = p.advise.compliance(profile="cf-18", group="/")
+        with pytest.raises(ValueError, match="Unknown compliance profile 'nope'"):
+            p.advise.compliance(profile="nope", group=".")
+        with pytest.raises(GroupNotFoundError):
+            p.advise.compliance(profile="cf-18", group="absent")
+
+    assert (clean.profile, clean.group, clean.errors) == ("cf-18", ".", 0)
+    assert (clean.product, broken.group) == (clean_cube, "/")
+    assert broken.errors >= 1
+    assert "CF001" in {f.id for f in broken.findings if f.severity == "error"}
+    with pytest.raises(FrozenInstanceError):
+        broken.findings[0].severity = "info"  # type: ignore[misc]
+    with pytest.raises(FrozenInstanceError):
+        broken.profile = "x"  # type: ignore[misc]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("fmt", "group", "exc"),
+    [("zarr", "raw_data", NotAGroupError), ("parquet", ".", ConfigurationError)],
+    ids=["array-path", "parquet"],
+)
+def test_compliance_method_refuses_array_path_and_parquet_product(tmp_path, fmt, group, exc):
+    uri = _make_array_repro(tmp_path)
+    match = r"'zarr'.*'parquet'" if exc is ConfigurationError else None
+    with (
+        firecube.open_product(uri, format=fmt, require_label=False) as p,
+        pytest.raises(exc, match=match),
+    ):
+        p.advise.compliance(profile="cf-18", group=group)

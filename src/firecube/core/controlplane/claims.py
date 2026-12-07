@@ -39,10 +39,10 @@ import math
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Any, Literal, NoReturn, Protocol, cast
+from typing import Any, Literal, NoReturn, cast
 
 from firecube.core.controlplane.product_label import check_product_label, stamp_product_label
 from firecube.core.controlplane.types import (
@@ -70,26 +70,6 @@ DEFAULT_HEARTBEAT_INTERVAL_S = 30
 DEFAULT_STALE_THRESHOLD_S = 120
 
 log = logging.getLogger(__name__)
-
-
-class ClaimService(Protocol):
-    """Pluggable claim backend interface."""
-
-    def acquire(self, *, product: str, domain: WriteDomain, owner_id: str) -> ClaimHandle:
-        """Acquire an exclusive write claim for the given domain."""
-        ...
-
-    def list_claims(self, *, product: str | None = None) -> list[ClaimInfo]:
-        """List active claims, optionally filtered by product."""
-        ...
-
-    def list_stale_claims(self, *, product: str) -> list[ClaimInfo]:
-        """List stale claims for one product."""
-        ...
-
-    def clear_claim(self, *, product: str, domain_id: str, force: bool = False) -> bool:
-        """Release a claim by domain ID; force=True overrides stale checks."""
-        ...
 
 
 class ClaimLossLatch:
@@ -774,6 +754,30 @@ class FilesystemClaimService:
         if record is None or record.state != CLAIM_STATE_HELD:
             return None
         return record.info
+
+    def read_claims_by_domain(self, *, product: str, domains: Iterable[str]) -> list[ClaimInfo]:
+        """Return the held claims among `domains`, in their order, reading each by its key.
+
+        The product label is read once, then one record per distinct domain id; the claims
+        directory is never listed. A released record reads as no claim.
+
+        Raises:
+            ControlPlaneCorruptionError: A claim file cannot be read or parsed.
+            ProductLabelMismatchError: The store records another product label.
+        """
+        control_path, _control_uri = self._control_root_resolver(product)
+        self._require_label(control_path, product, stamp=False)
+        claims_dir = control_path.join(CLAIMS_DIRNAME)
+        held: list[ClaimInfo] = []
+        for domain_id in dict.fromkeys(domains):
+            domain_product, category, name = domain_id.split(":", 2)
+            claim_name = WriteDomain(
+                product=domain_product, category=category, name=name
+            ).claim_name
+            record = self._read_record(product=product, claim_path=claims_dir.join(claim_name))
+            if record is not None and record.state == CLAIM_STATE_HELD:
+                held.append(record.info)
+        return held
 
     def release_claim_if_unchanged(
         self, *, product: str, claim: ClaimInfo, stale_only: bool = False

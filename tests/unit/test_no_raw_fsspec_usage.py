@@ -53,6 +53,7 @@ import ast
 import re
 import tempfile
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -887,6 +888,86 @@ def test_zarr_metadata_opens_read_live_metadata() -> None:
     )
     assert len(flagged) == 8
     assert not offenders and not stale, "\n".join([*sorted(offenders), *stale])
+
+
+_HOP_MODULES = (
+    "core/controlplane/deletion.py",
+    "ingestor/runtime/zarr/append_failure.py",
+    "ingestor/runtime/zarr/append_order.py",
+    "ingestor/runtime/zarr/schema.py",
+    "ingestor/runtime/zarr/append_services.py",
+    "ingestor/runtime/zarr/write.py",
+    "_api/advise.py",
+)
+_FULL_PATH = "L: a full array path from a live root"
+_PROBE = "L: an existence probe whose result is dropped"
+_OWN_ATTRS = "L: the group's own attributes, which its own document holds"
+_HOP_ROWS: dict[tuple[str, str], tuple[int, str]] = {  # (function, subscript): (count, tag)
+    ("_is_managed_time_coordinate", "root[path]"): (1, _FULL_PATH),
+    ("_read_array_grid", "root[array_path.strip('/')]"): (1, _FULL_PATH),
+    ("_snapshot_group_attrs", "root[str(group)]"): (1, _OWN_ATTRS),
+    ("_restore_group_attrs", "root[str(group)]"): (1, _OWN_ATTRS),
+    ("compliance", "root[xr_group]"): (1, "L: a type probe; open_dataset reads the findings live"),
+    ("verify_post_write_integrity", "ws_root[group_name]"): (2, _PROBE),
+    ("verify_post_write_integrity", "target_root[group_name]"): (2, _PROBE),
+    ("verify_post_write_integrity", "ws_root[state_path]"): (1, _FULL_PATH),
+    ("verify_post_write_integrity", "target_root[state_path]"): (2, _FULL_PATH),
+    ("verify_post_write_integrity", "ws_root[coord_path]"): (1, _FULL_PATH),
+    ("verify_post_write_integrity", "target_root[coord_path]"): (1, _FULL_PATH),
+}
+
+
+def _root_hops(text: str) -> list[tuple[str, str, int]]:
+    """Return ``(function, subscript, line)`` of each load of ``root[<name>]``: a child reached through its root.
+
+    A root handle is a name that is ``root`` or ends in ``_root``. An integer index is a list index; a string is a group name.
+    """
+    hits: list[tuple[str, str, int]] = []
+
+    class Visitor(ast.NodeVisitor):
+        scope: ClassVar[list[str]] = ["<module>"]
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            self.scope.append(node.name)
+            self.generic_visit(node)
+            self.scope.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef  # type: ignore[assignment]
+
+        def visit_Subscript(self, node: ast.Subscript) -> None:
+            handle = node.value
+            if (
+                isinstance(node.ctx, ast.Load)
+                and isinstance(handle, ast.Name)
+                and re.search(r"(^|_)root$", handle.id)
+                and not (isinstance(node.slice, ast.Constant) and type(node.slice.value) is int)
+            ):
+                hits.append((self.scope[-1], ast.unparse(node), node.lineno))
+            self.generic_visit(node)
+
+    Visitor().visit(ast.parse(text))
+    return hits
+
+
+def test_deciding_reads_do_not_hop_through_a_child_group_of_the_root() -> None:
+    """A child reached as ``root[group]`` reads its own consolidated image, which can be older than its arrays.
+
+    The modules below decide from the live group, opened by its own path. A row of ``_HOP_ROWS``
+    tags a subscript that reads no child group's image: a probe, a full array path, attributes.
+    """
+    found: dict[tuple[str, str, str], list[int]] = {}
+    for module in _HOP_MODULES:
+        for function, subscript, line in _root_hops(_read_text(_SRC_ROOT / module)):
+            found.setdefault((module, function, subscript), []).append(line)
+    offenders = [
+        f"src/firecube/{module}:{line} `{function}` reads {subscript} through a child group"
+        for (module, function, subscript), lines in found.items()
+        for line in lines[_HOP_ROWS.get((function, subscript), (0, ""))[0] :]
+    ]
+    assert all(re.match(r"^L: \S.*$", tag) for _, tag in _HOP_ROWS.values())
+    sample = "def f(root, g):\n return root[g]['t'].shape, root['default']['t'].shape, root[0]\n"
+    assert [hop[1] for hop in _root_hops(sample)] == ["root[g]", "root['default']"]
+    assert not offenders, "\n".join(sorted(offenders))
 
 
 def test_no_raw_create_filesystem_calls_outside_filesystem_boundary() -> None:

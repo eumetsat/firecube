@@ -60,6 +60,58 @@ def _load_firecube_model():
     return _GRIFFE_MODEL
 
 
+# Content indent of a pymdownx.tabbed tab; macros render before Markdown, so the
+# call line keeps the page's indent and every later line needs its own.
+_TAB_INDENT = " " * 4
+_FENCE = re.compile(r"^```(\w*)[ \t]*\n(.*?)^```[ \t]*$", re.DOTALL | re.MULTILINE)
+_EXAMPLE_NAME = re.compile(r"^#\s*Example:\s*(.+?)\s*$")
+
+
+def _examples_section(docstring: str) -> str:
+    """Return the dedented body of the ``Examples:`` section, or ``""``."""
+    lines = docstring.expandtabs().splitlines()
+    heads = [i for i, line in enumerate(lines) if line.strip() == "Examples:"]
+    if not heads:
+        return ""
+    start = heads[0]
+    base = len(lines[start]) - len(lines[start].lstrip())
+    body: list[str] = []
+    for line in lines[start + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= base:
+            break
+        body.append(line[base + 4 :] if line.strip() else "")
+    return "\n".join(body) + "\n"
+
+
+def _render_python_example(method_path: str, name: str) -> str:
+    """Build the Markdown for one named example; raise ``ValueError`` on any miss."""
+    try:
+        obj = _load_firecube_model()[method_path]
+    except KeyError as exc:
+        raise ValueError(f"python_example: unknown path {method_path!r}") from exc
+    target = obj.final_target if obj.is_alias else obj
+    section = _examples_section(target.docstring.value if target.docstring else "")
+    if not section:
+        raise ValueError(f"python_example: {method_path!r} has no Examples section")
+
+    fences = [(m.group(1), m.group(2)) for m in _FENCE.finditer(section)]
+    for index, (lang, code) in enumerate(fences):
+        match = _EXAMPLE_NAME.match(code.split("\n", 1)[0])
+        if lang != "python" or match is None or match.group(1) != name:
+            continue
+        if index + 1 >= len(fences) or fences[index + 1][0] != "text":
+            raise ValueError(
+                f"python_example: example {name!r} of {method_path!r} has no text output block"
+            )
+        shown = code.split("\n", 1)[1].lstrip("\n") if "\n" in code else ""
+        blocks = [("python", shown), ("text", fences[index + 1][1])]
+        parts = [f"```{lang_}\n{body.rstrip()}\n```" for lang_, body in blocks]
+        text = "\n\n".join(parts)
+        first, *rest = text.split("\n")
+        return "\n".join([first, *(f"{_TAB_INDENT}{line}" if line else "" for line in rest)])
+    raise ValueError(f"python_example: {method_path!r} has no example named {name!r}")
+
+
 # Human-readable descriptions for each summary key.
 # Kept here so docs/_macros.py is the single source for doc prose;
 # the metric names and kinds come from RUN_SUMMARY_SCHEMA.
@@ -114,7 +166,11 @@ _ENV_VARS: list[dict[str, str]] = [
     {
         "name": "FIRECUBE_DEBUG",
         "default": "unset",
-        "description": "Enables DEBUG logs for Firecube namespaces",
+        "description": (
+            "Enables DEBUG logs for Firecube namespaces. "
+            "It also prints the traceback of an unexpected error. "
+            "Accepts `1`, `true`, `yes` and `on`, in any case"
+        ),
     },
     # Tracing
     {
@@ -226,6 +282,19 @@ def define_env(env):
             first = _strip_rst_roles(doc.strip().split("\n", 1)[0]).replace("|", "\\|")
             rows.append(f"| [`{name}`][{module}.{name}] | {first} |")
         return "\n".join(rows)
+
+    @env.macro
+    def python_example(method_path: str, name: str) -> str:
+        """Render a named docstring example and its output block for a Python tab.
+
+        ``method_path`` is ``<Class>.<method>`` or a top-level ``firecube``
+        function. The example is the ``python`` block whose first line is
+        ``# Example: <name>``, and its output is the ``text`` block right after
+        it. Continuation lines carry the four-space indent of a ``=== "Python"``
+        tab. A bad path, a missing name, no ``Examples:`` section or no output
+        block raises, so ``mkdocs build --strict`` fails.
+        """
+        return _render_python_example(method_path, name)
 
     @env.macro
     def render_storage_driver_capabilities() -> str:

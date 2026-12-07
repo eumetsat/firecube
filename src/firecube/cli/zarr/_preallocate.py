@@ -16,12 +16,12 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import click
 
+from firecube import ATTR_COORD_MANAGED, ATTR_PREALLOCATED, StorageDriverConfig, open_product
 from firecube.cli._command_schemas import resolve_product_name
 from firecube.cli._ctx import get_storage_config
 from firecube.cli._errors import echo_rendered, render
@@ -30,26 +30,19 @@ from firecube.cli._input_filters import (
     resolve_input_filters,
 )
 from firecube.cli._input_sources import admit_sources, input_data_option, stac_search_option
+from firecube.cli._resolve import resolve_slot_window
 from firecube.cli._shared_options import product_name_option
 from firecube.cli._typed_options import TypedOptionsParam
 from firecube.cli._uri_policy import (
     apply_smart_default,
     parse_and_validate_uri,
 )
-from firecube.cli.zarr._common import _configure_ingestor_for_cli, logger
+from firecube.cli.zarr._common import logger, plugin_options, removed_key_as_usage_error
 from firecube.ingestor.registry.loader import discover_ingestors
 from firecube.ingestor.templates.direct_zarr import DirectZarrIngestor
-from firecube.operations import (
-    ATTR_COORD_MANAGED,
-    ATTR_PREALLOCATED,
-    ChunkManager,
-    StorageDriverConfig,
-    open_product,
-    resolve_slot_window,
-)
 
 if TYPE_CHECKING:
-    from firecube.operations import PreallocateDryRunGroup
+    from firecube import PreallocateDryRunGroup
 
 
 @click.command(
@@ -180,9 +173,6 @@ def preallocate(
     input_filters = resolve_input_filters(ctx, plugin, input_filters)
 
     from firecube.ingestor.runtime.preallocate import SlotWindowError
-    from firecube.ingestor.runtime.producer import capture_producer
-    from firecube.operations import preallocate_product
-    from firecube.sdk import BaseIngestor, ExecutionParams
 
     target_uri = parse_and_validate_uri(target, param_hint="--target")
     storage_type = apply_smart_default(target_uri, storage_type)
@@ -206,7 +196,7 @@ def preallocate(
     plugins = discover_ingestors()
     if plugin not in plugins:
         raise click.ClickException(f"Unknown plugin '{plugin}'.")
-    ingestor_cls = cast(type[BaseIngestor], plugins[plugin])
+    ingestor_cls = plugins[plugin]
     product = ctx.with_resource(
         open_product(
             target_uri,
@@ -216,55 +206,24 @@ def preallocate(
             require_label=False,
         )
     )
-    # Built here, not by the handle, so its close below can stay suppressed. The
-    # plugin and the operation share it.
-    chunk_manager = ChunkManager(binding=product.session.binding)
+    if not issubclass(ingestor_cls, DirectZarrIngestor):
+        raise click.ClickException(
+            f"Plugin '{plugin}' does not support slot-range parallelism. "
+            "See the plugin's documentation for parallel-write support."
+        )
+    options = plugin_options(ingestor_cls, option)
+
     try:
-        ingestor = ingestor_cls(chunk_manager=chunk_manager)
-
-        if not isinstance(ingestor, DirectZarrIngestor):
-            raise click.ClickException(
-                f"Plugin '{plugin}' does not support slot-range parallelism. "
-                "See the plugin's documentation for parallel-write support."
-            )
-
-        plugin_ctx = _configure_ingestor_for_cli(
-            ingestor,
-            target=target,
-            sources=sources,
-            options=option,
-            input_filters=input_filters,
-            stac_search=stac_search,
-            run_id="zarr-preallocate",
-            execution=ExecutionParams(write_mode=write_mode),
-        )
-        # A dry run records no run, so it captures no producer.
-        producer = (
-            None
-            if dry_run
-            else capture_producer(
-                plugin_name=plugin,
-                plugin_cls=type(ingestor),
-                configs={
-                    "engine": ingestor.engine_config,
-                    "template": ingestor.template_config,
-                    "plugin": ingestor.plugin_config,
-                },
-            )
-        )
-
-        try:
-            # The operation records the run as terminal and releases its claim
-            # before it returns or raises; the manager is closed below.
-            preallocate_product(
-                product,
-                ingestor,
-                plugin_ctx=plugin_ctx,
-                plugin_name=plugin,
-                chunk_manager=chunk_manager,
-                storage_config=storage_config,
+        # The method records the run as terminal and releases its claim
+        # before it returns or raises.
+        with removed_key_as_usage_error():
+            product.zarr.preallocate(
+                plugin,
                 write_mode=write_mode,
-                input_data=sources or None,
+                options=options,
+                input_data=sources,
+                input_filters=input_filters,
+                stac_search=stac_search,
                 slot_start=resolved_slot_start,
                 slot_end=resolved_slot_end,
                 slot_group=resolved_slot_group,
@@ -273,13 +232,9 @@ def preallocate(
                 warn=_echo_err,
                 on_dry_run_group=_echo_dry_run_group,
                 logger=logger,
-                producer=producer,
             )
-        except SlotWindowError as exc:
-            raise click.UsageError(render(exc)) from exc
-    finally:
-        with contextlib.suppress(Exception):
-            chunk_manager.close()
+    except SlotWindowError as exc:
+        raise click.UsageError(render(exc)) from exc
 
 
 def _echo_err(line: str) -> None:

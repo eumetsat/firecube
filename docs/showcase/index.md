@@ -12,7 +12,7 @@ Explore what you can build with Firecube.
 
 <div class="showcase-intro-links" markdown>
 
-**New to Firecube?** [Quickstart](../quickstart/index.md) runs an installed plugin.
+**New to Firecube?** [Quickstart](../getting-started/index.md) runs an installed plugin.
 **Building your own?** [Plugin Development](../guides/plugins/index.md) covers individual authoring tasks.
 
 </div>
@@ -24,26 +24,39 @@ Explore what you can build with Firecube.
 <div class="showcase-feature" markdown>
 <div class="showcase-feature-copy" markdown>
 
-<span class="showcase-label">Beginner notebook · Generated data</span>
+<span class="showcase-label">Maintenance notebook · Generated data</span>
 
-## Firecube 101: NetCDF To Zarr
+## Upgrade A Zarr v2 Store To v3
 
-Create a cube from three days of data, append the next three, and check that
-retrying an arrival adds no duplicates. Small files, no credentials.
+Upgrade a small Zarr v2 store to Zarr v3 in place. See that the chunk files stay
+where they are, and check that the values do not change. No credentials.
 
 <div class="showcase-actions" markdown>
 
-[Open the notebook](netcdf-to-zarr.ipynb){ .md-button .md-button--primary }
-<a class="md-button notebook-download" href="netcdf-to-zarr/netcdf-to-zarr.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook</a>
+[Open the notebook](zarr-v2-to-v3.ipynb){ .md-button .md-button--primary }
+<a class="md-button notebook-download" href="zarr-v2-to-v3/zarr-v2-to-v3.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook</a>
 
 </div>
 
 </div>
-<div class="showcase-feature-image" markdown>
+</div>
 
-[![A Zarr cube grows from three days to six: original dates in blue and appended dates in orange.](../assets/images/netcdf-to-zarr-preview.png)](netcdf-to-zarr.ipynb)
+<div class="showcase-feature" markdown>
+<div class="showcase-feature-copy" markdown>
 
-<span class="showcase-caption">Two arrivals · One cube · Six unique days</span>
+<span class="showcase-label">Maintenance notebook · Generated data</span>
+
+## Rechunk A Zarr Cube
+
+Copy a small cube into a new cube with another chunk shape. Compare the chunk
+shape before and after, and check that the values are identical. No credentials.
+
+<div class="showcase-actions" markdown>
+
+[Open the notebook](zarr-rechunk.ipynb){ .md-button .md-button--primary }
+<a class="md-button notebook-download" href="zarr-rechunk/zarr-rechunk.ipynb" download><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>Download notebook</a>
+
+</div>
 
 </div>
 </div>

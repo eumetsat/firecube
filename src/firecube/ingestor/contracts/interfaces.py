@@ -24,7 +24,7 @@ Key concepts:
 - `PipelineHost`: the contract implemented by an ingestor that can be executed
   by the pipeline runner (callbacks + batch processing).
 
-Plugins import the public types from `firecube.sdk`, not from `firecube.ingestor.*`.
+Plugins import the public types from `firecube.plugin_sdk`, not from `firecube.ingestor.*`.
 """
 
 from __future__ import annotations

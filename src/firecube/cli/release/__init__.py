@@ -22,22 +22,26 @@ from __future__ import annotations
 
 import click
 
+from firecube.cli._observability import start_observability
 from firecube.cli.release._create import create
+from firecube.cli.release._diff import diff
+from firecube.cli.release._export import export
 from firecube.cli.release._inspect import list_cmd, show, verify
-from firecube.core import observability
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
 @click.pass_context
 def release(ctx: click.Context) -> None:
-    """name, list and verify the releases of a product
+    """build, list, verify, compare and export the releases of a product
 
-    A release names one coherent state of the metadata of a product and binds
-    it to a snapshot. Use release create to name the current state, release
-    list and release show to read them, and release verify to check that the
-    metadata still equals a release.
+    A release is a named, verified state of a product: a snapshot, an
+    inventory, and a copied artifact or a set of object version pins. Use
+    release create to build one, release list and release show to read them,
+    release verify to check a release against its record, release diff to
+    compare it with the live cube or another release, and release export to
+    copy a pinned release to an artifact.
     """
-    observability.init_observability("firecube-release")
+    start_observability(ctx, "firecube-release")
     ctx.ensure_object(dict)
 
 
@@ -45,5 +49,7 @@ release.add_command(create)
 release.add_command(list_cmd)
 release.add_command(show)
 release.add_command(verify)
+release.add_command(diff)
+release.add_command(export)
 
 __all__ = ["release"]

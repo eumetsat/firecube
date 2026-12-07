@@ -20,7 +20,7 @@ from pathlib import Path
 
 import click
 
-from firecube.core import observability
+from firecube.cli._observability import start_observability
 
 from ._claims import claims_group
 from ._compact import compact_group, snapshots_alias_group
@@ -46,10 +46,10 @@ def chunks(
 
     \b
     firecube tracks chunk state in a product-local control plane
-    (event log, compact cache, claims). use chunks list to inspect, chunks delete
+    (event log, checkpoint, claims). use chunks list to inspect, chunks delete
     to remove storage and records, and chunks runs to review ingestion run
     history"""
-    observability.init_observability("firecube-chunks")
+    start_observability(ctx, "firecube-chunks")
     ctx.ensure_object(dict)
     if workspace is not None:
         ctx.obj["workspace"] = workspace

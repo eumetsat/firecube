@@ -18,7 +18,7 @@ In slot-range mode the global schema is created/verified once per pod at startup
 (``_verify_schema_at_pod_startup``). Re-running schema setup per batch under the
 exclusive ``zarr_region:<group>:schema`` claim would make concurrent pods on the
 same group race on idempotent work. So ``write_groups`` skips that claim when a
-``slot_range`` is set, while single-pod runs keep the §24 claim-then-ensure path.
+``slot_range`` is set, while single-pod runs keep the claim-then-ensure path.
 """
 
 from __future__ import annotations
@@ -37,6 +37,8 @@ pytestmark = pytest.mark.unit
 
 
 class _Writer:
+    extent_changed = False
+
     def ensure_group(self, group: str, **kwargs) -> None:
         _ = (group, kwargs)
 

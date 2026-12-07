@@ -21,9 +21,9 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from firecube.cli._resolve import resolve_slot_window
 from firecube.cli.main import cli
-from firecube.core.runtime import resolve_slot_window
-from firecube.sdk import ExecutionParams, IngestContext, IngestResult, OutputPaths
+from firecube.plugin_sdk import ExecutionParams, IngestContext, IngestResult, OutputPaths
 
 
 def _base_args(tmp_path: Path) -> list[str]:

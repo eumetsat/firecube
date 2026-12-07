@@ -59,7 +59,7 @@ def _write_args_without_storage(path: tuple[str, ...], tmp_path: Path) -> list[s
             return ["cli_test_plugin", "--target", target, "--product-name", "pn"]
         case ("zarr", "preallocate"):
             return ["cli_test_plugin", "--target", target, "--product-name", "pn"]
-        case ("migrate", "adopt"):
+        case ("adopt",):
             return ["--target", target]
         case ("release", "create"):
             return ["v1", "--target", target]
@@ -112,7 +112,7 @@ def _write_args_with_required_storage(path: tuple[str, ...], tmp_path: Path) -> 
                 "--write-mode",
                 "direct",
             ]
-        case ("migrate", "adopt"):
+        case ("adopt",):
             return [*_write_args_without_storage(path, tmp_path), "--product-name", "pn"]
         case _:
             raise AssertionError(f"unexpected write-tier command: {path!r}")
@@ -194,18 +194,21 @@ def test_contract_help_mentions_declared_flags(path: tuple[str, ...], entry: Con
 @pytest.mark.parametrize(
     ("extra", "refusal"),
     [
-        (["--archive", "/tmp/r.zip"], "Invalid value for '--archive'"),
-        (["--archive", "FILE:///tmp/r.zip"], "Invalid value for '--archive'"),
-        (["--archive", "s3://bucket/r.zip"], "Invalid value for '--archive'"),
-        (["--archive-full"], "--archive-full requires --archive"),
-        (["--archive", "file:///tmp/r.zip", "--retain-versions"], "mutually exclusive"),
+        (["--output", "/tmp/r.zip"], "Invalid value for '--output'"),
+        (["--output", "FILE:///tmp/r.zip"], "Invalid value for '--output'"),
+        (["--output", "s3://bucket/r.zip"], "Invalid value for '--output'"),
+        ([], "Give exactly one of --output and --retain-versions"),
+        (
+            ["--output", "file:///tmp/r.zip", "--retain-versions"],
+            "Give exactly one of --output and --retain-versions",
+        ),
     ],
     ids=[
         "bare-path",
         "uppercase-scheme",
-        "remote-s3",
-        "full-without-archive",
-        "archive-and-versions",
+        "remote-s3-zip",
+        "neither",
+        "output-and-versions",
     ],
 )
 @pytest.mark.contract
@@ -220,14 +223,14 @@ def test_release_create_refuses_misused_retention_options(
 
 
 @pytest.mark.contract
-def test_release_create_admits_a_file_uri_archive(tmp_path: Path) -> None:
+def test_release_create_admits_a_file_uri_output(tmp_path: Path) -> None:
     args = _write_args_without_storage(("release", "create"), tmp_path)
     archive = tmp_path / "r.zip"
-    result = CliRunner().invoke(cli, ["release", "create", *args, "--archive", archive.as_uri()])
+    result = CliRunner().invoke(cli, ["release", "create", *args, "--output", archive.as_uri()])
 
-    # The archive option is admitted; the unlabelled store is then refused by the label read.
+    # The output option is admitted; the unlabelled store is then refused by the label read.
     assert result.exit_code == 2, result.output
-    assert "Invalid value for '--archive'" not in result.output
+    assert "Invalid value for '--output'" not in result.output
     assert "records no product label" in result.output
     assert not archive.exists()
     assert not (tmp_path / "out.zarr").exists()
@@ -312,3 +315,11 @@ def test_expected_failure_contracts_are_enforced(
     assert result.exit_code != 0, (entry, result.output)
     assert expected in result.output
     assert "Traceback" not in result.output
+
+
+def test_root_help_lists_adopt_under_maintenance_and_migrate_is_gone() -> None:
+    help_text = CliRunner().invoke(cli, ["--help"], prog_name="firecube").output
+    maintenance = help_text.split("Maintenance:")[1].split("\n\n")[0]
+
+    assert "adopt" in maintenance.split() and "migrate" not in help_text
+    assert CliRunner().invoke(cli, ["migrate", "--help"]).exit_code == 2

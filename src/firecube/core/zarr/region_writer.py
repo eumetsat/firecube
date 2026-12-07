@@ -44,7 +44,7 @@ import numpy as np
 import zarr
 from zarr.abc.store import Store
 from zarr.errors import GroupNotFoundError, NodeNotFoundError
-from zarr.storage import FsspecStore, LocalStore
+from zarr.storage import LocalStore
 
 from firecube.core.errors import Message, Placeholder, SchemaDriftError
 from firecube.core.time.calendar import is_calendar_valued
@@ -243,37 +243,45 @@ def _open_root_read_only(writer: RegionZarrWriter) -> Any | None:
     return open_root_read_only(writer._store_uri, store=writer._store)
 
 
-def open_root_read_only(
-    store_uri: str,
-    *,
-    store: object | None = None,
-    storage_options: Mapping[str, Any] | None = None,
-) -> Any | None:
+def _configured_store(store_uri: str, store: object | None, caller: str) -> Store:
+    """Return *store*, or a local store at *store_uri* when *store* is ``None``.
+
+    Raises:
+        TypeError: *store* is not a zarr ``Store``, or *store_uri* is remote and
+            *store* is ``None``.
+    """
+    if store is not None:
+        if not isinstance(store, Store):
+            raise TypeError(
+                f"{caller} takes a zarr Store as store, got {type(store).__name__}; "
+                "build it with create_zarr_store so it carries the storage settings"
+            )
+        return store
+    if is_remote_target(store_uri):
+        raise TypeError(
+            f"{caller} needs a store for the remote target {store_uri}; "
+            "build it with create_zarr_store so it carries the storage settings"
+        )
+    return LocalStore(str(local_path_from_target(store_uri)))
+
+
+def open_root_read_only(store_uri: str, *, store: object | None = None) -> Any | None:
     """Open a store's root group read-only; ``None`` when the store has no root group.
 
     Any failure other than a missing store or root group propagates.
 
     Args:
-        store_uri: Store URI or local path, used when ``store`` is not given.
-        store: A pre-built zarr store (for example from a storage session), or a
-            store URI that ``storage_options`` belongs to.
-        storage_options: Filesystem options for a ``store`` given as a URI.
+        store_uri: Local store path or URI, opened when ``store`` is ``None``.
+        store: A configured zarr ``Store``, for example from `create_zarr_store`.
+            A remote target requires it.
+
+    Raises:
+        TypeError: ``store`` is not a zarr ``Store``, or the target is remote and
+            ``store`` is ``None``.
     """
+    backing = _configured_store(store_uri, store, "open_root_read_only")
     try:
-        if store is not None:
-            if storage_options is not None:
-                return zarr.open_group(
-                    store=store,
-                    storage_options=dict(storage_options),
-                    mode="r",
-                    zarr_format=3,
-                    use_consolidated=False,
-                )
-            return zarr.open_group(store=store, mode="r", zarr_format=3, use_consolidated=False)
-        if not is_remote_target(store_uri):
-            local = LocalStore(str(local_path_from_target(store_uri)))
-            return zarr.open_group(store=local, mode="r", zarr_format=3, use_consolidated=False)
-        return zarr.open_group(store=store_uri, mode="r", zarr_format=3, use_consolidated=False)
+        return zarr.open_group(store=backing, mode="r", zarr_format=3, use_consolidated=False)
     except (FileNotFoundError, GroupNotFoundError, NodeNotFoundError):
         return None
 
@@ -506,6 +514,8 @@ class RegionZarrWriter:
     Args:
         store_uri: Target store URI/path (local path, ``file://`` URI, or
             ``s3://`` URI).
+        store: A configured zarr ``Store``, for example from `create_zarr_store`.
+            A remote ``store_uri`` requires it; ``None`` opens a local path.
         coord_names: Array names treated as coordinate axes.  These are
             skipped by `ensure_timestamp_slot` when resizing timestamped
             arrays.  Defaults to ``{"y", "x", "channel"}``.
@@ -537,6 +547,9 @@ class RegionZarrWriter:
             This writer's own metadata changes still drop the handles. Growth
             by another writer goes unseen, and a write may then erase cells
             that writer wrote. `write_1d` and the other methods ignore it.
+
+    Attributes:
+        extent_changed: ``True`` once `ensure_group` of this writer created or grew an array.
 
     Raises:
         ValueError: ``track_units`` is set without ``on_write``.
@@ -575,6 +588,7 @@ class RegionZarrWriter:
         # dropped by this writer's own metadata changes.
         self._handles_lock = threading.Lock()
         self._handles: dict[str, Any] = {}
+        self.extent_changed = False
 
     def _cached_array(self, array_path: str) -> Any:
         """Return this writer's handle of ``array_path``, opening it on first use.
@@ -626,21 +640,12 @@ class RegionZarrWriter:
         """The store this writer reads and writes, built once.
 
         Raises:
-            TypeError: ``store`` is neither a zarr ``Store`` nor a URI string.
+            TypeError: ``store`` is not a zarr ``Store``, or the target is remote
+                and ``store`` is ``None``.
         """
         with self._bind_lock:
             if self._backing is None:
-                target = self._store if self._store is not None else self._store_uri
-                if isinstance(target, Store):
-                    self._backing = target
-                elif not isinstance(target, str):
-                    raise TypeError(
-                        f"store must be a zarr Store or a URI string, got {type(target).__name__}"
-                    )
-                elif is_remote_target(target):
-                    self._backing = FsspecStore.from_url(target, read_only=False)
-                else:
-                    self._backing = LocalStore(str(local_path_from_target(target)))
+                self._backing = _configured_store(self._store_uri, self._store, "RegionZarrWriter")
             return self._backing
 
     def _store_key(self) -> str:
@@ -890,10 +895,17 @@ class RegionZarrWriter:
                 grow_to=tuple(shape) if allow_grow else None,
                 default_attrs={_FILL_VALUE_ATTR: _fv_attr} if _fv_attr is not None else None,
                 validate=_check_dimension_names,
+                on_grow=self._note_extent_changed,
             )
-            if created and on_create is not None:
-                on_create(arr)
+            if created:
+                self.extent_changed = True
+                if on_create is not None:
+                    on_create(arr)
             return arr
+
+    def _note_extent_changed(self, _arr: Any) -> None:
+        """Record that `ensure_group` grew an array, for `extent_changed`."""
+        self.extent_changed = True
 
     def set_group_attrs(
         self,
@@ -1409,8 +1421,9 @@ class RegionZarrWriter:
         (misleadingly as "Could not convert object to NumPy datetime" for
         datetime64). Slice-assign is numpy 1.x AND 2.x safe. Writing multi-element
         payloads to 1-D targets is REJECTED — the control-plane records writes
-        at ``(group, ts_index)`` granularity only (see DESIGN.md §"Risks To
-        Avoid"), so multi-slot payloads would create silent data-integrity gaps.
+        at ``(group, ts_index)`` granularity only (see ``plans/DESIGN.md``, Risks To
+        Avoid, "Sub-batching a single slot"), so multi-slot payloads would create
+        silent data-integrity gaps.
 
         Rank, non-time axes and layout come from this writer's cached handle.
         The write goes through the array read again under its unit locks,

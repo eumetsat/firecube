@@ -1,216 +1,226 @@
 # Back Up A Product With Incremental Backups
 
-Use this guide to keep the chunk bytes of each release of a product in ZIP archives. The first archive is a full backup. Each later archive is an incremental backup that holds only what changed.
+Operators use this tutorial to write a full backup and an incremental backup of a product, then restore the newest state. The full backup is a zip archive of the whole product. The incremental backup holds only what changed since the earlier backup.
 
-You run the backup by hand, once for each release. It captures the product at the moment of the release. It does not protect the live product between releases.
+A backup captures the product at the moment of the archive. It does not protect the live product between backups. [Archives](../../concepts/versioning/archives.md) explains the chain.
 
-## Prerequisites
+## Before You Begin
 
-- Stop every writer of the product. See [Maintenance Operations](../maintenance/index.md#prerequisites).
-- Use a Zarr v3 product that has a control plane.
-- Pick a local disk with room for the archives. Each archive needs its own path.
+- Install `quickstart_plugin` and create the sample files. See [Install The Example Plugin](../../getting-started/learn/install-the-example-plugin.md) and [Prepare Source Data](../../getting-started/learn/prepare-source-data.md).
+- Install `jq`.
+- Stop every writer of the product. The archive command takes the exclusive maintenance claim. See [Before You Run A Maintenance Command](../maintenance/index.md).
 
-```bash
-TARGET="file:///data/products/MY_PRODUCT.zarr"
-```
+The examples run in the directory of the learning path, `/tmp/firecube-docs`, or any directory built the same way. The tutorial writes the product `out/backup.zarr`, the archives in `archives/` and the restored product `out/restored.zarr`.
 
-## Write The First Backup
-
-Create a release with `--archive`. A product with no earlier archive gets a full backup:
+Create a source directory with the first two files:
 
 ```bash
-firecube release create 1.0.0 \
-  --target "$TARGET" \
-  --archive "file:///data/archives/MY_PRODUCT-1.0.0.zip" \
-  --yes-i-really-mean-it
+mkdir backup_source archives
+cp sample_data/sample01.nc sample_data/sample02.nc backup_source/
 ```
 
-Omit `--yes-i-really-mean-it` when you run on a terminal. The command then asks
-for confirmation. Add `--dry-run` to preview the backup without a write.
+## Step 1: Ingest The First Files
 
-Expected output, shortened:
+Ingest the two files into a new product. The summary shows the files that the run processed.
 
-```text
-wrote zarr.json
-snapshot 88d475ffde8048dd…
-inventory 7fe3256a4b988d09… lists 23 objects
-full backup /data/archives/MY_PRODUCT-1.0.0.zip holds 23 objects, 41323 bytes
-recorded release '1.0.0' at snapshot 88d475ffde8048dd…
-release '1.0.0' is current
-…
-Retention:
-  Kind:              zip
-  Archive:           file:///data/archives/MY_PRODUCT-1.0.0.zip
-  Mode:              full
-  Chain length:      1
-  Deleted keys:      0
-  Size (bytes):      41323
-  Digest:            sha256:7973775e2ebe726d…
-  Inventory:         7fe3256a4b988d09…
-  Run:               archive-create-d8edb87c-…
-```
+=== "CLI"
 
-## Write The Next Backup
+    ```bash
+    firecube ingest quickstart_plugin \
+      --input-data "file://${PWD}/backup_source" \
+      --target "file://${PWD}/out/backup.zarr" \
+      --write-mode direct 2>/dev/null | jq -c '{files_processed: .metrics.pipeline.files_processed}'
+    ```
 
-Ingest more data. Then create the next release with a new version and a new archive path:
+    ```text
+    {"files_processed":2}
+    ```
+
+=== "Python"
+
+    {{ python_example("Product.ingest", "backup-first-files") }}
+
+## Step 2: Write The Full Backup
+
+Write a full zip archive. The output names the snapshot that the archive holds.
+
+=== "CLI"
+
+    ```bash
+    firecube archive create \
+      --target "file://${PWD}/out/backup.zarr" \
+      --archive "file://${PWD}/archives/backup-full.zip"
+    ```
+
+    ```text
+    Archive created: /tmp/firecube-docs/archives/backup-full.zip
+      Snapshot: b2efe45497bfe785afa1655243604707951e384ad11b2c2f0c0895389dfd14ca
+      Size: 0.02 MB
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductArchive.create", "backup-full") }}
+
+## Step 3: Ingest The Next Files
+
+Add the two remaining files to the source directory. Ingest the directory again with `resume_existing`. The run skips the two time steps that the product holds.
 
 ```bash
-firecube release create 1.1.0 \
-  --target "$TARGET" \
-  --archive "file:///data/archives/MY_PRODUCT-1.1.0.zip" \
-  --yes-i-really-mean-it
+cp sample_data/sample03.nc sample_data/sample04.nc backup_source/
 ```
 
-The release retains a ZIP archive already, so Firecube writes an incremental backup:
+=== "CLI"
 
-```text
-wrote zarr.json
-snapshot c78b897f8b349aa5…
-inventory 8a7b0a92835b6de0… lists 35 objects
-incremental backup /data/archives/MY_PRODUCT-1.1.0.zip holds 19 objects, 23548 bytes
-recorded release '1.1.0' at snapshot c78b897f8b349aa5…
-release '1.1.0' is current
-…
-Retention:
-  Kind:              zip
-  Archive:           file:///data/archives/MY_PRODUCT-1.1.0.zip
-  Mode:              incremental
-  Previous release:  1.0.0
-  Chain length:      2
-  Deleted keys:      0
-  Size (bytes):      23548
-  Digest:            sha256:f7cacbd16b4ad6ac…
-  Inventory:         8a7b0a92835b6de0…
-  Run:               archive-create-d5ae46ca-…
-```
+    ```bash
+    firecube ingest quickstart_plugin \
+      --input-data "file://${PWD}/backup_source" \
+      --target "file://${PWD}/out/backup.zarr" \
+      --write-mode direct \
+      --option resume_existing=true 2>/dev/null | jq -c '{files_processed: .metrics.pipeline.files_processed, timestamps_skipped: .metrics.pipeline.timestamps_skipped}'
+    ```
 
-The backup holds the objects that are new or changed. It also holds every Zarr metadata document. `Deleted keys:` counts the objects that the product lost since the previous release.
+    ```text
+    {"files_processed":4,"timestamps_skipped":2}
+    ```
 
-Repeat this step for each release. After the product deleted one object, release `1.2.0` shows:
+=== "Python"
 
-```text
-  Mode:              incremental
-  Previous release:  1.1.0
-  Chain length:      3
-  Deleted keys:      1
-```
+    {{ python_example("Product.ingest", "backup-more-files") }}
 
-## Inspect And Validate A Backup
+## Step 4: Write The Incremental Backup
 
-Read the marker of the newest backup:
+!!! warning "A chain breaks when an archive moves"
+    Keep every archive of the chain at the path that you wrote it to.
+
+Name the full backup with `--since`. The snapshot list gives the id of its snapshot. The new archive holds the objects that are new or changed.
+
+=== "CLI"
+
+    ```bash
+    BASE=$(firecube snapshot list --target "file://${PWD}/out/backup.zarr" -f json | jq -r '.[-1].snapshot_id')
+    firecube archive create \
+      --target "file://${PWD}/out/backup.zarr" \
+      --archive "file://${PWD}/archives/backup-2.zip" \
+      --since "$BASE"
+    ```
+
+    ```text
+    Archive created: /tmp/firecube-docs/archives/backup-2.zip
+      Since: b2efe45497bfe785afa1655243604707951e384ad11b2c2f0c0895389dfd14ca (predecessor file:///tmp/firecube-docs/archives/backup-full.zip)
+      Snapshot: e94b582483370f5db001c4c51efe1c3566e47050a3396f30a223736506a5c926
+      Size: 0.03 MB
+    ```
+
+=== "Python"
+
+    {{ python_example("ProductArchive.create", "backup-incremental") }}
+
+The line `Since` names the snapshot and the archive that this archive chains to. For each later backup, use the newest snapshot as `--since`.
+
+## Step 5: Inspect And Validate The Newest Backup
+
+Read the marker of the archive:
 
 ```bash
-firecube archive info --archive "file:///data/archives/MY_PRODUCT-1.2.0.zip"
+firecube archive info --archive "file://${PWD}/archives/backup-2.zip"
 ```
 
-Expected output:
-
 ```text
-Path:           /data/archives/MY_PRODUCT-1.2.0.zip
+Path:           /tmp/firecube-docs/archives/backup-2.zip
 Format:         zip
-Size:           0.02 MB
-Entries:        19
+Size:           0.03 MB
+Entries:        29
 Mode:           incremental
-Version:        1.2.0
-Previous release: 1.1.0
-Previous backup URI: file:///data/archives/MY_PRODUCT-1.1.0.zip
-Deleted keys:   1
-Groups:         (root), data
+Version:        archive-create-bb9437b2-7f18-45bb-8a16-09893ca9ec4a
+Previous release: archive-create-87a56cd6-2cd7-407e-98eb-319c4aca50ca
+Previous backup URI: file:///tmp/firecube-docs/archives/backup-full.zip
+Deleted keys:   0
+Groups:         (root), default
 Control-plane:  present
 
-Group: data
+Group: default
   Variables:
-    data: shape=[200, 10] dtype=float32 chunks=[100, 10] codec=zstd
-    lat: shape=[10] dtype=float64 chunks=[10] codec=zstd
+    firecube_timestamp_state: shape=[4] dtype=uint8 chunks=[2] codec=zstd
+    humidity_pct: shape=[4, 2, 3] dtype=float64 chunks=[2, 2, 3] codec=zstd
+    latitude: shape=[2] dtype=float64 chunks=[2] codec=zstd
+    longitude: shape=[3] dtype=float64 chunks=[3] codec=zstd
+    temperature_c: shape=[4, 2, 3] dtype=float64 chunks=[2, 2, 3] codec=zstd
+    timestamp: shape=[4] dtype=int64 chunks=[2] codec=zstd
 ```
 
-Validate the file:
+The line `Mode` reads `incremental`. The line `Previous backup URI` names the link before it. Validate the file:
 
 ```bash
-firecube archive validate --archive "file:///data/archives/MY_PRODUCT-1.2.0.zip"
+firecube archive validate --archive "file://${PWD}/archives/backup-2.zip"
 ```
-
-Expected output:
 
 ```text
-VALID: /data/archives/MY_PRODUCT-1.2.0.zip (no issues)
+VALID: /tmp/firecube-docs/archives/backup-2.zip (no issues)
 ```
 
-`archive validate` tests one file. To test the whole chain, run `release verify`:
+The command validates one file. A restore validates the whole chain.
+
+## Step 6: Restore From The Newest Backup
+
+Name the newest backup. Firecube follows the markers down to the full backup and validates every link before it writes.
+
+=== "CLI"
+
+    ```bash
+    firecube archive restore \
+      --archive "file://${PWD}/archives/backup-2.zip" \
+      --target "file://${PWD}/out/restored.zarr"
+    ```
+
+    ```text
+    Zarr restored: /tmp/firecube-docs/out/restored.zarr
+      Groups: default
+      Variables: default/firecube_timestamp_state, default/humidity_pct, default/temperature_c
+      Coordinates: default/latitude, default/longitude, default/timestamp
+      Control-plane: restored
+    ```
+
+=== "Python"
+
+    {{ python_example("restore_archive", "backup-restore") }}
+
+## Step 7: Compare The Restored Product
+
+Compare the restored product with the live product bit for bit. The command prints nothing when the stores are equal.
 
 ```bash
-firecube release verify 1.2.0 --target "$TARGET"
+firecube zarr compare --strict \
+  "file://${PWD}/out/backup.zarr" \
+  "file://${PWD}/out/restored.zarr"
+echo $?
 ```
-
-Expected output:
 
 ```text
-Release 1.2.0: metadata matches snapshot 8d627a77a46e9f7c…
-archive: present
-backup chain: intact
+0
 ```
-
-The other results are in [the release guide](../maintenance/verify-a-release.md).
-
-## Restore From The Newest Backup
-
-Name the newest incremental backup. Do not name the full backup:
-
-```bash
-firecube archive restore \
-  --archive "file:///data/archives/MY_PRODUCT-1.2.0.zip" \
-  --target "file:///data/restored/MY_PRODUCT.zarr"
-```
-
-Expected output:
-
-```text
-Zarr restored: /data/restored/MY_PRODUCT.zarr
-  Groups: data
-  Variables: data/data
-  Coordinates: data/lat
-  Control-plane: restored
-```
-
-Firecube follows the markers down to the full backup and tests every link before it writes. If a link is missing or changed, the command exits 1 and leaves the target unchanged. It then restores the full backup and each incremental backup in order.
-
-The restored product holds the state of the inventory of release `1.2.0`. The restored product has no record of that release. To name the restored state, see [Name The Restored State](restore.md#name-the-restored-state).
-
-## Start A New Chain
-
-A long chain needs many files and a long restore. To start a new chain, add `--archive-full`:
-
-```bash
-firecube release create 2.0.0 \
-  --target "$TARGET" \
-  --archive "file:///data/archives/MY_PRODUCT-2.0.0.zip" \
-  --archive-full \
-  --yes-i-really-mean-it
-```
-
-The `Retention:` block shows `Mode: full` and `Chain length: 1`. A restore of release `2.0.0` needs this file only.
-
-## Keep The Chain Safe
-
-!!! warning "Copy every archive of a chain"
-    Copy each archive to storage that you back up. If one archive is lost or changed, Firecube cannot restore the newer ones.
-
-Do not move an archive. Each marker names the previous archive by its absolute path.
 
 ## Failure Recovery
 
 | Symptom | Meaning | Recovery |
 |---|---|---|
-| `Something exists at …, the path given as --archive` | A file exists at the archive path. Firecube never overwrites an archive. | Pick another path, or delete the old file. Run the command again. |
-| `Cannot restore the backup chain of …: it breaks at …: the archive file does not exist` | A previous archive is not at the path that the marker names. | Put the archive back at that path. The target stays unchanged. |
-| `Cannot restore the backup chain of …: it breaks at …: the file has digest …` | A previous archive changed after Firecube wrote it. | Put back the good copy. The target stays unchanged. |
-| `backup chain: broken at 1.1.0` from `release verify` | The archive of that version is missing or changed. | Put back the good copy. If none exists, write a new full backup with `--archive-full`. |
-| `Target Zarr already exists` | The restore target exists. | Restore to a new path, or see [Overwrite An Existing Restore Target](restore.md#overwrite-an-existing-restore-target). |
-| `--archive-full requires --archive.` | `--archive-full` has no archive to select. | Add `--archive`. |
+| `Target file already exists: …` (exit 1) | A file exists at the `--archive` path. | Choose a new path for the archive. |
+| `'…' names no release and no snapshot of product …` (exit 1) | The value of `--since` matches no snapshot. | Pass an id from `firecube snapshot list`. |
+| `Cannot restore the backup chain of …: it breaks at …` (exit 1) | An earlier archive is missing or changed. The target stays unchanged. | Put the archive back at the path that the error names. |
+| `Target Zarr already exists: …` (exit 1) | The restore target exists. | Choose a new target. |
 
-## Next Steps
+## What's Next
 
-- **[Create A Release](../maintenance/create-a-release.md#retain-the-chunk-bytes)** — all rules and refusals of the archive option
-- **[Restore Archives](restore.md#restore-an-incremental-backup-chain)** — details of a chain restore
-- **[Inspect And Validate Archives](inspect.md)** — the other archive commands
-- **[Verify A Release](../maintenance/verify-a-release.md)** — test the archives of a release
+- **Next task:** [Create An Incremental Archive](create-an-incremental-archive.md) lists every refusal of `--since`.
+- **Task:** [Restore A Chain Of Archives](restore-a-chain-of-archives.md) restores a chain of archives.
+- **Task:** [Read An Archive With Xarray](read-a-release-with-xarray.md) opens the data of a backup.
+- **Task:** [Inspect An Archive](inspect.md) reads and validates an archive file.
+- **Concept:** [Archives](../../concepts/versioning/archives.md) explains the full backup, the incremental backup and the chain.
+
+## Clean Up
+
+Remove the scratch products, the archives and the source directory:
+
+```bash
+rm -r backup_source archives out/backup.zarr out/restored.zarr
+```

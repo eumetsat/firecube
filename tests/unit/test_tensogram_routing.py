@@ -23,7 +23,8 @@ import xarray as xr
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
-from firecube.sdk import (
+from firecube.ingestor.registry import loader
+from firecube.plugin_sdk import (
     GenericParquetIngestor,
     GenericTensogramIngestor,
     GenericZarrIngestor,
@@ -84,10 +85,7 @@ class ZarrDatasetProducer(GenericZarrIngestor):
 
 
 def test_direct_generic_tensogram_subclass_is_cli_routable(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "firecube.cli.main.discover_ingestors",
-        lambda: {"direct_tgm": DirectTensogramProducer},
-    )
+    monkeypatch.setitem(loader.AVAILABLE_INGESTORS, "direct_tgm", DirectTensogramProducer)
 
     result = CliRunner().invoke(cli, _ingest_args(tmp_path, "direct_tgm"))
 
@@ -97,10 +95,7 @@ def test_direct_generic_tensogram_subclass_is_cli_routable(tmp_path, monkeypatch
 
 def test_zarr_ingestor_runs_as_its_own_class_through_the_cli(tmp_path, monkeypatch):
     ZarrDatasetProducer.seen_class_name = ""
-    monkeypatch.setattr(
-        "firecube.cli.main.discover_ingestors",
-        lambda: {"zarr_producer": ZarrDatasetProducer},
-    )
+    monkeypatch.setitem(loader.AVAILABLE_INGESTORS, "zarr_producer", ZarrDatasetProducer)
 
     result = CliRunner().invoke(cli, _ingest_args(tmp_path, "zarr_producer"))
 

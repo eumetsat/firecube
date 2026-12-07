@@ -26,7 +26,7 @@ from pathlib import Path
 import click
 
 from firecube.cli._errors import render
-from firecube.core import observability
+from firecube.cli._observability import start_observability
 from firecube.core.errors import FirecubeError
 from firecube.ingestor.registry.metadata import (
     get_plugin_descriptor,
@@ -108,7 +108,8 @@ class PluginsGroup(click.Group):
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]}, cls=PluginsGroup)
-def plugins() -> None:
+@click.pass_context
+def plugins(ctx: click.Context) -> None:
     """inspect installed ingestion plugins
 
     Plugins are discovered via Python entry points (firecube.plugins); use
@@ -116,7 +117,7 @@ def plugins() -> None:
     a plugin's options.
     """
 
-    observability.init_observability("firecube-plugins")
+    start_observability(ctx, "firecube-plugins")
 
 
 def _echo_json(data: object) -> None:

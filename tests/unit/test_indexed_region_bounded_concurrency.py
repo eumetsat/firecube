@@ -489,6 +489,8 @@ def test_existing_serial_tests_still_pass(monkeypatch: pytest.MonkeyPatch) -> No
     calls: list[str] = []
 
     class Writer:
+        extent_changed = False
+
         def ensure_group(self, group: str, **kwargs: Any) -> None:
             _ = group, kwargs
             calls.append("ensure_group")

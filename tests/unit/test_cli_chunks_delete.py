@@ -16,12 +16,13 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
 
 from firecube.cli.main import cli
-from firecube.core.controlplane.types import ChunkInfo, DeletionPlan
+from firecube.core.controlplane.types import DeletionPlan, SpanInfo
 from tests.helpers.chunks import bound
 from tests.unit.test_chunk_manager_queries import feb_30_cli_args, stored_span_groups
 
@@ -37,7 +38,7 @@ class _FakeDeleteManager:
             )
         return DeletionPlan(
             chunks=[
-                ChunkInfo(
+                SpanInfo(
                     key="chunk-1",
                     product="PRODUCT_A",
                     chunk_type="chunk",
@@ -71,9 +72,9 @@ class _FakeSpanManager:
         self._result = result
         self.delete_spans_calls: list[dict] = []
 
-    def list_chunks(self, **kwargs):
+    def list_spans(self, **kwargs):
         return [
-            ChunkInfo(
+            SpanInfo(
                 key="span-1",
                 product="PRODUCT_A",
                 chunk_type="span",
@@ -286,7 +287,7 @@ def _stored_chunk_keys(root: Path) -> set[str]:
         binding=make_test_binding(root, product=_CHUNK_PRODUCT), workspace=root / "ws"
     )
     try:
-        return {c.key for c in manager.list_chunks(product=_CHUNK_PRODUCT, chunk_type="chunk")}
+        return {c.key for c in manager.list_spans(product=_CHUNK_PRODUCT, chunk_type="chunk")}
     finally:
         manager.close()
 
@@ -389,3 +390,28 @@ def test_delete_time_range_refuses_feb_30_span_only_inside_date_window(
     assert stored_span_groups(tmp_path) == remaining
     if refused:
         assert "G_360" in result.output and "02-30" in result.output, result.output
+
+
+@pytest.mark.contract
+def test_all_products_stale_prints_the_summary(monkeypatch, tmp_path: Path) -> None:
+    from tests.unit.test_chunks_admin_cli import _record, _store
+
+    with _store(tmp_path / "a") as first, _store(tmp_path / "b") as second:
+        monkeypatch.setattr(
+            "firecube.cli.chunks._delete.scoped_products", lambda *args, **kwargs: [first, second]
+        )
+
+        def go_stale_at_the_prompt(**kwargs) -> bool:
+            _record(second, "old", 1)  # a successor at the planned key
+            return True
+
+        monkeypatch.setattr("firecube.cli.chunks._delete.confirm_deletion", go_stale_at_the_prompt)
+        tty = SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True))
+        monkeypatch.setattr("firecube.cli.chunks._delete.sys", tty)
+
+        result = CliRunner().invoke(cli, ["chunks", "delete", "--all-products"], input="y\n")
+
+        assert result.exit_code == 1, result.output
+        assert not first.records.list_spans(chunk_type="span")
+        assert "Error:" in result.output, result.output
+        assert "Deleted " in result.output.split("Error:")[0], result.output

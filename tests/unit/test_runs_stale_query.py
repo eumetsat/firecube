@@ -88,15 +88,15 @@ def _write_orphan_run_segment(
     return run_dir
 
 
-def test_list_stale_runs_returns_empty_list_when_runs_dir_is_empty(tmp_path: Path) -> None:
+def test_stale_runs_returns_empty_list_when_runs_dir_is_empty(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     try:
-        assert manager.list_stale_runs(product="product.zarr") == []
+        assert manager.stale_runs(product="product.zarr") == ()
     finally:
         manager.close()
 
 
-def test_list_stale_runs_returns_only_stale_non_terminal_runs(tmp_path: Path) -> None:
+def test_stale_runs_returns_only_stale_non_terminal_runs(tmp_path: Path) -> None:
     manager = _manager(tmp_path)
     product = "product.zarr"
     now = time.time()
@@ -140,7 +140,7 @@ def test_list_stale_runs_returns_only_stale_non_terminal_runs(tmp_path: Path) ->
     )
 
     try:
-        stale_runs = manager.list_stale_runs(product=product)
+        stale_runs = manager.stale_runs(product=product)
 
         assert len(stale_runs) == 2
         assert {run.run_id for run in stale_runs} == {"stale-a", "stale-b"}
@@ -149,7 +149,7 @@ def test_list_stale_runs_returns_only_stale_non_terminal_runs(tmp_path: Path) ->
         manager.close()
 
 
-def test_list_stale_runs_excludes_boundary_run_at_threshold(
+def test_stale_runs_excludes_boundary_run_at_threshold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager = _manager(tmp_path)
@@ -167,12 +167,14 @@ def test_list_stale_runs_excludes_boundary_run_at_threshold(
     )
 
     try:
-        assert manager.list_stale_runs(product=product) == []
+        assert manager.stale_runs(product=product) == ()
     finally:
         manager.close()
 
 
-def test_list_stale_runs_includes_orphan_run_with_segments(tmp_path: Path) -> None:
+def test_stale_runs_leaves_out_damaged_run_but_list_runs_shows_it(tmp_path: Path) -> None:
+    """A run directory with segments and no run.json is damaged: its age cannot be
+    trusted, so it is never stale, yet `list_runs` still names it with the reason."""
     manager = _manager(tmp_path)
     product = "product.zarr"
     now = time.time()
@@ -185,13 +187,15 @@ def test_list_stale_runs_includes_orphan_run_with_segments(tmp_path: Path) -> No
     )
 
     try:
-        stale_runs = manager.list_stale_runs(product=product)
+        assert manager.stale_runs(product=product) == ()
 
-        assert len(stale_runs) == 1
-        run = stale_runs[0]
+        runs = manager.list_runs(product=product)
+
+        assert len(runs) == 1
+        run = runs[0]
         assert run.product == product
         assert run.run_id == "orphan-run"
-        assert run.status == "orphaned"
+        assert run.status == "damaged"
         assert (
             run.run_dir
             == StorageUri.from_local_path(_run_dir(tmp_path, product, "orphan-run")).to_str()

@@ -21,9 +21,10 @@ and either the sha256 of its bytes or its S3 version. Layout below
   inventories/<hex>.json   one inventory; <hex> is the sha256 of the file
 
 An inventory file is created once and never rewritten, and a read checks its
-bytes against its name. An inventory leaves out `.firecube/claims/` and the
-temporaries of firecube's own writers, and refuses a key it cannot record
-literally. Only the ChunkManager facade calls the I/O functions here.
+bytes against its name. An inventory leaves out `.firecube/claims/`, the
+temporaries of firecube's own writers and, when asked, the records of the run
+taking it. It refuses a key it cannot record literally. Only the ChunkManager facade calls the
+I/O functions here.
 """
 
 from __future__ import annotations
@@ -40,16 +41,21 @@ from firecube.core.controlplane._content_addressed import (
     require_id,
     sha256_hex,
 )
+from firecube.core.controlplane._ledger import escape_run_id
 from firecube.core.controlplane.types import (
+    ATTEMPTS_DIRNAME,
     CLAIMS_DIRNAME,
     CONTROL_DIRNAME,
     INVENTORIES_DIRNAME,
     INVENTORY_KIND_DIGEST,
+    RUNS_DIRNAME,
+    SCHEMA_FILENAME,
     Inventory,
     InventoryObject,
     canonical_json_bytes,
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError, Message
+from firecube.core.filesystem.conditional import is_guard_file
 from firecube.core.filesystem.protocol import StorageFilesystemFull
 from firecube.core.filesystem.publication import is_publication_temp
 from firecube.core.storage.uri import StorageUri
@@ -58,6 +64,8 @@ INVENTORY_SCHEMA_VERSION: Final = "v1"
 
 _CONTROL_PREFIX: Final = f"{CONTROL_DIRNAME}/"
 _CLAIMS_PREFIX: Final = f"{CONTROL_DIRNAME}/{CLAIMS_DIRNAME}/"
+# The upgrade to the ledger rewrites `schema.json`, so a digest inventory leaves it out.
+_SCHEMA_KEY: Final = f"{CONTROL_DIRNAME}/{SCHEMA_FILENAME}"
 _DIGEST_PREFIX: Final = "sha256:"
 _OBJECT_FIELDS: Final = ("digest", "version_id", "etag")
 
@@ -93,18 +101,32 @@ def _product_key(product_root: StorageUri, uri: StorageUri) -> str:
 
 
 def _is_writer_temporary(key: str) -> bool:
-    """Return whether *key* names a publication temporary or an atomic-writer temporary."""
+    """Return whether *key* names a publication temporary, an atomic-writer temporary or a guard.
+
+    The guard is the permanent `.firecube-claims.lock` a local conditional write leaves in
+    its directory, anywhere in the product, data directories included; both drivers leave
+    it out of a listing. An atomic-writer temporary counts only below `.firecube/`.
+    """
     name = key.rsplit("/", 1)[-1]
-    if is_publication_temp(key):
+    if is_publication_temp(key) or is_guard_file(key):
         return True
     return key.startswith(_CONTROL_PREFIX) and _ATOMIC_WRITER_TEMP.fullmatch(name) is not None
 
 
-def excluded_from_inventory(product_root: StorageUri, key: str) -> bool:
+def _run_records_prefix(run_id: str) -> str:
+    """Return the key prefix of the records of run *run_id*."""
+    return f"{CONTROL_DIRNAME}/{RUNS_DIRNAME}/{run_id}/"
+
+
+def excluded_from_inventory(
+    product_root: StorageUri, key: str, *, exclude_run: str | None = None
+) -> bool:
     """Return whether an inventory of *product_root* leaves *key* out, or refuse the key.
 
-    Claims, local publication temporaries and atomic-writer temporaries below
-    `.firecube/` are left out.
+    Claims, local publication temporaries, atomic-writer temporaries below `.firecube/` and
+    guard files anywhere in the product are left out. With *exclude_run*, so are the keys under
+    `.firecube/runs/<exclude_run>/` and the run's attempt markers, which its end removes.
+    A leftover key of the old `.firecube/active/` stays listed, so an older inventory still copies.
 
     Raises:
         ManifestError: On s3 the key contains `?versionId=`; on a remote product its
@@ -137,6 +159,11 @@ def excluded_from_inventory(product_root: StorageUri, key: str) -> bool:
         )
     if key.startswith(_CLAIMS_PREFIX) or _is_writer_temporary(key):
         return True
+    if exclude_run is not None and (
+        key.startswith(_run_records_prefix(exclude_run))
+        or key.startswith(f"{CONTROL_DIRNAME}/{ATTEMPTS_DIRNAME}/{escape_run_id(exclude_run)}~")
+    ):
+        return True
     if product_root.protocol == "file" and _LOCAL_STAGING_SUFFIX.search(key.rsplit("/", 1)[-1]):
         raise ManifestError(
             Message(
@@ -150,10 +177,12 @@ def excluded_from_inventory(product_root: StorageUri, key: str) -> bool:
     return False
 
 
-def _read_listed(fs: StorageFilesystemFull, product_root: StorageUri, uri: StorageUri) -> bytes:
-    """Read a listed object; refuse one the listing returned but the store does not hold."""
+def _hash_listed(
+    fs: StorageFilesystemFull, product_root: StorageUri, uri: StorageUri
+) -> tuple[int, str]:
+    """Hash a listed object in blocks; refuse one that the listing returned but the store lacks."""
     try:
-        return fs.read_bytes(uri)
+        return fs.hash_object(uri)
     except FileNotFoundError as exc:
         if product_root.protocol == "file":
             message = Message(
@@ -223,12 +252,28 @@ def _refuse_unlisted_local_files(product_root: StorageUri, listed: set[str]) -> 
         )
 
 
-def build_digest_inventory(fs: StorageFilesystemFull, product_root: StorageUri) -> Inventory:
+def build_digest_inventory(
+    fs: StorageFilesystemFull,
+    product_root: StorageUri,
+    *,
+    control_plane: bool = True,
+    exclude_run: str | None = None,
+) -> Inventory:
     """List every object of the product and record its size and sha256 digest.
 
-    Each object is read whole, once, by the URI the listing returned. On a remote
-    product an excluded key is read too, so a rewritten key cannot hide among them.
+    `.firecube/schema.json` is left out unread: the upgrade to the ledger rewrites it. An
+    older inventory that lists it still copies. Each object is hashed once, in blocks, by the
+    URI the listing returned. On a remote
+    product an excluded key is hashed too, so a rewritten key cannot hide among them.
     On a local product one walk of the directory tree checks that the listing missed no file.
+
+    Args:
+        fs: The driver of the product's store.
+        product_root: The product's root directory.
+        control_plane: False leaves out every `.firecube/` key. The listing checks
+            still apply to those keys, but none of them is read.
+        exclude_run: Leave out the records of this run, the run taking the inventory, as
+            `excluded_from_inventory` does.
 
     Raises:
         ManifestError: The listing returned an object outside the product, a key twice,
@@ -253,13 +298,15 @@ def build_digest_inventory(fs: StorageFilesystemFull, product_root: StorageUri) 
                 )
             )
         seen.add(key)
-        if excluded_from_inventory(product_root, key):
-            if product_root.protocol != "file":
-                _read_listed(fs, product_root, uri)
+        excluded = excluded_from_inventory(product_root, key, exclude_run=exclude_run)
+        if (not control_plane and key.startswith(_CONTROL_PREFIX)) or key == _SCHEMA_KEY:
             continue
-        data = _read_listed(fs, product_root, uri)
-        digest = f"{_DIGEST_PREFIX}{sha256_hex(data)}"
-        entries.append(InventoryObject(key=key, size=len(data), digest=digest))
+        if excluded:
+            if product_root.protocol != "file":
+                _hash_listed(fs, product_root, uri)
+            continue
+        size, hex_digest = _hash_listed(fs, product_root, uri)
+        entries.append(InventoryObject(key=key, size=size, digest=f"{_DIGEST_PREFIX}{hex_digest}"))
     entries.sort(key=lambda entry: entry.key)
     return Inventory(kind=INVENTORY_KIND_DIGEST, objects=tuple(entries))
 

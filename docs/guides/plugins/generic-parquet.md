@@ -18,7 +18,7 @@ After a failed run, choose a new target and keep the old one for inspection.
 
 ## Edit The Plugin Class
 
-Follow [Create a Plugin](create-a-plugin.md), select `parquet`, then
+Follow [Create A Plugin](create-a-plugin.md), select `parquet`, then
 [install the plugin](install-a-plugin.md).
 
 Edit `src/firecube_my_plugin/ingestor.py`. Keep the generated registration and
@@ -37,7 +37,7 @@ from typing import ClassVar
 import pyarrow as pa
 import pyarrow.csv
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     GenericParquetIngestor,
     PipelineBatch,
     PluginContext,

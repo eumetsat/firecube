@@ -21,8 +21,11 @@ Key concepts:
   - Events are raw WAL entries with event_type, record, timestamp, meta
   - Records are projected state: the authoritative view of a chunk's existence
   - Upsert-by-key: each record has a unique key; later events overwrite earlier ones
-  - Deterministic ordering: runs are sorted by (completed_at, run_id) ascending,
-    ensuring the last-written record for a key always comes from the latest run
+  - Deterministic ordering: in the ledger layout runs apply in ledger number order;
+    before it, runs are sorted by (completed_at, run_id) ascending. Either way the
+    last-written record for a key comes from the latest run
+  - Removal: a run that removes slots writes a copy of each span it changes, replaced
+    whole or trimmed to the slots left, so the upsert puts the change in effect
 
 Why sequential application is required after parallel reads:
   - WAL segments can be read in parallel (IO-bound, thread-safe)
@@ -38,12 +41,13 @@ import logging
 import time
 from typing import Any
 
+from firecube.core.controlplane._run_state import classify_entry
 from firecube.core.controlplane.metrics import record_wal_corruption
 from firecube.core.controlplane.types import (
     EVENT_REPLACEMENT_COMMITTED,
     EVENT_RUN_STARTED_WITH_REPLACEMENT,
     SCHEMA_VERSION,
-    ChunkInfo,
+    SpanInfo,
 )
 from firecube.core.errors import ControlPlaneCorruptionError
 from firecube.core.storage.uri import StorageUri
@@ -66,11 +70,9 @@ def record_from_event(event: dict[str, Any], log: logging.Logger) -> dict[str, A
     return record
 
 
-def record_to_chunk_info(
-    product: str, record: dict[str, Any], control_uri: StorageUri
-) -> ChunkInfo:
-    """Convert a projected record dict into a ChunkInfo dataclass instance."""
-    return ChunkInfo(
+def record_to_chunk_info(product: str, record: dict[str, Any], control_uri: StorageUri) -> SpanInfo:
+    """Convert a projected record dict into a SpanInfo dataclass instance."""
+    return SpanInfo(
         key=str(record.get("key", "")),
         product=product,
         chunk_type=str(record.get("type", "unknown")),
@@ -120,17 +122,19 @@ def apply_events(
 
 
 def sorted_complete_runs(run_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Sort completed runs by (completed_at, run_id) for deterministic projection.
+    """Sort completed runs of a store written before the ledger by (completed_at, run_id).
 
-    Only runs with status='complete' are included. The sort guarantees:
+    A store of the ledger layout folds its runs in ledger number order instead (see
+    `ManifestRepository._effective_run_entries`). Only runs with status='complete' are
+    included. The sort guarantees:
     - Earlier completions are processed first
     - run_id breaks ties (alphabetical) for determinism
     - When applied sequentially, the LAST run's records win on key conflict
     """
-    return sorted(
-        [entry for entry in run_entries if str(entry.get("status", "")) == "complete"],
-        key=lambda item: (
-            float(item.get("completed_at", 0.0) or 0.0),
-            str(item.get("run_id", "")),
-        ),
-    )
+    complete = [
+        (record.completed_at or 0.0, entry)
+        for record, entry in ((classify_entry(entry), entry) for entry in run_entries)
+        if record.is_complete
+    ]
+    complete.sort(key=lambda item: (item[0], str(item[1].get("run_id", ""))))
+    return [entry for _completed_at, entry in complete]

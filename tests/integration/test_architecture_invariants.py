@@ -48,7 +48,7 @@ from firecube.ingestor.types.context import (
     RuntimeIngestContext,
     StorageContext,
 )
-from firecube.sdk import BaseIngestor, ExecutionParams, OutputPaths, PluginContext
+from firecube.plugin_sdk import BaseIngestor, ExecutionParams, OutputPaths, PluginContext
 from tests.helpers.storage import begin_write_session, make_test_binding, make_test_session
 
 ProductTarget = __import__(
@@ -439,10 +439,21 @@ def test_archive_create_restore_honors_endpoint_and_credentials(tmp_path: Path) 
         create_calls_c.append({"uri": uri, "storage_config": storage_config, "mode": mode})
         raise RuntimeError("BT4_PART_C_SPY")
 
+    # The first remote call is the session emptying the target: its driver must carry the config.
+    cleared_sessions: list[Any] = []
+
+    def spy_clear_target_through(session: Any, **_kwargs: Any) -> bool:
+        cleared_sessions.append(session)
+        return False
+
     with (
         patch(
             "firecube.core.filesystem.store_factory.create_zarr_store",
             spy_create_zarr_store_c,
+        ),
+        patch(
+            "firecube.core.archive.tensogram.restore.clear_target_through",
+            spy_clear_target_through,
         ),
         pytest.raises(RuntimeError, match="BT4_PART_C_SPY"),
     ):
@@ -452,6 +463,13 @@ def test_archive_create_restore_honors_endpoint_and_credentials(tmp_path: Path) 
             storage_config=storage_config,
         )
 
+    assert len(cleared_sessions) == 1, "a remote restore did not empty the target through a session"
+    driver_c = cleared_sessions[0].driver
+    assert driver_c.endpoint_url == storage_config.endpoint_url
+    assert driver_c.region == storage_config.region
+    assert driver_c.credentials is not None
+    assert driver_c.credentials.access_key == storage_config.access_key
+    assert driver_c.credentials.secret_key == storage_config.secret_key
     assert create_calls_c, "create_zarr_store was never invoked from tgm_to_zarr"
     assert create_calls_c[0]["uri"] == "s3://bt4-test-bucket/restored-via-tgm.zarr"
     cfg_c = create_calls_c[0]["storage_config"]

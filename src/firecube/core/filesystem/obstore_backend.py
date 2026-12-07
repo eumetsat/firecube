@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 from collections.abc import Callable
@@ -25,8 +26,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
-from firecube.core.filesystem import conditional, publication
+from firecube.core.filesystem import conditional, publication, staging
 from firecube.core.filesystem.protocol import (
+    HASH_BLOCK_BYTES,
     AtomicPublish,
     AtomicWriter,
     CompareDelete,
@@ -35,13 +37,15 @@ from firecube.core.filesystem.protocol import (
     MultipartUploader,
     PreconditionFailed,
     RangedRead,
+    StagedUpload,
+    StagedUploads,
 )
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
 
 if TYPE_CHECKING:
-    from obstore.store import S3Config
+    from obstore.store import ClientConfig, S3Config
 
 
 log = logging.getLogger(__name__)
@@ -181,6 +185,33 @@ class ObstoreFilesystem:
         rel_path = self._resolve_path(uri)
         return bytes(self._store.get(rel_path).bytes())
 
+    def hash_object(self, uri: StorageUri) -> tuple[int, str]:
+        """Return the object's size and sha256 hex digest, read in blocks (see `StorageFilesystem`).
+
+        One HEAD names the generation, then one ranged GET reads each block. No stream
+        is used, because obstore's default 30 s request timeout covers a whole stream.
+        Each answer must report the HEAD's size and ETag; no ``If-Match`` is sent.
+
+        Raises:
+            FileNotFoundError: No object exists at ``uri``.
+            OSError: A block answered for another generation, or came back short.
+        """
+        rel_path = self._resolve_path(uri)
+        size, generation = _generation(self._store.head(rel_path))
+        digest = hashlib.sha256()
+        read = 0
+        while read < size:
+            end = min(read + HASH_BLOCK_BYTES, size)
+            result = self._store.get(rel_path, options={"range": (read, end)})
+            if _generation(result.meta) != (size, generation):
+                raise OSError(f"{uri.to_str()} changed while it was read")
+            block = result.bytes()
+            if len(block) != end - read:
+                raise OSError(f"{uri.to_str()}: bytes {read}-{end} came back as {len(block)} bytes")
+            digest.update(block)
+            read = end
+        return read, digest.hexdigest()
+
     def exists(self, uri: StorageUri) -> bool:
         rel_path = self._resolve_path(uri)
         try:
@@ -215,10 +246,17 @@ class ObstoreFilesystem:
         return names
 
     def isdir(self, uri: StorageUri) -> bool:
-        """Check if any objects exist under this prefix."""
+        """Return whether any object exists under the prefix ``uri``.
+
+        A remote store lists one level with a delimiter, so the probe fetches no descendant name.
+        """
         rel_path = self._resolve_path(uri).rstrip("/")
         prefix = rel_path + "/" if rel_path else ""
-        return any(batch for batch in self._store.list(prefix=prefix))
+        if self._binding.identity.product_uri.protocol == "file":
+            # A one-level local listing also names empty directories, which hold no object.
+            return any(batch for batch in self._store.list(prefix=prefix))
+        result = self._store.list_with_delimiter(prefix=prefix)
+        return bool(result.get("objects")) or bool(result.get("common_prefixes"))
 
     def makedirs(self, uri: StorageUri, exist_ok: bool = True) -> None:
         """No-op for object stores (directories are implicit)."""
@@ -251,13 +289,19 @@ class ObstoreFilesystem:
         rel_path = self._resolve_path(uri)
         return bytes(self._store.get_range(rel_path, start=start, end=end))
 
-    def find(self, uri: StorageUri) -> list[StorageUri]:
+    def find(self, uri: StorageUri, *, hidden: bool = False) -> list[StorageUri]:
+        """Return every object below ``uri``, reserved names only with ``hidden``.
+
+        A local store never lists the ``<name>#<digits>`` staging file of a write in progress.
+        """
         rel_path = self._resolve_path(uri).rstrip("/")
         prefix = rel_path + "/" if rel_path else ""
         paths: list[StorageUri] = []
         for batch in self._store.list(prefix=prefix):
             paths.extend(
-                self._from_path(item["path"]) for item in batch if not _is_hidden_key(item["path"])
+                self._from_path(item["path"])
+                for item in batch
+                if hidden or not _is_hidden_key(item["path"])
             )
         return paths
 
@@ -277,7 +321,7 @@ class ObstoreFilesystem:
         binding = getattr(self, "_binding", None)
         protocol = None if binding is None else binding.identity.product_uri.protocol
         if protocol == "file":
-            capabilities |= {ConditionalWrite, CompareDelete}
+            capabilities |= {ConditionalWrite, CompareDelete, StagedUploads}
         elif protocol == "s3":
             # Ceph RGW ignores If-Match on DeleteObject, and obstore 0.11.0 has no
             # conditional delete, so an s3 binding lacks CompareDelete.
@@ -286,6 +330,31 @@ class ObstoreFilesystem:
 
     def publish_atomic(self, dst_uri: StorageUri, write: Callable[[StorageUri], None]) -> None:
         publication.publish_atomic(dst_uri, write)
+
+    def staged_uploads(self, prefix_uri: StorageUri) -> list[StagedUpload]:
+        """Return the staging files below ``prefix_uri`` (see `StagedUploads`).
+
+        Raises:
+            NotImplementedError: The binding is not local, so it has no staging file.
+        """
+        return staging.staged_uploads(self._require_local(prefix_uri))
+
+    def remove_staged_upload(self, upload: StagedUpload) -> None:
+        """Remove the one staging file ``upload.uri`` (see `StagedUploads`).
+
+        Raises:
+            FileNotFoundError: No file exists at ``upload.uri``.
+            NotImplementedError: The binding is not local, so it has no staging file.
+            ValueError: ``upload`` names no staging file, or a file that is not regular.
+        """
+        self._require_local(upload.uri)
+        staging.remove_staged_upload(upload)
+
+    def _require_local(self, uri: StorageUri) -> StorageUri:
+        """Return ``uri`` when it and the binding are local; raise `NotImplementedError` otherwise."""
+        if self._binding.identity.product_uri.protocol != "file" or uri.protocol != "file":
+            raise NotImplementedError(f"{uri.to_str()} has no local staging files")
+        return uri
 
     def read_snapshot(self, uri: StorageUri) -> tuple[bytes, str]:
         """Return the object's bytes and their validator from one read (see `ConditionalWrite`).
@@ -344,7 +413,8 @@ class ObstoreFilesystem:
             result = self._store.put(
                 self._resolve_path(uri), data, mode=_obstore_compat.update_put_mode(validator)
             )
-        except _obstore_compat.PreconditionError as exc:
+        except (_obstore_compat.PreconditionError, _obstore_compat.AlreadyExistsError) as exc:
+            # Ceph answers a refused conditional write with 409, which obstore reports as AlreadyExistsError.
             raise PreconditionFailed(uri.to_str(), "the object changed or is missing") from exc
         except FileNotFoundError as exc:
             raise PreconditionFailed(uri.to_str(), "the object does not exist") from exc
@@ -458,6 +528,11 @@ def _is_hidden_key(path: str) -> bool:
     return publication.is_publication_temp(path) or conditional.is_guard_file(path)
 
 
+def _generation(meta: Any) -> tuple[int, tuple[str | None, str | None]]:
+    """Return an object's size and the ETag and version that name its stored generation."""
+    return int(meta["size"]), (meta.get("e_tag"), meta.get("version"))
+
+
 def _require_e_tag(e_tag: str | None, uri: StorageUri) -> str:
     """Return ``e_tag``; raise ``OSError`` when the store reported none, as no compare could use it."""
     if not e_tag:
@@ -481,12 +556,17 @@ def _obstore_store_from_binding(binding: StorageBinding) -> Any:
     if uri.protocol == "file":
         return _obstore_compat.LocalStore(prefix="/", mkdir=True)
 
+    endpoint_url = binding.driver.endpoint_url
+    client_options: ClientConfig | None = (
+        {"allow_http": True} if endpoint_url and urlparse(endpoint_url).scheme == "http" else None
+    )
     return _obstore_compat.S3Store(
         bucket=uri.authority,
         prefix=_store_prefix_for(binding) or None,
         config=cast(
             "S3Config", _aws_config_from_driver(binding.driver, is_s3=uri.protocol == "s3")
         ),
+        client_options=client_options,
     )
 
 
@@ -515,8 +595,6 @@ def _aws_config_from_driver(driver: StorageDriverConfig, *, is_s3: bool = True) 
             config["aws_session_token"] = credentials.session_token
     if driver.endpoint_url:
         config["aws_endpoint"] = driver.endpoint_url
-        if urlparse(driver.endpoint_url).scheme == "http":
-            config["aws_allow_http"] = "true"
     if driver.region:
         config["aws_region"] = driver.region
     if driver.path_style:

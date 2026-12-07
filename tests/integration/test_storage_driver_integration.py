@@ -23,7 +23,7 @@ import xarray as xr
 from firecube.core.config import StorageConfig
 from firecube.core.filesystem.store_factory import ZarrStoreHandle, create_zarr_store
 from firecube.core.storage.uri import StorageUri
-from firecube.sdk import ExecutionParams
+from firecube.plugin_sdk import ExecutionParams
 from tests.helpers.rows import table_row
 from tests.helpers.storage import make_test_session
 
@@ -165,7 +165,7 @@ class TestCreateZarrStoreContract:
         result = create_zarr_store(uri=store_path, storage_config=sc, mode="w")
         assert isinstance(result, ZarrStoreHandle)
         assert isinstance(result.store, ObjectStore)
-        assert result.storage_options is None
+        assert not hasattr(result, "storage_options")
 
     def test_obstore_read_mode_is_read_only(self, tmp_path: Path) -> None:
         store_path = str(tmp_path / "contract_ro.zarr")
@@ -199,7 +199,7 @@ class TestPipelineWithBothDrivers:
 
         target_dir = (tmp_path / f"pipeline_{driver}.zarr").resolve()
 
-        from firecube.sdk import (
+        from firecube.plugin_sdk import (
             GenericZarrIngestor,
             IngestContext,
             StorageContext,

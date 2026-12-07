@@ -12,16 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The contract between a Zarr metadata migration step and the executor that runs it.
+"""The contract between a Zarr metadata revision and the executor that applies it.
 
-A step reads a `StoreView` and returns a `MetadataPlan`. The executor owns every
-read and write. A plan changes node attributes only, so a step never moves or
-rewrites a chunk. Plugins import these names from `firecube.sdk`.
+A Zarr metadata revision reads a `StoreView` and returns a `ZarrMetadataPlan`. The
+executor owns every read and write. A plan changes node attributes only, so a metadata
+revision never moves or rewrites a chunk. Plugins import these names from `firecube.plugin_sdk`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Mapping
+import math
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -31,12 +32,13 @@ from firecube.core.zarr.metadata_documents import ABSENT, NodeView
 
 __all__ = [
     "ABSENT",
+    "AppliedMetadataRevision",
     "AttributePatch",
-    "MetadataPlan",
-    "MigrationStep",
     "NodeView",
     "ReleaseRecord",
     "StoreView",
+    "ZarrMetadataPlan",
+    "ZarrMetadataRevision",
 ]
 
 
@@ -45,6 +47,56 @@ def _node_path(path: str) -> str:
     if not isinstance(path, str):
         raise TypeError(f"a node path is a string, not {type(path).__name__}")
     return path.strip("/")
+
+
+_DONE = object()
+
+
+def _non_json_type(value: object) -> str | None:
+    """Name the first part of `value` that JSON cannot carry, or return `None`.
+
+    NaN, Infinity and a NumPy subclass of `float` or `str` count as non-JSON. Walk with an explicit stack, so nesting depth never reaches the recursion limit. A
+    container that holds itself is a cycle. A container shared twice without a cycle is fine.
+    """
+    # Each frame is the iterator over one open container; `path` holds those containers' ids.
+    path: set[int] = set()
+    frames: list[tuple[int, Iterator[object]]] = []
+
+    def open_container(container: object) -> str | None:
+        if id(container) in path:
+            return "cycle"
+        if isinstance(container, dict):
+            keys = [k for k in container if not isinstance(k, str)]
+            if keys:
+                return f"{type(keys[0]).__name__} key"
+            items: Iterator[object] = iter(container.values())
+        else:
+            items = iter(container)  # type: ignore[call-overload]
+        path.add(id(container))
+        frames.append((id(container), items))
+        return None
+
+    def check(item: object) -> str | None:
+        if type(item) is float and not math.isfinite(item):
+            return f"non-finite float ({item})"
+        if isinstance(item, (str, float)) and type(item) not in (str, float):
+            return type(item).__name__
+        if item is None or isinstance(item, (str, int, float, bool)):
+            return None
+        if isinstance(item, (list, tuple, dict)):
+            return open_container(item)
+        return type(item).__name__
+
+    found = check(value)
+    while found is None and frames:
+        owner, items = frames[-1]
+        item = next(items, _DONE)
+        if item is _DONE:
+            frames.pop()
+            path.discard(owner)
+        else:
+            found = check(item)
+    return found
 
 
 @dataclass(frozen=True)
@@ -59,7 +111,8 @@ class AttributePatch:
         remove: Attribute names to drop. A name the node lacks is ignored.
 
     Raises:
-        TypeError: `set` is not a mapping with string keys, or `remove` holds a non-string.
+        TypeError: `set` is not a mapping with string keys, a `set` value is not JSON, or
+            `remove` holds a non-string.
         ValueError: A name is both in `set` and in `remove`.
 
     Examples:
@@ -78,6 +131,10 @@ class AttributePatch:
     def __post_init__(self) -> None:
         if not isinstance(self.set, Mapping) or not all(isinstance(k, str) for k in self.set):
             raise TypeError("AttributePatch.set must be a mapping with string keys")
+        for name, value in self.set.items():
+            bad = _non_json_type(value)
+            if bad:
+                raise TypeError(f"attribute {name!r} is not JSON: it holds a {bad}")
         remove = (self.remove,) if isinstance(self.remove, str) else tuple(self.remove)
         if not all(isinstance(name, str) for name in remove):
             raise TypeError("AttributePatch.remove must hold attribute names")
@@ -89,8 +146,8 @@ class AttributePatch:
         object.__setattr__(self, "remove", remove)
 
 
-MetadataPlan = tuple[AttributePatch, ...]
-"""The changes a migration step plans, applied in order.
+ZarrMetadataPlan = tuple[AttributePatch, ...]
+"""The changes a Zarr metadata revision plans, applied in order.
 
 An `AttributePatch` is the only change a plan can hold. Two patches of one node
 apply one after the other.
@@ -98,32 +155,47 @@ apply one after the other.
 
 
 @dataclass(frozen=True)
+class AppliedMetadataRevision:
+    """A Zarr metadata revision that a completed run applied to the product before a release.
+
+    Attributes:
+        id: The metadata revision id.
+        distribution: The distribution that shipped it.
+        version: The version of that distribution.
+        run: The id of the run that applied it.
+    """
+
+    id: str
+    distribution: str
+    version: str
+    run: str
+
+
+@dataclass(frozen=True)
 class ReleaseRecord:
-    """A named release of a product, bound to one coherent metadata snapshot.
+    """A named release of a product: one snapshot, one inventory and one artifact or set of pins.
 
     Attributes:
         version: The release name, kept verbatim. Firecube only requires it to be unique.
         created_at: Unix time in seconds when the release was created.
-        previous: The version of the release before this one, or `None` for the first.
-        snapshot: The id of the metadata snapshot the release names.
-        runs_since_previous: The ids of the runs recorded since the previous release.
-        producer: The producer identity of the latest run that records one, or `None`.
-        producer_status: `"recorded"` when `producer` is set, `"unknown"` when no run records one.
+        kind: `"copied"` when an artifact holds the bytes, `"pinned"` when object versions do.
+        snapshot: The id of the coherent metadata snapshot the release names.
+        inventory: The id of the inventory the release records.
+        artifact: The URI of the artifact of a copied release, or `None` for a pinned one.
+        metadata_revisions: The metadata revisions applied to the product, oldest first.
         note: The free text given at creation, or `None`.
         created_by_run: The id of the maintenance run that created the release.
-        retention: What the release retains of the chunk bytes, or `None` when it retains none.
     """
 
     version: str
     created_at: float
-    previous: str | None
+    kind: Literal["copied", "pinned"]
     snapshot: str
-    runs_since_previous: tuple[str, ...]
-    producer: Mapping[str, Any] | None
-    producer_status: Literal["recorded", "unknown"]
+    inventory: str
+    artifact: str | None
+    metadata_revisions: tuple[AppliedMetadataRevision, ...]
     note: str | None
     created_by_run: str
-    retention: Mapping[str, Any] | None = None
 
 
 class StoreView:
@@ -194,28 +266,26 @@ class StoreView:
         return iter(self._nodes.values())
 
 
-class MigrationStep(Protocol):
-    """A metadata-only migration a plugin declares.
+class ZarrMetadataRevision(Protocol):
+    """A Zarr metadata revision a plugin ships: a recorded change to metadata documents only.
 
-    The executor runs a step once per store under an exclusive claim. It refuses
-    a rerun of the same step at another distribution version.
+    The executor applies a metadata revision once per store under an exclusive claim.
+    It refuses to apply the same metadata revision again at another distribution version.
+    Only `depends_on` orders metadata revisions. A metadata revision never creates a release.
 
     Attributes:
-        id: The step's name, unique among installed steps, for example `"my-plugin:0.1.0-0.1.1"`.
-        depends_on: The ids of steps the store must have applied first.
-        from_release: The release the store must be at, or `None` for any.
-        to_release: The release the executor creates after the step, or `None` for none.
-        descriptive_keys: Attribute names the step declares descriptive, beyond the built-in list.
-            They cannot make a reserved or interpretation attribute descriptive.
+        id: The metadata revision's name, unique among installed ones, for example
+            `"my-plugin:0.1.0-0.1.1"`.
+        depends_on: The ids of metadata revisions the store must have applied first.
+        descriptive_keys: Attribute names the metadata revision declares descriptive, beyond
+            the built-in list. They cannot make a reserved or interpretation attribute descriptive.
 
     Examples:
-        A step that titles the root group:
+        A metadata revision that titles the root group:
 
             class AddTitle:
                 id = "my-plugin:add-title"
                 depends_on = ()
-                from_release = None
-                to_release = None
                 descriptive_keys = frozenset()
 
                 def plan(self, view):
@@ -224,19 +294,34 @@ class MigrationStep(Protocol):
 
     id: str
     depends_on: tuple[str, ...]
-    from_release: str | None
-    to_release: str | None
     descriptive_keys: Collection[str]
 
-    def plan(self, view: StoreView) -> MetadataPlan:
-        """Return the changes the step makes to the store `view` shows.
+    def plan(self, view: StoreView) -> ZarrMetadataPlan:
+        """Return the changes the metadata revision makes to the store `view` shows.
 
         Read only `view`: no I/O, no clock, no randomness. The same view must give the same plan.
 
         Args:
-            view: The store's metadata before the step.
+            view: The store's metadata before the metadata revision.
 
         Returns:
             The attribute patches, applied in order.
         """
         ...
+
+
+@dataclass(frozen=True)
+class InstalledZarrMetadataRevision:
+    """A Zarr metadata revision that an installed distribution offers.
+
+    Attributes:
+        id: The metadata revision id, as its entry point names it.
+        create: Builds the metadata revision from the run's options.
+        distribution: The name of the distribution that installs it, or `None`.
+        version: The version of that distribution, or `None`.
+    """
+
+    id: str
+    create: Callable[[Mapping[str, Any]], ZarrMetadataRevision]
+    distribution: str | None
+    version: str | None

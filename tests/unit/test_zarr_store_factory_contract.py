@@ -21,7 +21,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 import xarray as xr
-from zarr.storage import LocalStore
+from s3fs import S3FileSystem
+from zarr.storage import FsspecStore, LocalStore
 
 from firecube.core.config import StorageConfig
 from firecube.core.filesystem.store_factory import create_zarr_store
@@ -40,7 +41,7 @@ def test_create_zarr_store_returns_localstore_for_local_targets(
     result = create_zarr_store(uri=uri, storage_config=fsspec_local_config, mode="w")
 
     assert isinstance(result.store, LocalStore)
-    assert result.storage_options is None
+    assert not hasattr(result, "storage_options")
 
     xr.Dataset({"x": (["t"], np.arange(3))}).to_zarr(
         store=result.store,
@@ -53,7 +54,7 @@ def test_create_zarr_store_returns_localstore_for_local_targets(
 
 
 @pytest.mark.unit
-def test_create_zarr_store_returns_string_store_and_storage_options_for_s3() -> None:
+def test_create_zarr_store_returns_fsspec_store_carrying_settings_for_s3() -> None:
     sc = StorageConfig(
         storage_type="s3",
         storage_driver="fsspec",
@@ -69,5 +70,11 @@ def test_create_zarr_store_returns_string_store_and_storage_options_for_s3() -> 
         mode="w",
     )
 
-    assert isinstance(result.store, str)
-    assert isinstance(result.storage_options, dict)
+    assert isinstance(result.store, FsspecStore)
+    assert result.store.path == "test-bucket/T4.4-s3.zarr"
+    fs = result.store.fs
+    assert isinstance(fs, S3FileSystem)
+    assert (fs.key, fs.secret) == ("key", "secret")
+    assert fs.client_kwargs["endpoint_url"] == "http://localhost:9000"
+    assert fs.client_kwargs["region_name"] == "us-east-1"
+    assert fs.config_kwargs == {"s3": {"addressing_style": "path"}}

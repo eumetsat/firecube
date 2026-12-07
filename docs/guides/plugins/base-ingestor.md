@@ -1,4 +1,4 @@
-# Build a Custom Pipeline Plugin
+# Build A Custom Pipeline Plugin
 
 ## Goal
 
@@ -16,7 +16,7 @@ not, because a direct `BaseIngestor` subclass owns output writing itself
 instead of delegating it to a runtime-managed writer.
 
 Use this path only when the plugin already has a supported writer abstraction
-for its output. Firecube does not currently expose a general, typed
+for its output. Firecube does not expose a general, typed
 storage-writer protocol for custom pipelines. A new custom pipeline therefore
 cannot implement output writing entirely through stable public Firecube storage
 APIs.
@@ -33,7 +33,7 @@ Parquet templates. See [Plugin Extensions](extensions.md) before choosing
 
 ## Implement The Batch Boundary
 
-Follow [Create a Plugin](create-a-plugin.md), select `base`, then
+Follow [Create A Plugin](create-a-plugin.md), select `base`, then
 [install the plugin](install-a-plugin.md). Implement the generated
 `write_product_item` writer that `_process_batch` calls. The example below
 copies each granule into a local target directory; swap its body for the
@@ -44,7 +44,7 @@ import shutil
 from pathlib import Path
 from typing import ClassVar
 
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     BaseIngestor,
     OutputPaths,
     PipelineBatch,
@@ -105,7 +105,8 @@ not provide an output writer or write coordination.
 See [Plugin Extensions](extensions.md#custom-pipeline-lifecycle) for the call
 shape and compatibility limits.
 
-For temporary readers, use [Discover Zipped Data](discover-zipped-data.md).
+For temporary readers, use
+[Manage Temporary Readers](extensions.md#manage-temporary-readers).
 A custom pipeline owns its cleanup boundary, including resources acquired before
 setup fails. The engine does not automatically manage a `BatchResourceRegistry`.
 
@@ -140,7 +141,8 @@ conflict handling, partial-write cleanup, and recovery before deployment.
 
 ## Next Steps
 
+- **[How A Plugin Runs](../../concepts/plugin-model.md)** — see the order in which Firecube calls the hooks
 - **[Plugin Extensions](extensions.md)** — add DuckDB or gridding capabilities
 - **[Hooks & Lifecycle](../../reference/hooks.md)** — look up the batch and result contract
-- **[Package and Register a Plugin](contract.md)** — verify the distribution entry point
+- **[Package And Register A Plugin](contract.md)** — verify the distribution entry point
 - **[Install Your Plugin](install-a-plugin.md)** — verify discovery in the Firecube environment

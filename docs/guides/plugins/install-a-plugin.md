@@ -8,7 +8,7 @@ available without reinstalling the package.
 
 ## Prerequisites
 
-- A project created with [Create a Plugin](create-a-plugin.md).
+- A project created with [Create A Plugin](create-a-plugin.md).
 - The Python environment used to run Firecube.
 
 ## Install For Development

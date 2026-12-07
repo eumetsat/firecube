@@ -14,6 +14,6 @@
 
 """Internal template implementations for Firecube ingestor.
 
-Plugin authors import the templates from ``firecube.sdk``.
+Plugin authors import the templates from ``firecube.plugin_sdk``.
 This package is not part of the public SDK surface.
 """

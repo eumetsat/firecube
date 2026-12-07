@@ -14,20 +14,33 @@
 
 """Architectural gate for the CLI boundary, with a tagged allowlist of today's debt.
 
-Seven checks walk ``src/firecube`` with :mod:`ast`:
+Fourteen checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.__all__``:
 
 1. Click is imported only below ``src/firecube/cli/``.
 2. ``firecube.cli`` is imported only below ``src/firecube/cli/``.
-3. Runtime strings in ``core/`` and ``ingestor/`` (raised, logged, warned or
+3. Runtime strings in ``core/``, ``ingestor/`` and ``maintenance/`` (raised, logged, warned or
    inside an f-string) do not name CLI commands or flags.
 4. ``cli/`` modules import no private ``firecube.core`` / ``firecube.ingestor``
    module (a path component with one leading underscore). Private *names* are
    covered by ``test_cli_no_private_cross_subsystem_imports.py``.
 5. Every ``cli/`` module stays at or under ``CLI_MODULE_LINE_CEILING`` lines.
 6. Only ``cli/_uri_policy.py`` parses URIs; other ``cli/`` calls are rows keyed by function.
-7. ``cli/`` imports from ``firecube`` only ``firecube.cli``, ``firecube.operations``,
-   ``firecube.sdk`` and ``firecube.core.errors``; imports
+7. ``cli/`` imports from ``firecube`` only ``firecube`` itself, ``firecube.cli``,
+   ``firecube.plugin_sdk`` and ``firecube.core.errors``; imports
    under ``TYPE_CHECKING`` and inside functions count. Other imports are rows.
+8. No ``cli/`` module constructs ``ChunkManager`` (row table ``_CHUNK_MANAGER_ROWS``, empty).
+9. No ``cli/`` module imports ``ChunkManager`` from ``firecube``, and the name is not
+   in ``firecube.__all__``.
+10. No ``cli/`` module reads ``.manager`` or ``.session`` or calls ``control_plane()``; a command
+    calls a public method of the product (row table ``_PRODUCT_INTERNALS_ROWS``, empty).
+11. No ``cli/`` module still imports from ``firecube.core`` what the read view exports
+    (``_SURFACE_READ_VIEW_ROWS``, allowed until then, never required).
+12. Every ``WriteDomain`` category in ``src/firecube`` is in ``ADMISSION_CLAIM_DOMAINS`` or in
+    the marker-covered set of ``maintenance/_run.py``, both read from its source.
+13. The marker-covered set of ``maintenance/_run.py`` equals the one of ``core/controlplane/repo.py``
+    (``core`` may not import ``maintenance``, so the set is written twice).
+14. Every maintenance claim name taken in ``src/firecube`` is in ``ADMISSION_CLAIM_DOMAINS``.
+    The admission table of ``core/controlplane/manager.py`` equals it.
 
 Existing debt is listed in the row tables below. Each row carries a tag,
 ``PERMANENT: <reason>`` or ``UNTIL <owner>: <reason>``. Rows only shrink by
@@ -65,9 +78,6 @@ _CLI_IMPORT_ROWS: dict[str, str] = {
 }
 # Text rows, one per line: "path below src/firecube | enclosing scope | sorted tokens".
 _CLI_TEXT_PERMANENT = {
-    "core/controlplane/manager.py | ChunkManager._apply_slot_model_precedence | firecube will": (
-        "PERMANENT: prose, the phrase firecube will not adopt it names no command"
-    ),
     "core/filesystem/_obstore_compat.py | require_obstore | --storage-driver": (
         "PERMANENT: dependency-install hint that names --storage-driver"
     ),
@@ -86,7 +96,7 @@ _CLI_TEXT_FILE_ROWS: dict[str, str] = {}
 _PRIVATE_IMPORT_ROWS: dict[tuple[str, str, int], str] = {}
 # path -> (cap, tag)
 _LINE_CEILING_ROWS: dict[str, tuple[int, str]] = {
-    "src/firecube/cli/main.py": (963, "UNTIL unscheduled: module is over the ceiling"),
+    "src/firecube/cli/main.py": (942, "UNTIL unscheduled: module is over the ceiling"),
 }
 _URI_CALL = re.compile(
     r"(?:\w+\.)*(urlparse|urlsplit|parse_uri|infer_target_protocol|is_remote_target|StorageUri\.parse"
@@ -99,31 +109,24 @@ _URI_PARSE_ROWS = {  # "path below src/firecube | qualified scope | callee xN" -
 }
 _PUBLIC_SURFACE = frozenset(
     {
+        "firecube",
         "firecube.cli",
-        "firecube.operations",
-        "firecube.sdk",
+        "firecube.plugin_sdk",
         "firecube.core.errors",
     }
 )
 # One row per file and module: "path below src/firecube/cli | imported module | reason".
 _SURFACE_PHASE_B = """
-advise.py | firecube.core.cf | advise on the facade
-advise.py | firecube.core.cf.validator | advise on the facade
 archive/_inspect.py | firecube.core.archive.tensogram.inspection | inspect dispatch
 archive/_inspect.py | firecube.core.archive.zip.archive | inspect dispatch
-chunks/_delete.py | firecube.core.controlplane.types | chunks multi-store
-chunks/_list.py | firecube.core.controlplane.types | chunks multi-store
 chunks/_manager.py | firecube.core.config | chunks multi-store
-chunks/_manager.py | firecube.core.product.identity | chunks multi-store
 chunks/_manager.py | firecube.core.runtime | chunks multi-store
 index.py | firecube.core.time.calendar | derived coordinates
 index.py | firecube.core.zarr.time_decode | derived coordinates
 main.py | firecube.core.config | ingest on the facade
 main.py | firecube.core.observability | ingest on the facade
-main.py | firecube.core.product.resolver | ingest on the facade
 main.py | firecube.ingestor.registry.loader | ingest on the facade
 main.py | firecube.ingestor.runtime.configure | ingest on the facade
-parquet.py | firecube.core.filesystem | parquet on the facade
 """
 _SURFACE_UNSCHEDULED = """
 _ctx.py | firecube.core.config | config
@@ -133,54 +136,52 @@ _errors.py | firecube.ingestor.runtime.preflight | error classes
 _input_filters.py | firecube.core.config | config
 _input_filters.py | firecube.core.discovery | source admission
 _input_sources.py | firecube.core.discovery | source admission
+_resolve.py | firecube.core.config | config
+_resolve.py | firecube.core.runtime | config
+_observability.py | firecube.core.observability | logging and telemetry setup helper
 _typed_options.py | firecube.core.discovery | source admission
 _typed_options.py | firecube.ingestor.config.coercion | plugin option tooling
 _typed_options.py | firecube.ingestor.config.engine | plugin option tooling
 _typed_options.py | firecube.ingestor.errors | error classes
 _uri_policy.py | firecube.core.discovery | source admission
-advise.py | firecube.core.observability | observability
-archive/__init__.py | firecube.core.observability | observability
 archive/_create.py | firecube.core.config | config
-catalog.py | firecube.core.intake | catalog
-catalog.py | firecube.core.observability | observability
 catalog.py | firecube.ingestor.registry.loader | plugin registry
-chunks/__init__.py | firecube.core.observability | observability
 chunks/_claims.py | firecube.core.controlplane.types | claim rendering types
 chunks/_runs.py | firecube.core.controlplane.types | abandon-sweep rendering
 index.py | firecube.ingestor.registry.loader | plugin registry
 index.py | firecube.ingestor.runtime.index_record | IndexRecordError
-migrate/__init__.py | firecube.core.observability | observability
-parquet.py | firecube.core.observability | observability
-plugins/commands.py | firecube.core.observability | observability
 plugins/commands.py | firecube.ingestor.devtools.scaffolding | plugin tooling
 plugins/commands.py | firecube.ingestor.registry.metadata | plugin registry
 plugins/introspect.py | firecube.ingestor.registry.metadata | plugin registry
 plugins/mgmt.py | firecube.ingestor.registry.loader | plugin registry
 plugins/registry.py | firecube.ingestor.config.engine | plugin option tooling
 plugins/registry.py | firecube.ingestor.registry.loader | plugin registry
-release/__init__.py | firecube.core.observability | observability
-snapshot/__init__.py | firecube.core.observability | observability
 snapshot/_render.py | firecube.core.controlplane.metadata_snapshots | render types
 snapshot/_render.py | firecube.core.zarr.metadata_documents | render types
-zarr/__init__.py | firecube.core.observability | observability
 zarr/_common.py | firecube.ingestor.errors | error classes
-zarr/_common.py | firecube.ingestor.runtime.configure | configure_ingestor
-zarr/_multires.py | firecube.core.zarr.layers | default multires resolutions
 zarr/_preallocate.py | firecube.ingestor.registry.loader | plugin registry
 zarr/_preallocate.py | firecube.ingestor.runtime.preallocate | SlotWindowError
-zarr/_preallocate.py | firecube.ingestor.runtime.producer | capture_producer
 zarr/_preallocate.py | firecube.ingestor.templates.direct_zarr | DirectZarrIngestor type check
-zarr/_slots.py | firecube.core.config | config
 zarr/_slots.py | firecube.ingestor.registry.loader | plugin registry
 zarr/_slots.py | firecube.ingestor.runtime.slot_plan | slot-plan errors, PLAN_RANGE_CEILING
 zarr/_slots.py | firecube.ingestor.templates.direct_zarr | DirectZarrIngestor type check
-zarr/_validate.py | firecube.core.zarr.validation | validation
 """
+# path below src/firecube -> tag. A cli/ module that constructs ChunkManager itself. Empty.
+_CHUNK_MANAGER_ROWS: dict[str, str] = {}
 _SURFACE_ROWS: dict[str, str] = {
     f"{path} | {module}": f"UNTIL {owner}: {why}"
     for owner, table in (("phase-b", _SURFACE_PHASE_B), ("unscheduled", _SURFACE_UNSCHEDULED))
     for path, module, why in (row.split(" | ") for row in table.strip().splitlines())
 }
+# Rows the read view removes: `chunks list` takes SpanInfo from firecube. Allowed until
+# the read-view change lands, never required, and `test_cli_surface_rows_of_the_read_view_*`
+# fails while the import is still there.
+_SURFACE_READ_VIEW_ROWS: dict[str, str] = {
+    "chunks/_list.py | firecube.core.controlplane.types": "UNTIL read-view: SpanInfo import",
+}
+# path from the repository root -> tag. A cli/ module that reads `.manager` or `.session` or calls
+# `control_plane()`. Empty: the public product has neither, and a command calls its methods.
+_PRODUCT_INTERNALS_ROWS: dict[str, str] = {}
 
 
 def _rel(path: Path) -> str:
@@ -205,8 +206,8 @@ def _imported_modules(
     """Yield ``(lineno, dotted module)`` for every import, relative ones resolved.
 
     With ``submodules``, ``from pkg import name`` also yields ``pkg.name`` when
-    that is a module file or package under ``src/firecube``; other names are
-    symbols, not modules.
+    that is a module file or a package directory (``cli/`` has no ``__init__.py``)
+    under ``src/firecube``; other names are symbols, not modules.
     """
     package = list(path.relative_to(_SRC_ROOT.parent).with_suffix("").parts)[:-1]
     for node in ast.walk(tree):
@@ -226,7 +227,7 @@ def _imported_modules(
                     target = f"{module}.{alias.name}"
                     base = _SRC_ROOT.joinpath(*target.split(".")[1:])
                     if target.startswith("firecube.") and (
-                        base.with_suffix(".py").is_file() or (base / "__init__.py").is_file()
+                        base.with_suffix(".py").is_file() or base.is_dir()  # cli/ has no __init__
                     ):
                         yield node.lineno, target
 
@@ -380,7 +381,7 @@ def test_no_cli_text_in_runtime_strings() -> None:
     found: dict[tuple[str, str], list[str]] = {}
     first_site: dict[tuple[str, str], str] = {}
     file_hits: set[str] = set()
-    for root in (_SRC_ROOT / "core", _SRC_ROOT / "ingestor"):
+    for root in (_SRC_ROOT / "core", _SRC_ROOT / "ingestor", _SRC_ROOT / "maintenance"):
         for path in _py_files(root):
             rel = _rel(path)
             for lineno, scope, text, tokens in _cli_text_sites(path):
@@ -523,7 +524,8 @@ def test_cli_exits_only_through_exit_code() -> None:
     _fail("cli/ must end a command with click.exceptions.Exit(ExitCode.X)", offenders, [])
 
 
-def test_cli_imports_only_the_public_surface() -> None:
+def _surface_imports_found() -> set[str]:
+    """Return ``path | module`` for every firecube import of a cli/ module beyond the surface."""
     found: set[str] = set()
     for path in _py_files(_CLI_ROOT):
         tree = _parse(path)
@@ -539,26 +541,337 @@ def test_cli_imports_only_the_public_surface() -> None:
                 continue
             if module not in _PUBLIC_SURFACE:
                 found.add(f"{path.relative_to(_CLI_ROOT).as_posix()} | {module}")
+    return found
+
+
+def test_cli_imports_only_the_public_surface() -> None:
+    found = _surface_imports_found()
     _fail(
         "cli/ imports firecube beyond the public surface (row key: path | module)",
         [
             f"not allowed, add a tagged row or use the facade: {key!r}"
-            for key in found - _SURFACE_ROWS.keys()
+            for key in found - _SURFACE_ROWS.keys() - _SURFACE_READ_VIEW_ROWS.keys()
         ],
         _stale_keys(_SURFACE_ROWS, found, "public-surface import"),
     )
 
 
+def test_cli_surface_rows_of_the_read_view_are_gone() -> None:
+    still = [
+        f"{key!r}: import it from firecube"
+        for key in sorted(_surface_imports_found() & _SURFACE_READ_VIEW_ROWS.keys())
+    ]
+    _fail("cli/ still imports what the read view exports", still, [])
+
+
+def _product_internals_lines(tree: ast.Module) -> list[int]:
+    """Return the lines that read `.manager` or `.session`, or call `control_plane()`.
+
+    A `getattr(x, "manager")` or `getattr(x, "session")` call counts as a read.
+    """
+    # Product internals by name; any other name with one leading underscore counts too, unless
+    # it is read on `self` or `cls`. No cli/ module has such a read today.
+    names = {"manager", "session", "control_plane", "_handle", "_core_handle"}
+
+    def bad(name: object) -> bool:
+        return isinstance(name, str) and (name in names or re.match(r"_[^_]", name) is not None)
+
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if (
+            (isinstance(node, ast.Attribute) and bad(node.attr))
+            and not (node.attr not in names and getattr(node.value, "id", "") in {"self", "cls"})
+        )
+        or (isinstance(node, ast.Call) and _callee(node) == "control_plane")
+        or (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", "") == "getattr"
+            and any(isinstance(a, ast.Constant) and bad(a.value) for a in node.args[1:2])
+        )
+    )
+
+
+def test_cli_reaches_neither_manager_nor_session() -> None:
+    found = {
+        _rel(path): lines
+        for path in _py_files(_CLI_ROOT)
+        if (lines := _product_internals_lines(_parse(path)))
+    }
+    _fail(
+        "cli/ reaches product internals, call a public method of the product instead",
+        [
+            f"{rel}:{line}: reads .manager or .session or calls control_plane()"
+            for rel, lines in found.items()
+            if rel not in _PRODUCT_INTERNALS_ROWS
+            for line in lines
+        ],
+        _stale_keys(_PRODUCT_INTERNALS_ROWS, set(found), "product internals path"),
+    )
+
+
+def _chunk_manager_construction_lines(tree: ast.Module) -> list[int]:
+    """Return the lines of calls that build a ChunkManager, through any alias in the module.
+
+    A name counts as ChunkManager when it is ``ChunkManager``, an attribute spelled
+    ``ChunkManager`` of any object, a ``getattr(..., "ChunkManager")`` call, a name bound by
+    ``from ... import ChunkManager as <name>``, or a name assigned from any of these. Assignments
+    are followed to a fixed point, in every scope of the module.
+    """
+    aliases: set[str] = set()
+
+    def is_chunk_manager(node: ast.expr | None) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id == "ChunkManager" or node.id in aliases
+        if isinstance(node, ast.Attribute):
+            return node.attr == "ChunkManager"
+        if isinstance(node, ast.Call) and len(node.args) == 2:
+            name = getattr(node.func, "id", "")
+            second = node.args[1]
+            return (
+                name == "getattr"
+                and isinstance(second, ast.Constant)
+                and second.value == "ChunkManager"
+            )
+        return False
+
+    nodes = list(ast.walk(tree))
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom):
+            aliases |= {a.asname or a.name for a in node.names if a.name == "ChunkManager"}
+    grown = True
+    while grown:
+        grown = False
+        for node in nodes:
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr):
+                targets, value = [node.target], node.value
+            else:
+                continue
+            if is_chunk_manager(value):
+                for target in targets:
+                    if isinstance(target, ast.Name) and target.id not in aliases:
+                        aliases.add(target.id)
+                        grown = True
+    return [n.lineno for n in nodes if isinstance(n, ast.Call) and is_chunk_manager(n.func)]
+
+
+def test_cli_constructs_no_chunk_manager() -> None:
+    found: dict[str, list[int]] = {}
+    for path in _py_files(_CLI_ROOT):
+        if lines := _chunk_manager_construction_lines(_parse(path)):
+            found[path.relative_to(_SRC_ROOT.parent).as_posix()] = lines
+    offenders = [
+        f"src/{rel}:{line}: constructs ChunkManager, call a public method of the product"
+        for rel, lines in found.items()
+        if rel not in _CHUNK_MANAGER_ROWS
+        for line in lines
+    ]
+    _fail(
+        "cli/ builds its own ChunkManager",
+        offenders,
+        _stale_keys(_CHUNK_MANAGER_ROWS, set(found), "ChunkManager construction path"),
+    )
+
+
+def test_chunk_manager_is_not_public() -> None:
+    import firecube
+
+    imports = [
+        f"{_rel(path)}:{node.lineno}: imports ChunkManager from firecube"
+        for path in _py_files(_CLI_ROOT)
+        for node in ast.walk(_parse(path))
+        if isinstance(node, ast.ImportFrom)
+        and node.module == "firecube"
+        and any(alias.name == "ChunkManager" for alias in node.names)
+    ]
+    exported = ["firecube.__all__ lists ChunkManager"] * ("ChunkManager" in firecube.__all__)
+    _fail("ChunkManager is not part of the public surface", [*exported, *imports], [])
+
+
 def test_allowlist_tags_are_well_formed() -> None:
     tags = [
         *_SURFACE_ROWS.values(),
+        *_SURFACE_READ_VIEW_ROWS.values(),
         *_CLICK_ROWS.values(),
         *_CLI_IMPORT_ROWS.values(),
         *_CLI_TEXT_ROWS.values(),
         *_CLI_TEXT_FILE_ROWS.values(),
         *_PRIVATE_IMPORT_ROWS.values(),
         *_URI_PARSE_ROWS.values(),
+        *_CHUNK_MANAGER_ROWS.values(),
+        *_PRODUCT_INTERNALS_ROWS.values(),
         *(tag for _cap, tag in _LINE_CEILING_ROWS.values()),
     ]
     bad = [f"malformed tag: {tag!r}" for tag in tags if not _TAG.match(tag)]
     _fail("allowlist tags must be 'PERMANENT: <reason>' or 'UNTIL <owner>: <reason>'", bad, [])
+
+
+def _write_domain_categories() -> dict[str, str]:
+    """Map each literal claim category in ``src/firecube`` to one place that names it.
+
+    A category is the second positional argument of ``WriteDomain(...)`` or the value of any
+    ``category=`` keyword, when that value is a string literal. A name or an f-string is no
+    category: ``ClaimService._claim_path_for`` rebuilds a domain from an identifier it was given.
+    """
+    found: dict[str, str] = {}
+    for path in _py_files(_SRC_ROOT):
+        for node in ast.walk(_parse(path)):
+            if not isinstance(node, ast.Call):
+                continue
+            values = [kw.value for kw in node.keywords if kw.arg == "category"]
+            if getattr(node.func, "id", getattr(node.func, "attr", "")) == "WriteDomain":
+                values += node.args[1:2]
+            for value in values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    found.setdefault(value.value, f"{_rel(path)}:{node.lineno}")
+    return found
+
+
+def _admission_tables() -> dict[str, set[str]]:
+    """Read the category tables of ``maintenance/_run.py`` from its source, without importing it.
+
+    Exactly two module-level names count: ``ADMISSION_CLAIM_DOMAINS`` and
+    ``MARKER_COVERED_CATEGORIES`` (the marker-covered set). Any other assignment is ignored. The
+    categories of a table are the string literals of the assigned value, whatever the container:
+    a tuple, a frozenset, the keys of a mapping, or ``WriteDomain(...)`` calls, of which only
+    the category literal counts.
+    """
+    names = ("ADMISSION_CLAIM_DOMAINS", "MARKER_COVERED_CATEGORIES")
+    tables: dict[str, set[str]] = {}
+    for node in _parse(_SRC_ROOT / "maintenance" / "_run.py").body:
+        targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+        value = getattr(node, "value", None)
+        for target in targets:
+            name = getattr(target, "id", "")
+            if value is None or name not in names:
+                continue
+            found = tables.setdefault(name, set())
+            skipped: set[int] = set()
+            for sub in ast.walk(value):
+                if isinstance(sub, ast.Call) and getattr(sub.func, "id", "") == "WriteDomain":
+                    category = [kw.value for kw in sub.keywords if kw.arg == "category"]
+                    category += sub.args[1:2]
+                    skipped |= {id(part) for part in ast.walk(sub)}
+                    found |= {
+                        c.value
+                        for c in category
+                        if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                    }
+                elif (
+                    id(sub) not in skipped
+                    and isinstance(sub, ast.Constant)
+                    and isinstance(sub.value, str)
+                ):
+                    found.add(sub.value)
+    return tables
+
+
+def test_every_write_domain_category_is_admitted_or_marker_covered() -> None:
+    """A claim category in neither admission table is a conflict the admission would miss."""
+    categories = _write_domain_categories()
+    assert {"zarr_append", "zarr_region", "fresh_output"} <= categories.keys(), categories
+    tables = _admission_tables()
+    missing = {"ADMISSION_CLAIM_DOMAINS", "MARKER_COVERED_CATEGORIES"} - tables.keys()
+    if missing:
+        pytest.fail(f"maintenance/_run.py defines no {sorted(missing)}", pytrace=False)
+    covered = set().union(*tables.values())
+    _fail(
+        "every WriteDomain category is in ADMISSION_CLAIM_DOMAINS or in the marker-covered set",
+        [
+            f"{where}: category {category!r} is in neither table of maintenance/_run.py"
+            for category, where in categories.items()
+            if category not in covered
+        ],
+        [],
+    )
+
+
+def test_marker_covered_sets_of_core_and_maintenance_agree() -> None:
+    """A category covered by the marker in one module and not in the other is a missed conflict."""
+    from firecube.core.controlplane import repo
+    from firecube.maintenance import _run
+
+    assert vars(repo)["_MARKER_COVERED_CATEGORIES"] == _run.MARKER_COVERED_CATEGORIES
+
+
+def test_admission_tables_of_core_and_maintenance_agree() -> None:
+    """The delete admits by the core table, a maintenance run by its own; a drift misses a claim."""
+    from firecube.core.controlplane import manager
+    from firecube.maintenance import _run
+
+    assert dict(vars(manager)["_ADMISSION_CLAIM_DOMAINS"]) == dict(_run.ADMISSION_CLAIM_DOMAINS)
+
+
+def _callee(call: ast.Call) -> str:
+    return getattr(call.func, "id", getattr(call.func, "attr", ""))
+
+
+def _maintenance_claim_names() -> set[str]:
+    """Return every name a ``category="maintenance"`` claim takes in ``src/firecube``.
+
+    A name is a literal, a constant of ``core/controlplane/types.py``, or a parameter of the
+    enclosing function (``__init__`` of a class is called by the class name); then it is the
+    literal or constant each call of that function passes for the parameter. The names of
+    ``MAINTENANCE_OPS`` count too.
+    """
+    from firecube.core.controlplane import types
+
+    constants = {key: value for key, value in vars(types).items() if isinstance(value, str)}
+
+    def resolve(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        return constants.get(node.id) if isinstance(node, ast.Name) else None
+
+    trees = [_parse(path) for path in _py_files(_SRC_ROOT)]
+    names: set[str] = set(types.MAINTENANCE_OPS)
+    for tree in trees:
+        for scope in ast.walk(tree):
+            if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            entries = {scope.name}
+            if scope.name == "__init__":
+                entries |= {
+                    cls.name
+                    for cls in ast.walk(tree)
+                    if isinstance(cls, ast.ClassDef) and scope in cls.body
+                }
+            params = {arg.arg for arg in [*scope.args.args, *scope.args.kwonlyargs]}
+            for call in ast.walk(scope):
+                if not (isinstance(call, ast.Call) and _callee(call) == "WriteDomain"):
+                    continue
+                keywords = {kw.arg: kw.value for kw in call.keywords}
+                category = keywords.get("category") or (call.args[1:2] or [None])[0]
+                name = keywords.get("name") or (call.args[2:3] or [None])[0]
+                if name is None or category is None or resolve(category) != "maintenance":
+                    continue
+                if isinstance(name, ast.Name) and name.id in params:
+                    names |= {
+                        value
+                        for other in trees
+                        for caller in ast.walk(other)
+                        if isinstance(caller, ast.Call) and _callee(caller) in entries
+                        for kw in caller.keywords
+                        if kw.arg == name.id and (value := resolve(kw.value)) is not None
+                    }
+                elif (value := resolve(name)) is not None:
+                    names.add(value)
+    return names
+
+
+def test_every_maintenance_claim_name_taken_in_src_is_admitted() -> None:
+    """A maintenance claim whose name the admission does not read is a conflict it would miss."""
+    from firecube.maintenance._run import ADMISSION_CLAIM_DOMAINS
+
+    names = _maintenance_claim_names()
+    assert {"exclusive", "delete_chunks", "delete_spans", "scrub"} <= names, names
+    _fail(
+        "every maintenance claim name is in ADMISSION_CLAIM_DOMAINS['maintenance']",
+        [
+            f"maintenance claim name {name!r} is not in ADMISSION_CLAIM_DOMAINS"
+            for name in names - set(ADMISSION_CLAIM_DOMAINS["maintenance"])
+        ],
+        [],
+    )

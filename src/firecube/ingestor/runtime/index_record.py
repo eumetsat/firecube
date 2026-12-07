@@ -197,7 +197,7 @@ def _preview_rebuild(
     chunk_manager.check_exclusive_maintenance(
         product=product_name, owner_id=record.recorded_by_run_id
     )
-    stored = chunk_manager.get_resolved_index(product=product_name)
+    stored = chunk_manager.find_index_record(product=product_name)
     attrs_hash = chunk_manager.read_resolved_index_attrs_hash(product=product_name)
     declared = record.identity_hash
     if stored is not None and stored.identity_hash != declared:
@@ -220,9 +220,7 @@ def _preview_rebuild(
         # A held claim, even a stale one, refuses the run's acquire; the run then waits for
         # a record its holder never wrote, as the ingest dry run reports too.
         domain = WriteDomain(product=product_name, category="resolved_index", name="current")
-        holder = chunk_manager.repo.read_claim_by_domain(
-            product=product_name, domain=domain.identifier
-        )
+        holder = chunk_manager.find_claim(product=product_name, domain_id=domain.identifier)
         if holder is not None:
             state = "stale" if holder.stale else "live"
             raise ResolvedIndexClaimTimeoutError(
@@ -246,7 +244,6 @@ def rebuild_index_record(
     ingestor: Any,
     *,
     plugin_name: str,
-    chunk_manager: ChunkManager | None = None,
     logger: logging.Logger = _log,
     report: Callable[[str], None] = lambda _message: None,
     warn: Callable[[str], None] = lambda _message: None,
@@ -266,8 +263,6 @@ def rebuild_index_record(
             plugin's context and recorded as the run's output.
         ingestor: The plugin instance whose `index_spec` declares the index.
         plugin_name: The plugin's registered name, used in messages and telemetry.
-        chunk_manager: The control plane the plugin was built with, closed by the
-            caller. `None` uses `product.manager`.
         logger: Receives the index-ensured event log and run-record failures.
         report: Receives the outcome line before the run is recorded complete.
         warn: Receives the conflict message before the run is recorded failed.
@@ -285,7 +280,7 @@ def rebuild_index_record(
         ResolvedIndexAttrsConflictError: The root attribute disagrees with the stored record.
         ProductUnderMaintenanceError: Another owner holds the exclusive maintenance claim.
     """
-    chunk_manager = product.manager if chunk_manager is None else chunk_manager
+    chunk_manager = product.manager
     product_name, target = product.label, product.identity.product_uri.to_str()
     run_id = f"rebuild-{uuid.uuid4()}"
     run_meta = {"run_id": run_id, "command": "index_rebuild"}
@@ -377,6 +372,7 @@ def rebuild_index_record(
     finally:
         if run_created:
             try:
+                # Index rebuild keeps its own handling of an ended run, so it opts out of the guard.
                 if completed:
                     chunk_manager.record_run_terminal(
                         product=product_name,
@@ -386,6 +382,7 @@ def rebuild_index_record(
                         size=0,
                         meta=run_meta,
                         status="complete",
+                        refuse_ended=False,
                     )
                 else:
                     chunk_manager.record_run_failed(
@@ -396,6 +393,7 @@ def rebuild_index_record(
                         size=0,
                         meta=run_meta,
                         error="rebuild aborted",
+                        refuse_ended=False,
                     )
             except Exception as exc:
                 logger.error("rebuild run termination failed: %s", exc)
@@ -404,7 +402,6 @@ def rebuild_index_record(
 def verify_index_record(
     product: Product,
     *,
-    chunk_manager: ChunkManager | None = None,
     plugin_name: str | None = None,
     load_plugin: Callable[[], Any] | None = None,
     configure: Callable[[Any, str], PluginContext] | None = None,
@@ -416,8 +413,6 @@ def verify_index_record(
 
     Args:
         product: The open product, from `open_product`. Its URI is handed to the plugin's context.
-        chunk_manager: The control plane the plugin is built with, closed by the caller.
-            `None` uses `product.manager`.
         plugin_name: The plugin to compare against, or `None` to skip the comparison.
             It also names the plugin in the legacy-record message.
         load_plugin: Returns the plugin instance. Required when `plugin_name` is given.
@@ -434,10 +429,10 @@ def verify_index_record(
     """
     if plugin_name is not None and load_plugin is None:
         raise ValueError("load_plugin is required when plugin_name is given")
-    chunk_manager = product.manager if chunk_manager is None else chunk_manager
+    chunk_manager = product.manager
     product_name, target = product.label, product.identity.product_uri.to_str()
     try:
-        record = chunk_manager.get_resolved_index(product=product_name)
+        record = chunk_manager.find_index_record(product=product_name)
     except ManifestError as exc:
         return IndexVerification(outcome="unreadable-record", detail=str(exc))
     try:

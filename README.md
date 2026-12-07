@@ -12,7 +12,7 @@
 
 <p align="center">
   <a href="docs/index.md">Documentation</a> |
-  <a href="docs/quickstart/index.md">Quickstart</a> |
+  <a href="docs/getting-started/index.md">Quickstart</a> |
   <a href="docs/guides/plugins/index.md">Plugin Development</a>
 </p>
 
@@ -31,7 +31,7 @@ uv pip install firecube
 firecube --version
 ```
 
-See the [Installation guide](docs/quickstart/installation.md) for the user
+See the [Installation guide](docs/getting-started/install.md) for the user
 quickstart. To change Firecube itself, use the setup in
 [Contributing to Firecube](docs/contributing/firecube-contributors.md).
 
@@ -73,14 +73,14 @@ firecube ingest <plugin> \
 ```
 
 For the full first-run path, use the
-[Quickstart](docs/quickstart/index.md).
+[Quickstart](docs/getting-started/index.md).
 
 ## Documentation
 
-- [Installation](docs/quickstart/installation.md)
-- [Create the example plugin](docs/quickstart/plugins.md)
-- [Prepare source data](docs/quickstart/source-data.md)
-- [Run ingestion](docs/quickstart/ingestion.md)
+- [Installation](docs/getting-started/install.md)
+- [Create the example plugin](docs/getting-started/learn/install-the-example-plugin.md)
+- [Prepare source data](docs/getting-started/learn/prepare-source-data.md)
+- [Run ingestion](docs/getting-started/learn/run-an-ingest.md)
 - [Configure S3 access](docs/operations/s3-access.md)
 - [Create an Intake catalog](docs/operations/intake-catalog.md)
 - [CLI reference](docs/reference/cli.md)
@@ -184,6 +184,8 @@ documentation, or testing:
 | `mkdocs-macros-plugin` | 1.5.0 | Development tools | MIT |  | https://github.com/fralau/mkdocs_macros_plugin | Direct `docs` dependency group entry. |
 | `mike` | 2.2.0 | Development tools | BSD-3-Clause |  | https://github.com/jimporter/mike | Direct `docs` dependency group entry. |
 | `mkdocs-jupyter` | 0.26.3 | Development tools | Apache-2.0 |  | https://github.com/danielfrg/mkdocs-jupyter | Direct `docs` dependency group entry. |
+| `mkdocs-redirects` | 1.2.3 | Development tools | MIT |  | https://github.com/ProperDocs/properdocs-redirects | Direct `docs` dependency group entry. |
+| `properdocs` | 1.6.7 | Development tools | BSD-2-Clause |  | https://github.com/properdocs/properdocs | Transitive dependency of `mkdocs-redirects`; a fork of MkDocs. |
 
 
 ## Copyright and License

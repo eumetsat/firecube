@@ -21,7 +21,7 @@ import pytest
 import xarray as xr
 
 from firecube.ingestor.errors import ConfigurationError
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     DirectZarrIngestor,
     ExecutionParams,
     PipelineBatch,

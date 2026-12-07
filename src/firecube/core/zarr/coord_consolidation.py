@@ -120,15 +120,19 @@ def consolidate_time_coords(
         ConfigurationError: The storage type is s3, or a group's time coordinate cannot be resolved.
         ProductUnderMaintenanceError: Another owner holds the product's exclusive maintenance claim; a dry run skips the check.
         SchemaDriftError: A group's store state forbids consolidation, such as drift or an engine-managed coordinate.
+        ZarrFormatRefusedError: The store holds v2 metadata; nothing is written, a dry run included.
     """
     import zarr
 
     from firecube.core.filesystem.store_factory import create_zarr_store
+    from firecube.core.zarr.metadata_documents import refuse_v2_metadata
 
     if storage_config.storage_type.lower() == "s3":
         raise ConfigurationError(
             "remote (s3) consolidate-time-coord is not currently supported due to non-atomic crash-recovery; see follow-up plan"
         )
+    # Before the writable open below, which a dry run makes too.
+    refuse_v2_metadata(product.session.fs(), product.identity.product_uri)
 
     summary = _ConsolidateSummary()
     consolidated_groups: list[str] = []
@@ -146,6 +150,8 @@ def consolidate_time_coords(
         manager.check_exclusive_maintenance(
             product=identity.product_name, owner_id=f"consolidate-{uuid.uuid4().hex}"
         )
+        # The rewrite below writes before its run record: read the layout first.
+        manager.open_for_writing(product=identity.product_name)
     handle = create_zarr_store(uri=target, storage_config=storage_config, mode="a")
     root = zarr.open_group(**handle.zarr_kwargs(), mode="a", zarr_format=3, use_consolidated=False)
     reference = _read_consolidate_reference_index(manager, identity.product_name)
@@ -619,7 +625,7 @@ def _rewrite_time_coord_local(
 def _read_consolidate_reference_index(manager: ChunkManager, product_name: str) -> Any | None:
     """Best-effort read of the control-plane resolved-index record."""
     try:
-        return manager.get_resolved_index(product=product_name)
+        return manager.find_index_record(product=product_name)
     except FileNotFoundError:
         return None
 

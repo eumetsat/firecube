@@ -26,18 +26,30 @@ StorageDriverConfig = importlib.import_module(
 ).StorageDriverConfig
 
 
-class _FakeChunkManager:
-    def __init__(self, *, binding, workspace, filesystem=None) -> None:
-        self.binding = binding
-        self.workspace = workspace
-        self.base_uri = binding.identity.product_uri
-
-    def close(self) -> None:
-        pass
-
-
 def _recorded_label(uri, *, format, driver):
     return "TEST_PRODUCT.zarr"
+
+
+def _manager_drivers_after(monkeypatch, product) -> list[object]:
+    """Build the manager through a public question; return the driver of each one built.
+
+    The public product has no manager to read. The real manager is built, so the driver it
+    binds is the one the session passed on; only the storage read of the question is stubbed.
+    """
+    drivers: list[object] = []
+    real = importlib.import_module("firecube.core.controlplane.manager").ChunkManager
+
+    class _Recording(real):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            drivers.append(self.repo.binding.driver)
+
+        def has_runs(self, **kwargs):
+            return False
+
+    monkeypatch.setattr("firecube.core.controlplane.manager.ChunkManager", _Recording)
+    product.records.has_runs()
+    return drivers
 
 
 def _make_ctx(workspace):
@@ -59,17 +71,17 @@ def test_target_product_uses_default_driver_when_storage_config_missing(
         "from_storage_config_or_default",
         classmethod(_recording_factory),
     )
-    monkeypatch.setattr(manager_module, "ChunkManager", _FakeChunkManager)
     monkeypatch.setattr("firecube.core.product.open._recorded_label", _recorded_label)
     monkeypatch.setattr(manager_module, "get_config", lambda ctx: {})
     monkeypatch.setattr(manager_module, "get_storage_config", lambda *args, **kwargs: None)
 
-    manager = manager_module.target_product(
-        _make_ctx(temp_workspace), temp_workspace, "file:///tmp/TEST_PRODUCT.zarr"
-    ).manager
+    ctx = _make_ctx(temp_workspace)  # the context closes the product when it is collected
+    product = manager_module.target_product(ctx, "file:///tmp/TEST_PRODUCT.zarr")
 
     assert calls == [None]
-    assert manager.binding.driver == StorageDriverConfig.from_storage_config_or_default(None)
+    assert _manager_drivers_after(monkeypatch, product) == [
+        StorageDriverConfig.from_storage_config_or_default(None)
+    ]
 
 
 def test_target_product_uses_storage_config_driver_when_present(
@@ -96,7 +108,6 @@ def test_target_product_uses_storage_config_driver_when_present(
         "from_storage_config_or_default",
         classmethod(_recording_factory),
     )
-    monkeypatch.setattr(manager_module, "ChunkManager", _FakeChunkManager)
     monkeypatch.setattr("firecube.core.product.open._recorded_label", _recorded_label)
     monkeypatch.setattr(manager_module, "get_config", lambda ctx: {"storage": True})
     monkeypatch.setattr(
@@ -105,9 +116,10 @@ def test_target_product_uses_storage_config_driver_when_present(
         lambda *args, **kwargs: storage_config,
     )
 
-    manager = manager_module.target_product(
-        _make_ctx(temp_workspace), temp_workspace, "s3://bucket/TEST_PRODUCT.zarr"
-    ).manager
+    ctx = _make_ctx(temp_workspace)  # the context closes the product when it is collected
+    product = manager_module.target_product(ctx, "s3://bucket/TEST_PRODUCT.zarr")
 
     assert calls == [storage_config]
-    assert manager.binding.driver == StorageDriverConfig.from_storage_config(storage_config)
+    assert _manager_drivers_after(monkeypatch, product) == [
+        StorageDriverConfig.from_storage_config(storage_config)
+    ]

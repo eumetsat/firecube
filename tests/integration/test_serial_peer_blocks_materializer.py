@@ -36,7 +36,7 @@ from firecube.core.index_resolve import resolve_index_spec
 from firecube.core.index_spec import IndexSpec, RegularTimeAxis
 from firecube.core.zarr.planning import coord_chunk_sizes_by_group
 from firecube.ingestor.errors import ConfigurationError
-from firecube.sdk import ZarrArraySpec, ZarrGroupSpec
+from firecube.plugin_sdk import ZarrArraySpec, ZarrGroupSpec
 from tests.helpers.cli_hints import run_hint
 from tests.helpers.storage import make_test_binding
 
@@ -158,7 +158,7 @@ def test_serial_ingest_first_blocks_windowed_materializer(tmp_path) -> None:
         assert "conflicting serial ingest run" in message, message
         assert _SERIAL_RUN_ID in message, message
         assert "holds full extent" in message, message
-        assert "ChunkManager.abandon_run" in message and "--run-id" not in message
+        assert "p.chunks.runs.abandon" in message and "--run-id" not in message
         printed = render(exc_info.value)
         assert f"--run-id {_SERIAL_RUN_ID} " in printed
         run_hint(printed, "firecube chunks runs abandon", "--dry-run")

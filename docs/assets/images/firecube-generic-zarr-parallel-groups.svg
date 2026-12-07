@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 392" role="img" aria-labelledby="title desc">
   <title id="title">GenericZarrIngestor append parallelism model</title>
-  <desc id="desc">Pipeline workers can prepare batches in parallel, but appends to one Zarr group are serialized. Separate jobs can write distinct Zarr groups concurrently.</desc>
+  <desc id="desc">Pipeline workers can prepare batches in parallel, but appends to one Zarr group are serialized. Separate jobs can write separate products concurrently. Firecube refuses a second run of one product while an earlier run is active.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 Z" fill="#3b4652"/>
@@ -43,8 +43,8 @@
   <text x="324" y="312" text-anchor="middle" class="small">Zarr group: data</text>
 
   <rect x="510" y="42" width="420" height="320" rx="12" class="panel"/>
-  <text x="720" y="78" text-anchor="middle" class="label">Fan out by group</text>
-  <text x="720" y="104" text-anchor="middle" class="small">separate jobs own separate write domains</text>
+  <text x="720" y="78" text-anchor="middle" class="label">Fan out by product</text>
+  <text x="720" y="104" text-anchor="middle" class="small">one run at a time per product</text>
 
   <rect x="552" y="146" width="128" height="54" rx="8" class="job"/>
   <rect x="552" y="244" width="128" height="54" rx="8" class="job"/>
@@ -58,8 +58,7 @@
 
   <rect x="760" y="146" width="148" height="54" rx="8" class="group"/>
   <rect x="760" y="244" width="148" height="54" rx="8" class="group"/>
-  <text x="834" y="178" text-anchor="middle" class="small">group: day</text>
-  <text x="834" y="276" text-anchor="middle" class="small">group: night</text>
+  <text x="834" y="178" text-anchor="middle" class="small">product: A</text>
+  <text x="834" y="276" text-anchor="middle" class="small">product: B</text>
 
-  <text x="480" y="398" text-anchor="middle" class="hint">Same group: serialized append writes. Distinct groups: safe concurrent jobs.</text>
 </svg>

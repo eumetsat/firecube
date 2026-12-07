@@ -12,12 +12,374 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Firecube package."""
+"""The public Python surface of Firecube.
+
+Open a product with `open_product`, then act through the `Product` handle and its families.
+Each name is the object its defining module defines. Names load on first access, so
+`import firecube` imports no maintenance or ingestor module.
+"""
 
 from __future__ import annotations
 
+from importlib import import_module
+from typing import TYPE_CHECKING, Any
+
 from firecube._version import VERSION
 
-__version__ = VERSION
+if TYPE_CHECKING:
+    from firecube._api import (
+        Product,
+        ProductAdvise,
+        ProductArchive,
+        ProductCatalog,
+        ProductChunkClaims,
+        ProductChunkCompact,
+        ProductChunkRuns,
+        ProductChunks,
+        ProductLocation,
+        ProductParquet,
+        ProductRelease,
+        ProductSnapshot,
+        ProductZarr,
+        ProductZarrIndex,
+        ProductZarrMetadata,
+        list_products,
+        open_product,
+        restore_archive,
+    )
+    from firecube._api.advise import BatchSizeAdvice, ComplianceFinding, ComplianceReport
+    from firecube._api.chunks import (
+        CheckpointResult,
+        CheckpointStatus,
+        ChunkDeletionPlan,
+        ChunkDeletionResult,
+        ClaimClearResult,
+        RunAbandonResult,
+        SpanDeletionPlan,
+        SpanDeletionResult,
+        StaleClaimSweep,
+        StaleRunSweep,
+    )
+    from firecube._api.parquet import ParquetConsolidation, ParquetFileIssue, ParquetValidation
+    from firecube._api.zarr import MultiresPlan, MultiresResult, ZarrValidation
+    from firecube.core.archive.zip.backup_chain import ChainBackup
+    from firecube.core.controlplane.metadata_snapshots import (
+        Snapshot,
+        SnapshotConsistency,
+        SnapshotPlan,
+        SnapshotPreview,
+        SnapshotRecord,
+    )
+    from firecube.core.controlplane.snapshot_diff import NodeDiff, SnapshotDiff
+    from firecube.core.controlplane.types import (
+        ClaimInfo,
+        ResolvedIndexRecord,
+        RunInfo,
+        RunProducer,
+        SpanInfo,
+        SpanListing,
+        UnfinishedRuns,
+    )
+    from firecube.core.discovery import DiscoveryRequest, SourceItem, discover
+    from firecube.core.index_spec import (
+        AxisSpec,
+        IndexSpec,
+        IntegerAxis,
+        IrregularTimeAxis,
+        RegularTimeAxis,
+        TimeAxis,
+    )
+    from firecube.core.product.identity import ProductIdentity
+    from firecube.core.product.records import ProductRecords, RevisionRun
+    from firecube.core.storage.driver_config import StorageDriverConfig
+    from firecube.core.storage.uri import StorageUri
+    from firecube.core.zarr._sealing_markers import ATTR_COORD_MANAGED, ATTR_PREALLOCATED
+    from firecube.core.zarr.coord_consolidation import ConsolidationSummary
+    from firecube.core.zarr.layout import (
+        FULL_EXTENT,
+        STORED,
+        ArrayLayout,
+        DtypeCodecs,
+        Hours,
+        KeyEncoding,
+        LayoutProfile,
+        LayoutRule,
+        RechunkPlan,
+    )
+    from firecube.core.zarr.migration import ReleaseRecord
+    from firecube.ingestor.registry.loader import load_zarr_metadata_revisions
+    from firecube.ingestor.runtime.index_record import IndexRebuildResult, IndexVerification
+    from firecube.ingestor.runtime.preallocate import PreallocateDryRunGroup
+    from firecube.ingestor.runtime.slot_plan import GroupSlotPlan
+    from firecube.ingestor.templates.direct_zarr import ZarrArraySpec, ZarrGroupSpec
+    from firecube.ingestor.types.context import IngestResult
+    from firecube.maintenance.archive import (
+        ArchiveCreatePlan,
+        ArchiveCreateResult,
+        ArchiveRestorePlan,
+        ArchiveRestoreResult,
+        ArchiveRestoreSource,
+    )
+    from firecube.maintenance.release import (
+        ExtentChange,
+        ObjectDiff,
+        ObjectVerification,
+        ReleaseCheck,
+        ReleaseCreateResult,
+        ReleaseDiff,
+        ReleaseExportResult,
+        ReleasePlan,
+    )
+    from firecube.maintenance.zarr.metadata import (
+        AdoptionResult,
+        AttributeVerdict,
+        InstalledZarrMetadataRevision,
+        MetadataConsolidationResult,
+        SnapshotRestoreResult,
+        ZarrMetadataRevisionResult,
+        ZarrMetadataRevisionRun,
+    )
+    from firecube.maintenance.zarr.rechunk import RechunkResult
+    from firecube.maintenance.zarr.upgrade import UpgradeResult
 
-__all__ = ["__version__"]
+__version__ = VERSION
+"""The installed Firecube version string."""
+
+__all__ = [
+    "ATTR_COORD_MANAGED",
+    "ATTR_PREALLOCATED",
+    "FULL_EXTENT",
+    "STORED",
+    "AdoptionResult",
+    "ArchiveCreatePlan",
+    "ArchiveCreateResult",
+    "ArchiveRestorePlan",
+    "ArchiveRestoreResult",
+    "ArchiveRestoreSource",
+    "ArrayLayout",
+    "AttributeVerdict",
+    "AxisSpec",
+    "BatchSizeAdvice",
+    "ChainBackup",
+    "CheckpointResult",
+    "CheckpointStatus",
+    "ChunkDeletionPlan",
+    "ChunkDeletionResult",
+    "ClaimClearResult",
+    "ClaimInfo",
+    "ComplianceFinding",
+    "ComplianceReport",
+    "ConsolidationSummary",
+    "DiscoveryRequest",
+    "DtypeCodecs",
+    "ExtentChange",
+    "GroupSlotPlan",
+    "Hours",
+    "IndexRebuildResult",
+    "IndexSpec",
+    "IndexVerification",
+    "IngestResult",
+    "InstalledZarrMetadataRevision",
+    "IntegerAxis",
+    "IrregularTimeAxis",
+    "KeyEncoding",
+    "LayoutProfile",
+    "LayoutRule",
+    "MetadataConsolidationResult",
+    "MultiresPlan",
+    "MultiresResult",
+    "NodeDiff",
+    "ObjectDiff",
+    "ObjectVerification",
+    "ParquetConsolidation",
+    "ParquetFileIssue",
+    "ParquetValidation",
+    "PreallocateDryRunGroup",
+    "Product",
+    "ProductAdvise",
+    "ProductArchive",
+    "ProductCatalog",
+    "ProductChunkClaims",
+    "ProductChunkCompact",
+    "ProductChunkRuns",
+    "ProductChunks",
+    "ProductIdentity",
+    "ProductLocation",
+    "ProductParquet",
+    "ProductRecords",
+    "ProductRelease",
+    "ProductSnapshot",
+    "ProductZarr",
+    "ProductZarrIndex",
+    "ProductZarrMetadata",
+    "RechunkPlan",
+    "RechunkResult",
+    "RegularTimeAxis",
+    "ReleaseCheck",
+    "ReleaseCreateResult",
+    "ReleaseDiff",
+    "ReleaseExportResult",
+    "ReleasePlan",
+    "ReleaseRecord",
+    "ResolvedIndexRecord",
+    "RevisionRun",
+    "RunAbandonResult",
+    "RunInfo",
+    "RunProducer",
+    "Snapshot",
+    "SnapshotConsistency",
+    "SnapshotDiff",
+    "SnapshotPlan",
+    "SnapshotPreview",
+    "SnapshotRecord",
+    "SnapshotRestoreResult",
+    "SourceItem",
+    "SpanDeletionPlan",
+    "SpanDeletionResult",
+    "SpanInfo",
+    "SpanListing",
+    "StaleClaimSweep",
+    "StaleRunSweep",
+    "StorageDriverConfig",
+    "StorageUri",
+    "TimeAxis",
+    "UnfinishedRuns",
+    "UpgradeResult",
+    "ZarrArraySpec",
+    "ZarrGroupSpec",
+    "ZarrMetadataRevisionResult",
+    "ZarrMetadataRevisionRun",
+    "ZarrValidation",
+    "__version__",
+    "discover",
+    "list_products",
+    "load_zarr_metadata_revisions",
+    "open_product",
+    "restore_archive",
+]
+
+# Name to the module that defines it. A module is imported on the first access of its name.
+_LAZY_TARGETS: dict[str, str] = {
+    "ATTR_COORD_MANAGED": "firecube.core.zarr._sealing_markers",
+    "ATTR_PREALLOCATED": "firecube.core.zarr._sealing_markers",
+    "FULL_EXTENT": "firecube.core.zarr.layout",
+    "STORED": "firecube.core.zarr.layout",
+    "AdoptionResult": "firecube.maintenance.zarr.metadata",
+    "ArchiveCreatePlan": "firecube.maintenance.archive",
+    "ArchiveCreateResult": "firecube.maintenance.archive",
+    "ArchiveRestorePlan": "firecube.maintenance.archive",
+    "ArchiveRestoreResult": "firecube.maintenance.archive",
+    "ArchiveRestoreSource": "firecube.maintenance.archive",
+    "ArrayLayout": "firecube.core.zarr.layout",
+    "AttributeVerdict": "firecube.maintenance.zarr.metadata",
+    "AxisSpec": "firecube.core.index_spec",
+    "BatchSizeAdvice": "firecube._api.advise",
+    "ChainBackup": "firecube.core.archive.zip.backup_chain",
+    "CheckpointResult": "firecube._api.chunks",
+    "CheckpointStatus": "firecube._api.chunks",
+    "ChunkDeletionPlan": "firecube._api.chunks",
+    "ChunkDeletionResult": "firecube._api.chunks",
+    "ClaimClearResult": "firecube._api.chunks",
+    "ClaimInfo": "firecube.core.controlplane.types",
+    "ComplianceFinding": "firecube._api.advise",
+    "ComplianceReport": "firecube._api.advise",
+    "ConsolidationSummary": "firecube.core.zarr.coord_consolidation",
+    "DiscoveryRequest": "firecube.core.discovery",
+    "DtypeCodecs": "firecube.core.zarr.layout",
+    "ExtentChange": "firecube.maintenance.release",
+    "GroupSlotPlan": "firecube.ingestor.runtime.slot_plan",
+    "Hours": "firecube.core.zarr.layout",
+    "IndexRebuildResult": "firecube.ingestor.runtime.index_record",
+    "IndexSpec": "firecube.core.index_spec",
+    "IndexVerification": "firecube.ingestor.runtime.index_record",
+    "IngestResult": "firecube.ingestor.types.context",
+    "InstalledZarrMetadataRevision": "firecube.maintenance.zarr.metadata",
+    "IntegerAxis": "firecube.core.index_spec",
+    "IrregularTimeAxis": "firecube.core.index_spec",
+    "KeyEncoding": "firecube.core.zarr.layout",
+    "LayoutProfile": "firecube.core.zarr.layout",
+    "LayoutRule": "firecube.core.zarr.layout",
+    "MetadataConsolidationResult": "firecube.maintenance.zarr.metadata",
+    "MultiresPlan": "firecube._api.zarr",
+    "MultiresResult": "firecube._api.zarr",
+    "NodeDiff": "firecube.core.controlplane.snapshot_diff",
+    "ObjectDiff": "firecube.maintenance.release",
+    "ObjectVerification": "firecube.maintenance.release",
+    "ParquetConsolidation": "firecube._api.parquet",
+    "ParquetFileIssue": "firecube._api.parquet",
+    "ParquetValidation": "firecube._api.parquet",
+    "PreallocateDryRunGroup": "firecube.ingestor.runtime.preallocate",
+    "Product": "firecube._api",
+    "ProductAdvise": "firecube._api",
+    "ProductArchive": "firecube._api",
+    "ProductCatalog": "firecube._api",
+    "ProductChunkClaims": "firecube._api",
+    "ProductChunkCompact": "firecube._api",
+    "ProductChunkRuns": "firecube._api",
+    "ProductChunks": "firecube._api",
+    "ProductIdentity": "firecube.core.product.identity",
+    "ProductLocation": "firecube._api",
+    "ProductParquet": "firecube._api",
+    "ProductRecords": "firecube.core.product.records",
+    "ProductRelease": "firecube._api",
+    "ProductSnapshot": "firecube._api",
+    "ProductZarr": "firecube._api",
+    "ProductZarrIndex": "firecube._api",
+    "ProductZarrMetadata": "firecube._api",
+    "RechunkPlan": "firecube.core.zarr.layout",
+    "RechunkResult": "firecube.maintenance.zarr.rechunk",
+    "RegularTimeAxis": "firecube.core.index_spec",
+    "ReleaseCheck": "firecube.maintenance.release",
+    "ReleaseCreateResult": "firecube.maintenance.release",
+    "ReleaseDiff": "firecube.maintenance.release",
+    "ReleaseExportResult": "firecube.maintenance.release",
+    "ReleasePlan": "firecube.maintenance.release",
+    "ReleaseRecord": "firecube.core.zarr.migration",
+    "ResolvedIndexRecord": "firecube.core.controlplane.types",
+    "RevisionRun": "firecube.core.product.records",
+    "RunAbandonResult": "firecube._api.chunks",
+    "RunInfo": "firecube.core.controlplane.types",
+    "RunProducer": "firecube.core.controlplane.types",
+    "Snapshot": "firecube.core.controlplane.metadata_snapshots",
+    "SnapshotConsistency": "firecube.core.controlplane.metadata_snapshots",
+    "SnapshotDiff": "firecube.core.controlplane.snapshot_diff",
+    "SnapshotPlan": "firecube.core.controlplane.metadata_snapshots",
+    "SnapshotPreview": "firecube.core.controlplane.metadata_snapshots",
+    "SnapshotRecord": "firecube.core.controlplane.metadata_snapshots",
+    "SnapshotRestoreResult": "firecube.maintenance.zarr.metadata",
+    "SourceItem": "firecube.core.discovery",
+    "SpanDeletionPlan": "firecube._api.chunks",
+    "SpanDeletionResult": "firecube._api.chunks",
+    "SpanInfo": "firecube.core.controlplane.types",
+    "SpanListing": "firecube.core.controlplane.types",
+    "StaleClaimSweep": "firecube._api.chunks",
+    "StaleRunSweep": "firecube._api.chunks",
+    "StorageDriverConfig": "firecube.core.storage.driver_config",
+    "StorageUri": "firecube.core.storage.uri",
+    "TimeAxis": "firecube.core.index_spec",
+    "UnfinishedRuns": "firecube.core.controlplane.types",
+    "UpgradeResult": "firecube.maintenance.zarr.upgrade",
+    "ZarrArraySpec": "firecube.ingestor.templates.direct_zarr",
+    "ZarrGroupSpec": "firecube.ingestor.templates.direct_zarr",
+    "ZarrMetadataRevisionResult": "firecube.maintenance.zarr.metadata",
+    "ZarrMetadataRevisionRun": "firecube.maintenance.zarr.metadata",
+    "ZarrValidation": "firecube._api.zarr",
+    "discover": "firecube.core.discovery",
+    "list_products": "firecube._api",
+    "load_zarr_metadata_revisions": "firecube.ingestor.registry.loader",
+    "open_product": "firecube._api",
+    "restore_archive": "firecube._api",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _LAZY_TARGETS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)

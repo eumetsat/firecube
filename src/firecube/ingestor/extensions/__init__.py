@@ -14,7 +14,7 @@
 
 """Optional plugin extensions: parsing, spatial regridding and DuckDB batch support.
 
-Plugins may import from this package in addition to ``firecube.sdk``. Symbols are
+Plugins may import from this package in addition to ``firecube.plugin_sdk``. Symbols are
 imported lazily so that importing the package does not require the optional
 dependencies of every extension.
 """

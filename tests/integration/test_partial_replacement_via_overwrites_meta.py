@@ -254,7 +254,7 @@ def test_force_reingest_partial_overlap_leaves_untouched_slots_covered(
     assert current[keys["old_full"]]["status"] == "replaced"
     assert _span_ranges(current[keys["old_partial"]]) == [[10, 13]]
 
-    untouched = manager.list_chunks(
+    untouched = manager.list_spans(
         product=product,
         chunk_type="span",
         time_overlaps=("2024-01-11T00:00:00Z", "2024-01-14T00:00:00Z"),
@@ -322,14 +322,18 @@ def test_full_span_overlap_still_fully_retires(temp_workspace: Path) -> None:
     assert "overwrites_index_ranges" not in span_event["record"]["meta"]
 
 
-def test_wal_replacement_committed_after_run_completed(temp_workspace: Path) -> None:
-    """Verified-correct: replacement_committed ordering preserved."""
-    _manager, product, _keys = _make_partial_replacement_state(temp_workspace)
+def test_wal_replacement_committed_after_the_spans_and_before_the_terminal_event(
+    temp_workspace: Path,
+) -> None:
+    """The replacement event and its spans are written before the ledger entry, so the
+    entry freezes them; the replacement takes effect when the entry exists."""
+    manager, product, keys = _make_partial_replacement_state(temp_workspace)
 
     event_types = [
         event["event_type"]
         for event in _read_run_wal_events(temp_workspace, product=product, run_id="run-new")
     ]
 
-    assert event_types.index(EVENT_RUN_COMPLETED) < event_types.index(EVENT_REPLACEMENT_COMMITTED)
     assert event_types.index(EVENT_SPAN_COMMITTED) < event_types.index(EVENT_REPLACEMENT_COMMITTED)
+    assert event_types.index(EVENT_REPLACEMENT_COMMITTED) < event_types.index(EVENT_RUN_COMPLETED)
+    assert manager.repo._load_current_state(product)[keys["old_full"]]["status"] == "replaced"

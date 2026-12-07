@@ -94,7 +94,7 @@ def _codec_names(codecs: list[Any]) -> list[str]:
     return names
 
 
-def test_default_ingest_writes_compressed_array_pr25_regression_guard(
+def test_default_ingest_writes_compressed_array_regression_guard(
     tmp_path: Path,
 ) -> None:
     """Default GenericZarr ingest MUST produce a compressed on-disk pipeline.

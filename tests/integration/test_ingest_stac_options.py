@@ -27,14 +27,14 @@ import pytest
 import zarr
 from click.testing import CliRunner
 
+from firecube.cli._resolve import resolve_storage_config
 from firecube.cli.main import cli
 from firecube.core.discovery import DiscoveryRequest, discover
 from firecube.core.product.open import open_product
-from firecube.core.runtime import resolve_storage_config
 from firecube.ingestor.registry import loader
 from firecube.ingestor.runtime.configure import configure_ingestor
 from firecube.ingestor.runtime.preallocate import preallocate_product
-from firecube.sdk import (
+from firecube.plugin_sdk import (
     AUTO,
     DirectZarrIngestor,
     IndexSpec,

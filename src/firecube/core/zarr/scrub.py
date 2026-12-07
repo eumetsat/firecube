@@ -31,7 +31,7 @@ from firecube.core.storage.session import StorageSession
 from firecube.core.zarr.validation import validate_group_with_fs
 
 if TYPE_CHECKING:
-    from firecube.core.controlplane import ChunkInfo
+    from firecube.core.controlplane import SpanInfo
 
 
 @dataclass
@@ -111,18 +111,18 @@ def run_scrub(
             manifest_errors=[],
         )
 
-    from firecube.core.controlplane import ChunkInfo, ChunkManager
+    from firecube.core.controlplane import ChunkManager, SpanInfo
 
     binding = StorageBinding(identity=session.product, driver=session.driver)
     manager = ChunkManager(binding=binding, filesystem=create_filesystem(binding))
     try:
-        all_chunks: list[ChunkInfo] = []
+        all_chunks: list[SpanInfo] = []
         for key in manifest_keys:
-            matches = manager.list_chunks(pattern=key, product=product_name)
+            matches = manager.list_spans(pattern=key, product=product_name)
             all_chunks.extend(matches)
 
         seen = set()
-        unique_chunks: list[ChunkInfo] = []
+        unique_chunks: list[SpanInfo] = []
         for chunk in all_chunks:
             k = (chunk.product, chunk.key, chunk.manifest_path)
             if k not in seen:
@@ -161,8 +161,8 @@ def run_scrub(
                 from time import time as _time
 
                 now_ts = _time()
-                orphan_chunks: list[ChunkInfo] = [
-                    ChunkInfo(
+                orphan_chunks: list[SpanInfo] = [
+                    SpanInfo(
                         key=key,
                         product=product_name,
                         chunk_type="chunk",

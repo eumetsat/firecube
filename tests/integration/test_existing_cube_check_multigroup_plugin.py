@@ -22,7 +22,7 @@ import pytest
 import xarray as xr
 
 from firecube.ingestor.errors import ConfigurationError
-from firecube.sdk import GenericZarrIngestor, PluginContext
+from firecube.plugin_sdk import GenericZarrIngestor, PluginContext
 from tests.helpers.storage import make_test_context
 
 

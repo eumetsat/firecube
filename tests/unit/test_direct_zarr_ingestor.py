@@ -679,18 +679,18 @@ class TestRunStateClose:
 
 class TestApiReExports:
     def test_direct_zarr_ingestor_importable(self) -> None:
-        from firecube.sdk import DirectZarrIngestor as D
+        from firecube.plugin_sdk import DirectZarrIngestor as D
 
         assert D is DirectZarrIngestor
 
     def test_write_intent_importable(self) -> None:
-        from firecube.sdk import WriteIntent as W
+        from firecube.plugin_sdk import WriteIntent as W
 
         assert W is WriteIntent
 
     def test_zarr_specs_importable(self) -> None:
-        from firecube.sdk import ZarrArraySpec as PublicArraySpec
-        from firecube.sdk import ZarrGroupSpec as PublicGroupSpec
+        from firecube.plugin_sdk import ZarrArraySpec as PublicArraySpec
+        from firecube.plugin_sdk import ZarrGroupSpec as PublicGroupSpec
 
         assert PublicArraySpec is ZarrArraySpec
         assert PublicGroupSpec is ZarrGroupSpec
