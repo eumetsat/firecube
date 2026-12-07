@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 350" role="img" aria-labelledby="title desc">
+<title id="title">Slot ranges over stored units of 100 slots</title>
+<desc id="desc">Two slot range pairs over units of 100 slots. The ranges 0-100 and 100-200 cover whole units and pass. The ranges 0-150 and 150-200 share unit 2 and are refused.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#9aa3ad"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#e6e8eb} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#b4bcc6} .ok{fill:#5fd18f;font-weight:700} .bad{fill:#ff8c8c;font-weight:700} .H{font-size:18px;font-weight:700} .h{font-size:16px} .s{font-size:15px}</style></defs>
+<rect x="0" y="0" width="860" height="350" fill="#1b1e25"/>
+<rect x="10" y="10" width="840" height="112" rx="10" fill="#1b1e25" stroke="#363b47" stroke-width="2"/>
+<path d="M28 31 L33 36 L42 25" fill="none" stroke="#5fd18f" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="50" y="37" text-anchor="start" class="H">Accepted: each range covers whole units</text>
+<rect x="60.0" y="54" width="370.0" height="56" rx="6" fill="#1e2f48" stroke="#6aa5ec" stroke-width="2.4"/>
+<text x="245.0" y="77" text-anchor="middle" class="h m b">[0, 100)</text>
+<text x="245.0" y="98" text-anchor="middle" class="s">all of unit 1</text>
+<rect x="430.0" y="54" width="370.0" height="56" rx="6" fill="#1e2f48" stroke="#6aa5ec" stroke-width="2.4"/>
+<text x="615.0" y="77" text-anchor="middle" class="h m b">[100, 200)</text>
+<text x="615.0" y="98" text-anchor="middle" class="s">all of unit 2</text>
+<rect x="10" y="134" width="840" height="150" rx="10" fill="#5a2c17" stroke="#ff8a5c" stroke-width="2"/>
+<path d="M28 149 L40 161 M40 149 L28 161" fill="none" stroke="#ff8c8c" stroke-width="2.8" stroke-linecap="round"/>
+<text x="50" y="161" text-anchor="start" class="H">Refused: two ranges share unit 2</text>
+<path d="M430.0 196 V186 H800.0 V196" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<text x="615.0" y="180" text-anchor="middle" class="s mu">shared unit 2</text>
+<rect x="60.0" y="204" width="555.0" height="56" rx="6" fill="#1e2f48" stroke="#6aa5ec" stroke-width="2.4"/>
+<text x="337.5" y="227" text-anchor="middle" class="h m b">[0, 150)</text>
+<text x="337.5" y="248" text-anchor="middle" class="s">unit 1 and half of unit 2</text>
+<rect x="615.0" y="204" width="185.0" height="56" rx="6" fill="#2a2f3a" stroke="#9aa3ad" stroke-width="2.4" stroke-dasharray="6 4"/>
+<text x="707.5" y="227" text-anchor="middle" class="h m b">[150, 200)</text>
+<text x="707.5" y="248" text-anchor="middle" class="s">other half of unit 2</text>
+<path d="M60.0 296 H800.0" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<path d="M60.0 290 V302" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<path d="M430.0 290 V302" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<path d="M800.0 290 V302" fill="none" stroke="#b4bcc6" stroke-width="2"/>
+<text x="60.0" y="320" text-anchor="middle" class="s">0</text>
+<text x="430.0" y="320" text-anchor="middle" class="s">100</text>
+<text x="800.0" y="320" text-anchor="middle" class="s">200</text>
+<text x="245.0" y="320" text-anchor="middle" class="s mu">unit 1 (slots 0-99)</text>
+<text x="615.0" y="320" text-anchor="middle" class="s mu">unit 2 (slots 100-199)</text>
+</svg>

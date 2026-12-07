@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 400" role="img" aria-labelledby="title desc">
+<title id="title">One array before and after a rechunk</title>
+<desc id="desc">One array before and after a rechunk. In the source product the chunks are short in time and tall in space, so one time series crosses 6 chunks. In the new product, the output, each chunk is the full width in time, so the same time series reads 1 chunk. The source product stays unchanged.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#7d8693"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#4b5563} .ok{fill:#1d7a4c;font-weight:700} .bad{fill:#c0281d;font-weight:700} .H{font-size:21px;font-weight:700} .h{font-size:17px} .s{font-size:15px}</style></defs>
+<rect x="0" y="0" width="920" height="400" fill="#ffffff"/>
+<rect x="16" y="16" width="400" height="368" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<rect x="16" y="16" width="6" height="368" rx="3" fill="#6b7280" stroke="#6b7280" stroke-width="0"/>
+<text x="42" y="50" text-anchor="start" class="h b m">source product</text>
+<rect x="308" y="32" width="92" height="28" rx="6" fill="#fbfbfd" stroke="#6b7280" stroke-width="1.5"/>
+<text x="354" y="52" text-anchor="middle" class="s m">unchanged</text>
+<rect x="504" y="16" width="400" height="368" rx="12" fill="#ffffff" stroke="#d6dde5" stroke-width="2"/>
+<rect x="504" y="16" width="6" height="368" rx="3" fill="#2f9d65" stroke="#2f9d65" stroke-width="0"/>
+<text x="530" y="50" text-anchor="start" class="h b m">new product (--output)</text>
+<rect x="76.0" y="96.0" width="50.0" height="85.0" rx="0" fill="#ffd9bd" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="126.0" y="96.0" width="50.0" height="85.0" rx="0" fill="#ffd9bd" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="176.0" y="96.0" width="50.0" height="85.0" rx="0" fill="#ffd9bd" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="226.0" y="96.0" width="50.0" height="85.0" rx="0" fill="#ffd9bd" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="276.0" y="96.0" width="50.0" height="85.0" rx="0" fill="#ffd9bd" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="326.0" y="96.0" width="50.0" height="85.0" rx="0" fill="#ffd9bd" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="76.0" y="181.0" width="50.0" height="85.0" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="126.0" y="181.0" width="50.0" height="85.0" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="176.0" y="181.0" width="50.0" height="85.0" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="226.0" y="181.0" width="50.0" height="85.0" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="276.0" y="181.0" width="50.0" height="85.0" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="326.0" y="181.0" width="50.0" height="85.0" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<path d="M64 138.5 H388" fill="none" stroke="#d93025" stroke-width="3.4"/>
+<text x="226.0" y="296" text-anchor="middle" class="s m mu">time</text>
+<text x="52" y="181.0" text-anchor="middle" class="s m mu" transform="rotate(-90 52 181.0)">space</text>
+<text x="216" y="330" text-anchor="middle" class="h b">a time series reads 6 chunks</text>
+<rect x="564" y="96.0" width="300" height="21.25" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="564" y="117.25" width="300" height="21.25" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="564" y="138.5" width="300" height="21.25" rx="0" fill="#ffd9bd" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="564" y="159.75" width="300" height="21.25" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="564" y="181.0" width="300" height="21.25" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="564" y="202.25" width="300" height="21.25" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="564" y="223.5" width="300" height="21.25" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<rect x="564" y="244.75" width="300" height="21.25" rx="0" fill="#ffffff" stroke="#4b5563" stroke-width="1.4"/>
+<path d="M552 149.125 H876" fill="none" stroke="#d93025" stroke-width="3.4"/>
+<text x="714.0" y="296" text-anchor="middle" class="s m mu">time</text>
+<text x="540" y="181.0" text-anchor="middle" class="s m mu" transform="rotate(-90 540 181.0)">space</text>
+<text x="704" y="330" text-anchor="middle" class="h b">a time series reads 1 chunk</text>
+<path d="M424 190 H496" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<text x="460" y="172" text-anchor="middle" class="h m b">rechunk</text>
+</svg>

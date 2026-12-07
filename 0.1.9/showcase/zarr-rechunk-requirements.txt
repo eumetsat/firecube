@@ -1,0 +1,5 @@
+# Python 3.12. Zarr rechunk notebook.
+# The firecube pin is set when the release that ships `zarr rechunk` is published.
+firecube==NEXT_RELEASE
+zarr==3.2.1
+numpy==2.5.0

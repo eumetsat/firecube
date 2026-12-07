@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="title desc">
+  <title id="title">Firecube output format choices</title>
+  <desc id="desc">Firecube reads source files, zip files or remote URIs. Its plugin reads the data and its engine runs the batches. The output is a Zarr product or a Parquet product.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah" d="M0 0 L10 5 L0 10 Z"/>
+    </marker>
+    <style>
+      text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328}
+      .lg{font-size:19px;font-weight:700}
+      .sm{font-size:15px}
+      .tag{font-size:13px}
+      .bg{fill:#fff}
+      .box{fill:#e8f1fb;stroke:#4f8bd6;stroke-width:2}
+      .cell{fill:#fff;stroke:#9bb8d6;stroke-width:1.5}
+      .engine{fill:#fff0e6;stroke:#ff7043;stroke-width:2}
+      .zarr{fill:#e3f4ea;stroke:#2f9d65;stroke-width:2}
+      .parquet{fill:#f0eefc;stroke:#6f62d2;stroke-width:2}
+      .pill{fill:#f1f3f6;stroke:#7d8693;stroke-width:1}
+      .wire{fill:none;stroke:#7d8693;stroke-width:2.4;marker-end:url(#arrow)}
+      .ah{fill:#7d8693}
+    </style>
+  </defs>
+  <rect class="bg" width="960" height="360"/>
+
+  <rect x="20" y="56" width="170" height="248" rx="10" class="box"/>
+  <text x="105" y="94" text-anchor="middle" class="lg">Source products</text>
+  <rect x="40" y="125" width="130" height="34" rx="5" class="cell"/>
+  <rect x="40" y="178" width="130" height="34" rx="5" class="cell"/>
+  <rect x="40" y="231" width="130" height="34" rx="5" class="cell"/>
+  <text x="105" y="147" text-anchor="middle" class="sm">files</text>
+  <text x="105" y="200" text-anchor="middle" class="sm">zip files</text>
+  <text x="105" y="253" text-anchor="middle" class="sm">remote URI</text>
+
+  <path class="wire" d="M190 180 H300"/>
+  <rect x="217" y="168" width="56" height="24" rx="12" class="pill"/>
+  <text x="245" y="185" text-anchor="middle" class="tag">reads</text>
+
+  <rect x="300" y="92" width="210" height="176" rx="12" class="engine"/>
+  <text x="405" y="133" text-anchor="middle" class="lg">Firecube</text>
+  <text x="405" y="165" text-anchor="middle" class="sm">plugin reads data</text>
+  <text x="405" y="190" text-anchor="middle" class="sm">engine runs batches</text>
+  <text x="405" y="215" text-anchor="middle" class="sm">storage and ChunkManager</text>
+
+  <path class="wire" d="M510 180 C570 180 570 114 640 114"/>
+  <path class="wire" d="M510 180 C570 180 570 246 640 246"/>
+  <rect x="525" y="135" width="100" height="24" rx="12" class="pill"/>
+  <text x="575" y="152" text-anchor="middle" class="tag">array product</text>
+  <rect x="525" y="201" width="100" height="24" rx="12" class="pill"/>
+  <text x="575" y="218" text-anchor="middle" class="tag">table product</text>
+
+  <rect x="640" y="78" width="300" height="72" rx="10" class="zarr"/>
+  <text x="790" y="108" text-anchor="middle" class="lg">Zarr</text>
+  <text x="790" y="132" text-anchor="middle" class="sm">gridded datacubes</text>
+  <rect x="640" y="210" width="300" height="72" rx="10" class="parquet"/>
+  <text x="790" y="240" text-anchor="middle" class="lg">Parquet</text>
+  <text x="790" y="264" text-anchor="middle" class="sm">rows, detections, records</text>
+</svg>

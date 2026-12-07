@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 566" width="1720" height="1132" role="img" aria-labelledby="t d"><title id="t">Configuration precedence</title><desc id="d">Two ranked lanes. Storage settings: a flag, an environment variable, config.toml, a built-in default. Plugin options: --option, a plugins section of config.toml, a plugin default. The Python door open_product reads none of them.</desc><style>
+:root{--bg:#1b1e25;--alt:#242833;--fg:#e6e8eb;--muted:#9aa3ad;--line:#363b47;--card:#1b1e25;--cap:#ff8a5c;--hl:#4a2413;--acc:#ff8a5c}
+svg{background:var(--card)}
+text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:var(--fg);font-size:16px}
+.m{font-family:"DejaVu Sans Mono",ui-monospace,monospace}
+.d{fill:var(--muted)}.b{font-weight:700}.t{font-size:18px;font-weight:700}
+.card{fill:var(--card);stroke:var(--line);stroke-width:1.5}.win{fill:var(--hl);stroke:var(--acc);stroke-width:1.5}
+.ghost{fill:var(--alt);stroke:var(--muted);stroke-width:1.5;stroke-dasharray:6 4}
+.wire{fill:none;stroke:var(--muted);stroke-width:1.8}.br{fill:none;stroke:var(--muted);stroke-width:1.8}
+.ah{fill:var(--muted)}
+.halo{paint-order:stroke;stroke:var(--card);stroke-width:3px;stroke-linejoin:round}
+</style><defs><marker id="ah" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect width="860" height="566" fill="var(--card)"/>
+
+<!-- lane 1 -->
+<text x="84" y="26" class="t">Storage settings (CLI)</text>
+<path class="br" d="M78 46 H70 V424 H78"/>
+<text x="62" y="68" text-anchor="end" class="b">wins</text>
+<text x="62" y="420" text-anchor="end" class="b d">loses</text>
+<rect x="84" y="46" width="316" height="66" rx="10" class="win"/>
+<text x="98" y="72"><tspan class="m b">--storage-driver</tspan><tspan class="b"> and other flags</tspan></text>
+<text x="98" y="97" class="d">one command</text>
+<rect x="84" y="150" width="316" height="66" rx="10" class="card"/>
+<text x="98" y="176"><tspan class="m b">FIRECUBE_*</tspan><tspan class="b"> variable</tspan></text>
+<text x="98" y="201" class="d">one shell or deployment</text>
+<rect x="84" y="254" width="316" height="66" rx="10" class="card"/>
+<text x="98" y="280"><tspan class="m b">config.toml</tspan><tspan class="m">  [storage]</tspan></text>
+<text x="98" y="305" class="d">every run that reads the file</text>
+<rect x="84" y="358" width="316" height="66" rx="10" class="card"/>
+<text x="98" y="384" class="b">Built-in default</text>
+<text x="98" y="409" class="d">no other source sets the value</text>
+<path class="wire" d="M242 114 V148" marker-end="url(#ah)"/><text x="252" y="136" class="d halo">if unset</text>
+<path class="wire" d="M242 218 V252" marker-end="url(#ah)"/><text x="252" y="240" class="d halo">if unset</text>
+<path class="wire" d="M242 322 V356" marker-end="url(#ah)"/><text x="252" y="344" class="d halo">if unset</text>
+
+<!-- lane 2 -->
+<text x="506" y="26" class="t">Plugin options</text>
+<path class="br" d="M498 46 H490 V320 H498"/>
+<text x="482" y="68" text-anchor="end" class="b">wins</text>
+<text x="482" y="316" text-anchor="end" class="b d">loses</text>
+<rect x="506" y="46" width="320" height="66" rx="10" class="win"/>
+<text x="520" y="72" class="m b">--option key=value</text>
+<text x="520" y="97" class="d">one command</text>
+<rect x="506" y="150" width="320" height="66" rx="10" class="card"/>
+<text x="520" y="176"><tspan class="m b">config.toml</tspan><tspan class="m">  [plugins.&lt;name&gt;]</tspan></text>
+<text x="520" y="201" class="d">every run that reads the file</text>
+<rect x="506" y="254" width="320" height="66" rx="10" class="card"/>
+<text x="520" y="280" class="b">Default that the plugin declares</text>
+<text x="520" y="305" class="d">no other source sets the value</text>
+<path class="wire" d="M666 114 V148" marker-end="url(#ah)"/><text x="676" y="136" class="d halo">if unset</text>
+<path class="wire" d="M666 218 V252" marker-end="url(#ah)"/><text x="676" y="240" class="d halo">if unset</text>
+
+<!-- python door -->
+<rect x="84" y="468" width="742" height="76" rx="10" class="ghost"/>
+<text x="102" y="498" class="m b">firecube.open_product(...)</text>
+<text x="102" y="524" class="d">Reads none of the sources above. Only the arguments of the call.</text>
+</svg>

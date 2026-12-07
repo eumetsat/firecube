@@ -1,0 +1,181 @@
+/*
+ * Copyright 2025-2026 EUMETSAT
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/*
+ * Home page: hero and alternating bands. Every selector starts with .fc-.
+ * Sizes are in px and the palette is a local set of variables, so the page does not follow the theme's rem scale.
+ */
+.fc-hero, .fc-band {
+  --fc-bg: #fff; --fc-alt: #f6f7f9; --fc-fg: #1f2328; --fc-muted: #5b6470; --fc-line: #dfe2e6; --fc-card: #fff; --fc-engine: #c43e00;
+  --fc-primary: #ff5722; --fc-code: #f3f4f6;
+  font-family: Roboto, "Fira Sans", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--fc-fg);
+}
+[data-md-color-scheme="slate"] :is(.fc-hero, .fc-band) {
+  --fc-bg: #1e2129; --fc-alt: #242833; --fc-fg: #e6e8eb; --fc-muted: #9aa3ad; --fc-line: #363b47; --fc-card: #1b1e25; --fc-engine: #ff8a5c;
+  --fc-code: #15171c;
+}
+
+.fc-hero {display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 72px; align-items: center; max-width: 1120px; margin: 0 auto; padding: 52px 0 56px;}
+.fc-hero > p {margin: 0;}
+.fc-hero .fc-logo {width: 170px; margin: 0;}
+.fc-hero h1 {margin: 0 0 14px; font-size: 42px; font-weight: 700; line-height: 1.2; letter-spacing: normal; color: var(--fc-fg); text-wrap: balance;}
+.fc-hero > div p {margin: 0 0 24px; font-size: 19px; line-height: 1.6; color: var(--fc-muted);}
+
+.fc-band, .fc-two {display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 48px; align-items: center;}
+.fc-band {position: relative; max-width: 1120px; margin: 0 auto; padding: 56px 0; border-top: 1px solid transparent;}
+/* The top rule runs the full width of the page, as the band background does. */
+.fc-band::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 100%;
+  height: 1px;
+  background: var(--fc-line);
+  box-shadow: 0 0 0 100vmax var(--fc-line);
+  clip-path: inset(0 -100vmax);
+}
+.fc-band--flip {grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);}
+.fc-band--flip > .fc-text {order: 2;}
+.fc-band--wide {grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr); gap: 40px;}
+.fc-band--alt {
+  background: var(--fc-alt);
+  box-shadow: 0 0 0 100vmax var(--fc-alt);
+  clip-path: inset(0 -100vmax);
+}
+
+.fc-band h2 {margin: 4px 0 10px; font-size: 27px; font-weight: 700; line-height: 1.25; letter-spacing: normal; color: var(--fc-fg); text-wrap: balance;}
+.fc-text p, .fc-tools .tabbed-block > p:nth-child(1) {margin: 0 0 20px; max-width: 56ch; font-size: 17px; line-height: 1.6; color: var(--fc-muted);}
+.fc-hero > div p:has(> .md-button), .fc-text p:has(> .md-button), .fc-tools .tabbed-block > p:has(> .md-button) {display: flex; flex-wrap: wrap; gap: 10px; margin: 0; max-width: none; font-size: 16px; color: var(--fc-fg);}
+.fc-text p b {color: var(--fc-fg); font-weight: 600;}
+
+/* Buttons. */
+.fc-hero .md-button, .fc-band .md-button {
+  margin: 0;
+  padding: 10px 18px;
+  border: 1px solid var(--fc-primary);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fc-engine);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 24px;
+}
+.fc-hero .md-button--primary, .fc-band .md-button--primary {background: var(--fc-primary); color: #fff;}
+
+/* A band that holds tabs stacks its heading above the tab panels. */
+.fc-tools {display: block;}
+.fc-tools .tabbed-block > p:last-child {
+  margin: 0;
+  border: 1px solid var(--fc-line);
+  border-radius: 10px;
+  background: var(--fc-card);
+  padding: 8px;
+}
+.fc-tools .tabbed-block img {width: 100%; height: auto; vertical-align: top;}
+/* On desktop the band is one grid. Heading, labels, text and buttons sit in the left column.
+   The image frame sits in the right column. The 1fr rows above and below centre the left block against it.
+   The tab wrappers use display: contents so their children join the grid. */
+@media (min-width: 901px) {
+  .fc-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    gap: 0 48px;
+    grid-template-rows: 1fr repeat(4, auto) 1fr;
+    align-items: start;
+  }
+  .fc-tools > h2 {grid-column: 1; grid-row: 2;}
+  .fc-tools .tabbed-set.tabbed-alternate,
+  .fc-tools .tabbed-set.tabbed-alternate > .tabbed-content,
+  .fc-tools .tabbed-set.tabbed-alternate > input:nth-child(1):checked ~ .tabbed-content > :nth-child(1),
+  .fc-tools .tabbed-set.tabbed-alternate > input:nth-child(2):checked ~ .tabbed-content > :nth-child(2),
+  .fc-tools .tabbed-set.tabbed-alternate > input:nth-child(3):checked ~ .tabbed-content > :nth-child(3) {display: contents;}
+  .fc-tools .tabbed-set.tabbed-alternate > .tabbed-labels {grid-column: 1; grid-row: 3;}
+  .fc-tools .tabbed-block > p {grid-column: 1;}
+  .fc-tools .tabbed-block > p:nth-child(1) {grid-row: 4;}
+  .fc-tools .tabbed-block > p:nth-child(2) {grid-row: 5;}
+  .fc-tools .tabbed-block > p:last-child {grid-column: 2; grid-row: 1 / -1;}
+}
+
+.fc-figure {border: 1px solid var(--fc-line); border-radius: 10px; background: var(--fc-card); padding: 8px;}
+.fc-figure p {margin: 0;}
+.fc-figure img {width: 100%; height: auto; vertical-align: top;}
+
+.md-typeset .fc-table .md-typeset__table, .md-typeset .fc-table .md-typeset__scrollwrap {margin: 0; padding: 0; display: block;}
+.md-typeset .fc-table table:not([class]) {
+  width: 100%;
+  display: table;
+  border: 1px solid var(--fc-line);
+  border-radius: 8px;
+  background: var(--fc-card);
+  box-shadow: none;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--fc-fg);
+}
+.md-typeset .fc-table table:not([class]) th {
+  padding: 11px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  line-height: 1.6;
+  color: var(--fc-muted);
+  min-width: 0;
+}
+.md-typeset .fc-table table:not([class]) td {padding: 11px 14px; border-top: 0; border-bottom: 1px solid var(--fc-line); vertical-align: top;}
+.md-typeset .fc-table table:not([class]) td code {padding: 0; border-radius: 0; background: none; font-family: monospace; font-size: inherit; word-break: normal; font-weight: 600; color: var(--fc-engine);}
+.md-typeset .fc-table table:not([class]) tbody tr:last-child td {color: var(--fc-muted); border: 2px dashed var(--fc-primary); border-radius: 6px;}
+.md-typeset .fc-table table:not([class]) tbody tr:last-child td strong {color: var(--fc-engine);}
+
+/* Tabs as pills. */
+.fc-band .tabbed-set.tabbed-alternate > .tabbed-labels {box-shadow: none; display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 16px; max-width: none;}
+.fc-band .tabbed-set.tabbed-alternate > .tabbed-labels > label {
+  border: 1px solid var(--fc-line);
+  border-radius: 20px;
+  background: var(--fc-card);
+  padding: 6px 14px;
+  color: var(--fc-muted);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.6;
+  width: auto;
+}
+.fc-band .tabbed-set.tabbed-alternate > .tabbed-labels > label > a:first-child {padding: 0; color: inherit;}
+.fc-band .tabbed-set.tabbed-alternate > .tabbed-labels::before {display: none;}
+.fc-band .tabbed-set.tabbed-alternate > input:nth-child(1):checked ~ .tabbed-labels > :nth-child(1),
+.fc-band .tabbed-set.tabbed-alternate > input:nth-child(2):checked ~ .tabbed-labels > :nth-child(2),
+.fc-band .tabbed-set.tabbed-alternate > input:nth-child(3):checked ~ .tabbed-labels > :nth-child(3) {
+  background: var(--fc-primary);
+  border-color: var(--fc-primary);
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fc-table tbody tr:last-child td {animation: fc-pulse 3s ease-in-out infinite;}
+}
+@keyframes fc-pulse {50% {background: color-mix(in srgb, #ff5722 9%, transparent);}}
+
+@media (max-width: 900px) {
+  .fc-band, .fc-two, .fc-band--flip, .fc-band--wide {grid-template-columns: minmax(0, 1fr); gap: 28px;}
+  .fc-band--flip > .fc-text {order: 0;}
+  .fc-hero {grid-template-columns: minmax(0, 1fr); gap: 16px;}
+}
+@media (max-width: 800px) {
+  .fc-hero .fc-logo {width: 110px;}
+  .fc-hero h1 {font-size: 30px;}
+}
