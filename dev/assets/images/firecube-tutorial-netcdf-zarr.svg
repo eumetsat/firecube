@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 36 960 246" role="img" aria-labelledby="title desc">
   <title id="title">Weather NetCDF tutorial flow</title>
   <desc id="desc">Four NetCDF time-step files pass through the weather plugin and are appended to one Zarr group.</desc>
   <defs>
@@ -43,5 +43,4 @@
     <text x="105" y="66" text-anchor="middle" class="hint">12</text>
     <text x="147" y="66" text-anchor="middle" class="hint">18</text>
   </g>
-  <text x="480" y="300" text-anchor="middle" class="hint">GenericZarrIngestor serializes appends to the group</text>
 </svg>

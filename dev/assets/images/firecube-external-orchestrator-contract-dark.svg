@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 460" width="1000" height="460" role="img" aria-labelledby="t d"><title id="t">The orchestrator contract</title><desc id="d">The orchestrator owns scheduling, resources, secrets, retry policy and log collection. Firecube owns discovery, batching, writes, claims, resume checks and observability.</desc><style>
+text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#e6e8eb;font-size:15px}
+.m{font-family:"DejaVu Sans Mono",ui-monospace,monospace;font-size:14px}
+.c{text-anchor:middle}.b{font-weight:700}.h{font-size:17px;font-weight:700}
+.n{fill:#9aa3ad;font-size:14px}
+.bg{fill:#1b1e25}
+.col{fill:#242833;stroke:#4a5060;stroke-width:1.5}
+.item{fill:#1b1e25;stroke:#4a5060;stroke-width:1.4}
+.eng{fill:#4a2413;stroke:#ff8a5c;stroke-width:2}
+.tgt{fill:#1e3a5f;stroke:#6aa5ec;stroke-width:2}
+.ok{fill:#14432b;stroke:#4cc58a;stroke-width:2}
+.no{fill:#4a1a1a;stroke:#ff6464;stroke-width:2}
+.grp{fill:none;stroke:#9aa3ad;stroke-width:1.3;stroke-dasharray:6 4}
+.wire{fill:none;stroke:#9aa3ad;stroke-width:2}.ah{fill:#9aa3ad}
+.halo{paint-order:stroke;stroke:#1b1e25;stroke-width:4px;stroke-linejoin:round}
+</style><defs><marker id="ah" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs><rect class="bg" width="1000" height="460"/>
+<rect class="col" x="20" y="20" width="300" height="420" rx="10"/><text class="h c" x="170" y="52">External orchestrator owns</text><rect class="col" x="680" y="20" width="300" height="420" rx="10"/><text class="h c" x="830" y="52">Firecube owns</text><rect class="item" x="40" y="76" width="260" height="54" rx="6"/><text class="c" x="170" y="108">schedule and dependencies</text><rect class="item" x="40" y="148" width="260" height="54" rx="6"/><text class="c" x="170" y="180">resources and workspace</text><rect class="item" x="40" y="220" width="260" height="54" rx="6"/><text class="c" x="170" y="252">secrets and environment</text><rect class="item" x="40" y="292" width="260" height="54" rx="6"/><text class="c" x="170" y="324">retry policy and fan-out</text><rect class="item" x="40" y="364" width="260" height="54" rx="6"/><text class="c" x="170" y="396">log collection</text><rect class="item" x="700" y="76" width="260" height="40" rx="6"/><text class="c" x="830" y="102">discovery</text><rect class="item" x="700" y="126" width="260" height="40" rx="6"/><text class="c" x="830" y="152">batching</text><rect class="item" x="700" y="176" width="260" height="40" rx="6"/><text class="c" x="830" y="202">product writes</text><rect class="item" x="700" y="226" width="260" height="40" rx="6"/><text class="c" x="830" y="252">control-plane records</text><rect class="item" x="700" y="276" width="260" height="40" rx="6"/><text class="c" x="830" y="302">write claims</text><rect class="item" x="700" y="326" width="260" height="40" rx="6"/><text class="c" x="830" y="352">resume checks</text><rect class="item" x="700" y="376" width="260" height="40" rx="6"/><text class="c" x="830" y="402">observability</text><rect class="eng" x="410" y="176" width="180" height="72" rx="8"/><text class="m b c" x="500" y="218">firecube ingest ...</text><path class="wire" d="M320 212H408" marker-end="url(#ah)"/><text class="n c" x="364" y="200">starts</text><path class="wire" d="M592 212H678" marker-end="url(#ah)"/></svg>

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 380" width="980" height="380" role="img" aria-labelledby="title desc">
+  <title id="title">Tensogram archive flow</title>
+  <desc id="desc">Firecube packages selected Zarr arrays into Tensogram data messages and writes control-plane records as the final message before restore.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#aab2bd"/>
+    </marker>
+    <style>
+      .label{font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:700;fill:#e6e8eb}
+      .small{font-family:Arial,Helvetica,sans-serif;font-size:14px;fill:#aab2bd}
+      .hint{font-family:Arial,Helvetica,sans-serif;font-size:12px;fill:#9aa3ad}
+      .zarr{fill:#14352a;stroke:#4cc38a;stroke-width:2}
+      .tgm{fill:#4a3a0a;stroke:#f8b038;stroke-width:2}
+      .restore{fill:#1f2a3a;stroke:#6aa6ef;stroke-width:2}
+      .data{fill:#1b1e25;stroke:#f8b038;stroke-width:1.6}
+      .chunk{fill:#4a2413;stroke:#ff8a5c;stroke-width:1.6}
+      .line{stroke:#aab2bd;stroke-width:2.5;fill:none;marker-end:url(#arrow)}
+    </style>
+  </defs>
+
+  <rect x="32" y="86" width="230" height="190" rx="12" class="zarr"/>
+  <text x="147" y="124" text-anchor="middle" class="label">Zarr product</text>
+  <rect x="62" y="150" width="170" height="44" rx="7" fill="#1b1e25" stroke="#4cc38a"/>
+  <text x="147" y="178" text-anchor="middle" class="small">groups and arrays</text>
+  <rect x="62" y="216" width="170" height="44" rx="7" fill="#1b1e25" stroke="#4cc38a"/>
+  <text x="147" y="244" text-anchor="middle" class="small">control-plane records</text>
+
+  <path class="line" d="M262 181 H356"/>
+  <text x="309" y="158" text-anchor="middle" class="small" style="font-size:13px">archive create</text>
+  <text x="309" y="203" text-anchor="middle" class="hint">select scope</text>
+
+  <rect x="356" y="54" width="288" height="270" rx="12" class="tgm"/>
+  <text x="500" y="94" text-anchor="middle" class="label">.tgm file</text>
+  <rect x="402" y="122" width="196" height="56" rx="8" class="data"/>
+  <text x="500" y="145" text-anchor="middle" class="small">data message(s)</text>
+  <text x="500" y="164" text-anchor="middle" class="hint">arrays, coordinates, metadata</text>
+  <rect x="402" y="202" width="196" height="56" rx="8" class="chunk"/>
+  <text x="500" y="225" text-anchor="middle" class="small">final message</text>
+  <text x="500" y="244" text-anchor="middle" class="hint">control-plane records</text>
+  <text x="500" y="292" text-anchor="middle" class="hint">single file for transfer, download, or archive</text>
+
+  <path class="line" d="M644 181 H738"/>
+  <text x="691" y="158" text-anchor="middle" class="small" style="font-size:13px">archive restore</text>
+
+  <rect x="738" y="86" width="230" height="190" rx="12" class="restore"/>
+  <text x="853" y="124" text-anchor="middle" class="label">Restored Zarr</text>
+  <rect x="768" y="150" width="170" height="44" rx="7" fill="#1b1e25" stroke="#6aa6ef"/>
+  <text x="853" y="178" text-anchor="middle" class="small">groups and arrays</text>
+  <rect x="768" y="216" width="170" height="44" rx="7" fill="#1b1e25" stroke="#6aa6ef"/>
+  <text x="853" y="244" text-anchor="middle" class="small">control-plane records</text>
+</svg>

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 420" role="img" aria-labelledby="title desc">
+<title id="title">A consolidated image is a copy of the array documents</title>
+<desc id="desc">The root zarr.json holds a copy of an array document in consolidated_metadata, which lists temperature with shape 4 by 3. The live document temperature/zarr.json says shape 6 by 3. The two shapes differ. The default reader, xr.open_zarr(path), follows the copy and returns (4, 3). The reader with consolidated=False follows the live document and returns (6, 3). The command firecube zarr metadata consolidate rebuilds the copy from the live document.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#7d8693"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#4b5563} .ok{fill:#1d7a4c;font-weight:700} .bad{fill:#c0281d;font-weight:700} .H{font-size:21px;font-weight:700} .h{font-size:17px} .s{font-size:15px}</style></defs>
+<rect x="0" y="0" width="1100" height="420" fill="#ffffff"/>
+<rect x="270" y="20" width="400" height="212" rx="12" fill="#fbfbfd" stroke="#6b7280" stroke-width="2"/>
+<text x="290" y="50" text-anchor="start" class="h b m">zarr.json</text>
+<text x="400" y="50" text-anchor="start" class="s mu">root group</text>
+<rect x="294" y="70" width="352" height="134" rx="8" fill="#fff8df" stroke="#d6a400" stroke-width="2"/>
+<text x="310" y="98" text-anchor="start" class="s b m">consolidated_metadata</text>
+<rect x="574" y="78" width="62" height="24" rx="6" fill="#fbfbfd" stroke="#6b7280" stroke-width="1.4"/>
+<text x="605" y="95" text-anchor="middle" class="s b">copy</text>
+<text x="310" y="150" text-anchor="start" class="s m">temperature</text>
+<rect x="522" y="128" width="112" height="36" rx="7" fill="#ffedd5" stroke="#ff7043" stroke-width="1.8"/>
+<text x="578" y="152" text-anchor="middle" class="s b">shape [4, 3]</text>
+<rect x="270" y="300" width="400" height="100" rx="12" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="290" y="330" text-anchor="start" class="s b m">temperature/zarr.json</text>
+<text x="495.1" y="330" text-anchor="start" class="s mu">array</text>
+<rect x="290" y="350" width="128" height="32" rx="6" fill="#fbfbfd" stroke="#6b7280" stroke-width="1.4"/>
+<text x="354" y="371" text-anchor="middle" class="s b">live document</text>
+<rect x="522" y="348" width="112" height="36" rx="7" fill="#ffedd5" stroke="#ff7043" stroke-width="1.8"/>
+<text x="578" y="372" text-anchor="middle" class="s b">shape [6, 3]</text>
+<path d="M300 232 V300" fill="none" stroke="#7d8693" stroke-width="2"/>
+<path d="M578 164 V348" fill="none" stroke="#d93025" stroke-width="2.6"/>
+<rect x="526" y="254" width="104" height="28" rx="6" fill="#fde3e3" stroke="#d93025" stroke-width="1.8"/>
+<text x="578" y="274" text-anchor="middle" class="s bad">differs</text>
+<path d="M270 350 H244 V150 H294" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)" stroke-dasharray="7 5"/>
+<text x="232" y="236.0" text-anchor="end" class="s">firecube zarr</text>
+<text x="232" y="255.0" text-anchor="end" class="s">metadata consolidate</text>
+<text x="232" y="274.0" text-anchor="end" class="s">rebuilds the copy</text>
+<rect x="740" y="110" width="206" height="80" rx="10" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="843.0" y="138" text-anchor="middle" class="s">default reader:</text>
+<text x="843.0" y="164" text-anchor="middle" class="s m b">xr.open_zarr(path)</text>
+<rect x="740" y="310" width="206" height="80" rx="10" fill="#dbeafe" stroke="#4f8bd6" stroke-width="2"/>
+<text x="843.0" y="338" text-anchor="middle" class="s m b">consolidated=False</text>
+<text x="843.0" y="364" text-anchor="middle" class="s mu">reads the live document</text>
+<path d="M738 150 H650" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<path d="M738 350 H674" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="966" y="120" width="100" height="60" rx="10" fill="#ffedd5" stroke="#ff7043" stroke-width="2"/>
+<text x="1016" y="158" text-anchor="middle" class="h b m">(4, 3)</text>
+<rect x="966" y="320" width="100" height="60" rx="10" fill="#cfeedd" stroke="#2f9d65" stroke-width="2"/>
+<text x="1016" y="358" text-anchor="middle" class="h b m">(6, 3)</text>
+<path d="M948 150 H964" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+<path d="M948 350 H964" fill="none" stroke="#7d8693" stroke-width="2.4" marker-end="url(#ah)"/>
+</svg>

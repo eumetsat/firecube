@@ -1,0 +1,5 @@
+# Python 3.12. Zarr v2 to Zarr v3 upgrade notebook.
+# The firecube pin is set when the release that ships `zarr upgrade` is published.
+firecube==NEXT_RELEASE
+zarr==3.2.1
+numpy==2.5.0

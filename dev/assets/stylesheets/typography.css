@@ -1,0 +1,89 @@
+/*
+ * Copyright 2025-2026 EUMETSAT
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+/*
+ * Document typography: brings the body of every page except the home page to the home page's type and colours.
+ * Every rule applies to the content article only, and not to an article that holds the home page's .fc-hero or
+ * .fc-band blocks. The header, navigation, sidebar and footer keep the theme's styles, and so does home.css's page.
+ * The palette is set on that article, not on :root or body. The theme keeps every font size and line height,
+ * except that table cells take the body size.
+ */
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) {
+  --ty-fg: #1f2328; --ty-muted: #5b6470; --ty-line: #dfe2e6; --ty-engine: #c43e00; --ty-primary: #ff5722; --ty-code: #f3f4f6;
+}
+[data-md-color-scheme="slate"] .md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) {
+  --ty-fg: #e6e8eb; --ty-muted: #9aa3ad; --ty-line: #363b47; --ty-engine: #ff8a5c; --ty-primary: #ff5722; --ty-code: #15171c;
+}
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) {
+  --md-typeset-color: var(--ty-fg);
+  --md-typeset-table-color: var(--ty-line);
+  --md-typeset-a-color: var(--ty-engine);
+  --md-accent-fg-color: var(--ty-engine);
+  color: var(--ty-fg);
+  font-family: Roboto, "Fira Sans", system-ui, sans-serif;
+}
+
+/* Headings: weight and colour only. */
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) :is(h1, h2, h3, h4) {
+  font-weight: 700;
+  letter-spacing: normal;
+  color: var(--ty-fg);
+}
+
+/* Buttons: padding in em of the theme's button font size. */
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) .md-button {
+  margin: 0;
+  padding: .65em 1.2em;
+  border-width: 1px;
+  border-radius: .25em;
+  font-weight: 600;
+}
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) .md-button:not(:hover, :focus) {
+  border-color: var(--ty-primary);
+  color: var(--ty-engine);
+}
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) .md-button--primary:not(:hover, :focus) {
+  background-color: var(--ty-primary);
+  color: #fff;
+}
+
+/* Tables: only the cells take the body size. The theme's table size is .64rem and the body is .8rem, so a cell
+   is 1.25em of the table. A nested p keeps the cell size and a nested code keeps the theme's .85em ratio of it. */
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) table:not([class]) {box-shadow: none;}
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) table:not([class]) :is(th, td) {font-size: 1.25em;}
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) table:not([class]) th {
+  font-weight: 700;
+  color: var(--ty-muted);
+}
+
+/* Inline code. */
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) :not(pre) > code {
+  background-color: var(--ty-code);
+  color: var(--ty-fg);
+}
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) table:not([class]) td code {
+  background: none;
+  font-weight: 600;
+  color: var(--ty-engine);
+}
+
+/* Admonitions and details. */
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) :is(.admonition, details) {color: var(--ty-fg);}
+
+/* Content tabs: the label colour uses the home page's colours. */
+.md-content__inner.md-typeset:not(:has(.fc-hero, .fc-band)) .tabbed-labels > label {
+  font-weight: 600;
+  color: var(--ty-muted);
+}

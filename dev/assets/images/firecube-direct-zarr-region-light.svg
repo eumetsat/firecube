@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 360" role="img" aria-labelledby="title desc">
+  <title id="title">DirectZarrIngestor write-intent flow</title>
+  <desc id="desc">DirectZarrIngestor converts source values into indexed writes, region writes and static writes. Firecube applies them to a Zarr schema that the plugin declares.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah" d="M0 0 L10 5 L0 10 Z"/>
+    </marker>
+    <style>
+      text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#1f2328}
+      .lg{font-size:19px;font-weight:700}
+      .sm{font-size:15px}
+      .tag{font-size:13px}
+      .bg{fill:#fff}
+      .box{fill:#e8f1fb;stroke:#4f8bd6;stroke-width:2}
+      .intent{fill:#fff0e6;stroke:#ff7043;stroke-width:2}
+      .item{fill:#fff;stroke:#ff7043;stroke-width:1.5}
+      .zarr{fill:#e3f4ea;stroke:#2f9d65;stroke-width:2}
+      .cellz{fill:#fff;stroke:#b9d7c6;stroke-width:1}
+      .write{fill:#ffcc80;stroke:#d27a00;stroke-width:2}
+      .pill{fill:#f1f3f6;stroke:#7d8693;stroke-width:1}
+      .wire{fill:none;stroke:#7d8693;stroke-width:2.4;marker-end:url(#arrow)}
+      .ah{fill:#7d8693}
+    </style>
+  </defs>
+  <rect class="bg" width="1040" height="360"/>
+
+  <rect x="20" y="122" width="150" height="144" rx="10" class="box"/>
+  <text x="95" y="160" text-anchor="middle" class="lg">Source batch</text>
+  <text x="95" y="190" text-anchor="middle" class="sm">product values</text>
+  <text x="95" y="214" text-anchor="middle" class="sm">product metadata</text>
+
+  <rect x="330" y="40" width="290" height="280" rx="10" class="intent"/>
+  <text x="475" y="70" text-anchor="middle" class="lg">Write intents</text>
+  <rect x="350" y="92" width="250" height="56" rx="8" class="item"/>
+  <rect x="350" y="166" width="250" height="56" rx="8" class="item"/>
+  <rect x="350" y="240" width="250" height="56" rx="8" class="item"/>
+  <text x="475" y="125" text-anchor="middle" class="sm">indexed write (timestamp)</text>
+  <text x="475" y="199" text-anchor="middle" class="sm">write intent (slot index)</text>
+  <text x="475" y="273" text-anchor="middle" class="sm">static write</text>
+
+  <path class="wire" d="M170 194 C260 194 260 120 350 120"/>
+  <path class="wire" d="M170 194 H350"/>
+  <path class="wire" d="M170 194 C260 194 260 268 350 268"/>
+  <rect x="208" y="145" width="104" height="24" rx="12" class="pill"/>
+  <text x="260" y="162" text-anchor="middle" class="tag">plugin builds</text>
+  <rect x="208" y="182" width="104" height="24" rx="12" class="pill"/>
+  <text x="260" y="199" text-anchor="middle" class="tag">plugin builds</text>
+  <rect x="208" y="219" width="104" height="24" rx="12" class="pill"/>
+  <text x="260" y="236" text-anchor="middle" class="tag">plugin builds</text>
+
+  <path class="wire" d="M600 120 H790"/>
+  <path class="wire" d="M600 194 H790"/>
+  <path class="wire" d="M600 268 H790"/>
+  <rect x="640" y="108" width="110" height="24" rx="12" class="pill"/>
+  <text x="695" y="125" text-anchor="middle" class="tag">Firecube applies</text>
+  <rect x="640" y="182" width="110" height="24" rx="12" class="pill"/>
+  <text x="695" y="199" text-anchor="middle" class="tag">Firecube applies</text>
+  <rect x="640" y="256" width="110" height="24" rx="12" class="pill"/>
+  <text x="695" y="273" text-anchor="middle" class="tag">Firecube applies</text>
+
+  <rect x="790" y="40" width="230" height="280" rx="10" class="zarr"/>
+  <text x="905" y="76" text-anchor="middle" class="lg">Zarr arrays</text>
+  <g transform="translate(805 108)">
+    <rect x="0" y="0" width="40" height="36" class="cellz"/>
+    <rect x="40" y="0" width="40" height="36" class="cellz"/>
+    <rect x="80" y="0" width="40" height="36" class="cellz"/>
+    <rect x="120" y="0" width="40" height="36" class="cellz"/>
+    <rect x="160" y="0" width="40" height="36" class="cellz"/>
+    <rect x="0" y="36" width="40" height="36" class="cellz"/>
+    <rect x="40" y="36" width="40" height="36" class="cellz"/>
+    <rect x="80" y="36" width="40" height="36" class="write"/>
+    <rect x="120" y="36" width="40" height="36" class="write"/>
+    <rect x="160" y="36" width="40" height="36" class="cellz"/>
+    <rect x="0" y="72" width="40" height="36" class="cellz"/>
+    <rect x="40" y="72" width="40" height="36" class="cellz"/>
+    <rect x="80" y="72" width="40" height="36" class="write"/>
+    <rect x="120" y="72" width="40" height="36" class="write"/>
+    <rect x="160" y="72" width="40" height="36" class="cellz"/>
+    <rect x="0" y="108" width="40" height="36" class="cellz"/>
+    <rect x="40" y="108" width="40" height="36" class="cellz"/>
+    <rect x="80" y="108" width="40" height="36" class="cellz"/>
+    <rect x="120" y="108" width="40" height="36" class="cellz"/>
+    <rect x="160" y="108" width="40" height="36" class="cellz"/>
+  </g>
+  <text x="905" y="288" text-anchor="middle" class="tag">declared by zarr_schema()</text>
+</svg>

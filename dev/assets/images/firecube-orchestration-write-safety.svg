@@ -24,9 +24,9 @@
   <rect x="95" y="140" width="320" height="42" class="item"/>
   <text x="255" y="166" text-anchor="middle" class="label">different product roots</text>
   <rect x="95" y="198" width="320" height="42" class="item"/>
-  <text x="255" y="224" text-anchor="middle" class="label">different Parquet files</text>
+  <text x="255" y="224" text-anchor="middle" class="label">separate Parquet products</text>
   <rect x="95" y="256" width="320" height="42" class="item"/>
-  <text x="255" y="282" text-anchor="middle" class="label">different Zarr groups</text>
+  <text x="255" y="282" text-anchor="middle" class="label">separate append-Zarr products</text>
   <rect x="95" y="314" width="320" height="42" class="item"/>
   <text x="255" y="340" text-anchor="middle" class="label">disjoint direct-Zarr slots</text>
 

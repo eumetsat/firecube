@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 330" role="img" aria-labelledby="title desc">
+<title id="title">Two workers lose slots in a shared stored unit</title>
+<desc id="desc">Two workers read unit 2, then write it back. The second write erases the slots of the first.</desc>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#9aa3ad"/></marker><style>text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#e6e8eb} .m{font-family:"DejaVu Sans Mono",ui-monospace,monospace} .b{font-weight:700} .mu{fill:#b4bcc6} .ok{fill:#5fd18f;font-weight:700} .bad{fill:#ff8c8c;font-weight:700} .H{font-size:17px;font-weight:700} .h{font-size:16px} .s{font-size:15px}</style></defs>
+<rect x="0" y="0" width="860" height="330" fill="#1b1e25"/>
+<path d="M34 46 V34 H428 V46" fill="none" stroke="#6aa5ec" stroke-width="2.6"/>
+<text x="231.0" y="26" text-anchor="middle" class="s b" fill="#e6e8eb">worker C: slots 0-5, [0, 6)</text>
+<path d="M432 46 V34 H826 V46" fill="none" stroke="#9aa3ad" stroke-width="2.6" stroke-dasharray="6 4"/>
+<text x="629.0" y="26" text-anchor="middle" class="s b" fill="#e6e8eb">worker D: slots 6-11, [6, 12)</text>
+<rect x="32" y="52" width="256" height="84" rx="8" fill="#1e2f48" stroke="#6aa5ec" stroke-width="2.2"/>
+<text x="160" y="72" text-anchor="middle" class="s b">unit 1 (slots 0-3)</text>
+<rect x="40" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="68" y="110" text-anchor="middle" class="h">0</text>
+<rect x="100" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="128" y="110" text-anchor="middle" class="h">1</text>
+<rect x="160" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="188" y="110" text-anchor="middle" class="h">2</text>
+<rect x="220" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="248" y="110" text-anchor="middle" class="h">3</text>
+<rect x="302" y="52" width="256" height="84" rx="8" fill="#5a2c17" stroke="#ff8a5c" stroke-width="2.2"/>
+<text x="430" y="72" text-anchor="middle" class="s b">unit 2 (slots 4-7)</text>
+<rect x="310" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="338" y="110" text-anchor="middle" class="h">4</text>
+<rect x="370" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="398" y="110" text-anchor="middle" class="h">5</text>
+<rect x="430" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="458" y="110" text-anchor="middle" class="h">6</text>
+<rect x="490" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="518" y="110" text-anchor="middle" class="h">7</text>
+<rect x="572" y="52" width="256" height="84" rx="8" fill="#1e2f48" stroke="#6aa5ec" stroke-width="2.2"/>
+<text x="700" y="72" text-anchor="middle" class="s b">unit 3 (slots 8-11)</text>
+<rect x="580" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="608" y="110" text-anchor="middle" class="h">8</text>
+<rect x="640" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="668" y="110" text-anchor="middle" class="h">9</text>
+<rect x="700" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="728" y="110" text-anchor="middle" class="h">10</text>
+<rect x="760" y="82" width="56" height="44" rx="4" fill="#1b1e25" stroke="#b4bcc6" stroke-width="1.4"/>
+<text x="788" y="110" text-anchor="middle" class="h">11</text>
+<path d="M430 136 V178" fill="none" stroke="#ff8a5c" stroke-width="1.8" stroke-dasharray="3 4"/>
+<rect x="24" y="178" width="812" height="138" rx="10" fill="#1b1e25" stroke="#ff8a5c" stroke-width="2" stroke-dasharray="4 4"/>
+<text x="430" y="202" text-anchor="middle" class="H">Unit 2: slots 4-7</text>
+<rect x="36" y="222" width="142" height="70" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2.4"/>
+<text x="107.0" y="262" text-anchor="middle" class="s">C reads unit 2</text>
+<path d="M180 257 H198" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="200" y="222" width="142" height="70" rx="8" fill="#2a2f3a" stroke="#9aa3ad" stroke-width="2.4" stroke-dasharray="6 4"/>
+<text x="271.0" y="262" text-anchor="middle" class="s">D reads unit 2</text>
+<path d="M344 257 H362" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="364" y="222" width="142" height="70" rx="8" fill="#1e3a5f" stroke="#6aa5ec" stroke-width="2.4"/>
+<text x="435.0" y="262" text-anchor="middle" class="s">C writes slots 4-5</text>
+<path d="M508 257 H526" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="528" y="222" width="142" height="70" rx="8" fill="#2a2f3a" stroke="#9aa3ad" stroke-width="2.4" stroke-dasharray="6 4"/>
+<text x="599.0" y="252" text-anchor="middle" class="s">D writes slots 6-7</text>
+<text x="599.0" y="272" text-anchor="middle" class="s">from its old copy</text>
+<path d="M672 257 H690" fill="none" stroke="#9aa3ad" stroke-width="2.4" marker-end="url(#ah)"/>
+<rect x="692" y="222" width="142" height="70" rx="8" fill="#5a2c17" stroke="#ff8a5c" stroke-width="2.4" stroke-dasharray="2 4"/>
+<text x="763.0" y="262" text-anchor="middle" class="s">Slots 4-5 erased</text>
+</svg>

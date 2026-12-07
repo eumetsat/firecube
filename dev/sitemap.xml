@@ -2,454 +2,814 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/benchmarks/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/best-practices/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/chunk-management/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/chunkmanager/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/configuration/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/glossary/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/control-plane/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/orchestration/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/ledger-and-checkpoint/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/parallelism/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/maintenance-runs/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/performance/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/plugin-model/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/production-guide/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/product-label/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/reproducibility/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/runs-and-claims/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/staleness/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/storage/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/observability/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/observability/logs/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/observability/metrics/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/observability/traces/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/orchestration/execution-shapes/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/orchestration/external-orchestrator/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/orchestration/retries/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/orchestration/write-safety/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/archive/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/parquet/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/chunk-ownership/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/direct-region/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/generic-append/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/parallel-writes/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/rerun/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/resolved-index/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/time-axes/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/concepts/output-formats/zarr/unit-write-buffer/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/concepts/plugins/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/parallel-writes/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/parallel-writes/concurrent-runs/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/parallel-writes/slots/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/parallel-writes/stored-units/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/parallel-writes/write-domains/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/versioning/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/versioning/archives/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/versioning/inventories/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/versioning/metadata-snapshots/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/versioning/pinned-releases/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/versioning/releases/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/versioning/tensogram/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/zarr-products/multiresolution-layers/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/zarr-products/rechunk-gates/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/zarr-products/rechunk/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/zarr-products/v2-to-v3/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/concepts/zarr-products/zarr-metadata/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/contributing/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/contributing/firecube-contributors/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/getting-started/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/getting-started/install/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/getting-started/try-it-from-python-api/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/getting-started/try-it-in-a-notebook/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/getting-started/learn/install-the-example-plugin/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/getting-started/learn/prepare-source-data/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/getting-started/learn/run-an-ingest/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/add-config-options/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/append-with-a-calendar/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/base-ingestor/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/configure-zarr-chunking/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/configure-zarr-compression/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/configure-zarr-sharding/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/contract/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/create-a-plugin/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/customize-source-discovery/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/declare-a-calendar/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/declare-engine-owned-arrays/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/direct-zarr-auto/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/direct-zarr/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/discover-zipped-data/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/extensions/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/generic-parquet/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/generic-zarr/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/install-a-plugin/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/move-to-plugin-sdk/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/multi-group-writes/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/observability/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/paired-source-files/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/parse-filename-fields/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/source-discovery/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/write-a-migration-step/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/guides/plugins/write-a-zarr-metadata-revision/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/operations/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/firecube-index/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/access-a-public-bucket-anonymously/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/fix-chunk-ownership-refusal/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/carry-a-run-identifier/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/ingest-from-a-stac-api/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/choose-a-log-format/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/control-workspace-cleanup/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/enable-observability/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/export-traces-over-otlp/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/ingest-from-a-stac-catalog/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/ingest-from-python/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/operations/intake-catalog/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-zarr-writes/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/preview-an-ingest-run/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/push-metrics-to-a-gateway/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/run-in-production/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/operations/s3-access/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr-compare/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/create-a-full-archive/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/create/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/create-an-incremental-archive/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/operations/archive/incremental-backups/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/operations/archive/inspect/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/overwrite-an-existing-archive-or-restore-target/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/operations/archive/read-a-release-with-xarray/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/restore/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/recover-from-an-interrupted-restore/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/restore-a-chain-of-archives/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/compact/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/archive/restore-an-archive/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/delete/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/delete-data-and-records/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/inspect/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/delete-the-data-of-a-span/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/post-crash-recovery/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/list-records/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/recover/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/list-runs-and-claims/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/reingest-a-range/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/chunk-manager/show-the-checkpoint/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/operations/maintenance/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/maintenance/adopt-a-foreign-store/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/maintenance/create-a-release/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/derive-slot-ranges-from-a-scheduler-index/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/maintenance/migrate-an-adopted-store/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/fix-chunk-ownership-refusal/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/maintenance/migrate/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/fix-refused-slot-range/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/maintenance/snapshot/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/plan-slot-ranges/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/operations/maintenance/verify-a-release/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/preallocate/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/run/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/start-workers/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/parallel-writes/write-static-arrays-once/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/abandon-a-damaged-run/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/abandon-a-stuck-run/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/clear-a-blocking-claim/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/rebuild-the-checkpoint/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/recover-after-a-crash/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/recover-after-a-killed-maintenance-command/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/recover-interrupted-upgrade/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/resume-after-a-failed-batch/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/recover/upgrade-a-store-of-the-old-layout/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/compare/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/create-a-copied-release/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/create-a-pinned-release/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/export/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/list-and-show/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/read-a-pinned-release/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/recover-a-killed-release/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/repeat-or-resume-a-release/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/replace-a-deleted-version/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/verify-a-release/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/releases/write-the-dataset-version/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/snapshots/compare/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/snapshots/list-and-show/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/snapshots/restore/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/snapshots/take/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/tune-performance/measure-a-slow-run/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/tune-performance/reduce-memory-use/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/tune-performance/speed-up-preprocessing/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/tune-performance/speed-up-staged-upload/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/tune-performance/speed-up-zarr-writes/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/adopt-a-foreign-store/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/allow-a-refused-metadata-change/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/apply-a-metadata-revision/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/change-metadata-of-an-adopted-store/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/change-metadata/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/compare-strict/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/compare/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/consolidate-metadata/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/consolidate-time-coord/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/export-zarr-v2/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/multires/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/recover-an-interrupted-metadata-change/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/validate/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/rechunk/plan-and-run/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/rechunk/prepare-a-source/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/rechunk/resume/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/rechunk/verify/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/resolved-index/migrate-a-legacy-resolved-index/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/resolved-index/rebuild-a-record-without-a-backup/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/resolved-index/rebuild/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/resolved-index/recover-a-corrupted-record/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/resolved-index/recover-a-missing-record-with-a-root-hash/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/resolved-index/recover-from-attrs-drift/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/resolved-index/show/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/resolved-index/verify/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/upgrade/resume/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/operations/zarr/upgrade/run/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/plugin-registry/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/quickstart/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/quickstart/catalogs/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/quickstart/configuration/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/quickstart/ingestion/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/quickstart/installation/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/quickstart/plugins/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/quickstart/source-data/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/reference/benchmarks/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/reference/cli-conventions/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/cli/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/config/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/context/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/control-plane-spec/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/core-utilities/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/reference/errors/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/exceptions/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/extensions/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/reference/glossary/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/hooks/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
-         <loc>https://eumetsat.github.io/firecube/dev/reference/migration/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <loc>https://eumetsat.github.io/firecube/dev/reference/index-specification/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/observability/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/reference/operations/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/parallelism/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/plugin-sdk/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/reference/product/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/reference/python-api/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/storage-drivers/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/reference/templates/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/reference/zarr-metadata-revision/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/showcase/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/showcase/mtg-fci-l1c-benchmarks/</loc>
-         <lastmod>2026-11-15</lastmod>
-    </url>
-    <url>
-         <loc>https://eumetsat.github.io/firecube/dev/showcase/netcdf-to-zarr/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/showcase/sentinel3-fire-detections/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
     </url>
     <url>
          <loc>https://eumetsat.github.io/firecube/dev/showcase/unit-write-buffer/</loc>
-         <lastmod>2026-11-15</lastmod>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/showcase/zarr-rechunk/</loc>
+         <lastmod>2026-12-07</lastmod>
+    </url>
+    <url>
+         <loc>https://eumetsat.github.io/firecube/dev/showcase/zarr-v2-to-v3/</loc>
+         <lastmod>2026-12-07</lastmod>
     </url>
 </urlset>

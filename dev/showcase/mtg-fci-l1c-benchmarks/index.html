@@ -10,18 +10,21 @@
 <link href="../sentinel3-fire-detections/" rel="prev"/>
 <link href="../unit-write-buffer/" rel="next"/>
 <link href="../../assets/firecube-favicon.png" rel="icon"/>
-<meta content="mkdocs-1.6.1, mkdocs-material-9.7.7" name="generator"/>
+<meta content="mkdocs-ProperDocs 1.6.7, mkdocs-material-9.8.0" name="generator"/>
 <title>Slot-Based Parallelism: MTG FCI L1C - Firecube</title>
-<link href="../../assets/stylesheets/main.ec1eaa64.min.css" rel="stylesheet"/>
-<link href="../../assets/stylesheets/palette.ab4e12ef.min.css" rel="stylesheet"/>
+<link href="../../assets/stylesheets/main.57a0d79d.min.css" rel="stylesheet"/>
+<link href="../../assets/stylesheets/palette.fb2fffe2.min.css" rel="stylesheet"/>
 <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
 <link href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&amp;display=fallback" rel="stylesheet"/>
 <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
 <link href="../../assets/_mkdocstrings.css" rel="stylesheet"/>
+<link href="../../assets/stylesheets/palette.css" rel="stylesheet"/>
 <link href="../../assets/stylesheets/showcase.css" rel="stylesheet"/>
+<link href="../../assets/stylesheets/typography.css" rel="stylesheet"/>
+<link href="../../assets/stylesheets/home.css" rel="stylesheet"/>
 <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
 </head>
-<body data-md-color-accent="light-blue" data-md-color-primary="deep-orange" data-md-color-scheme="default" dir="ltr">
+<body data-md-color-accent="light-blue" data-md-color-primary="custom" data-md-color-scheme="default" dir="ltr">
 <input autocomplete="off" class="md-toggle" data-md-toggle="drawer" id="__drawer" type="checkbox"/>
 <input autocomplete="off" class="md-toggle" data-md-toggle="search" id="__search" type="checkbox"/>
 <label class="md-overlay" for="__drawer"></label>
@@ -59,11 +62,11 @@
 </div>
 </div>
 <form class="md-header__option" data-md-component="palette">
-<input aria-label="Switch to dark mode" class="md-option" data-md-color-accent="light-blue" data-md-color-media="(prefers-color-scheme: light)" data-md-color-primary="deep-orange" data-md-color-scheme="default" id="__palette_0" name="__palette" type="radio"/>
+<input aria-label="Switch to dark mode" class="md-option" data-md-color-accent="light-blue" data-md-color-media="(prefers-color-scheme: light)" data-md-color-primary="custom" data-md-color-scheme="default" id="__palette_0" name="__palette" type="radio"/>
 <label class="md-header__button md-icon" for="__palette_1" hidden="" title="Switch to dark mode">
 <svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"></path></svg>
 </label>
-<input aria-label="Switch to light mode" class="md-option" data-md-color-accent="light-blue" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-primary="deep-orange" data-md-color-scheme="slate" id="__palette_1" name="__palette" type="radio"/>
+<input aria-label="Switch to light mode" class="md-option" data-md-color-accent="light-blue" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-primary="custom" data-md-color-scheme="slate" id="__palette_1" name="__palette" type="radio"/>
 <label class="md-header__button md-icon" for="__palette_0" hidden="" title="Switch to light mode">
 <svg viewbox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"></path></svg>
 </label>
@@ -128,11 +131,11 @@
       </a>
 </li>
 <li class="md-tabs__item">
-<a class="md-tabs__link" href="../../quickstart/">
+<a class="md-tabs__link" href="../../getting-started/">
           
   
   
-  Quickstart
+  Getting Started
 
         </a>
 </li>
@@ -169,15 +172,6 @@
   
   
   Showcase
-
-        </a>
-</li>
-<li class="md-tabs__item">
-<a class="md-tabs__link" href="../../plugin-registry/">
-          
-  
-  
-  Plugin Registry
 
         </a>
 </li>
@@ -238,12 +232,12 @@
 </a>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_2" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_2" type="checkbox"/>
 <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
 <span class="md-ellipsis">
     
   
-    Quickstart
+    Getting Started
   
 
     
@@ -255,13 +249,13 @@
 <span class="md-nav__icon md-icon"></span>
             
   
-    Quickstart
+    Getting Started
   
 
           </label>
 <ul class="md-nav__list" data-md-scrollfix="">
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../quickstart/">
+<a class="md-nav__link" href="../../getting-started/">
 <span class="md-ellipsis">
     
   
@@ -273,11 +267,46 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../quickstart/installation/">
+<a class="md-nav__link" href="../../getting-started/install/">
 <span class="md-ellipsis">
     
   
-    Installation
+    Install Firecube
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_2_3" type="checkbox"/>
+<label class="md-nav__link" for="__nav_2_3" id="__nav_2_3_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Learning Environment
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_2_3_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_2_3">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Learning Environment
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../getting-started/learn/install-the-example-plugin/">
+<span class="md-ellipsis">
+    
+  
+    Install The Example Plugin
   
 
     
@@ -285,19 +314,7 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../quickstart/plugins/">
-<span class="md-ellipsis">
-    
-  
-    Install the Example Plugin
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../quickstart/source-data/">
+<a class="md-nav__link" href="../../getting-started/learn/prepare-source-data/">
 <span class="md-ellipsis">
     
   
@@ -309,11 +326,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../quickstart/ingestion/">
+<a class="md-nav__link" href="../../getting-started/learn/run-an-ingest/">
 <span class="md-ellipsis">
     
   
-    Run Ingestion
+    Run An Ingest And Open The Cube
   
 
     
@@ -324,7 +341,60 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_2_4" type="checkbox"/>
+<label class="md-nav__link" for="__nav_2_4" id="__nav_2_4_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Try It In A Notebook
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_2_4_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_2_4">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Try It In A Notebook
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../getting-started/try-it-in-a-notebook/">
+<span class="md-ellipsis">
+    
+  
+    CLI Notebook
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../getting-started/try-it-from-python-api/">
+<span class="md-ellipsis">
+    
+  
+    Python API Notebook
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_3" type="checkbox"/>
 <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -363,7 +433,7 @@
 <span class="md-ellipsis">
     
   
-    Create a Plugin
+    Create A Plugin
   
 
     
@@ -383,7 +453,7 @@
 </a>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3_4" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_3_4" type="checkbox"/>
 <label class="md-nav__link" for="__nav_3_4" id="__nav_3_4_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -457,7 +527,7 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3_5" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_3_5" type="checkbox"/>
 <label class="md-nav__link" for="__nav_3_5" id="__nav_3_5_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -492,6 +562,18 @@
 </a>
 </li>
 <li class="md-nav__item">
+<a class="md-nav__link" href="../../guides/plugins/append-with-a-calendar/">
+<span class="md-ellipsis">
+    
+  
+    Append Datasets With A Calendar
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
 <a class="md-nav__link" href="../../guides/plugins/generic-parquet/">
 <span class="md-ellipsis">
     
@@ -508,7 +590,19 @@
 <span class="md-ellipsis">
     
   
-    Route Writes To Multiple Groups
+    Choose The Groups Of A Store
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../guides/plugins/declare-a-calendar/">
+<span class="md-ellipsis">
+    
+  
+    Declare A Calendar
   
 
     
@@ -519,7 +613,7 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3_6" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_3_6" type="checkbox"/>
 <label class="md-nav__link" for="__nav_3_6" id="__nav_3_6_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -581,7 +675,7 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3_7" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_3_7" type="checkbox"/>
 <label class="md-nav__link" for="__nav_3_7" id="__nav_3_7_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -628,11 +722,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../guides/plugins/declare-a-calendar/">
+<a class="md-nav__link" href="../../guides/plugins/declare-engine-owned-arrays/">
 <span class="md-ellipsis">
     
   
-    Declare A Calendar
+    Declare Engine-Owned Arrays
   
 
     
@@ -643,7 +737,7 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3_8" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_3_8" type="checkbox"/>
 <label class="md-nav__link" for="__nav_3_8" id="__nav_3_8_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -670,7 +764,7 @@
 <span class="md-ellipsis">
     
   
-    Add Configuration Options
+    Add Plugin Configuration Options
   
 
     
@@ -682,7 +776,7 @@
 <span class="md-ellipsis">
     
   
-    Add Telemetry
+    Add Plugin Telemetry
   
 
     
@@ -690,11 +784,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../guides/plugins/write-a-migration-step/">
+<a class="md-nav__link" href="../../guides/plugins/write-a-zarr-metadata-revision/">
 <span class="md-ellipsis">
     
   
-    Write A Migration Step
+    Write A Zarr Metadata Revision
   
 
     
@@ -705,7 +799,7 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3_9" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_3_9" type="checkbox"/>
 <label class="md-nav__link" for="__nav_3_9" id="__nav_3_9_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -755,12 +849,12 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_3_10" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_3_10" type="checkbox"/>
 <label class="md-nav__link" for="__nav_3_10" id="__nav_3_10_label" tabindex="0">
 <span class="md-ellipsis">
     
   
-    Publish Your Plugin
+    Ship A Plugin
   
 
     
@@ -772,7 +866,7 @@
 <span class="md-nav__icon md-icon"></span>
             
   
-    Publish Your Plugin
+    Ship A Plugin
   
 
           </label>
@@ -782,7 +876,31 @@
 <span class="md-ellipsis">
     
   
-    Package and Register
+    Package And Register A Plugin
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../guides/plugins/move-to-plugin-sdk/">
+<span class="md-ellipsis">
+    
+  
+    Move To firecube.plugin_sdk
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../plugin-registry/">
+<span class="md-ellipsis">
+    
+  
+    Plugin Registry
   
 
     
@@ -796,7 +914,7 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_4" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_4" type="checkbox"/>
 <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -830,18 +948,67 @@
   </span>
 </a>
 </li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/glossary/">
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_4_2" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4_2" id="__nav_4_2_label" tabindex="0">
 <span class="md-ellipsis">
     
   
-    Glossary
+    Plugins
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_4_2_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_2">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Plugins
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/plugin-model/">
+<span class="md-ellipsis">
+    
+  
+    How A Plugin Runs
   
 
     
   </span>
 </a>
 </li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_4_3" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4_3" id="__nav_4_3_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Configuration And Storage
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_4_3_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_3">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration And Storage
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
 <li class="md-nav__item">
 <a class="md-nav__link" href="../../concepts/configuration/">
 <span class="md-ellipsis">
@@ -854,9 +1021,134 @@
   </span>
 </a>
 </li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/storage/">
+<span class="md-ellipsis">
+    
+  
+    Product Storage
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_4_4" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_4_4" type="checkbox"/>
 <label class="md-nav__link" for="__nav_4_4" id="__nav_4_4_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    The Product And Its Records
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_4_4_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_4">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    The Product And Its Records
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/control-plane/">
+<span class="md-ellipsis">
+    
+  
+    Control Plane
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/product-label/">
+<span class="md-ellipsis">
+    
+  
+    Product Label
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/runs-and-claims/">
+<span class="md-ellipsis">
+    
+  
+    Runs And Claims
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/staleness/">
+<span class="md-ellipsis">
+    
+  
+    Staleness
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/ledger-and-checkpoint/">
+<span class="md-ellipsis">
+    
+  
+    Ledger And Checkpoint
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/maintenance-runs/">
+<span class="md-ellipsis">
+    
+  
+    Exclusive Maintenance
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/output-formats/zarr/resolved-index/">
+<span class="md-ellipsis">
+    
+  
+    The Resolved Index
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_4_5" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4_5" id="__nav_4_5_label" tabindex="0">
 <span class="md-ellipsis">
     
   
@@ -867,8 +1159,8 @@
   </span>
 <span class="md-nav__icon md-icon"></span>
 </label>
-<nav aria-expanded="false" aria-labelledby="__nav_4_4_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_4_4">
+<nav aria-expanded="false" aria-labelledby="__nav_4_5_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_5">
 <span class="md-nav__icon md-icon"></span>
             
   
@@ -889,104 +1181,6 @@
   </span>
 </a>
 </li>
-<li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_4_4_2" type="checkbox"/>
-<label class="md-nav__link" for="__nav_4_4_2" id="__nav_4_4_2_label" tabindex="0">
-<span class="md-ellipsis">
-    
-  
-    Zarr
-  
-
-    
-  </span>
-<span class="md-nav__icon md-icon"></span>
-</label>
-<nav aria-expanded="false" aria-labelledby="__nav_4_4_2_label" class="md-nav" data-md-level="3">
-<label class="md-nav__title" for="__nav_4_4_2">
-<span class="md-nav__icon md-icon"></span>
-            
-  
-    Zarr
-  
-
-          </label>
-<ul class="md-nav__list" data-md-scrollfix="">
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/output-formats/zarr/">
-<span class="md-ellipsis">
-    
-  
-    Overview
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/output-formats/zarr/generic-append/">
-<span class="md-ellipsis">
-    
-  
-    GenericZarrIngestor (Append)
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/output-formats/zarr/direct-region/">
-<span class="md-ellipsis">
-    
-  
-    DirectZarrIngestor (Region)
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/output-formats/zarr/parallel-writes/">
-<span class="md-ellipsis">
-    
-  
-    How Parallel Writes Stay Safe
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/output-formats/zarr/unit-write-buffer/">
-<span class="md-ellipsis">
-    
-  
-    How The Unit Write Buffer Works
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/output-formats/zarr/chunk-ownership/">
-<span class="md-ellipsis">
-    
-  
-    Chunk Ownership
-  
-
-    
-  </span>
-</a>
-</li>
-</ul>
-</nav>
-</li>
 <li class="md-nav__item">
 <a class="md-nav__link" href="../../concepts/output-formats/parquet/">
 <span class="md-ellipsis">
@@ -1000,7 +1194,361 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/output-formats/archive/">
+<a class="md-nav__link" href="../../concepts/output-formats/zarr/">
+<span class="md-ellipsis">
+    
+  
+    Zarr Overview
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/output-formats/zarr/generic-append/">
+<span class="md-ellipsis">
+    
+  
+    Appending With GenericZarrIngestor
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/output-formats/zarr/direct-region/">
+<span class="md-ellipsis">
+    
+  
+    Writing Regions With DirectZarrIngestor
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/output-formats/zarr/time-axes/">
+<span class="md-ellipsis">
+    
+  
+    Time Axes
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/output-formats/zarr/rerun/">
+<span class="md-ellipsis">
+    
+  
+    Re-Running A Product
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_4_6" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4_6" id="__nav_4_6_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Parallel Writes
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_4_6_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_6">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Parallel Writes
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/parallel-writes/">
+<span class="md-ellipsis">
+    
+  
+    How Parallel Writes Stay Safe
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/parallel-writes/write-domains/">
+<span class="md-ellipsis">
+    
+  
+    Write Domains
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/parallel-writes/concurrent-runs/">
+<span class="md-ellipsis">
+    
+  
+    Concurrent Runs
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/parallel-writes/slots/">
+<span class="md-ellipsis">
+    
+  
+    Slots
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/parallel-writes/stored-units/">
+<span class="md-ellipsis">
+    
+  
+    Stored Units
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/output-formats/zarr/unit-write-buffer/">
+<span class="md-ellipsis">
+    
+  
+    The Unit Write Buffer
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_4_7" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4_7" id="__nav_4_7_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Maintaining A Zarr Product
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_4_7_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_7">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Maintaining A Zarr Product
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/zarr-products/zarr-metadata/">
+<span class="md-ellipsis">
+    
+  
+    Zarr Metadata
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/zarr-products/multiresolution-layers/">
+<span class="md-ellipsis">
+    
+  
+    Multiresolution Layers
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/zarr-products/rechunk/">
+<span class="md-ellipsis">
+    
+  
+    Rechunking
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/zarr-products/rechunk-gates/">
+<span class="md-ellipsis">
+    
+  
+    Rechunk Gates
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/zarr-products/v2-to-v3/">
+<span class="md-ellipsis">
+    
+  
+    Zarr v2 To v3
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/reproducibility/">
+<span class="md-ellipsis">
+    
+  
+    Reproducibility
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_4_8" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4_8" id="__nav_4_8_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Snapshots, Releases And Archives
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_4_8_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_8">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Snapshots, Releases And Archives
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/versioning/">
+<span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/versioning/metadata-snapshots/">
+<span class="md-ellipsis">
+    
+  
+    Metadata Snapshots
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/versioning/inventories/">
+<span class="md-ellipsis">
+    
+  
+    Inventories
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/versioning/releases/">
+<span class="md-ellipsis">
+    
+  
+    Releases
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/versioning/archives/">
+<span class="md-ellipsis">
+    
+  
+    Archives
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/versioning/pinned-releases/">
+<span class="md-ellipsis">
+    
+  
+    Pinned Releases
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../concepts/versioning/tensogram/">
 <span class="md-ellipsis">
     
   
@@ -1015,102 +1563,28 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_4_5" type="checkbox"/>
-<label class="md-nav__link" for="__nav_4_5" id="__nav_4_5_label" tabindex="0">
+<input class="md-nav__toggle md-toggle" id="__nav_4_9" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4_9" id="__nav_4_9_label" tabindex="0">
 <span class="md-ellipsis">
     
   
-    Storage &amp; ChunkManager
+    Running And Scheduling
   
 
     
   </span>
 <span class="md-nav__icon md-icon"></span>
 </label>
-<nav aria-expanded="false" aria-labelledby="__nav_4_5_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_4_5">
+<nav aria-expanded="false" aria-labelledby="__nav_4_9_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_9">
 <span class="md-nav__icon md-icon"></span>
             
   
-    Storage &amp; ChunkManager
+    Running And Scheduling
   
 
           </label>
 <ul class="md-nav__list" data-md-scrollfix="">
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/chunkmanager/">
-<span class="md-ellipsis">
-    
-  
-    Overview
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/storage/">
-<span class="md-ellipsis">
-    
-  
-    Product Storage
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/chunk-management/">
-<span class="md-ellipsis">
-    
-  
-    ChunkManager Records
-  
-
-    
-  </span>
-</a>
-</li>
-</ul>
-</nav>
-</li>
-<li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_4_6" type="checkbox"/>
-<label class="md-nav__link" for="__nav_4_6" id="__nav_4_6_label" tabindex="0">
-<span class="md-ellipsis">
-    
-  
-    Orchestration
-  
-
-    
-  </span>
-<span class="md-nav__icon md-icon"></span>
-</label>
-<nav aria-expanded="false" aria-labelledby="__nav_4_6_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_4_6">
-<span class="md-nav__icon md-icon"></span>
-            
-  
-    Orchestration
-  
-
-          </label>
-<ul class="md-nav__list" data-md-scrollfix="">
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/orchestration/">
-<span class="md-ellipsis">
-    
-  
-    Overview
-  
-
-    
-  </span>
-</a>
-</li>
 <li class="md-nav__item">
 <a class="md-nav__link" href="../../concepts/orchestration/external-orchestrator/">
 <span class="md-ellipsis">
@@ -1124,35 +1598,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/orchestration/execution-shapes/">
-<span class="md-ellipsis">
-    
-  
-    Execution Shapes
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/orchestration/write-safety/">
-<span class="md-ellipsis">
-    
-  
-    Scheduling And Write Safety
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
 <a class="md-nav__link" href="../../concepts/orchestration/retries/">
 <span class="md-ellipsis">
     
   
-    Retries And Recovery
+    Retries
   
 
     
@@ -1163,8 +1613,8 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_4_7" type="checkbox"/>
-<label class="md-nav__link" for="__nav_4_7" id="__nav_4_7_label" tabindex="0">
+<input class="md-nav__toggle md-toggle" id="__nav_4_10" type="checkbox"/>
+<label class="md-nav__link" for="__nav_4_10" id="__nav_4_10_label" tabindex="0">
 <span class="md-ellipsis">
     
   
@@ -1175,8 +1625,8 @@
   </span>
 <span class="md-nav__icon md-icon"></span>
 </label>
-<nav aria-expanded="false" aria-labelledby="__nav_4_7_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_4_7">
+<nav aria-expanded="false" aria-labelledby="__nav_4_10_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_4_10">
 <span class="md-nav__icon md-icon"></span>
             
   
@@ -1236,109 +1686,11 @@
 </ul>
 </nav>
 </li>
-<li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_4_8" type="checkbox"/>
-<label class="md-nav__link" for="__nav_4_8" id="__nav_4_8_label" tabindex="0">
-<span class="md-ellipsis">
-    
-  
-    Best Practices &amp; Performance
-  
-
-    
-  </span>
-<span class="md-nav__icon md-icon"></span>
-</label>
-<nav aria-expanded="false" aria-labelledby="__nav_4_8_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_4_8">
-<span class="md-nav__icon md-icon"></span>
-            
-  
-    Best Practices &amp; Performance
-  
-
-          </label>
-<ul class="md-nav__list" data-md-scrollfix="">
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/best-practices/">
-<span class="md-ellipsis">
-    
-  
-    Overview
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/reproducibility/">
-<span class="md-ellipsis">
-    
-  
-    Reproducibility
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/production-guide/">
-<span class="md-ellipsis">
-    
-  
-    Production Guide
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/performance/">
-<span class="md-ellipsis">
-    
-  
-    Performance Tuning
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/parallelism/">
-<span class="md-ellipsis">
-    
-  
-    Parallelism
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../concepts/benchmarks/">
-<span class="md-ellipsis">
-    
-  
-    Benchmarks
-  
-
-    
-  </span>
-</a>
-</li>
-</ul>
-</nav>
-</li>
 </ul>
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_5" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_5" type="checkbox"/>
 <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
 <span class="md-ellipsis">
     
@@ -1372,25 +1724,87 @@
   </span>
 </a>
 </li>
-<li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_5_2" type="checkbox"/>
-<label class="md-nav__link" for="__nav_5_2" id="__nav_5_2_label" tabindex="0">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/maintenance/">
 <span class="md-ellipsis">
     
   
-    Storage And Data Access
+    Before You Run A Maintenance Command
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_3" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_3" id="__nav_5_3_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Ingest Data
   
 
     
   </span>
 <span class="md-nav__icon md-icon"></span>
 </label>
-<nav aria-expanded="false" aria-labelledby="__nav_5_2_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_5_2">
+<nav aria-expanded="false" aria-labelledby="__nav_5_3_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_3">
 <span class="md-nav__icon md-icon"></span>
             
   
-    Storage And Data Access
+    Ingest Data
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/ingest-from-python/">
+<span class="md-ellipsis">
+    
+  
+    Ingest From Python
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/ingest-from-a-stac-catalog/">
+<span class="md-ellipsis">
+    
+  
+    Ingest From A STAC Catalog
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_4" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_4" id="__nav_5_4_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Storage And Catalogs
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_4_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_4">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Storage And Catalogs
   
 
           </label>
@@ -1408,11 +1822,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/ingest-from-a-stac-api/">
+<a class="md-nav__link" href="../../operations/access-a-public-bucket-anonymously/">
 <span class="md-ellipsis">
     
   
-    Ingest From A STAC API
+    Access A Public Bucket Anonymously
   
 
     
@@ -1424,7 +1838,7 @@
 <span class="md-ellipsis">
     
   
-    Create an Intake Catalog
+    Create An Intake Catalog
   
 
     
@@ -1435,184 +1849,12 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_5_3" type="checkbox"/>
-<label class="md-nav__link" for="__nav_5_3" id="__nav_5_3_label" tabindex="0">
-<span class="md-ellipsis">
-    
-  
-    Zarr
-  
-
-    
-  </span>
-<span class="md-nav__icon md-icon"></span>
-</label>
-<nav aria-expanded="false" aria-labelledby="__nav_5_3_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_5_3">
-<span class="md-nav__icon md-icon"></span>
-            
-  
-    Zarr
-  
-
-          </label>
-<ul class="md-nav__list" data-md-scrollfix="">
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/parallel-zarr-writes/">
-<span class="md-ellipsis">
-    
-  
-    Run Parallel Zarr Writes
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/fix-chunk-ownership-refusal/">
-<span class="md-ellipsis">
-    
-  
-    Fix A Chunk Ownership Refusal
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/zarr-compare/">
-<span class="md-ellipsis">
-    
-  
-    Compare Zarr Stores
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/firecube-index/">
-<span class="md-ellipsis">
-    
-  
-    Inspect And Manage The Resolved Index
-  
-
-    
-  </span>
-</a>
-</li>
-</ul>
-</nav>
-</li>
-<li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_5_4" type="checkbox"/>
-<label class="md-nav__link" for="__nav_5_4" id="__nav_5_4_label" tabindex="0">
-<span class="md-ellipsis">
-    
-  
-    ChunkManager
-  
-
-    
-  </span>
-<span class="md-nav__icon md-icon"></span>
-</label>
-<nav aria-expanded="false" aria-labelledby="__nav_5_4_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_5_4">
-<span class="md-nav__icon md-icon"></span>
-            
-  
-    ChunkManager
-  
-
-          </label>
-<ul class="md-nav__list" data-md-scrollfix="">
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/chunk-manager/">
-<span class="md-ellipsis">
-    
-  
-    Overview
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/chunk-manager/inspect/">
-<span class="md-ellipsis">
-    
-  
-    Inspect
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/chunk-manager/recover/">
-<span class="md-ellipsis">
-    
-  
-    Recover Runs And Claims
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/chunk-manager/post-crash-recovery/">
-<span class="md-ellipsis">
-    
-  
-    Post-Crash Recovery
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/chunk-manager/delete/">
-<span class="md-ellipsis">
-    
-  
-    Delete And Reingest
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/chunk-manager/compact/">
-<span class="md-ellipsis">
-    
-  
-    Compact Cache
-  
-
-    
-  </span>
-</a>
-</li>
-</ul>
-</nav>
-</li>
-<li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_5_5" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_5_5" type="checkbox"/>
 <label class="md-nav__link" for="__nav_5_5" id="__nav_5_5_label" tabindex="0">
 <span class="md-ellipsis">
     
   
-    Archive
+    Run In Production
   
 
     
@@ -1624,17 +1866,40 @@
 <span class="md-nav__icon md-icon"></span>
             
   
-    Archive
+    Run In Production
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_5_1" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_5_1" id="__nav_5_5_1_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Run Unattended Jobs
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_5_1_label" class="md-nav" data-md-level="3">
+<label class="md-nav__title" for="__nav_5_5_1">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Run Unattended Jobs
   
 
           </label>
 <ul class="md-nav__list" data-md-scrollfix="">
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/archive/">
+<a class="md-nav__link" href="../../operations/preview-an-ingest-run/">
 <span class="md-ellipsis">
     
   
-    Overview
+    Preview An Ingest Run
   
 
     
@@ -1642,59 +1907,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/archive/create/">
+<a class="md-nav__link" href="../../operations/control-workspace-cleanup/">
 <span class="md-ellipsis">
     
   
-    Create
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/archive/inspect/">
-<span class="md-ellipsis">
-    
-  
-    Inspect And Validate
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/archive/restore/">
-<span class="md-ellipsis">
-    
-  
-    Restore
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/archive/incremental-backups/">
-<span class="md-ellipsis">
-    
-  
-    Incremental Backups
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/archive/read-a-release-with-xarray/">
-<span class="md-ellipsis">
-    
-  
-    Read A Release With Xarray
+    Control Workspace Cleanup
   
 
     
@@ -1705,12 +1922,175 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_5_6" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_5_5_2" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_5_2" id="__nav_5_5_2_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Tune Performance
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_5_2_label" class="md-nav" data-md-level="3">
+<label class="md-nav__title" for="__nav_5_5_2">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Tune Performance
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/tune-performance/measure-a-slow-run/">
+<span class="md-ellipsis">
+    
+  
+    Measure A Slow Run
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/tune-performance/speed-up-preprocessing/">
+<span class="md-ellipsis">
+    
+  
+    Speed Up Preprocessing
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/tune-performance/speed-up-zarr-writes/">
+<span class="md-ellipsis">
+    
+  
+    Speed Up Zarr Writes
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/tune-performance/speed-up-staged-upload/">
+<span class="md-ellipsis">
+    
+  
+    Speed Up Staged Upload
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/tune-performance/reduce-memory-use/">
+<span class="md-ellipsis">
+    
+  
+    Reduce Memory Use
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_5_3" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_5_3" id="__nav_5_5_3_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Observe Runs
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_5_3_label" class="md-nav" data-md-level="3">
+<label class="md-nav__title" for="__nav_5_5_3">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Observe Runs
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/push-metrics-to-a-gateway/">
+<span class="md-ellipsis">
+    
+  
+    Push Metrics To A Gateway
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/export-traces-over-otlp/">
+<span class="md-ellipsis">
+    
+  
+    Export Traces Over OTLP
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/choose-a-log-format/">
+<span class="md-ellipsis">
+    
+  
+    Choose A Log Format
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/carry-a-run-identifier/">
+<span class="md-ellipsis">
+    
+  
+    Carry A Run Identifier
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_6" type="checkbox"/>
 <label class="md-nav__link" for="__nav_5_6" id="__nav_5_6_label" tabindex="0">
 <span class="md-ellipsis">
     
   
-    Maintenance
+    Parallel Zarr Writes
   
 
     
@@ -1722,17 +2102,17 @@
 <span class="md-nav__icon md-icon"></span>
             
   
-    Maintenance
+    Parallel Zarr Writes
   
 
           </label>
 <ul class="md-nav__list" data-md-scrollfix="">
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/maintenance/">
+<a class="md-nav__link" href="../../operations/parallel-writes/">
 <span class="md-ellipsis">
     
   
-    Overview
+    Parallel Zarr Writes
   
 
     
@@ -1740,11 +2120,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/maintenance/snapshot/">
+<a class="md-nav__link" href="../../operations/parallel-writes/preallocate/">
 <span class="md-ellipsis">
     
   
-    Snapshot Metadata
+    Preallocate A Product
   
 
     
@@ -1752,7 +2132,93 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/maintenance/adopt-a-foreign-store/">
+<a class="md-nav__link" href="../../operations/parallel-writes/plan-slot-ranges/">
+<span class="md-ellipsis">
+    
+  
+    Plan Slot Ranges
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/parallel-writes/start-workers/">
+<span class="md-ellipsis">
+    
+  
+    Start And Verify Workers
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/parallel-writes/write-static-arrays-once/">
+<span class="md-ellipsis">
+    
+  
+    Write Static Arrays Once
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/parallel-writes/derive-slot-ranges-from-a-scheduler-index/">
+<span class="md-ellipsis">
+    
+  
+    Derive Slot Ranges From A Scheduler Index
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/parallel-writes/fix-refused-slot-range/">
+<span class="md-ellipsis">
+    
+  
+    Fix A Refused Slot Range
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_7" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_7" id="__nav_5_7_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Adopt A Store
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_7_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_7">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Adopt A Store
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/adopt-a-foreign-store/">
 <span class="md-ellipsis">
     
   
@@ -1764,11 +2230,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/maintenance/migrate/">
+<a class="md-nav__link" href="../../operations/zarr/resolved-index/show/">
 <span class="md-ellipsis">
     
   
-    Migrate Metadata
+    Show The Resolved Index
   
 
     
@@ -1776,7 +2242,732 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/maintenance/create-a-release/">
+<a class="md-nav__link" href="../../operations/zarr/resolved-index/verify/">
+<span class="md-ellipsis">
+    
+  
+    Verify The Resolved Index
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/resolved-index/rebuild/">
+<span class="md-ellipsis">
+    
+  
+    Rebuild The Resolved Index
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/resolved-index/migrate-a-legacy-resolved-index/">
+<span class="md-ellipsis">
+    
+  
+    Migrate A Legacy Resolved Index
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/resolved-index/recover-from-attrs-drift/">
+<span class="md-ellipsis">
+    
+  
+    Recover From Attrs Drift
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/resolved-index/recover-a-missing-record-with-a-root-hash/">
+<span class="md-ellipsis">
+    
+  
+    Recover A Missing Record With A Root Hash
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/resolved-index/recover-a-corrupted-record/">
+<span class="md-ellipsis">
+    
+  
+    Recover A Corrupted Record
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/resolved-index/rebuild-a-record-without-a-backup/">
+<span class="md-ellipsis">
+    
+  
+    Rebuild A Record Without A Backup
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_8" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_8" id="__nav_5_8_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Zarr Metadata
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_8_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_8">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Zarr Metadata
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/change-metadata/">
+<span class="md-ellipsis">
+    
+  
+    Change Zarr Metadata
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/allow-a-refused-metadata-change/">
+<span class="md-ellipsis">
+    
+  
+    Allow A Refused Metadata Change
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/recover-an-interrupted-metadata-change/">
+<span class="md-ellipsis">
+    
+  
+    Recover An Interrupted Metadata Change
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/apply-a-metadata-revision/">
+<span class="md-ellipsis">
+    
+  
+    Apply A Plugin Metadata Revision
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/consolidate-metadata/">
+<span class="md-ellipsis">
+    
+  
+    Refresh The Consolidated Metadata
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_9" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_9" id="__nav_5_9_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Zarr Layout
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_9_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_9">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Zarr Layout
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/rechunk/prepare-a-source/">
+<span class="md-ellipsis">
+    
+  
+    Prepare A Source For A Rechunk
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/rechunk/plan-and-run/">
+<span class="md-ellipsis">
+    
+  
+    Plan And Run A Rechunk
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/rechunk/verify/">
+<span class="md-ellipsis">
+    
+  
+    Verify A Rechunked Product
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/rechunk/resume/">
+<span class="md-ellipsis">
+    
+  
+    Resume A Rechunk
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/upgrade/run/">
+<span class="md-ellipsis">
+    
+  
+    Run The Zarr v2 To v3 Upgrade
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/upgrade/resume/">
+<span class="md-ellipsis">
+    
+  
+    Resume An Interrupted Upgrade
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/export-zarr-v2/">
+<span class="md-ellipsis">
+    
+  
+    Export A Zarr v2 Store
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/multires/">
+<span class="md-ellipsis">
+    
+  
+    Build Multiresolution Layers
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/consolidate-time-coord/">
+<span class="md-ellipsis">
+    
+  
+    Consolidate The Time Coordinate
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_10" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_10" id="__nav_5_10_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Compare And Validate
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_10_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_10">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Compare And Validate
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/compare/">
+<span class="md-ellipsis">
+    
+  
+    Compare Zarr Stores
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/compare-strict/">
+<span class="md-ellipsis">
+    
+  
+    Compare Two Zarr Stores Bit For Bit
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/validate/">
+<span class="md-ellipsis">
+    
+  
+    Validate A Zarr Group
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_11" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_11" id="__nav_5_11_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Inspect A Product
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_11_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_11">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Inspect A Product
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/chunk-manager/list-records/">
+<span class="md-ellipsis">
+    
+  
+    List Records
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/chunk-manager/list-runs-and-claims/">
+<span class="md-ellipsis">
+    
+  
+    List Runs And Claims
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/chunk-manager/show-the-checkpoint/">
+<span class="md-ellipsis">
+    
+  
+    Show The Checkpoint
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_12" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_12" id="__nav_5_12_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Recover A Product
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_12_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_12">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Recover A Product
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/recover-after-a-crash/">
+<span class="md-ellipsis">
+    
+  
+    Recover After A Crash
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/recover-after-a-killed-maintenance-command/">
+<span class="md-ellipsis">
+    
+  
+    Recover After A Killed Maintenance Command
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/abandon-a-stuck-run/">
+<span class="md-ellipsis">
+    
+  
+    Abandon A Stuck Run
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/clear-a-blocking-claim/">
+<span class="md-ellipsis">
+    
+  
+    Clear A Blocking Claim
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/abandon-a-damaged-run/">
+<span class="md-ellipsis">
+    
+  
+    Abandon A Damaged Run
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/resume-after-a-failed-batch/">
+<span class="md-ellipsis">
+    
+  
+    Resume After A Failed Batch
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/recover-interrupted-upgrade/">
+<span class="md-ellipsis">
+    
+  
+    Finish An Interrupted Control-Plane Upgrade
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/rebuild-the-checkpoint/">
+<span class="md-ellipsis">
+    
+  
+    Rebuild The Checkpoint
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/recover/upgrade-a-store-of-the-old-layout/">
+<span class="md-ellipsis">
+    
+  
+    Upgrade A Store Of The Old Layout
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_13" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_13" id="__nav_5_13_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Delete Data And Records
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_13_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_13">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Delete Data And Records
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/chunk-manager/delete-data-and-records/">
+<span class="md-ellipsis">
+    
+  
+    Delete Span Records
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/chunk-manager/delete-the-data-of-a-span/">
+<span class="md-ellipsis">
+    
+  
+    Delete The Data Of A Span
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/chunk-manager/reingest-a-range/">
+<span class="md-ellipsis">
+    
+  
+    Reingest A Range
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_14" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_14" id="__nav_5_14_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Snapshots
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_14_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_14">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Snapshots
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/snapshots/take/">
+<span class="md-ellipsis">
+    
+  
+    Take A Snapshot
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/snapshots/list-and-show/">
+<span class="md-ellipsis">
+    
+  
+    List And Show Snapshots
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/snapshots/compare/">
+<span class="md-ellipsis">
+    
+  
+    Compare Two Snapshots
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/snapshots/restore/">
+<span class="md-ellipsis">
+    
+  
+    Restore A Snapshot
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_15" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_15" id="__nav_5_15_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Releases
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_15_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_15">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Releases
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_15_1" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_15_1" id="__nav_5_15_1_label" tabindex="0">
 <span class="md-ellipsis">
     
   
@@ -1785,10 +2976,118 @@
 
     
   </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_15_1_label" class="md-nav" data-md-level="3">
+<label class="md-nav__title" for="__nav_5_15_1">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Create A Release
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/create-a-copied-release/">
+<span class="md-ellipsis">
+    
+  
+    Create A Copied Release
+  
+
+    
+  </span>
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/maintenance/verify-a-release/">
+<a class="md-nav__link" href="../../operations/releases/create-a-pinned-release/">
+<span class="md-ellipsis">
+    
+  
+    Create A Pinned Release
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/write-the-dataset-version/">
+<span class="md-ellipsis">
+    
+  
+    Write The Dataset Version Before A Release
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/repeat-or-resume-a-release/">
+<span class="md-ellipsis">
+    
+  
+    Repeat Or Resume A Release
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/recover-a-killed-release/">
+<span class="md-ellipsis">
+    
+  
+    Recover A Killed Release
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_15_2" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_15_2" id="__nav_5_15_2_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Check And Export A Release
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_15_2_label" class="md-nav" data-md-level="3">
+<label class="md-nav__title" for="__nav_5_15_2">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Check And Export A Release
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/list-and-show/">
+<span class="md-ellipsis">
+    
+  
+    List And Show Releases
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/verify-a-release/">
 <span class="md-ellipsis">
     
   
@@ -1800,11 +3099,246 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../operations/maintenance/migrate-an-adopted-store/">
+<a class="md-nav__link" href="../../operations/releases/replace-a-deleted-version/">
 <span class="md-ellipsis">
     
   
-    Migrate An Adopted Store
+    Replace A Deleted Version
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/compare/">
+<span class="md-ellipsis">
+    
+  
+    Compare Releases
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/export/">
+<span class="md-ellipsis">
+    
+  
+    Export A Pinned Release
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/releases/read-a-pinned-release/">
+<span class="md-ellipsis">
+    
+  
+    Read A Pinned Release From Python
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_16" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_16" id="__nav_5_16_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Archives
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_16_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_16">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Archives
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/create-a-full-archive/">
+<span class="md-ellipsis">
+    
+  
+    Create A Full Archive
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/create-an-incremental-archive/">
+<span class="md-ellipsis">
+    
+  
+    Create An Incremental Archive
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/inspect/">
+<span class="md-ellipsis">
+    
+  
+    Inspect An Archive
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/restore-an-archive/">
+<span class="md-ellipsis">
+    
+  
+    Restore An Archive
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/restore-a-chain-of-archives/">
+<span class="md-ellipsis">
+    
+  
+    Restore A Chain Of Archives
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/overwrite-an-existing-archive-or-restore-target/">
+<span class="md-ellipsis">
+    
+  
+    Overwrite An Existing Archive Or Restore Target
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/recover-from-an-interrupted-restore/">
+<span class="md-ellipsis">
+    
+  
+    Recover From An Interrupted Restore
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/read-a-release-with-xarray/">
+<span class="md-ellipsis">
+    
+  
+    Read An Archive With Xarray
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_5_17" type="checkbox"/>
+<label class="md-nav__link" for="__nav_5_17" id="__nav_5_17_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Tutorials
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_5_17_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_5_17">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Tutorials
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/parallel-writes/fix-chunk-ownership-refusal/">
+<span class="md-ellipsis">
+    
+  
+    Fix A Chunk Ownership Refusal
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/parallel-writes/run/">
+<span class="md-ellipsis">
+    
+  
+    Run Parallel Zarr Writes
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/zarr/change-metadata-of-an-adopted-store/">
+<span class="md-ellipsis">
+    
+  
+    Change Metadata Of An Adopted Store
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../operations/archive/incremental-backups/">
+<span class="md-ellipsis">
+    
+  
+    Back Up A Product With Incremental Backups
   
 
     
@@ -1853,11 +3387,23 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../netcdf-to-zarr/">
+<a class="md-nav__link" href="../zarr-v2-to-v3/">
 <span class="md-ellipsis">
     
   
-    Firecube 101: NetCDF To Zarr
+    Upgrade A Zarr v2 Store To v3
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../zarr-rechunk/">
+<span class="md-ellipsis">
+    
+  
+    Rechunk A Zarr Cube
   
 
     
@@ -1978,46 +3524,8 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_7" type="checkbox"/>
+<input class="md-nav__toggle md-toggle" id="__nav_7" type="checkbox"/>
 <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
-<span class="md-ellipsis">
-    
-  
-    Plugin Registry
-  
-
-    
-  </span>
-<span class="md-nav__icon md-icon"></span>
-</label>
-<nav aria-expanded="false" aria-labelledby="__nav_7_label" class="md-nav" data-md-level="1">
-<label class="md-nav__title" for="__nav_7">
-<span class="md-nav__icon md-icon"></span>
-            
-  
-    Plugin Registry
-  
-
-          </label>
-<ul class="md-nav__list" data-md-scrollfix="">
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../plugin-registry/">
-<span class="md-ellipsis">
-    
-  
-    Overview
-  
-
-    
-  </span>
-</a>
-</li>
-</ul>
-</nav>
-</li>
-<li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_8" type="checkbox"/>
-<label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
 <span class="md-ellipsis">
     
   
@@ -2028,8 +3536,8 @@
   </span>
 <span class="md-nav__icon md-icon"></span>
 </label>
-<nav aria-expanded="false" aria-labelledby="__nav_8_label" class="md-nav" data-md-level="1">
-<label class="md-nav__title" for="__nav_8">
+<nav aria-expanded="false" aria-labelledby="__nav_7_label" class="md-nav" data-md-level="1">
+<label class="md-nav__title" for="__nav_7">
 <span class="md-nav__icon md-icon"></span>
             
   
@@ -2066,8 +3574,8 @@
 </nav>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_9" type="checkbox"/>
-<label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+<input class="md-nav__toggle md-toggle" id="__nav_8" type="checkbox"/>
+<label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
 <span class="md-ellipsis">
     
   
@@ -2078,8 +3586,8 @@
   </span>
 <span class="md-nav__icon md-icon"></span>
 </label>
-<nav aria-expanded="false" aria-labelledby="__nav_9_label" class="md-nav" data-md-level="1">
-<label class="md-nav__title" for="__nav_9">
+<nav aria-expanded="false" aria-labelledby="__nav_8_label" class="md-nav" data-md-level="1">
+<label class="md-nav__title" for="__nav_8">
 <span class="md-nav__icon md-icon"></span>
             
   
@@ -2101,8 +3609,58 @@
 </a>
 </li>
 <li class="md-nav__item md-nav__item--nested">
-<input class="md-nav__toggle md-toggle md-toggle--indeterminate" id="__nav_9_2" type="checkbox"/>
-<label class="md-nav__link" for="__nav_9_2" id="__nav_9_2_label" tabindex="0">
+<input class="md-nav__toggle md-toggle" id="__nav_8_2" type="checkbox"/>
+<label class="md-nav__link" for="__nav_8_2" id="__nav_8_2_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Python API
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_8_2_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_8_2">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Python API
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/">
+<span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/errors/">
+<span class="md-ellipsis">
+    
+  
+    Errors
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
+</li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_8_3" type="checkbox"/>
+<label class="md-nav__link" for="__nav_8_3" id="__nav_8_3_label" tabindex="0">
 <span class="md-ellipsis">
     
   
@@ -2113,8 +3671,8 @@
   </span>
 <span class="md-nav__icon md-icon"></span>
 </label>
-<nav aria-expanded="false" aria-labelledby="__nav_9_2_label" class="md-nav" data-md-level="2">
-<label class="md-nav__title" for="__nav_9_2">
+<nav aria-expanded="false" aria-labelledby="__nav_8_3_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_8_3">
 <span class="md-nav__icon md-icon"></span>
             
   
@@ -2184,11 +3742,11 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../reference/parallelism/">
+<a class="md-nav__link" href="../../reference/core-utilities/">
 <span class="md-ellipsis">
     
   
-    Index Specification
+    Core Utilities
   
 
     
@@ -2208,11 +3766,23 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../reference/migration/">
+<a class="md-nav__link" href="../../reference/zarr-metadata-revision/">
 <span class="md-ellipsis">
     
   
-    Metadata Migration
+    Zarr Metadata Revision
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/index-specification/">
+<span class="md-ellipsis">
+    
+  
+    Index Specification
   
 
     
@@ -2221,30 +3791,6 @@
 </li>
 </ul>
 </nav>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../reference/operations/">
-<span class="md-ellipsis">
-    
-  
-    Operations
-  
-
-    
-  </span>
-</a>
-</li>
-<li class="md-nav__item">
-<a class="md-nav__link" href="../../reference/core-utilities/">
-<span class="md-ellipsis">
-    
-  
-    Core Utilities
-  
-
-    
-  </span>
-</a>
 </li>
 <li class="md-nav__item">
 <a class="md-nav__link" href="../../reference/cli/">
@@ -2258,6 +3804,29 @@
   </span>
 </a>
 </li>
+<li class="md-nav__item md-nav__item--nested">
+<input class="md-nav__toggle md-toggle" id="__nav_8_5" type="checkbox"/>
+<label class="md-nav__link" for="__nav_8_5" id="__nav_8_5_label" tabindex="0">
+<span class="md-ellipsis">
+    
+  
+    Configuration And Storage
+  
+
+    
+  </span>
+<span class="md-nav__icon md-icon"></span>
+</label>
+<nav aria-expanded="false" aria-labelledby="__nav_8_5_label" class="md-nav" data-md-level="2">
+<label class="md-nav__title" for="__nav_8_5">
+<span class="md-nav__icon md-icon"></span>
+            
+  
+    Configuration And Storage
+  
+
+          </label>
+<ul class="md-nav__list" data-md-scrollfix="">
 <li class="md-nav__item">
 <a class="md-nav__link" href="../../reference/config/">
 <span class="md-ellipsis">
@@ -2269,6 +3838,33 @@
     
   </span>
 </a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/cli-conventions/">
+<span class="md-ellipsis">
+    
+  
+    CLI Conventions
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/storage-drivers/">
+<span class="md-ellipsis">
+    
+  
+    Storage Drivers
+  
+
+    
+  </span>
+</a>
+</li>
+</ul>
+</nav>
 </li>
 <li class="md-nav__item">
 <a class="md-nav__link" href="../../reference/observability/">
@@ -2283,11 +3879,23 @@
 </a>
 </li>
 <li class="md-nav__item">
-<a class="md-nav__link" href="../../reference/storage-drivers/">
+<a class="md-nav__link" href="../../reference/glossary/">
 <span class="md-ellipsis">
     
   
-    Storage Drivers
+    Glossary
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/benchmarks/">
+<span class="md-ellipsis">
+    
+  
+    Benchmarks
   
 
     
@@ -4033,6 +5641,7 @@ start with <code>processes = 2</code> in a fresh run directory.</p>
         </style>
 </article>
 </div>
+<script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
 <script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
 </div>
 <button class="md-top md-icon" data-md-component="top" hidden="" type="button">
@@ -4044,12 +5653,9 @@ start with <code>processes = 2</code> in a fresh run directory.</p>
 <div class="md-footer-meta md-typeset">
 <div class="md-footer-meta__inner md-grid">
 <div class="md-copyright">
-  
-  
-    Made with
-    <a href="https://squidfunk.github.io/mkdocs-material/" rel="noopener" target="_blank">
-      Material for MkDocs
-    </a>
+<div class="md-copyright__highlight">
+<span>Copyright 2025-2026 EUMETSAT · Apache License 2.0</span> <nav aria-label="Project links"> <a href="https://github.com/eumetsat/firecube">GitHub</a> <a href="https://github.com/eumetsat/firecube/blob/main/CHANGELOG.md">Changelog</a> <a href="https://eumetsat.github.io/firecube/latest/contributing/">Contributing</a> </nav>
+</div>
 </div>
 </div>
 </div>
@@ -4058,7 +5664,7 @@ start with <code>processes = 2</code> in a fresh run directory.</p>
 <div class="md-dialog" data-md-component="dialog">
 <div class="md-dialog__inner md-typeset"></div>
 </div>
-<script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "content.code.copy", "content.code.annotate", "search.suggest", "search.highlight"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
-<script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+<script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.top", "content.code.copy", "content.code.annotate", "content.tabs.link", "navigation.instant.preview", "search.suggest", "search.highlight"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+<script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
 </body>
 </html>

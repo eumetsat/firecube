@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 420" width="1000" height="420" role="img" aria-labelledby="t d"><title id="t">What a retry meets</title><desc id="d">A failed run stored batch 0 and failed batch 1. Firecube refuses a plain retry. Retries with resume_existing or force_reingest start a new run.</desc><style>
+text{font-family:Roboto,"Fira Sans",system-ui,sans-serif;fill:#e6e8eb;font-size:15px}
+.m{font-family:"DejaVu Sans Mono",ui-monospace,monospace;font-size:14px}
+.c{text-anchor:middle}.b{font-weight:700}.h{font-size:17px;font-weight:700}
+.n{fill:#9aa3ad;font-size:14px}
+.bg{fill:#1b1e25}
+.col{fill:#242833;stroke:#4a5060;stroke-width:1.5}
+.item{fill:#1b1e25;stroke:#4a5060;stroke-width:1.4}
+.eng{fill:#4a2413;stroke:#ff8a5c;stroke-width:2}
+.tgt{fill:#1e3a5f;stroke:#6aa5ec;stroke-width:2}
+.ok{fill:#14432b;stroke:#4cc58a;stroke-width:2}
+.no{fill:#4a1a1a;stroke:#ff6464;stroke-width:2}
+.grp{fill:none;stroke:#9aa3ad;stroke-width:1.3;stroke-dasharray:6 4}
+.wire{fill:none;stroke:#9aa3ad;stroke-width:2}.ah{fill:#9aa3ad}
+.halo{paint-order:stroke;stroke:#1b1e25;stroke-width:4px;stroke-linejoin:round}
+</style><defs><marker id="ah" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs><rect class="bg" width="1000" height="420"/>
+<rect class="col" x="20" y="100" width="320" height="200" rx="10"/><text class="h c" x="180" y="134">Run 1, status failed</text><rect class="ok" x="36" y="156" width="140" height="54" rx="6"/><text class="c" x="106" y="188">batch 0 stored</text><rect class="no" x="184" y="156" width="140" height="54" rx="6"/><text class="c" x="254" y="188">batch 1 failed</text><text class="n c" x="180" y="246">no later batch starts</text><path class="wire" d="M340 140H360V90H678" marker-end="url(#ah)"/><text class="m halo c" x="520" y="81">plain command</text><rect class="no" x="680" y="58" width="300" height="64" rx="8"/><text class="b c" x="830" y="87">Refused. Exit code 1.</text><text class="c" x="830" y="109">No run is recorded.</text><path class="wire" d="M340 200H678" marker-end="url(#ah)"/><text class="m halo c" x="520" y="191">--option resume_existing=true</text><rect class="ok" x="680" y="168" width="300" height="64" rx="8"/><text class="b c" x="830" y="205">New run, new ID</text><path class="wire" d="M340 260H360V310H678" marker-end="url(#ah)"/><text class="m halo c" x="520" y="301">--option force_reingest=true</text><rect class="ok" x="680" y="278" width="300" height="64" rx="8"/><text class="b c" x="830" y="315">New run, new ID</text><rect class="grp" x="668" y="150" width="324" height="252" rx="10"/><text class="n c" x="830" y="386">Run 1 stays failed.</text><rect class="ok" x="24" y="356" width="26" height="18" rx="4"/><text class="" x="60" y="371">admitted</text><rect class="no" x="150" y="356" width="26" height="18" rx="4"/><text class="" x="186" y="371">refused</text></svg>
