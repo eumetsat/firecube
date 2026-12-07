@@ -7,7 +7,7 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ## [Unreleased]
 
-## [0.1.9] - 2026-12-06
+## [0.1.9] - 2026-12-07
 
 ### Added
 
@@ -236,6 +236,8 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
   of the same slots. Before, both spans stayed active.
 - A `force_reingest` of one group no longer replaces the spans of another
   group that covers the same slots.
+- `firecube chunks delete-span` now refuses an empty `--run-id`, `--batch-id`
+  or `--group` with exit 2. Before, an empty value selected every span.
 - A `GenericZarrIngestor` first write to an existing root group keeps the
   stored attributes that the dataset does not set.
 - An ingest reads a child group from its own documents. Before, a stale
