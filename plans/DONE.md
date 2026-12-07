@@ -1,5 +1,19 @@
 # Done
 
+## 2026-12-07 — Fixes for 0.1.9: a replaced span in listings, an empty filter of delete-span and the stored shards of ArrayLayout
+
+**Decision.** Three fixes hold for 0.1.9.
+
+- After a wider `force_reingest`, `include_replaced` listings show the spans of the first run as replaced. `ManifestProjection._load_history_records` in `src/firecube/core/controlplane/_projection.py` applies the replacement event when it loads the history.
+- `chunks delete-span` refuses an empty value of `--run-id`, `--batch-id` or `--group` with exit 2. An empty value no longer reads as no filter and no longer selects every span.
+- `ArrayLayout.shards` defaults to `STORED` (`src/firecube/core/zarr/layout.py`), so `ArrayLayout(chunks=...)` alone keeps the stored shards of an array and does not unshard it.
+
+**Why.** Before each fix a listing showed a replaced span as active, a command with an unset filter deleted every span, and a rechunk by chunk sizes alone dropped the shards.
+
+**Evidence.** `test_list_spans_with_duplicates_include_replaced_after_a_wider_force_reingest` in `tests/integration/test_force_reingest_state.py`. `test_delete_span_refuses_an_empty_filter_value` in `tests/integration/test_delete_span_region_nan_fill.py`. `test_python_rechunk_with_chunks_only_keeps_the_stored_shards` in `tests/integration/test_zarr_rechunk_command.py`.
+
+---
+
 ## 2026-12-06 — Fixes for 0.1.9: layout changes, nine release fixes and seven follow-ups
 
 **Decision.** Three groups of fixes hold for 0.1.9.

@@ -292,6 +292,21 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** An operator who reads `(0, 3)` against `[0, 2]` can believe the spans end before the window does, and pick the wrong disjoint range.
 **Done when.** The message names both conventions, or prints both ranges in one, and a test asserts the text for a window of `(0, 3)` over a span `[0, 2]`.
 
+### A staged ingest leaves per-pod working directories after it succeeds
+**What.** A staged run of four slots leaves four per-pod working directories under the temporary directory, 2.7 GB in total (measured). A direct run leaves none. The cause is not traced: the code that creates and removes these directories was not read.
+**Why.** Repeated runs fill the temporary volume.
+**Done when.** A successful staged run leaves no per-pod working directory, and a test lists the temporary directory before and after the run.
+
+### An append drops the consolidated image of a group it grew without a warning
+**What.** An append that grows a group leaves that group's `zarr.json` without `consolidated_metadata`, exits 0 and prints no warning. `run_left_consolidated_image_stale` in `src/firecube/ingestor/runtime/zarr/stale_image.py` finds no image to report after the drop, while the image of the root gets the warning. The cause is not traced: the path that rewrites the group document was not traced.
+**Why.** `docs/concepts/zarr-products/zarr-metadata.md` says the warning covers the images of the root and of the written groups. A reader of the group loses its image unannounced.
+**Done when.** An append either keeps the image of a grown group or prints the warning for it, with a test on a store whose group carries an image.
+
+### `resume_existing` over a hand-deleted array `zarr.json` drops the Firecube markers of the time coordinate
+**What.** With `resume_existing=true` or `force_reingest=true`, a group whose array `zarr.json` files were deleted by hand exits 0. The run writes the metadata again without `firecube_coord_managed`, `firecube_group_identity_hash` and `firecube_static_written`. `_refuse_keys_under_absent_group` in `src/firecube/ingestor/runtime/zarr/append_services.py` refuses a group that reads as absent and holds keys, and this run does not reach it. The cause is not traced: the path taken was not traced. A garbage group `zarr.json` exits 70 with a raw `JSONDecodeError` that names no group.
+**Why.** A later run treats the time coordinate as unmanaged, and no message says that markers were lost.
+**Done when.** A run over a group that holds keys and no readable array metadata refuses and names the group, with a test that deletes the `zarr.json` of the time coordinate. A garbage group document is refused with the group named.
+
 ## Zarr layout and rechunk
 
 ### Growth diagnostic is shadowed for a clipped unit written in part
@@ -348,6 +363,41 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **What.** `_query_slots_coverage` in `src/firecube/ingestor/runtime/slot_plan.py` constructs a `ChunkManager` from a storage configuration instead of using the open product.
 **Why.** A second manager repeats storage setup and bypasses the product door.
 **Done when.** `rg 'ChunkManager\(' src/firecube/ingestor/runtime/slot_plan.py` finds nothing and `zarr slots` resume coverage still passes its tests.
+
+### `zarr rechunk --dry-run` is refused while another rechunk holds the source claim
+**What.** `Zarr.rechunk` in `src/firecube/_api/zarr.py` and `docs/operations/zarr/rechunk/plan-and-run.md` say a dry run takes no claim. With a rechunk running, `--dry-run` exits 1 with "active write claim(s) exist". `docs/operations/zarr/rechunk/resume.md` says the dry run refuses the same way. `run.admit(upgrade=not dry_run)` in `src/firecube/maintenance/zarr/rechunk/run.py` runs for a dry run too.
+**Why.** The docstring and two pages disagree, and a plan cannot be previewed while a run is active.
+**Done when.** A dry run is not refused by a claim held by another rechunk, or the docstring, the help and `plan-and-run.md` say that it is. A test pins it.
+
+### `zarr rechunk --zarr-format 2` refuses a cube with fixed-width string arrays
+**What.** A cube that holds `fixed_length_utf32` and `null_terminated_bytes` arrays exits 2 with "cannot cross v3_to_v2" and names the arrays. `CHANGELOG.md` says a rechunk handles fixed-width string arrays, and `docs/operations/zarr/export-zarr-v2.md` does not list these dtypes among the refusals.
+**Why.** A cube of both shipped plugin kinds cannot be exported to v2, and the page gives no reason.
+**Done when.** The crosswalk in `src/firecube/core/zarr/crosswalk.py` carries these dtypes, or `export-zarr-v2.md` lists them as a refusal. A test pins the outcome.
+
+### A v3 to v2 export followed by `zarr upgrade` turns an integer fill of 65535 into 0
+**What.** After `zarr rechunk --zarr-format 2` and `zarr upgrade` of the export, `zarr compare --strict` against the source exits 1: "The fill of 'counts' differs in its bytes: 65535 and 0". The cause is not traced: a v2 integer array records a null fill and the upgrade may map null to 0. The values are equal.
+**Why.** A round trip changes the fill of an integer array without a message.
+**Done when.** The round trip keeps the fill, or the export refuses at plan time, or the operator page states the loss. A test pins it.
+
+### `ingest --dry-run` into a rechunked store passes where the real run fails
+**What.** On a rechunked store, `ingest --dry-run` reports the resume guard as `pass` and exits 0. The real run exits 1 with "Cannot overwrite N timestamp(s)" for a slot already stored, or with `SchemaDriftError` on `chunks` for an aligned window. The cause is not traced: a rechunk output carries no span records, so the guard may enumerate none, and the dry run may skip the schema check.
+**Why.** `firecube ingest --help` says `--dry-run` exits 1 when a check would block. The real run leaves a failed run.
+**Done when.** The dry run and the real run agree on both cases, with a test on a rechunked store.
+
+### A rechunk resume over an undecodable source chunk exits 70 with a bare `RuntimeError`
+**What.** A source chunk with damaged compressed bytes ends the rechunk with exit 70 and "RuntimeError: Zstd decompression error". No object is named, the run stays failed and no completeness record is written. The cause is not traced.
+**Why.** The post-copy check names the object of a changed chunk. This error does not.
+**Done when.** The error names the source object and the array, with a test that corrupts one source chunk.
+
+### `zarr rechunk --chunks` accepts a dimension name that no array has
+**What.** `--chunks foo=3` with no array on dimension `foo` exits 0 and the plan equals the plan without it. The check in `src/firecube/core/zarr/layout.py` lists dimensions with no size and does not look for names that no array uses.
+**Why.** `docs/operations/zarr/rechunk/plan-and-run.md` asks for every dimension of every array. A misspelt name is lost without a message, and a typo that replaces a real name is refused.
+**Done when.** A size for an unknown dimension is refused or warned, with a test.
+
+### A rechunk resumed after SIGINT finishes under a new run id
+**What.** After SIGINT the resume prints the id of the interrupted run, then finishes in a different id. After SIGKILL and a claim clear the resume keeps the id. The output is equal in both cases. The cause is not traced.
+**Why.** `docs/operations/zarr/rechunk/resume.md` shows the resumed run id on the final line.
+**Done when.** A resume keeps the id of the run it resumes after either signal, or the page says when the id changes. A test pins it.
 
 ## Zarr metadata and coordinates
 
@@ -461,6 +511,21 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** A curated attribute does not survive a serial ingest. The repeated write alone is harmless: one read and one write per batch and group.
 **Done when.** `zarr metadata set` of a key that the plugin declares for the group warns that the next serial ingest resets it and refuses without the flag. A test sets such a key and finds the refusal without the flag and the revision with it. Another key is set without a flag.
 
+### `zarr metadata consolidate` rewrites an image that equals the live documents
+**What.** For an image written by zarr-python, `--dry-run` says "would write zarr.json" and the run writes it. The parsed document is equal before and after, the byte length is equal and one offset differs by key order. A second run says the image is current. The cause is not traced.
+**Why.** The check for a current image compares bytes, not parsed documents, or the writer orders keys differently.
+**Done when.** A parse-equal image is reported current and nothing is written, with a test on an image from zarr-python.
+
+### A refused `zarr metadata set` leaves a failed run and a snapshot
+**What.** Each refusal by class (a units change without `--allow`, `_FillValue`, a `firecube_` name, a reserved root attribute, removal of `firecube_static_written`, an unknown name without `--allow`) records a failed run and a `zarr-metadata-revision-before` snapshot. A refusal of an unknown node, an empty change or a missing confirmation records none. The cause is not traced: `_apply_step` in `src/firecube/maintenance/zarr/metadata/run.py` may start the run and take the snapshot before the plan is checked.
+**Why.** Six refusals leave six failed runs and six snapshots, and the data stays unchanged.
+**Done when.** A refusal by class writes no run and no snapshot, or the operator page says it does. A test counts runs and snapshots around a refusal.
+
+### The `Product.zarr.metadata.set` docstring promises `MigrationPlanError` for a call that changes nothing
+**What.** `src/firecube/_api/zarr.py` lists `MigrationPlanError: The call changes nothing`. A call whose values already hold, or that removes an absent attribute, returns outcome `adopted` and records a run and snapshots. Only a call with nothing to set or remove raises.
+**Why.** The docstring says the call raises and it returns.
+**Done when.** The docstring names the cases that raise and says that a call whose values already hold returns `adopted`.
+
 ## Control plane and claims
 
 ### The stale-image warning misses a batch that creates a static array and grows another group
@@ -532,11 +597,6 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **What.** `_replay_ledger_state` in `src/firecube/core/controlplane/_projection.py` and `_effective_run_entries` in `src/firecube/core/controlplane/repo.py` filter by footprint. For two spans with one key, the overlap question answers an empty list. Keep a span that shares a key with a span in the footprint.
 **Why.** An overlap check misses a span.
 **Done when.** A test with two spans of one key returns the overlap in the filtered replay.
-
-### force_reingest leaves first-run spans active in include_replaced listings
-**What.** After `force_reingest`, `include_replaced=True` shows the spans of the replaced run as `active` with no `replaces` field. Not rerun at HEAD.
-**Why.** The listing hides the replacement.
-**Done when.** A test shows the first-run spans as replaced after `force_reingest`, or shows they already are.
 
 ### A damaged frozen segment of a complete run has no recovery path
 **What.** One `events-*.jsonl` of a complete run holds a garbage line. `chunks runs abandon --run-id` exits 0 and leaves the run `complete`. The abandon command the refusal prints is a dead end, and `force_reingest` on the store is refused too.
@@ -782,6 +842,46 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **What.** `FilesystemClaimService._read_record` in `src/firecube/core/controlplane/claims.py` maps any `OSError` of the read to `ControlPlaneCorruptionError`. `_take_over_released` calls it when the create finds a record, so `acquire` raises that error for a read that failed and not for a record that is corrupt. The convergence loops catch `ClaimConflictError` only.
 **Why.** A transient read error stops a loop that would retry on a conflict, and the operator reads "Unable to read claim file" as damage in the control plane.
 **Done when.** A failed read raises an error of its own that the convergence loops treat as retryable, or `acquire` raises `ClaimConflictError` for it, and a test with a failing read during acquire shows the loop retries.
+
+### `list_spans(include_replaced=True)` hides one of two duplicate active spans
+**What.** `ChunkManager._deduped` in `src/firecube/core/controlplane/manager.py` runs `_dedupe_active_spans` on every listing, and `include_replaced=True` is no exception. Two active spans of one slice then show as one, although the option is documented as every recorded span.
+**Why.** A listing that names itself complete leaves out a span.
+**Done when.** A listing with `include_replaced=True` returns every recorded span, with a test that records two active spans of one slice.
+
+### `SpanInfo` has no `replaced_by` attribute
+**What.** `_event_processor.py` and `_checkpoint.py` in `src/firecube/core/controlplane/` write `replaced_by` into the span record. `SpanInfo` in `src/firecube/core/controlplane/types.py` has `replaces` and `replaced_at` and no `replaced_by`, so the replacing run is visible only in the raw record.
+**Why.** A caller of `list_spans` cannot name the run that replaced a span without reading the record.
+**Done when.** `SpanInfo` carries `replaced_by`, with a test on a replaced span.
+
+### `list_spans()` returns schema verification records with no group and no slots
+**What.** A record written by `record_schema_verification_event` in `src/firecube/core/controlplane/_wal_writer.py` has the key `<run id>:schema_verification:<group>`. `list_spans()` returns such records beside the spans, with no group, no slots and a `status` of `None`.
+**Why.** A caller that reads every row of the listing as a span meets rows that are not spans.
+**Done when.** The listing leaves them out, or marks them by a documented `chunk_type`. A test pins it.
+
+### The duplicate warning of `chunks list` advises a `force_reingest` that can add another duplicate
+**What.** `_duplicate_spans_warning` in `src/firecube/cli/chunks/_list.py` says "Ingest these slots again with --option force_reingest=true". `_list_prior_active_spans_for_replacement` in `src/firecube/ingestor/runtime/recording.py` looks up the span to replace by the whole slice meta except the run id and the time bounds. A plugin option that is part of the slice meta and differs between the runs leaves the old span active, so the advised run adds a third span.
+**Why.** The advice makes the state it warns of worse when the slice identity differs.
+**Done when.** The warning names the condition for the advice, which is the same slice meta and the same option values, or states how to remove a span. A test pins the text.
+
+### The control-plane specification says a damaged run blocks writers, and a complete run with a damaged `run.json` blocks nothing
+**What.** `docs/reference/control-plane-spec.md` says a `damaged` run blocks writers and that a reader of the spans refuses it. For a run that is complete in the ledger with an emptied or truncated `run.json`, `chunks runs list` shows `damaged: unreadable_run_meta`, the status column reads `complete`, and ingest, `chunks list`, `chunks delete-span --dry-run` and `chunks compact rebuild` run on. The cause is not traced: admission may read the ledger status and ignore `run.json`.
+**Why.** The normative text and the behaviour differ for one state.
+**Done when.** Either a damaged `run.json` of a complete run blocks writers and readers as the specification says, or the specification names this case and its effects. A test pins the chosen rule.
+
+### `chunks compact status` reports a healthy checkpoint when a block is missing or corrupt
+**What.** With one missing and one corrupt block, `status` exits 0 with a normal report. `chunks list` falls back to the ledger with a warning, and `rebuild` reports two repaired blocks. Only a damaged `_hint.json` makes `status` exit 1. The cause is not traced: `status` may read only the hint and the manifest.
+**Why.** The docs tell an operator to use `status` to find a damaged checkpoint.
+**Done when.** `status` checks the blocks and exits 1 when one is missing or corrupt, with a test for each case.
+
+### `adopt` and `snapshot take` upgrade the layout silently, and `chunks compact rebuild --dry-run` does not say it would
+**What.** `snapshot take` is documented as an observation that takes no claim, and on an old-layout store it upgrades the ledger. `adopt` leaves schema v3 and a ledger-upgrade run. The dry run of `rebuild` prints the same text as a rebuild that does not upgrade. The cause is not traced.
+**Why.** The docs say the first writer upgrades and `rebuild` is the explicit upgrade. A store changes format without a line of output.
+**Done when.** A command that upgrades says so in its output and in the dry run, or `snapshot take` does not upgrade. A test pins it.
+
+### A slot-range `resume_existing` ingest refused by a live release is told to abandon the release run
+**What.** Without `force_reingest`, the guard in `src/firecube/ingestor/runtime/resume_guard.py` prints "Non-range run 'release-...' is active ... Abandon it first" and the abandon command. The maintenance admission, which names the exclusive maintenance and says to retry, comes later in `src/firecube/core/controlplane/manager.py` and is not reached.
+**Why.** `docs/concepts/maintenance-runs.md` gives the retry message. The guard sends the operator to abandon a live maintenance run.
+**Done when.** The guard leaves a maintenance run to the admission, with a test of the message for a live release.
 
 ## Maintenance commands
 
@@ -1042,6 +1142,21 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** An operator cannot tell whether the chunks of the live cube still equal the bytes a release or snapshot inventory recorded.
 **Done when.** One command hashes the live objects against a stored digest inventory and lists the changed, lost and added keys, in a test that alters one chunk of a live cube.
 
+### `archive restore` of a truncated zip says the archive records no product label
+**What.** A zip cut at the end exits 2 with "records no product label. Name the restored product with --product-name". With `--product-name` it exits 70 with `BadZipFile`. `zipfile.ZipFile(local_path)` in `src/firecube/maintenance/archive/restore_preflight.py` has no handler for `BadZipFile`. `archive validate` says "not a zip file" for the same file.
+**Why.** The message names the wrong problem, and the second exit is an unhandled error.
+**Done when.** A truncated zip is refused with "not a valid zip archive" and a nonzero exit in both cases, with a test.
+
+### `archive restore --dry-run` of an incremental chain onto an existing target hashes every predecessor before it refuses
+**What.** The refusal "Target Zarr already exists" came after 159 s on a cold cache and 4.9 s warm (measured under load). A restore of an archive that is not a chain refuses in about 1 s. The cause is not traced: the order of the checks in `restore_preflight.py` and `backup_chain.py` was not traced.
+**Why.** A refusal that needs no data should come first.
+**Done when.** The target check runs before the chain is hashed, with a test that counts the reads of a refused chain restore.
+
+### The unmet-version refusal of `release create` names a `zarr metadata apply` step that does not exist for the plugin
+**What.** The message in `src/firecube/maintenance/release/admission.py` says "Write it with firecube zarr metadata apply first". For a plugin with no installed metadata revision, `zarr metadata revisions` lists none, and `zarr metadata set` writes the attribute.
+**Why.** The operator is told to run a step that cannot run.
+**Done when.** The message names `zarr metadata set` when no revision is installed, with a test.
+
 ## Storage and S3
 
 ### A session token reaches part of the S3 requests only
@@ -1205,6 +1320,31 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **What.** `ReleaseOutcome`, `ArchiveState`, `RecordedState`, `InventoryState` and `CheckedScope` are defined in `src/firecube/maintenance/release/` and are in no `__all__`.
 **Why.** A caller cannot annotate the fields of a release or verify result without a deep import.
 **Done when.** The five names import from `firecube` and appear in `__all__`, or an entry records why they stay internal.
+
+### Refusals raised on the Python door name internal functions
+**What.** `ProductLabelMissingError` says to record a label with `firecube.maintenance.zarr.metadata.adopt_product`. `ArchiveRefusedError` says `create_archive`. `RechunkRefusedError` ends with `firecube.core.controlplane.metadata_snapshots.take_snapshot_for_product`. The `library=` spelling of `CommandName` in `src/firecube/maintenance/release/admission.py` is the internal function. The deprecation warning of `Product.archive.create` names the CLI flag `--archive-format`.
+**Why.** A caller of `firecube.Product` is told to call functions that are not its API.
+**Done when.** A refusal on the Python door names `Product.adopt`, `Product.snapshot.take` and `Product.archive.create`, with a test for each message.
+
+### Result types differ in `to_dict`, mutability and `dataclasses.asdict`
+**What.** Only `ChunkDeletionPlan`, `SpanDeletionPlan`, `ZarrValidation`, `NodeDiff` and `SnapshotDiff` have `to_dict`. `RunInfo` and `SpanInfo` in `src/firecube/core/controlplane/types.py`, `ClaimInfo` and `IngestResult` are not frozen. `dataclasses.asdict` raises on `ReleaseDiff` and `RechunkResult` (a `mappingproxy` field) and on `ArchiveRestorePlan` (bytes). `SpanListing` is frozen and has no `to_dict`.
+**Why.** The CLI prints JSON of data that the Python caller cannot serialise by a stdlib route.
+**Done when.** One rule is decided for results: frozen, with `to_dict`, or the reference page states which types offer which. A test checks every exported result type.
+
+### `Product.ingest(dry_run=True)` on a blocked plan returns normally
+**What.** `run_ingest` in `src/firecube/_api/ingest.py` returns the result without looking at the blocked checks of the plan. The CLI exits 1 for the same plan, and Python returns with `plan.blocked == ['resume_guard']`. Python accepts a bare local source path, and the CLI refuses it with exit 2.
+**Why.** A script that trusts a normal return runs a blocked ingest.
+**Done when.** The two doors give one verdict for a blocked dry run, or `docs/operations/ingest-from-python.md` says a caller must read `plan.blocked`. A test pins it.
+
+### `open_product` accepts a store in a format it does not hold and names a missing target as unlabelled
+**What.** A nonexistent target with `require_label=True` raises `ProductLabelMissingError` with "records no product label", not "does not exist". `open_product(zarr_store, format="parquet")` opens without error. With `require_label=False`, an unlabelled store takes its URI as label.
+**Why.** The message names the wrong cause, and the format argument is not checked against the store.
+**Done when.** A missing target is refused as missing, and a format that the store does not hold is refused. A test pins both.
+
+### Exceptions named in `Product.ingest` Raises are private to `firecube._api.ingest`
+**What.** `SourceNotFoundError`, `ReservedOptionError`, `UploadWorkersError` and `DryRunPluginError` are defined in `src/firecube/_api/ingest.py` and are not in `firecube.errors`. The first three subclass builtins.
+**Why.** A caller cannot import a class that the docstring names.
+**Done when.** Each class named in a Raises section imports from `firecube.errors` or is a builtin, and a test walks the Raises sections.
 
 ## Plugin SDK
 
@@ -1380,6 +1520,11 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** A diff or a stored report of two runs on one unchanged cube differs. A test of the output order cannot pin it.
 **Done when.** The findings come out in a fixed order (check id, then target), and a test runs the command twice on a cube of several variables and compares the JSON.
 
+### `chunks list` shows no status, so a replaced span looks active
+**What.** `src/firecube/cli/chunks/_list.py` builds the table, csv and json rows from the record without `status`, `replaces` or `replaced_at`. With `--include-replaced` a replaced span cannot be told from an active one. Only the Python view carries `status`. `docs/operations/` shows the flag and not how to read replacement.
+**Why.** The flag lists replaced spans and gives no way to tell them apart.
+**Done when.** Table, csv and json carry the status, and the page shows how to read it. A test lists a replaced span with the flag in each format.
+
 ## Observability
 
 ### Global --config-file does not set pushgateway_url
@@ -1503,6 +1648,26 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **What.** `docs/guides/plugins/configure-zarr-compression.md` and `docs/reference/config.md` do not say what a resume does when the codecs change.
 **Why.** A reader with an existing cube cannot tell that a changed declared codec raises `SchemaDriftError`, how to keep the codecs, or that no in-place codec migration exists.
 **Done when.** Both pages state the error, the two ways to keep codecs on append, and the re-ingest path, matching the decision of the template-level codec entry.
+
+### Operator pages do not say which array attribute change makes a slot ingest refuse with schema drift
+**What.** After `zarr metadata set` changes a spec attribute such as `units` on an array, the next slot ingest exits 1 with "Schema drift ... attrs['units']". An attribute that the plugin spec does not name, such as `calendar`, added the same way did not refuse. `docs/operations/zarr/change-metadata.md` mentions neither, and "Schema drift" is in `docs/concepts/zarr-products/zarr-metadata.md` only.
+**Why.** An operator changes metadata and finds the effect on the next ingest.
+**Done when.** The task page states which attribute changes drift and which do not, and links the concept page.
+
+### The recovery row for an undone ad-hoc metadata revision says to run the command again, and the apply refuses
+**What.** `docs/operations/zarr/apply-a-metadata-revision.md` says for a row marked `undone`: "Run the same command again". For an ad-hoc revision from `zarr metadata set`, `zarr metadata apply` exits 1 with "no installed Zarr metadata revision has the id".
+**Why.** The advice does not work for the ad-hoc case.
+**Done when.** The row says that an ad-hoc revision is set again with `zarr metadata set`, or the apply accepts the id. A test pins the chosen path.
+
+### `ingest-from-python.md` does not say that a script needs a `__main__` guard for a plugin that starts processes
+**What.** A script that calls `Product.ingest` of a plugin with a spawn-context process pool and no `if __name__ == "__main__":` guard fails with `BrokenProcessPool`, and a dry run fails the same way. With the guard the call succeeds. `docs/operations/ingest-from-python.md` shows no guard.
+**Why.** The documented pattern fails as written for such a plugin.
+**Done when.** The page shows the guard and states why a script needs it.
+
+### Two Python blocks in the docs do not parse alone
+**What.** Two blocks in the pages of the documentation are fragments with indented continuation lines that belong inside a function shown earlier. The other 72 blocks parse.
+**Why.** A reader who copies the block gets a syntax error.
+**Done when.** Every Python block parses, or a fragment is marked as one, and a test parses the blocks.
 
 ## Tests and tooling
 
