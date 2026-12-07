@@ -371,12 +371,17 @@ def delete_span_cmd(
     removes data written as part of a particular ingestion span or run.
     CAUTION: data removed from storage cannot be recovered -- use --dry-run
     first"""
+    # An empty value, such as an unset shell variable, must not select every span.
+    for flag, value in (("--run-id", run_id), ("--batch-id", batch_id), ("--group", group_name)):
+        if value is not None and not value.strip():
+            raise click.UsageError(
+                f"{flag} is empty. Give it a value, or leave the option out to select every span."
+            )
     product = target_product(ctx, target)
-    # An empty --run-id, --batch-id or --group filters nothing.
     plan = product.chunks.delete_span_plan(
-        run_id=run_id or None,
-        batch_id=batch_id or None,
-        group=group_name or None,
+        run_id=run_id,
+        batch_id=batch_id,
+        group=group_name,
         meta=parse_meta_filters(meta_filters) if meta_filters else None,
         include_replaced=include_replaced,
     )

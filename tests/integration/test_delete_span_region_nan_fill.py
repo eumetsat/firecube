@@ -1261,3 +1261,23 @@ def test_delete_span_shared_paths_refusal_does_not_promise_a_replacement_with_on
     assert result.exit_code != 0, result.output
     assert "run-y-full-id" in result.output
     assert "with one" not in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("flag", ["--run-id", "--batch-id", "--group"])
+def test_delete_span_refuses_an_empty_filter_value(tmp_path: Path, flag: str) -> None:
+    """An empty value, such as an unset shell variable, must not select every span."""
+    _seed_two_spans_over_one_slot_range(tmp_path, [f"{GROUP}/a"], [f"{GROUP}/b"])
+    before = _hash_files(_store_root(tmp_path) / GROUP)
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            *("chunks", "--workspace", str(tmp_path), "delete-span"),
+            *("--target", _store_root(tmp_path).as_uri(), flag, ""),
+            *("--force", "--yes-i-really-mean-it"),
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert f"{flag} is empty" in result.output
+    assert _hash_files(_store_root(tmp_path) / GROUP) == before
