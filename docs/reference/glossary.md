@@ -22,7 +22,7 @@ derived data. If it is missing or damaged, a reader replays the ledger. See
 **ChunkManager** — The internal class behind the `firecube chunks` commands. It
 reads and writes the control plane of a product. Read the records from code
 through `product.records` of a `firecube.Product`, which `firecube.open_product`
-yields. See [Records](python-api.md#firecube.ProductRecords).
+yields. See [Records](python-api/records.md#firecube.ProductRecords).
 
 **ChunkManager record** — A control-plane record about a run, a span or a claim.
 It is not a Zarr chunk. See

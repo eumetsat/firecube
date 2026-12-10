@@ -133,7 +133,8 @@ def test_python_api_page_renders_no_private_names() -> None:
     from mkdocstrings_handlers.python._internal.rendering import do_filter_objects
 
     model = griffe.load("firecube", search_paths=[str(_REPO_ROOT / "src")], submodules=True)
-    page = (REFERENCE_DIR / "python-api.md").read_text(encoding="utf-8")
+    pages = [REFERENCE_DIR / "python-api.md", *sorted((REFERENCE_DIR / "python-api").glob("*.md"))]
+    page = "\n".join(path.read_text(encoding="utf-8") for path in pages)
     offenders: list[str] = []
     visited = 0
 
@@ -241,6 +242,6 @@ def test_python_api_page_renders_no_private_names() -> None:
 
     assert targets and visited, "the check inspected nothing"
     assert not offenders, (
-        f"docs/reference/python-api.md renders private names ({len(targets)} ::: targets, "
+        f"the Python API pages render private names ({len(targets)} ::: targets, "
         f"{visited} objects inspected): {sorted(set(offenders))}"
     )

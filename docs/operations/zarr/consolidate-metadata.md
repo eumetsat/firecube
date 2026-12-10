@@ -138,5 +138,5 @@ Every refusal comes before the first write and leaves the product as it was. A f
 - **Task:** [Run The Zarr v2 To v3 Upgrade](upgrade/run.md) builds an image from the `.zmetadata` of a v2 store.
 - **Task:** [Compare Two Zarr Stores Bit For Bit](compare-strict.md) reports a stale image as a `consolidated_image` difference.
 - **Concept:** [Zarr Metadata](../../concepts/zarr-products/zarr-metadata.md) explains why an image goes stale.
-- **Reference:** [Python API](../../reference/python-api.md#metadata) documents the same operation for a script.
+- **Reference:** [Python API](../../reference/python-api/zarr-metadata-and-index.md#metadata) documents the same operation for a script.
 
