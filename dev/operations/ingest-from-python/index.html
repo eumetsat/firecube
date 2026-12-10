@@ -8249,6 +8249,314 @@
   
   
     <li class="md-nav__item">
+      <a href="../../reference/python-api/product/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Product
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/archive/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/snapshot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Snapshot
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/zarr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Zarr
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/zarr-metadata-and-index/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Zarr Metadata And Index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/chunks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chunks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/records/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Records
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/advise-catalog-parquet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advise, Catalog And Parquet
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/adopt-and-ingest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Adopt And Ingest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-api/constants/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Constants
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../reference/errors/" class="md-nav__link">
         
   
@@ -9000,7 +9308,7 @@
 </ul>
 <p>The examples run in the directory of the learning path, <code>/tmp/firecube-docs</code> or any directory built the same way. The source data is <code>sample_data/</code>, and the product is <code>out/python_ingest.zarr</code>. On S3, substitute your target URI.</p>
 <h2 id="step-1-run-the-ingest">Step 1: Run The Ingest</h2>
-<p><a class="autorefs autorefs-internal" href="../../reference/python-api/#firecube.open_product"><code>open_product</code></a> opens the product as a context manager. <a class="autorefs autorefs-internal" href="../../reference/python-api/#firecube.Product.ingest"><code>Product.ingest</code></a> runs the plugin and does what <code>firecube ingest</code> does. Pass the plugin as a class or as a registered name. Pass <code>write_mode</code> as <code>"direct"</code> or <code>"staged"</code>. Pass <code>require_label=False</code> to open a new store.</p>
+<p><a class="autorefs autorefs-internal" href="../../reference/python-api/#firecube.open_product"><code>open_product</code></a> opens the product as a context manager. <a class="autorefs autorefs-internal" href="../../reference/python-api/product/#firecube.Product.ingest"><code>Product.ingest</code></a> runs the plugin and does what <code>firecube ingest</code> does. Pass the plugin as a class or as a registered name. Pass <code>write_mode</code> as <code>"direct"</code> or <code>"staged"</code>. Pass <code>require_label=False</code> to open a new store.</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">CLI</label><label for="__tabbed_1_2">Python</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
@@ -9042,7 +9350,7 @@
 </div>
 </div>
 </div>
-<p>The <code>run_id</code> names the run record of the product. Use the <a class="autorefs autorefs-internal" href="../../reference/python-api/#firecube.Product"><code>Product</code></a> handle inside the block only. After the block ends, every call on the handle raises <code>RuntimeError</code>. To plan a run without writing, see <a href="../preview-an-ingest-run/">Preview An Ingest Run</a>.</p>
+<p>The <code>run_id</code> names the run record of the product. Use the <a class="autorefs autorefs-internal" href="../../reference/python-api/product/#firecube.Product"><code>Product</code></a> handle inside the block only. After the block ends, every call on the handle raises <code>RuntimeError</code>. To plan a run without writing, see <a href="../preview-an-ingest-run/">Preview An Ingest Run</a>.</p>
 <h2 id="step-2-repeat-the-delivery-with-resume">Step 2: Repeat The Delivery With Resume</h2>
 <p>A call that would write the time steps of a finished run raises <a class="autorefs autorefs-internal" href="../../reference/errors/#firecube.errors.ResumeConflictError"><code>ResumeConflictError</code></a>. Set <code>resume_existing</code> to continue. The engine skips the time steps that the product holds, and the command prints how many it skipped. To process the time steps again, set <code>force_reingest</code> instead.</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="2:2"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">CLI</label><label for="__tabbed_2_2">Python</label></div>
@@ -9166,7 +9474,7 @@
 <tr>
 <td><a class="autorefs autorefs-internal" href="../../reference/errors/#firecube.errors.ManifestError"><code>ManifestError</code></a></td>
 <td>The call runs on a thread other than the main thread.</td>
-<td>Call <a class="autorefs autorefs-internal" href="../../reference/python-api/#firecube.Product.ingest"><code>Product.ingest</code></a> on the main thread.</td>
+<td>Call <a class="autorefs autorefs-internal" href="../../reference/python-api/product/#firecube.Product.ingest"><code>Product.ingest</code></a> on the main thread.</td>
 </tr>
 </tbody>
 </table>
@@ -9176,7 +9484,7 @@
 <li><strong>Task:</strong> <a href="../archive/create-a-full-archive/">Create A Full Archive</a> archives the product from the CLI or from Python.</li>
 <li><strong>Task:</strong> <a href="../s3-access/">Configure S3 Access</a> opens an S3 product from Python.</li>
 <li><strong>Concept:</strong> <a href="../../concepts/output-formats/zarr/rerun/">Re-Running A Product</a> states what a re-run keeps, writes and refuses.</li>
-<li><strong>Reference:</strong> <a class="autorefs autorefs-internal" href="../../reference/python-api/#firecube.Product.ingest"><code>Product.ingest</code></a> lists every keyword and every exception.</li>
+<li><strong>Reference:</strong> <a class="autorefs autorefs-internal" href="../../reference/python-api/product/#firecube.Product.ingest"><code>Product.ingest</code></a> lists every keyword and every exception.</li>
 </ul>
 
 
