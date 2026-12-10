@@ -8,7 +8,7 @@ dataset preparation, and time conversion.
 `FIRECUBE_STATIC_WRITTEN_ATTR` describe the array attribute keys Firecube
 owns for Zarr writes. The sealing marker constants are the keys that
 `firecube zarr preallocate` and `firecube zarr consolidate-time-coord` stamp.
-They are documented in the [Python API](python-api.md#firecube.ATTR_PREALLOCATED).
+They are documented in the [Python API](python-api/constants.md#firecube.ATTR_PREALLOCATED).
 
 `compare_zarr_stores()` performs a read-only, driver-aware comparison of two
 Zarr stores and returns `ZarrCompareReport`.
@@ -114,7 +114,7 @@ Zarr stores and returns `ZarrCompareReport`.
 ::: firecube.plugin_sdk.FIRECUBE_STATIC_WRITTEN_ATTR
 
 `ATTR_PREALLOCATED` and `ATTR_COORD_MANAGED` are documented in
-[Python API](python-api.md#firecube.ATTR_PREALLOCATED).
+[Python API](python-api/constants.md#firecube.ATTR_PREALLOCATED).
 `ATTR_CONSOLIDATED_AT` and `assert_coord_markers_consistent()` are not in
 `firecube.plugin_sdk`. Their import path `firecube.core.api` is deprecated until v0.2.0.
 

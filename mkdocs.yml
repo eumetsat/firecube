@@ -410,6 +410,17 @@ nav:
     - Overview: reference/index.md
     - Python API:
       - Overview: reference/python-api.md
+      - Product: reference/python-api/product.md
+      - Archive: reference/python-api/archive.md
+      - Release: reference/python-api/release.md
+      - Snapshot: reference/python-api/snapshot.md
+      - Zarr: reference/python-api/zarr.md
+      - Zarr Metadata And Index: reference/python-api/zarr-metadata-and-index.md
+      - Chunks: reference/python-api/chunks.md
+      - Records: reference/python-api/records.md
+      - Advise, Catalog And Parquet: reference/python-api/advise-catalog-parquet.md
+      - Adopt And Ingest: reference/python-api/adopt-and-ingest.md
+      - Constants: reference/python-api/constants.md
       - Errors: reference/errors.md
     - Plugin SDK:
       - Overview: reference/plugin-sdk.md
