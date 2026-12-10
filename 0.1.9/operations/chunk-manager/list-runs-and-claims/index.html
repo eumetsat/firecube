@@ -8249,6 +8249,314 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../reference/python-api/product/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Product
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/archive/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/snapshot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Snapshot
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/zarr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Zarr
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/zarr-metadata-and-index/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Zarr Metadata And Index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/chunks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chunks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/records/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Records
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/advise-catalog-parquet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advise, Catalog And Parquet
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/adopt-and-ingest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Adopt And Ingest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/constants/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Constants
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../reference/errors/" class="md-nav__link">
         
   
@@ -9025,7 +9333,7 @@
 </div>
 </div>
 </div>
-<p><a class="autorefs autorefs-internal" href="../../../reference/python-api/#firecube.ProductRecords.list_runs"><code>ProductRecords.list_runs</code></a> sorts the runs by start time, oldest first. The command keeps the order of the store.</p>
+<p><a class="autorefs autorefs-internal" href="../../../reference/python-api/records/#firecube.ProductRecords.list_runs"><code>ProductRecords.list_runs</code></a> sorts the runs by start time, oldest first. The command keeps the order of the store.</p>
 <p>A damaged run prints the reason on the line below its row. A complete run whose record is damaged keeps the status <code>complete</code> and prints the same line. See <a href="../../recover/abandon-a-damaged-run/">Abandon A Damaged Run</a>.</p>
 <h2 id="step-2-filter-the-runs-by-status">Step 2: Filter The Runs By Status</h2>
 <p>Pass <code>--status</code> with one of the five statuses. Add <code>--format json</code> to read the field <code>error</code>, which holds the failure text of a failed run.</p>
@@ -9127,7 +9435,7 @@
 <li><strong>Next task:</strong> <a href="../../recover/resume-after-a-failed-batch/">Resume After A Failed Batch</a> runs a failed run again.</li>
 <li><strong>Task:</strong> <a href="../../recover/clear-a-blocking-claim/">Clear A Blocking Claim</a> releases one claim that blocks a writer.</li>
 <li><strong>Concept:</strong> <a href="../../../concepts/runs-and-claims/">Runs And Claims</a> explains each status of a run.</li>
-<li><strong>Reference:</strong> <a class="autorefs autorefs-internal" href="../../../reference/python-api/#firecube.ProductRecords.held_claims"><code>ProductRecords.held_claims</code></a> returns the claims from Python.</li>
+<li><strong>Reference:</strong> <a class="autorefs autorefs-internal" href="../../../reference/python-api/records/#firecube.ProductRecords.held_claims"><code>ProductRecords.held_claims</code></a> returns the claims from Python.</li>
 </ul>
 
 

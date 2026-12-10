@@ -8260,6 +8260,314 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../reference/python-api/product/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Product
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/archive/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/snapshot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Snapshot
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/zarr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Zarr
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/zarr-metadata-and-index/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Zarr Metadata And Index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/chunks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chunks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/records/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Records
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/advise-catalog-parquet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advise, Catalog And Parquet
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/adopt-and-ingest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Adopt And Ingest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/constants/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Constants
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../reference/errors/" class="md-nav__link">
         
   
@@ -9049,7 +9357,7 @@
 </div>
 </div>
 </div>
-<p><a class="autorefs autorefs-internal" href="../../../reference/python-api/#firecube.ProductRecords.list_spans"><code>ProductRecords.list_spans</code></a> returns the same records, oldest first.</p>
+<p><a class="autorefs autorefs-internal" href="../../../reference/python-api/records/#firecube.ProductRecords.list_spans"><code>ProductRecords.list_spans</code></a> returns the same records, oldest first.</p>
 <h2 id="step-2-filter-by-data-time">Step 2: Filter By Data Time</h2>
 <p>Pass <code>--time-range START:END</code> with ISO 8601 times. The command lists the spans whose <code>time_min</code> to <code>time_max</code> window overlaps the range. A span record without both fields never matches.</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="2:2"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">CLI</label><label for="__tabbed_2_2">Python</label></div>
@@ -9182,7 +9490,7 @@
 </div>
 </div>
 </div>
-<p>Each item of the Python result is a <a class="autorefs autorefs-internal" href="../../../reference/python-api/#firecube.SpanInfo"><code>SpanInfo</code></a>.</p>
+<p>Each item of the Python result is a <a class="autorefs autorefs-internal" href="../../../reference/python-api/records/#firecube.SpanInfo"><code>SpanInfo</code></a>.</p>
 <h2 id="failure-recovery">Failure Recovery</h2>
 <table>
 <thead>
@@ -9235,7 +9543,7 @@
 <li><strong>Next task:</strong> <a href="../list-runs-and-claims/">List Runs And Claims</a> reads the status of the run that wrote each span.</li>
 <li><strong>Next task:</strong> <a href="../delete-data-and-records/">Delete Span Records</a> deletes the records that the list names.</li>
 <li><strong>Concept:</strong> <a href="../../../concepts/runs-and-claims/">Runs And Claims</a> explains why a failed run puts no span in effect.</li>
-<li><strong>Reference:</strong> <a class="autorefs autorefs-internal" href="../../../reference/python-api/#firecube.ProductRecords.list_spans"><code>ProductRecords.list_spans</code></a> lists every filter of the Python call.</li>
+<li><strong>Reference:</strong> <a class="autorefs autorefs-internal" href="../../../reference/python-api/records/#firecube.ProductRecords.list_spans"><code>ProductRecords.list_spans</code></a> lists every filter of the Python call.</li>
 <li><strong>Reference:</strong> <a href="../../../reference/cli/">CLI Reference</a> lists every option of <code>firecube chunks list</code>.</li>
 </ul>
 

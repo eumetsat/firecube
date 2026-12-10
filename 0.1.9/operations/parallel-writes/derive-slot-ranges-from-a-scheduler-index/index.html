@@ -8238,6 +8238,314 @@
   
   
     <li class="md-nav__item">
+      <a href="../../../reference/python-api/product/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Product
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/archive/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/release/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/snapshot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Snapshot
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/zarr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Zarr
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/zarr-metadata-and-index/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Zarr Metadata And Index
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/chunks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Chunks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/records/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Records
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/advise-catalog-parquet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advise, Catalog And Parquet
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/adopt-and-ingest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Adopt And Ingest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../reference/python-api/constants/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Constants
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../../reference/errors/" class="md-nav__link">
         
   
@@ -8975,7 +9283,7 @@
 <li>Use a scheduler that sets the environment variable <code>JOB_COMPLETION_INDEX</code> for each task, such as a Kubernetes Indexed Job.</li>
 <li>Choose a slot size that covers whole stored units. See <a href="../plan-slot-ranges/">Plan Slot Ranges</a>.</li>
 </ul>
-<p>The examples run in the directory of the learning path, <code>/tmp/firecube-docs</code>, or any directory built the same way. The product <code>out/sched.zarr</code> is preallocated. Use your own plugin instead of <code>my_plugin</code>, one that declares <code>index_spec()</code> with a time axis. The output comes from an example run. On S3, substitute your target URI. The Python call has no environment lookup. A script reads the task index itself and passes <code>slot_window</code> to <a class="autorefs autorefs-internal" href="../../../reference/python-api/#firecube.Product.ingest"><code>Product.ingest</code></a>, as in <a href="../start-workers/">Start And Verify Workers</a>.</p>
+<p>The examples run in the directory of the learning path, <code>/tmp/firecube-docs</code>, or any directory built the same way. The product <code>out/sched.zarr</code> is preallocated. Use your own plugin instead of <code>my_plugin</code>, one that declares <code>index_spec()</code> with a time axis. The output comes from an example run. On S3, substitute your target URI. The Python call has no environment lookup. A script reads the task index itself and passes <code>slot_window</code> to <a class="autorefs autorefs-internal" href="../../../reference/python-api/product/#firecube.Product.ingest"><code>Product.ingest</code></a>, as in <a href="../start-workers/">Start And Verify Workers</a>.</p>
 <h2 id="step-1-start-a-worker-with-a-task-index">Step 1: Start A Worker With A Task Index</h2>
 <p>Set the task index and the slot size. The worker with index <code>N</code> owns the range from <code>N</code> times the slot size up to the next multiple.</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="1:2"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">CLI</label><label for="__tabbed_1_2">Python</label></div>

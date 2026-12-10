@@ -3723,6 +3723,138 @@
 </a>
 </li>
 <li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/product/">
+<span class="md-ellipsis">
+    
+  
+    Product
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/archive/">
+<span class="md-ellipsis">
+    
+  
+    Archive
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/release/">
+<span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/snapshot/">
+<span class="md-ellipsis">
+    
+  
+    Snapshot
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/zarr/">
+<span class="md-ellipsis">
+    
+  
+    Zarr
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/zarr-metadata-and-index/">
+<span class="md-ellipsis">
+    
+  
+    Zarr Metadata And Index
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/chunks/">
+<span class="md-ellipsis">
+    
+  
+    Chunks
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/records/">
+<span class="md-ellipsis">
+    
+  
+    Records
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/advise-catalog-parquet/">
+<span class="md-ellipsis">
+    
+  
+    Advise, Catalog And Parquet
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/adopt-and-ingest/">
+<span class="md-ellipsis">
+    
+  
+    Adopt And Ingest
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
+<a class="md-nav__link" href="../../reference/python-api/constants/">
+<span class="md-ellipsis">
+    
+  
+    Constants
+  
+
+    
+  </span>
+</a>
+</li>
+<li class="md-nav__item">
 <a class="md-nav__link" href="../../reference/errors/">
 <span class="md-ellipsis">
     
@@ -5494,7 +5626,7 @@ URI of their parent directory to the plugin.</p>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
 <h2 id="run-ingestion">Run Ingestion<a class="anchor-link" href="#run-ingestion">¶</a></h2><h3 id="run-the-ingestion">Run The Ingestion<a class="anchor-link" href="#run-the-ingestion">¶</a></h3><p><a href="https://eumetsat.github.io/firecube/latest/reference/python-api/#firecube.open_product"><code>firecube.open_product</code></a> opens the product as a context manager. The store is new and
 records no label, so the call passes <code>require_label=False</code> and the label as <code>product_name</code>.
-<a href="https://eumetsat.github.io/firecube/latest/reference/python-api/#firecube.Product.ingest"><code>Product.ingest</code></a> takes the registered plugin name, the source URI and the required
+<a href="https://eumetsat.github.io/firecube/latest/reference/python-api/product/#firecube.Product.ingest"><code>Product.ingest</code></a> takes the registered plugin name, the source URI and the required
 <code>write_mode</code>. The storage settings of the page, <code>local</code> and <code>fsspec</code>, are the defaults of the
 <code>file://</code> URI.</p>
 </div>
@@ -5649,7 +5781,7 @@ assert _exit_code == 0, "test -d failed"</div>
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p>Inspect the product's control-plane records with <a href="https://eumetsat.github.io/firecube/latest/reference/python-api/#firecube.Product.records"><code>Product.records</code></a>. It is the Python
+<p>Inspect the product's control-plane records with <a href="https://eumetsat.github.io/firecube/latest/reference/python-api/product/#firecube.Product.records"><code>Product.records</code></a>. It is the Python
 counterpart of <code>firecube chunks list</code>.</p>
 </div>
 </div>
