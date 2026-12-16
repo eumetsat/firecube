@@ -60,18 +60,6 @@ Scenarios:
   target is populated. Direct mode is the smallest end-to-end setup that
   exercises both the wiring and the restore behaviour in one run.
 
-RED verification (evidence of behaviour lock):
-  1. git worktree add /tmp/firecube-preplan d391cf1
-  2. uv pip install -e tests/fixtures/firecube_test_plugins  # install fixture from HEAD
-     (fixture package did not exist at d391cf1 - must install from HEAD or copy
-     the package tree into the worktree and set PYTHONPATH accordingly)
-  3. PYTHONPATH=/tmp/firecube-preplan/src \\
-     uv run pytest tests/integration/test_e2e_zarr_ingest_preflight_wiring.py -v
-  4. Expected: each scenario fails on its target assertion (SchemaDriftError not raised
-     for Scenario 1/2; attrs wiped for Scenario 3). Failures MUST NOT be plugin-import
-     or fixture-missing errors - those are invalid REDs.
-  5. git worktree remove /tmp/firecube-preplan
-
 Reversion sentinel: removing ``preflight_compare_target_uri`` from
 ``build_append_strategy(...)`` in ``src/firecube/ingestor/templates/generic.py``
 MUST make Scenarios 1 + 2 pass without ``SchemaDriftError`` (proving the wiring

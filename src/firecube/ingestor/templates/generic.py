@@ -17,17 +17,18 @@
 from __future__ import annotations
 
 import contextlib
+import shutil
+import tempfile
 from abc import abstractmethod
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, cast
 
 import xarray as xr
 
 from firecube.core.controlplane.types import WriteDomain
 from firecube.core.errors import FirecubeError, Message, Param
-from firecube.core.filesystem import fs_kwargs_for_uri
-from firecube.ingestor.extensions.duck import DuckDbMixin
+from firecube.core.filesystem import StorageFilesystemFull, fs_kwargs_for_uri
 from firecube.ingestor.runtime.zarr import batch_runner
 from firecube.ingestor.runtime.zarr.alignment import AlignmentMonitor
 from firecube.ingestor.runtime.zarr.append_failure import AppendBatchFailed
@@ -201,16 +202,8 @@ class GenericZarrIngestor(BaseIngestor):
         """
         return self._write_gate.exclusive()
 
-    def _validate_duckdb_persistence_contract(self) -> None:
-        """Fail fast when persistent DuckDB mode is requested without required hooks."""
-        if isinstance(self, DuckDbMixin):
-            return
-        raise ConfigurationError(
-            "duckdb_persist_batches=true requires DuckDbMixin-compatible hooks. "
-        )
-
     def on_pipeline_start(self, ctx: PluginContext, state: PipelineRunState) -> None:
-        """Initialize pipeline resources (including persistent DuckDB)."""
+        """Reset the write gate and the run's append monitors before the first batch."""
         super().on_pipeline_start(ctx, state)
         self._write_gate.reset()
         self._alignment = AlignmentMonitor()
@@ -221,28 +214,6 @@ class GenericZarrIngestor(BaseIngestor):
                 "the ordered write gate; workers parallelise prepare_batch_data only.",
                 state.pipeline_workers,
             )
-
-        # Handle persistent DuckDB initialization to prevent write-write conflicts
-        # Only needed if we are actually USING persistence (duckdb_persist_batches=True).
-        # Otherwise, workers use transient memory DBs, so this main-thread DB is just litter.
-        should_persist = bool(getattr(self.engine_config, "duckdb_persist_batches", False))
-        if should_persist:
-            self._validate_duckdb_persistence_contract()
-
-        if should_persist and not ctx.in_memory and ctx.temp_root and isinstance(self, DuckDbMixin):
-            # We explicitly setup/teardown in the main thread
-            self.setup_duckdb(
-                workspace=ctx.temp_root,
-                options=ctx.options,
-                in_memory=False,
-            )
-            try:
-                self.prepare_duckdb_schema(self.con, ctx)
-            except Exception as e:
-                self._log.warning("Failed to prepare DuckDB schema: %s", e)
-                raise
-            finally:
-                self.teardown_duckdb()
 
     def _aggregate_metrics(
         self, ctx: RuntimeIngestContext, state: PipelineRunState
@@ -544,7 +515,17 @@ class GenericParquetIngestor(BaseIngestor):
         storage_options: dict[str, Any] | None,
         ctx: PluginContext,
     ) -> int:
-        """Write a supported dataset to Parquet and return number of rows written."""
+        """Write a supported dataset to Parquet and return number of rows written.
+
+        The part is serialised in memory, then published create-only through the
+        configured driver: a failed write leaves no file, and an existing part stays.
+        An override writes the part to `output_path`, a local staging path; the template
+        publishes that file create-only after the override returns.
+
+        Raises:
+            ConfigurationError: No storage configuration is bound, or a part already
+                exists at `output_path`.
+        """
         try:
             import pyarrow as pa  # type: ignore
             import pyarrow.parquet as pq  # type: ignore
@@ -573,27 +554,73 @@ class GenericParquetIngestor(BaseIngestor):
                 )
             table = pa.Table.from_pandas(dataset, preserve_index=False)
 
-        if is_remote_target(output_path):
-            storage_config = self._chunk_manager.storage_config
-            if storage_config is not None:
-                fs, fs_path = create_filesystem_for_uri(
-                    output_path, storage_config, format="parquet"
-                )
-            else:
-                raise ConfigurationError(
-                    Message(
-                        "storage_config is required for remote parquet writes; "
-                        "pass {storage_type} and {storage_driver}",
-                        storage_type=Param("storage_type"),
-                        storage_driver=Param("storage_driver"),
-                    )
-                )
-            with fs.open(fs_path, "wb") as f:  # pyright: ignore[reportArgumentType]
-                pq.write_table(table, f)
-        else:
-            pq.write_table(table, output_path)
-
+        cfg = self.template_config
+        row_group_size = (
+            cfg.parquet_row_group_size if isinstance(cfg, ParquetTemplateConfig) else None
+        )
+        # Serialise first: a failed serialisation publishes nothing.
+        sink = pa.BufferOutputStream()
+        pq.write_table(table, sink, row_group_size=row_group_size)
+        self._publish_part(output_path, sink.getvalue().to_pybytes())
         return int(table.num_rows)
+
+    def _publish_part(self, output_path: str, data: bytes) -> None:
+        """Publish the bytes of one part create-only through the configured driver.
+
+        Raises:
+            ConfigurationError: No storage configuration is bound, or a part already
+                exists at `output_path`.
+        """
+        storage_config = self._chunk_manager.storage_config
+        if storage_config is None:
+            raise ConfigurationError(
+                Message(
+                    "storage_config is required for {where} parquet writes; "
+                    "pass {storage_type} and {storage_driver}",
+                    where="remote" if is_remote_target(output_path) else "local",
+                    storage_type=Param("storage_type"),
+                    storage_driver=Param("storage_driver"),
+                )
+            )
+        fs, uri = create_filesystem_for_uri(output_path, storage_config, format="parquet")
+        try:
+            cast(StorageFilesystemFull, fs).atomic_writer.write_atomic(uri, data)
+        except FileExistsError as exc:
+            raise ConfigurationError(f"Parquet output already exists: {output_path}") from exc
+
+    def _write_part(
+        self,
+        dataset: Any,
+        *,
+        output_path: str,
+        storage_options: dict[str, Any] | None,
+        ctx: PluginContext,
+    ) -> int:
+        """Write one part, and publish an overriding writer's file create-only after it returns.
+
+        Raises:
+            ConfigurationError: An override runs without a run workspace for its staging path.
+        """
+        writer = self.write_parquet
+        if getattr(writer, "__func__", None) is GenericParquetIngestor.write_parquet:
+            return writer(
+                dataset, output_path=output_path, storage_options=storage_options, ctx=ctx
+            )
+        if ctx.temp_root is None:
+            raise ConfigurationError(
+                "An overridden write_parquet needs the run workspace for its staging path."
+            )
+        staging = Path(tempfile.mkdtemp(prefix="parquet-part-", dir=ctx.temp_root))
+        try:
+            staged = staging / PurePosixPath(output_path).name
+            rows = writer(dataset, output_path=str(staged), storage_options={}, ctx=ctx)
+            self._publish_part(output_path, staged.read_bytes())
+            return rows
+        finally:
+            try:
+                shutil.rmtree(staging)
+            except OSError as exc:
+                self._log.warning("Parquet staging directory %s not removed: %s", staging, exc)
 
     def _process_batch(self, batch: PipelineBatch, ctx: PluginContext) -> PipelineResult:
         self.batch_setup(ctx)
@@ -659,7 +686,7 @@ class GenericParquetIngestor(BaseIngestor):
                     )
                     if fs.exists(path):
                         raise ConfigurationError(f"Parquet output already exists: {output_path}")
-                    rows_written_total += self.write_parquet(
+                    rows_written_total += self._write_part(
                         dataset, output_path=output_path, storage_options=storage_options, ctx=ctx
                     )
                 # Also a loss that the release of the claim found.

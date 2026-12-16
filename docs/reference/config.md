@@ -39,7 +39,7 @@ pipeline_batch_size = 40
 resume_existing = true
 ```
 
-The file has five top-level sections: `storage`, `database`, `plugins`, `archive` and `metrics`.
+The file has four top-level sections: `storage`, `plugins`, `archive` and `metrics`.
 `firecube ingest`, `firecube zarr preallocate` and `firecube zarr slots` refuse a file that `--config-file` names when the file holds any other section.
 
 For a command that takes a product URI, the storage type comes from the URI
@@ -161,9 +161,8 @@ Public import: `from firecube.plugin_sdk import ZarrTemplateConfig`
 
 Public import: `from firecube.plugin_sdk import ParquetTemplateConfig`
 
-The current default Parquet writer does not apply `parquet_partition_by` or
-`parquet_row_group_size`. Do not configure these fields until the corresponding
-writer support is implemented.
+[Parquet](../concepts/output-formats/parquet.md) explains the options of the
+Parquet output.
 
 ::: firecube.plugin_sdk.ParquetTemplateConfig
     options:

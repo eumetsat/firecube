@@ -24,7 +24,7 @@ from firecube.cli.plugins.registry import PluginConfigSchemas, resolve_plugin_co
 from firecube.core.discovery import LEGACY_INPUT_PATTERNS_MESSAGE
 from firecube.ingestor.config.coercion import coerce_cli_value
 from firecube.ingestor.config.engine import is_experimental_option_key
-from firecube.ingestor.errors import ConfigurationError
+from firecube.ingestor.errors import ConfigurationError, removed_options_error
 
 __all__ = [
     "TypedOptionsParam",
@@ -137,6 +137,9 @@ class TypedOptionsParam(click.ParamType):
                 schemas = resolve_plugin_configs(str(plugin_name))
                 valid_keys = _enumerate_all_valid_keys(schemas)
                 if valid_keys and key not in valid_keys:
+                    removed_error = removed_options_error([key], plugin_name=str(plugin_name))
+                    if removed_error is not None:
+                        self.fail(render(removed_error, ctx), param, ctx)
                     raise UnknownOptionError(key, str(plugin_name), sorted(valid_keys))
 
                 target_type = _get_field_type(schemas, key)

@@ -80,9 +80,12 @@ methods are optional customizations.
           - output_relpath
           - write_parquet
 
-`ParquetTemplateConfig` declares `parquet_partition_by` and
-`parquet_row_group_size`, but the default writer does not apply either field;
-see the [Configuration Reference](config.md#parquettemplateconfig).
+Options are declared through
+[`ParquetTemplateConfig`][firecube.plugin_sdk.ParquetTemplateConfig]. See the
+[Configuration Reference](config.md#parquettemplateconfig). The contract of
+[`write_parquet`][firecube.plugin_sdk.GenericParquetIngestor.write_parquet] is
+in its entry above. [Parquet](../concepts/output-formats/parquet.md) explains
+how a part is written.
 
 ## DirectZarrIngestor
 

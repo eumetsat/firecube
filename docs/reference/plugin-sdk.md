@@ -17,7 +17,7 @@ Earlier plugins import from `firecube.ingestor.api` and `firecube.core.api`. Bot
 - [Context & Results](context.md): the context that hooks receive, and the result and metrics types they return.
 - [Exceptions](exceptions.md): the error types that a plugin can raise or catch.
 - [Index Specification](index-specification.md): the types that declare and resolve the index of a direct-Zarr plugin.
-- [Extensions](extensions.md): the optional regridding and DuckDB helpers in `firecube.ingestor.extensions`.
+- [Extensions](extensions.md): the optional regridding helpers in `firecube.ingestor.extensions`.
 - [Zarr Metadata Revision](zarr-metadata-revision.md): the types that a plugin uses to declare a metadata-only Zarr metadata revision.
 
 ## Names Without A Reference Entry

@@ -179,7 +179,6 @@ class EngineConfig:
             Refuses inserts, duplicates, and NaT values. Use
             ``chunks delete`` first when physical chunk removal is needed.
         incremental: Reserved incremental-mode switch.
-        duckdb_persist_batches: Persist intermediate DuckDB batch data.
         upload_workers: Number of staged upload workers.
         no_progress: Disable progress logging.
         allow_empty_source: When ``True``, treat an empty source list as a
@@ -220,9 +219,6 @@ class EngineConfig:
     resume_existing: bool = False
     force_reingest: bool = False
     incremental: bool = False
-
-    # Extension Strategy (Temporary Stabilization)
-    duckdb_persist_batches: bool = False
 
     # Storage upload
     upload_workers: int = 4

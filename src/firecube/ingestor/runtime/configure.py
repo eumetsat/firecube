@@ -35,7 +35,6 @@ from collections.abc import Mapping
 from enum import Enum, auto
 from typing import Any
 
-from firecube.core.config import DATABASE_DUCKDB_KEYS
 from firecube.core.controlplane import ChunkManager
 from firecube.core.discovery import reject_legacy_input_patterns
 from firecube.core.errors import Message, Param
@@ -45,7 +44,11 @@ from firecube.ingestor.config.engine import (
     config_keys,
     is_experimental_option_key,
 )
-from firecube.ingestor.errors import ConfigurationError, RemovedConfigKeyError
+from firecube.ingestor.errors import (
+    ConfigurationError,
+    RemovedConfigKeyError,
+    removed_options_error,
+)
 from firecube.ingestor.templates.config import TemplateConfig
 from firecube.ingestor.types.config import PluginConfig
 from firecube.ingestor.types.context import (
@@ -82,7 +85,7 @@ def _refuse_execution_keys(options: Mapping[str, object], *, plugin_name: str) -
 
 
 class TierConfigurator:
-    """Splits a flat ``ctx.options`` dict into four strict options tiers.
+    """Splits a flat ``ctx.options`` dict into three strict options tiers.
 
     These are the user-facing CLI option tiers, not the storage stack
     (StorageConfig / StorageDriverConfig / StorageBinding). Storage I/O
@@ -94,14 +97,14 @@ class TierConfigurator:
         TemplateConfig — output-format settings (Zarr chunk shape, Parquet
                          partition config, …).  Present only if the ingestor
                          declares ``template_config_class``.
-        DatabaseDuckDB — global ``[database.duckdb]`` defaults owned by core
-                         (DuckDB resource settings shared across plugins).
         PluginConfig   — plugin-specific domain options (e.g. ``msg_region``,
                          ``forecast_horizons``).  Present only if the ingestor
                          declares ``plugin_config_class``.
 
     Unknown keys (not owned by any tier) raise ``ValueError`` at configure
-    time, enforcing the strict schema contract. A field of `ExecutionParams`
+    time, enforcing the strict schema contract. An undeclared ``duckdb_`` key or
+    ``parquet_partition_by`` raises ``ConfigurationError`` that names its removal. A field of
+    `ExecutionParams`
     raises ``ConfigurationError``: the context carries those. The returned `EngineConfig` holds
     ``ctx.execution`` itself, so a deprecated read of a moved field forwards to it.
 
@@ -134,12 +137,14 @@ class TierConfigurator:
             config_keys(self._template_config_class) if self._template_config_class else set()
         )
         plugin_keys = config_keys(self._plugin_config_class) if self._plugin_config_class else set()
-        duckdb_keys = set(DATABASE_DUCKDB_KEYS)
 
-        known = engine_keys | template_keys | duckdb_keys | plugin_keys | set(SYSTEM_KEYS)
+        known = engine_keys | template_keys | plugin_keys | set(SYSTEM_KEYS)
         unknown = {
             key for key in options if key not in known and not is_experimental_option_key(key)
         }
+        removed_error = removed_options_error(unknown, plugin_name=self._plugin_name)
+        if removed_error is not None:
+            raise removed_error
         if unknown:
             raise ValueError(
                 Message(

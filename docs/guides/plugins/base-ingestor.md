@@ -27,9 +27,9 @@ modules. If `GenericZarrIngestor`, `GenericParquetIngestor`, or
 runtime-managed writer instead.
 
 Optional processing extensions do not require a custom pipeline. For example,
-`DuckDbMixin` can add a managed DuckDB connection to the generic Zarr and
-Parquet templates. See [Plugin Extensions](extensions.md) before choosing
-`BaseIngestor` only to add reusable processing behavior.
+the gridding functions work with the generic Zarr and Parquet templates. See
+[Plugin Extensions](extensions.md) before choosing `BaseIngestor` only to add
+reusable processing behavior.
 
 ## Implement The Batch Boundary
 
@@ -92,14 +92,15 @@ exact result types and base-class members.
 
 ## Use Lifecycle Mixins Deliberately
 
-This guide also states lifecycle-mixin ordering explicitly, unlike the
-Generic template guides, because a custom `_process_batch()` owns its own
-batch boundary and no template wraps mixin hooks around it automatically.
+This guide states the lifecycle-mixin rule explicitly, unlike the Generic
+template guides. A custom `_process_batch()` owns its own batch boundary, and
+no template wraps mixin hooks around it.
 
-A custom `_process_batch()` owns its resource boundary. A lifecycle mixin such
-as `DuckDbMixin` is not wrapped around that method automatically; call its
-cooperative `batch_setup()` and `batch_teardown()` hooks explicitly and keep
-teardown in a `finally` block. The mixin manages processing state only. It does
+A custom `_process_batch()` owns its resource boundary. Firecube does not wrap
+the [`batch_setup`][firecube.plugin_sdk.BaseIngestor.batch_setup] and
+[`batch_teardown`][firecube.plugin_sdk.BaseIngestor.batch_teardown] hooks around
+that method. If a base class or mixin of the plugin defines these hooks, call
+them explicitly and keep teardown in a `finally` block. A mixin manages processing state only. It does
 not provide an output writer or write coordination.
 
 See [Plugin Extensions](extensions.md#custom-pipeline-lifecycle) for the call
@@ -142,7 +143,7 @@ conflict handling, partial-write cleanup, and recovery before deployment.
 ## Next Steps
 
 - **[How A Plugin Runs](../../concepts/plugin-model.md)** — see the order in which Firecube calls the hooks
-- **[Plugin Extensions](extensions.md)** — add DuckDB or gridding capabilities
+- **[Plugin Extensions](extensions.md)** — add gridding capabilities
 - **[Hooks & Lifecycle](../../reference/hooks.md)** — look up the batch and result contract
 - **[Package And Register A Plugin](contract.md)** — verify the distribution entry point
 - **[Install Your Plugin](install-a-plugin.md)** — verify discovery in the Firecube environment

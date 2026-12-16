@@ -87,6 +87,8 @@ class PipelineFailedBatchesError(FirecubeError, RuntimeError):
         run_id: The run whose batches failed.
         failed: The failed batch results, in completion order.
         not_attempted: How many batches the run halted before attempting.
+        batch_order: The planned batch ids in order.
+        output_format: The run's output format; it selects the recovery text.
 
     Attributes:
         run_id: The run whose batches failed.
@@ -104,6 +106,7 @@ class PipelineFailedBatchesError(FirecubeError, RuntimeError):
         failed: Sequence[PipelineResult],
         not_attempted: int,
         batch_order: Sequence[str] = (),
+        output_format: str = "zarr",
     ) -> None:
         self.run_id = run_id
         self.failed = tuple(failed)
@@ -114,17 +117,27 @@ class PipelineFailedBatchesError(FirecubeError, RuntimeError):
         self.first_failure = next((res.failure for res in by_batch_order if res.failure), None)
         self.not_attempted = not_attempted
         super().__init__(
-            _failed_batches_message(run_id=run_id, failed=self.failed, not_attempted=not_attempted)
+            _failed_batches_message(
+                run_id=run_id,
+                failed=self.failed,
+                not_attempted=not_attempted,
+                output_format=output_format,
+            )
         )
 
 
 def _failed_batches_message(
-    *, run_id: str, failed: Sequence[PipelineResult], not_attempted: int
+    *,
+    run_id: str,
+    failed: Sequence[PipelineResult],
+    not_attempted: int,
+    output_format: str = "zarr",
 ) -> Message:
     """Compose a failure message without promising that retry bypasses validation.
 
     Each of the first three failures contributes its `FirecubeError` message, or its
-    `error` text when the batch failed on any other exception.
+    `error` text when the batch failed on any other exception. A Parquet run takes
+    no resume or overwrite option, so its recovery text names a new target instead.
     """
     summaries: list[str] = []
     for res in failed[:3]:
@@ -140,6 +153,17 @@ def _failed_batches_message(
         if not_attempted
         else ""
     )
+    if output_format == "parquet":
+        return Message(
+            "Pipeline run {run_id!r} had {count} failed batch(es): {summary}. {halted}"
+            "Run recorded as status=failed. Recovery: resolve the batch error above, then "
+            "ingest into a fresh target; a Parquet product takes one run. Any part this run "
+            "wrote to the target stays there; remove it when it is not needed.",
+            run_id=run_id,
+            count=len(failed),
+            summary=Message.join("; ", summaries),
+            halted=halted,
+        )
     return Message(
         "Pipeline run {run_id!r} had {count} failed batch(es): {summary}. {halted}"
         "Run recorded as status=failed. Recovery: resolve the batch error above before retrying. "
@@ -923,6 +947,7 @@ class PipelineExecutor:
                     failed=failed,
                     not_attempted=len(state.batches_not_attempted),
                     batch_order=[batch.batch_id for batch in state.batches],
+                    output_format=str(ctx.output_format or ""),
                 )
             # Engine-owned, after the plugin's aggregation, so no override can drop it.
             if run_left_consolidated_image_stale(ctx, state.results):

@@ -15,9 +15,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, cast
 
-from firecube.ingestor.extensions.duck import DuckDbMixin
+import pytest
+
 from firecube.ingestor.runtime.base import BaseIngestor
 from firecube.ingestor.types.context import (
     IngestContext,
@@ -71,28 +71,22 @@ class _ParentHooks:
         self.parent_teardown_called = True
 
 
-class _DuckWithParent(DuckDbMixin, _ParentHooks):
+class _WithParent(BaseIngestor, _ParentHooks):
+    PRODUCT_NAME = "with_parent"
+    name = "with_parent"
+
     def __init__(self) -> None:
-        super().__init__()
-        self.setup_called = False
-        self.teardown_called = False
+        _ParentHooks.__init__(self)
 
-    def setup_duckdb(self, workspace=None, options=None, in_memory=True) -> None:
-        _ = (workspace, options, in_memory)
-        self.setup_called = True
-        self.con = cast(Any, object())  # satisfy DuckDbMixin.prepare_duckdb_schema(self.con, ...)
-
-    def teardown_duckdb(self) -> None:
-        self.teardown_called = True
-
-    def prepare_duckdb_schema(self, con, ctx) -> None:
-        _ = (con, ctx)
+    def _process_batch(self, batch: PipelineBatch, ctx: PluginContext) -> PipelineResult:
+        return PipelineResult(batch=batch, outputs=OutputPaths(primary=""), success=True)
 
 
-def test_duckdb_mixin_cooperatively_calls_parent_hooks():
-    ingestor = _DuckWithParent()
+@pytest.mark.contract
+def test_batch_hooks_call_a_parent_that_is_not_the_duckdb_mixin():
+    ingestor = _WithParent()
     runtime_ctx = RuntimeIngestContext.from_ingest_context(
-        IngestContext(source=".", target="out.zarr", output_format="zarr", in_memory=True),
+        IngestContext(source=".", target="out.zarr", output_format="zarr"),
         run_id="test-run",
         temp_root=Path("."),
         materializer=lambda p: Path(p),
@@ -102,7 +96,5 @@ def test_duckdb_mixin_cooperatively_calls_parent_hooks():
     ingestor.batch_setup(ctx)
     ingestor.batch_teardown(ctx)
 
-    assert ingestor.setup_called is True
-    assert ingestor.teardown_called is True
     assert ingestor.parent_setup_called is True
     assert ingestor.parent_teardown_called is True

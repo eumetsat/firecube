@@ -991,7 +991,6 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             "get_zarr_config": PluginContext,
             "output_relpath": PluginContext,
             "write_parquet": PluginContext,
-            "prepare_duckdb_schema": PluginContext,
             "slice_meta": PluginContext,
             "validation_group": PluginContext,
             "on_pipeline_start": PluginContext,
