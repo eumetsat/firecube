@@ -14,23 +14,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+from typing import Literal
 
 import pytest
+from fsspec.spec import AbstractBufferedFile, AbstractFileSystem
 
-from firecube.core.credentials import Credentials
 from firecube.core.duckdb.bridge import (
     _DUCKDB_OBSTORE_REMOTE_MESSAGE,
-    apply_duckdb_storage,
+    duckdb_filesystem,
 )
+from firecube.core.errors import ConfigurationError
 from firecube.core.product.identity import ProductIdentity
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
-from tests.helpers.rows import table_row
 
 
 def _session(uri: str, driver_config: StorageDriverConfig) -> StorageSession:
@@ -43,89 +41,45 @@ def _session(uri: str, driver_config: StorageDriverConfig) -> StorageSession:
     )
 
 
-@dataclass
-class _RecordingConnection:
-    statements: list[str] = field(default_factory=list)
+@pytest.mark.unit
+@pytest.mark.parametrize("uri", ["/tmp/d.parquet", "s3://b/d.parquet"])
+@pytest.mark.parametrize("driver", ["fsspec", "obstore"])
+def test_duckdb_filesystem_routes_by_locality_and_driver(
+    uri: str, driver: Literal["fsspec", "obstore"]
+) -> None:
+    session = _session(uri, StorageDriverConfig(driver=driver))
+    if uri.startswith("/"):
+        assert duckdb_filesystem(session) is None
+    elif driver == "obstore":
+        with pytest.raises(ConfigurationError, match=_DUCKDB_OBSTORE_REMOTE_MESSAGE):
+            duckdb_filesystem(session)
+    else:
+        assert duckdb_filesystem(session)._inner is session.fs().fsspec_instance()  # type: ignore[union-attr]
 
-    def execute(self, sql: str) -> None:
-        self.statements.append(sql)
 
+@pytest.mark.unit
+def test_duckdb_filesystem_reads_exact_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    ranges: list[int] = []
 
-def test_duckdb_storage_bridge_routing(subtests: Any, tmp_path: Path) -> None:
-    with table_row(subtests, "apply_duckdb_storage_fsspec_remote_https_vhost", tmp_path):
-        session = _session(
-            "s3://bucket/data.parquet",
-            StorageDriverConfig(
-                driver="fsspec",
-                endpoint_url="https://minio.example:9000",
-                credentials=Credentials(access_key="access", secret_key="secret"),
-                region="eu-central-1",
-                path_style=False,
-            ),
-        )
-        con = _RecordingConnection()
+    class _File(AbstractBufferedFile):
+        _fetch_range = lambda self, start, end: ranges.append(end - start) or bytes(end - start)  # noqa: E731
 
-        assert apply_duckdb_storage(con, session) is None
-        assert con.statements == [
-            "INSTALL httpfs; LOAD httpfs;",
-            "SET s3_url_style='vhost'",
-            "SET s3_endpoint='minio.example:9000'",
-            "SET s3_use_ssl=true",
-            "SET s3_region='eu-central-1'",
-            "SET s3_access_key_id='access'",
-            "SET s3_secret_access_key='secret'",
-        ]
+    class _Fs(AbstractFileSystem):
+        def _open(  # type: ignore[override]
+            self,
+            path,
+            mode="rb",
+            block_size=None,
+            autocommit=True,
+            cache_options=None,
+            **kwargs,
+        ):
+            return _File(self, path, mode, size=10_000, **kwargs)
 
-    with table_row(subtests, "apply_duckdb_storage_fsspec_remote_http_path_style", tmp_path):
-        session = _session(
-            "s3://bucket/data.parquet",
-            StorageDriverConfig(
-                driver="fsspec",
-                endpoint_url="http://minio.internal:9000",
-                path_style=True,
-            ),
-        )
-        con = _RecordingConnection()
-
-        assert apply_duckdb_storage(con, session) is None
-        assert con.statements == [
-            "INSTALL httpfs; LOAD httpfs;",
-            "SET s3_url_style='path'",
-            "SET s3_endpoint='minio.internal:9000'",
-            "SET s3_use_ssl=false",
-        ]
-
-    with table_row(subtests, "apply_duckdb_storage_fsspec_local_is_noop", tmp_path):
-        session = _session("/tmp/data.parquet", StorageDriverConfig(driver="fsspec"))
-        con = _RecordingConnection()
-
-        assert apply_duckdb_storage(con, session) is None
-        assert con.statements == []
-
-    with table_row(subtests, "apply_duckdb_storage_obstore_remote_raises", tmp_path):
-        session = _session("s3://bucket/data.parquet", StorageDriverConfig(driver="obstore"))
-
-        with pytest.raises(RuntimeError, match=_DUCKDB_OBSTORE_REMOTE_MESSAGE):
-            apply_duckdb_storage(_RecordingConnection(), session)
-
-    with table_row(subtests, "apply_duckdb_storage_obstore_local_is_noop", tmp_path):
-        session = _session("/tmp/data.parquet", StorageDriverConfig(driver="obstore"))
-        con = _RecordingConnection()
-
-        assert apply_duckdb_storage(con, session) is None
-        assert con.statements == []
-
-    with table_row(subtests, "obstore_remote_output_raises", tmp_path):
-        session = _session("/tmp/data.parquet", StorageDriverConfig(driver="obstore"))
-
-        with pytest.raises(RuntimeError, match=_DUCKDB_OBSTORE_REMOTE_MESSAGE):
-            apply_duckdb_storage(
-                _RecordingConnection(), session, output_uri="s3://bucket/out.parquet"
-            )
-
-    with table_row(subtests, "obstore_local_source_and_output_ok", tmp_path):
-        session = _session("/tmp/data.parquet", StorageDriverConfig(driver="obstore"))
-        con = _RecordingConnection()
-
-        assert apply_duckdb_storage(con, session, output_uri="/tmp/out.parquet") is None
-        assert con.statements == []
+    monkeypatch.setattr("firecube.core.filesystem.ops._build_fsspec_filesystem", lambda *_: _Fs())
+    wrapper = duckdb_filesystem(_session("s3://b/d.parquet", StorageDriverConfig(driver="fsspec")))
+    for opener in (wrapper.open, wrapper._inner.open):  # type: ignore[union-attr]
+        with opener("b/d.parquet") as f:
+            f.seek(100)
+            f.read(10)
+    assert ranges == [10, 9900]

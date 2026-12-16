@@ -104,7 +104,7 @@ def create_filesystem(binding: StorageBinding) -> Any:
 
 class StorageSession:
     def __init__(self, binding: StorageBinding) -> None:
-        """Pure constructor. No I/O. Preflight is engine-level (T15)."""
+        """Pure constructor. No I/O. Preflight is engine-level."""
         self._binding = binding
         self._filesystem: StorageFilesystem | None = None
 

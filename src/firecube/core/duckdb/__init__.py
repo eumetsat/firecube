@@ -14,14 +14,25 @@
 
 """DuckDB storage configuration and session bridge.
 
-Public imports remain stable at ``firecube.core.duckdb``.
+Import the public names from ``firecube.core.duckdb``.
 """
 
-from firecube.core.duckdb.bridge import _DUCKDB_OBSTORE_REMOTE_MESSAGE, apply_duckdb_storage
+from firecube.core.duckdb.bridge import (
+    _DUCKDB_OBSTORE_REMOTE_MESSAGE,
+    duckdb_filesystem,
+)
+from firecube.core.duckdb.connection import (
+    LOCKED_SETTINGS,
+    open_locked_connection,
+    quote_identifier,
+)
 from firecube.core.duckdb.io import DuckDBIO
 
 __all__ = [
+    "LOCKED_SETTINGS",
     "_DUCKDB_OBSTORE_REMOTE_MESSAGE",
     "DuckDBIO",
-    "apply_duckdb_storage",
+    "duckdb_filesystem",
+    "open_locked_connection",
+    "quote_identifier",
 ]

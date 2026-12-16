@@ -39,7 +39,7 @@ Patterns covered (W1.7):
                                                           (allow ``core/filesystem/`` only)
   6. ``infer_storage_options(...)`` /
      ``fsspec.utils.infer_storage_options(...)``          (allow ``core/uris.py``)
-  7. ``con.execute("SET s3_*")``                          (allow DuckDB bridge)
+  7. ``con.execute("SET s3_*")``                          (no allowlist)
   8. ``Path(<uri-like-param>)``                           (heuristic; line allowlist
                                                            plus ``# firecube: STORAGE-URI``
                                                            opt-out on the same line)
@@ -127,14 +127,7 @@ _STORE_PARAM_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
 _STORE_URI_STORAGE_OPTIONS_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
-_ALLOWED_SET_S3 = frozenset(
-    {
-        # PERMANENT: canonical DuckDB bridge implementation.
-        (_SRC_ROOT / "core" / "duckdb" / "bridge.py").resolve(),
-        # PERMANENT: shared DuckDB helpers module is the documented utility seam.
-        (_SRC_ROOT / "ingestor" / "utils" / "duckdb_utils.py").resolve(),
-    }
-)
+_ALLOWED_SET_S3: frozenset[Path] = frozenset()
 
 _ALLOWED_PATH_URI_LINES = frozenset(
     {
@@ -202,9 +195,11 @@ _PERMANENT_CREATE_FILESYSTEM_USERS = frozenset(
         "src/firecube/core/controlplane/_helpers.py",
         # PERMANENT: control-plane codec reconstructs the product-local control plane via the driver-aware factory.
         "src/firecube/core/archive/tensogram/controlplane_codec.py",
-        # PERMANENT: intake parquet-catalog discovery reconstructs a per-call read filesystem from a derived StorageBinding — legitimate read-side seam (T3.4).
+        # PERMANENT: intake parquet-catalog discovery reconstructs a per-call read
+        # filesystem from a derived StorageBinding — legitimate read-side seam.
         "src/firecube/core/intake.py",
-        # PERMANENT: scrub builds a ChunkManager filesystem from the session StorageBinding for driver-correct deletion (T3.4).
+        # PERMANENT: scrub builds a ChunkManager filesystem from the session
+        # StorageBinding for driver-correct deletion.
         "src/firecube/core/zarr/scrub.py",
         # PERMANENT: pre-write group-aware existing-cube dim verification needs read-only fs access before the write-domain StorageSession is established (cf18-compliance)
         "src/firecube/ingestor/runtime/zarr/existing_cube_check.py",
@@ -577,9 +572,9 @@ def test_no_storage_bypass_patterns() -> None:
                 and resolved not in _ALLOWED_SET_S3
             ):
                 offenders.append(
-                    f"{path}:{node.lineno}: raw DuckDB `SET s3_*` outside the "
-                    f"allowlisted bridge module — route through "
-                    f"`session.duckdb.apply(con)` instead."
+                    f"{path}:{node.lineno}: raw DuckDB `SET s3_*` — DuckDB holds no "
+                    f"credentials; read remote parquet through "
+                    f"`session.duckdb.filesystem()` instead."
                 )
 
         flagged: set[int] = set()
@@ -689,7 +684,7 @@ def _collect_open_fsspec_url_offenders(paths: list[Path]) -> list[str]:
 
 
 def test_open_fsspec_url_strict() -> None:
-    """Strict lint (T4.5): `_open_fsspec_url`/`open_fsspec_url` is banned outside adapters.
+    """Strict lint: `_open_fsspec_url`/`open_fsspec_url` is banned outside adapters.
 
     Adapter boundary: `src/firecube/core/filesystem/`, `src/firecube/core/storage/session.py`,
     plus the modules listed in `_FSSPEC_PERMANENT_ALLOWLIST` (each documented with
