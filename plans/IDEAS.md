@@ -9,6 +9,16 @@ Speculative ideas only. Items here are not accepted scope. Promote to [TODO.md](
 
 ## Ideas
 
+### A locked DuckDB connection for a plugin batch
+
+- UNDECIDED
+
+- **Goal:** The plugin context hands a plugin a locked DuckDB connection for one batch. The plugin runs SQL on its batch and closes nothing itself.
+- **Today:** No plugin has DuckDB. The decision of 2026-12-14 removed `DuckDbMixin` and its `duckdb_*` options, because their connections ran with no lock-down. `open_locked_connection` in `src/firecube/core/duckdb/connection.py` is the one way to open a connection, and only `parquet consolidate` calls it.
+- **What the mixin offered:** A connection in memory or backed by a file in the run workspace. Settings for the memory limit, the threads and the temporary directory size. A hook, `prepare_duckdb_schema`, that created the schema when a batch started. One connection for each worker thread, closed when the batch ended.
+- **Open questions:** The lock-down allows only the paths that the caller names, so the context must name the files of a batch. A file-backed database needs a path inside the allow-list. A schema hook runs plugin SQL, which the lock-down does not make safe against the plugin itself. The settings need a typed route, which the removed `[database.duckdb]` section never had.
+- **What would promote it:** A named plugin that needs SQL on a batch. A decision on the paths that the plugin may read and write.
+
 ### Dependency-aware control-plane metadata
 
 - UNDECIDED

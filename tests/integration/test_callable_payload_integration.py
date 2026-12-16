@@ -17,7 +17,7 @@
 Drives ``callable_payload_test_plugin.CallablePayloadSafeIngestor`` through the
 public ``firecube ingest`` CLI and asserts the on-disk Zarr store reflects the
 values returned by the plugin's callables — proving that the dispatch layer
-introduced in T2 resolves both ``kind="region"`` and ``kind="static"`` callable
+resolves both ``kind="region"`` and ``kind="static"`` callable
 payloads correctly on the real ingest path (not just via unit stubs).
 
 Placement rationale: the fixture package under

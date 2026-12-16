@@ -46,7 +46,7 @@ def _make_binding(
     ids=["anon_true", "anon_false", "anon_none"],
 )
 def test_roundtrip_preserves_anonymous(anonymous):
-    """storage_config_from_binding must preserve anonymous (Finding 1 fix)."""
+    """storage_config_from_binding must preserve anonymous."""
     cfg = StorageConfig(storage_type="s3", anonymous=anonymous)
     binding = _make_binding(cfg)
     rebuilt = storage_config_from_binding(binding)
@@ -105,7 +105,7 @@ def test_roundtrip_preserves_storage_driver(storage_driver):
 
 @pytest.mark.unit
 def test_roundtrip_anonymous_with_local_storage_type():
-    """Finding 2a fix: anonymous must survive even when storage_type='local'.
+    """Anonymous must survive even when storage_type='local'.
 
     StorageDriverConfig.from_storage_config no longer gates anonymous on storage_type.
     """

@@ -253,7 +253,7 @@ def test_mismatch_target_and_storage_type_is_rejected(
     storage_type: str,
     expected_substrings: list[str],
 ) -> None:
-    """Regression guard for commit dda65ab: CLI rejects incoherent target URI scheme + --storage-type combinations at config-validation time (no I/O), with an informative error covering scheme and storage-type names (or the unsupported-scheme phrasing)."""
+    """Regression guard: CLI rejects incoherent target URI scheme + --storage-type combinations at config-validation time (no I/O), with an informative error covering scheme and storage-type names (or the unsupported-scheme phrasing)."""
     args = [
         *_base_args(tmp_path),
         "--target",
@@ -438,3 +438,24 @@ def test_zarr_commands_hand_the_cli_write_mode_to_the_plugin_context(
     result = CliRunner().invoke(cli, argv)
 
     assert result.exit_code == 0 and seen == ["direct"], result.output
+
+
+@pytest.mark.parametrize(
+    "option, must_say",
+    [
+        ("duckdb_threads=2", "duckdb_threads"),
+        ("parquet_partition_by=x", "parquet_partition_by"),
+    ],
+)
+def test_cli_refuses_removed_option_with_the_removal_message(
+    tmp_path: Path, option: str, must_say: str
+) -> None:
+    result = CliRunner().invoke(cli, [*_required_args(tmp_path), "--option", option])
+
+    assert result.exit_code == 2, result.output
+    text = " ".join(result.output.split())
+    assert "removed" in text
+    assert must_say in text
+    if option.startswith("duckdb_"):
+        assert "DuckDB extension of plugins" in text
+    assert not (tmp_path / "qa.zarr").exists()

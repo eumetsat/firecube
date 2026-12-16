@@ -81,8 +81,8 @@ def _find_state_array(store: Any) -> Any:
 def test_e2e_time_dim_plugin_ingest_and_readback(tmp_path: Path) -> None:
     """Full E2E: ingest with cf_time_dim plugin, read back, validate CF attrs.
 
-    Confirms T3 (plugin declares time_dim_name='time') and T12 (state array
-    dimension_names follow the configured dim) hold end-to-end.
+    Confirms the plugin declares time_dim_name='time' and the state array
+    dimension_names follow the configured dim, end-to-end.
     """
     target = tmp_path / "e2e_time.zarr"
     source = tmp_path / "empty_source"

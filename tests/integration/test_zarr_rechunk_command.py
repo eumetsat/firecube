@@ -860,7 +860,7 @@ def test_rechunk_recodec_reads_the_inner_chunk_of_a_source_with_a_trailing_codec
     src, dst = _trailing_codec_cube(tmp_path), tmp_path / "t.zarr"
     _rechunk(src, dst, "--codec zstd:level=3 --workers 1")
     assert _inner_and_shard(dst) == ((2, 2), (4, 4))
-    # Decision of the B1 repair, which the maintainer may reverse: --codec replaces the whole chain.
+    # Decision, which the maintainer may reverse: --codec replaces the whole chain.
     chain = _v3_meta(dst).codecs
     assert len(chain) == 1 and isinstance(chain[0], ShardingCodec)
     assert chain[0].codecs == (BytesCodec(endian="little"), ZstdCodec(level=3))

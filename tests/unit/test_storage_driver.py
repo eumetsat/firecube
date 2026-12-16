@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Storage driver plumbing tests (wave-6 / T22 migration off S3Storage).
+"""Storage driver plumbing tests.
 
 Driver selection lives on ``StorageDriverConfig.driver`` and is exposed via
 ``StorageSession.driver``.

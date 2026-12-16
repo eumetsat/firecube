@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Slot-range types and helpers for parallel ingestion (Phase 3)."""
+"""Slot-range types and helpers for parallel ingestion."""
 
 from __future__ import annotations
 

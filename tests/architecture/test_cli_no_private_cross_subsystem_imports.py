@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RF-12: CLI must not import underscore-prefixed names from cross-subsystem modules."""
+"""CLI must not import underscore-prefixed names from cross-subsystem modules."""
 
 from __future__ import annotations
 
@@ -70,7 +70,7 @@ def _find_violations(path: Path) -> list[_Violation]:
 
 @pytest.mark.architecture
 def test_no_cli_private_cross_subsystem_imports() -> None:
-    """RF-12: CLI modules must use public names for non-CLI imports."""
+    """CLI modules must use public names for non-CLI imports."""
     assert _CLI_ROOT.is_dir(), f"expected CLI root at {_CLI_ROOT}"
 
     violations = [
@@ -92,6 +92,6 @@ def test_no_cli_private_cross_subsystem_imports() -> None:
             )
 
         pytest.fail(
-            "RF-12 violation: CLI modules cannot import underscore-prefixed names "
+            "Violation: CLI modules cannot import underscore-prefixed names "
             "from cross-subsystem modules.\n" + "\n".join(messages)
         )

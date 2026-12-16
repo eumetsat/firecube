@@ -21,7 +21,7 @@ appear in serialized artifacts emitted by:
   3. Ledger and checkpoint files under ``.firecube/`` (after ``write_checkpoint``)
   4. Telemetry ``emit()`` calls captured during a ``complete_output`` cycle
 
-After flat-uri T17/T19, credentials live on ``StorageBinding.driver.credentials``
+Credentials live on ``StorageBinding.driver.credentials``
 and runtime context exposes storage exclusively via ``IngestContext.storage.output``
 (a ``StorageSession``). The control-plane ``"key"`` field is structural and must
 not be redacted globally (see ``src/firecube/core/controlplane/repo.py``).

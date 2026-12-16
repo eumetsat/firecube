@@ -27,7 +27,7 @@ from tests.helpers.rows import table_row
 
 
 class TestParseUriStrictness:
-    """T1: parse_uri raises ValueError on malformed URIs, accepts valid ones."""
+    """parse_uri raises ValueError on malformed URIs, accepts valid ones."""
 
     def test_raises_on_malformed(self, subtests, tmp_path):
         for row_id, uri in [
@@ -58,7 +58,7 @@ class TestParseUriStrictness:
 
 
 class TestEnsureProductUri:
-    """T2: ensure_product_uri uses parsed path segments, not substring matching."""
+    """ensure_product_uri uses parsed path segments, not substring matching."""
 
     def test_ensure_product_uri(self, subtests, tmp_path):
         for row_id, base, product, expected in [
@@ -76,7 +76,7 @@ class TestEnsureProductUri:
 
 
 class TestIsRemoteTarget:
-    """T1: is_remote_target returns True for cloud protocols, False for local."""
+    """is_remote_target returns True for cloud protocols, False for local."""
 
     def test_is_remote_target(self, subtests, tmp_path):
         for row_id, uri, remote in [
@@ -90,7 +90,7 @@ class TestIsRemoteTarget:
 
 
 class TestStorageUriAuthorityRequirement:
-    """T6: StorageUri fails fast when S3 authority is missing."""
+    """StorageUri fails fast when S3 authority is missing."""
 
     def test_parse_requires_s3_authority(self):
         with pytest.raises(ValueError, match="authority"):
@@ -98,7 +98,7 @@ class TestStorageUriAuthorityRequirement:
 
 
 class TestNoStorageTypeRouting:
-    """T7: engine.py must not contain storage_type == 's3'/'local' routing."""
+    """engine.py must not contain storage_type == 's3'/'local' routing."""
 
     def test_no_storage_type_routing_in_engine(self):
         engine_path = (
@@ -154,7 +154,7 @@ class TestNoStorageTypeRouting:
 
 
 class TestIngestContextSourceType:
-    """T9/T10: IngestContext.source must be str, not Path."""
+    """IngestContext.source must be str, not Path."""
 
     def test_ingest_context_source_is_str(self):
         from firecube.ingestor.types.context import IngestContext
@@ -164,7 +164,7 @@ class TestIngestContextSourceType:
 
 
 class TestDiscoverInputFiles:
-    """T11: discover_input_files accepts str and Path, returns list[str]."""
+    """discover_input_files accepts str and Path, returns list[str]."""
 
     @pytest.mark.parametrize("as_path", [False, True], ids=["str", "path"])
     def test_accepts_str_and_path_with_exact_suffix_filtering(self, tmp_path, as_path: bool):

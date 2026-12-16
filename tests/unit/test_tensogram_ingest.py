@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Unit tests for Phase 2 — GenericTensogramIngestor and TensogramWriteStrategy."""
+"""Unit tests for GenericTensogramIngestor and TensogramWriteStrategy."""
 
 from __future__ import annotations
 

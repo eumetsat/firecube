@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""End-to-end wiring tests for Phase 1 custom compression codecs (issue #25).
+"""End-to-end wiring tests for custom compression codecs.
 
 Verifies that :func:`write_dataset_to_zarr` correctly threads the
 ``zarr_codecs`` kwarg through :func:`_build_zarr_encoding` and

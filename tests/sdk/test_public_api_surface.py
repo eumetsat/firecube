@@ -20,7 +20,7 @@ Removed (must NOT be re-exported):
   (adapter boundary), ``fs_kwargs_for_uri`` → ``firecube.core.filesystem``,
   ``RegionZarrWriter`` → ``firecube.core.zarr.region_writer``.
 * ``firecube.ingestor.api``: ``CoverageTracker`` → ``firecube.ingestor.runtime.coverage``,
-  ``ScratchManager`` → module deleted (was at ``firecube.ingestor.runtime.scratch``; see DONE.md for this plan's rationale).
+  ``ScratchManager`` → module deleted (was at ``firecube.ingestor.runtime.scratch``).
 """
 
 from __future__ import annotations
@@ -278,3 +278,13 @@ def test_core_api_name_stays_importable_as_its_definition(name: str, defining_mo
         f"`from {door} import {name}` must return the object defined in {defining_module}."
     )
     assert name in module.__all__, f"`{door}.__all__` must list {name!r}."
+
+
+def test_duckdb_mixin_and_its_modules_are_gone() -> None:
+    import firecube.ingestor.extensions as extensions
+
+    assert not hasattr(extensions, "DuckDbMixin")
+    assert "DuckDbMixin" not in getattr(extensions, "__all__", ())
+    for module in ("firecube.ingestor.extensions.duck", "firecube.ingestor.utils.duckdb_utils"):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(module)

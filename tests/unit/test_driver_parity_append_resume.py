@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Driver-parity tests for AppendResumeService timestamp-state initialization (T4.3).
+"""Driver-parity tests for AppendResumeService timestamp-state initialization.
 
 The append-resume path used to call ``ensure_timestamp_state_array`` with only
 ``storage_options=...``, which falls into the legacy raw-fsspec branch in
@@ -20,7 +20,7 @@ The append-resume path used to call ``ensure_timestamp_state_array`` with only
 and silently downgraded obstore deployments to fsspec — violating the
 "one driver everywhere" invariant in AGENTS.md.
 
-After T4.3 the engine derives ``storage_config`` from the active
+The engine derives ``storage_config`` from the active
 ``StorageSession`` and forwards it through ``AppendTimestampState.ensure_existing``
 so ``ensure_timestamp_state_array`` routes through the driver-aware
 ``_session_zarr_store`` branch. These tests assert that contract.

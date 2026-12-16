@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""T11: template-produced PipelineResult metrics/outputs stay typed."""
+"""Template-produced PipelineResult metrics/outputs stay typed."""
 
 from __future__ import annotations
 

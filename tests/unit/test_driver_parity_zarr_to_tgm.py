@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Driver-parity tests for tensogram conversion (T4.2).
+"""Driver-parity tests for tensogram conversion.
 
 Asserts that ``extract_zarr_array_metadata`` and ``zarr_to_tgm`` route
 metadata reads through the session's typed filesystem instead of the

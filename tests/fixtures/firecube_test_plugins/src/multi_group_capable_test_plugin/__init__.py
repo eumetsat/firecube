@@ -38,7 +38,7 @@ PRODUCT_NAME = "multi_group_capable_test_product"
 
 @register_ingestor("multi_group_capable_test_plugin")
 class MultiGroupCapableTestIngestor(DirectZarrIngestor):
-    """Test fixture: 2 writable groups with heterogeneous chunks for Phase 3.1 testing.
+    """Test fixture: 2 writable groups with heterogeneous chunks for slot-range testing.
 
     group_a: primary=(100,10), calibration=(50,4) - heterogeneous chunks WITHIN group
     group_b: primary=(50,5) - different chunks ACROSS groups vs group_a

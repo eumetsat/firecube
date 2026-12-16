@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Migration tests for CLI bridge consumers (T14 + T16)."""
+"""Migration tests for CLI bridge consumers."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from firecube.core.config import StorageConfig
 
 class TestBaseUriFromStorageConfig:
     """Behavior preservation: ``_base_uri_from_storage_config`` produces equivalent
-    URIs to the pre-T14 getattr-based implementation, via the identity seam."""
+    URIs to the earlier getattr-based implementation, via the identity seam."""
 
     def test_s3_with_bucket(self) -> None:
         from firecube.cli.chunks._manager import _base_uri_from_storage_config

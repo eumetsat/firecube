@@ -532,7 +532,7 @@ class RunInfo:
     slot_range: tuple[int, int] | None = None
     """Half-open slot range [start, end) for parallel ingestion pods.
 
-    None for single-pod (Phase 2 and pre-Phase-3) runs.
+    None for single-pod runs.
     """
     slot_group: str | None = None
     timestamps_skipped: int = 0

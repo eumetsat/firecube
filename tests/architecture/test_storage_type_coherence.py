@@ -53,7 +53,7 @@ from firecube.core.storage.uri import SUPPORTED_PROTOCOLS, StorageUri
 # ``StorageUri``. ``local`` is a CLI-level label (file:// or memory://);
 # we test against ``file`` because that is what the filesystem factory uses
 # for on-disk targets. ``az`` deliberately maps to ``"az"`` to demonstrate the
-# cross-layer incoherence pre-T22 ("az" is NOT in SUPPORTED_PROTOCOLS).
+# cross-layer incoherence ("az" is NOT in SUPPORTED_PROTOCOLS).
 _STORAGE_TYPE_TO_URI_PROTOCOL: dict[str, str] = {
     "local": "file",
     "s3": "s3",
@@ -106,9 +106,9 @@ def moto_s3_bucket(moto_s3_endpoint: str) -> Iterator[Any]:
 def test_cli_choices_equal_storage_config_validate_accepted_types() -> None:
     """CLI ``_VALID_STORAGE_TYPES`` MUST match the set ``StorageConfig.validate()`` accepts.
 
-    Before T22 this fails: the CLI advertises ``{"local", "s3", "gs", "az"}``
-    while ``StorageConfig.validate()`` only accepts ``{"local", "s3"}``. After
-    T22 the CLI surface narrows to ``{"local", "s3"}`` and the two layers agree.
+    This fails when the CLI advertises ``{"local", "s3", "gs", "az"}`` while
+    ``StorageConfig.validate()`` only accepts ``{"local", "s3"}``. The CLI
+    surface is narrowed to ``{"local", "s3"}`` so the two layers agree.
     """
     cli_choices = set(IngestCommandConfig._VALID_STORAGE_TYPES)
 
@@ -128,7 +128,7 @@ def test_cli_choices_equal_storage_config_validate_accepted_types() -> None:
     assert cli_choices == accepted_by_storage_config, (
         "CLI _VALID_STORAGE_TYPES diverges from StorageConfig.validate()-accepted set: "
         f"CLI={sorted(cli_choices)}, StorageConfig={sorted(accepted_by_storage_config)}. "
-        "Either narrow the CLI choices (T22) or extend StorageConfig.validate() to match."
+        "Either narrow the CLI choices or extend StorageConfig.validate() to match."
     )
 
 
@@ -146,7 +146,7 @@ def test_storage_uri_protocols_superset_of_cli_choices() -> None:
     assert not unmapped, (
         f"CLI storage_type(s) {sorted(unmapped)!r} map to URI protocols outside "
         f"StorageUri.SUPPORTED_PROTOCOLS={sorted(SUPPORTED_PROTOCOLS)}. "
-        "Either add the protocol or remove the CLI choice (T22 removes 'az')."
+        "Either add the protocol or remove the CLI choice."
     )
 
 
@@ -163,9 +163,9 @@ def test_create_filesystem_supports_all_cli_choices(
     """``create_filesystem()`` must succeed for every CLI-advertised storage_type.
 
     Parametrization tracks ``_VALID_STORAGE_TYPES`` so the test surface narrows
-    automatically when T22 lands. Pre-T22, ``gs``/``az`` raise because they
-    have no concrete backend / URI parser entry; post-T22 only ``local``/``s3``
-    remain and both succeed end-to-end (local via tmp_path, s3 via moto).
+    automatically when the CLI drops a type. ``gs``/``az`` raise because they
+    have no concrete backend / URI parser entry; with only ``local``/``s3``
+    advertised, both succeed end-to-end (local via tmp_path, s3 via moto).
     """
     if storage_type == "local":
         uri = StorageUri.from_local_path(tmp_path / "product.zarr")
@@ -184,8 +184,9 @@ def test_create_filesystem_supports_all_cli_choices(
         )
     else:
         # gs / az: no implementation. Construct a URI with the advertised
-        # protocol and let the factory raise loudly. Pre-T22 this is expected
-        # to fail; post-T22 these cases vanish from the parametrize matrix.
+        # protocol and let the factory raise loudly. This is expected to fail
+        # and these cases vanish from the parametrize matrix once the CLI
+        # stops advertising them.
         protocol = _STORAGE_TYPE_TO_URI_PROTOCOL[storage_type]
         uri = StorageUri(protocol=protocol, authority="example-bucket", path="/data/product.zarr")
         driver_config = StorageDriverConfig(driver="fsspec")

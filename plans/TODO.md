@@ -247,10 +247,45 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** The key passes strict validation but changes no output.
 **Done when.** The field is implemented, or deleted together with its default test in `tests/unit/test_tensogram_ingest.py`.
 
-### Parquet template fields that change no output
-**What.** `ParquetTemplateConfig` in `src/firecube/ingestor/templates/config.py` declares `parquet_partition_by` and `parquet_row_group_size`, and `GenericParquetIngestor.write_parquet` applies neither.
-**Why.** Both keys pass strict validation and have no effect on the persisted output.
-**Done when.** `parquet_row_group_size` is applied and checked from real Parquet metadata (local and remote driver), `parquet_partition_by` is removed from the accepted config until a dataset layout exists, and `docs/reference/config.md` and `docs/reference/templates.md` match.
+### A Parquet span names no file, and `delete-span` deletes none
+**What.** The span of a Parquet batch holds no file name (`src/firecube/ingestor/templates/generic.py`). `chunks delete-span` on the CLI opens every product as Zarr (`src/firecube/cli/chunks/`), so on a Parquet product it exits 0 and deletes nothing. Only the Python door refuses (`ProductChunks.delete_span` in `src/firecube/_api/chunks.py`).
+**Why.** A span cannot be traced to its parts, and the CLI gives no refusal.
+**Done when.** A span of a Parquet batch names its files, and `delete-span` deletes exactly those files. A CLI test shows the command on a Parquet product.
+
+### The format of a product is not recorded in `product.json`
+**What.** `product.json` holds no format. `snapshot take` on a Parquet directory exits 0 and prints `Documents: 0`, and `release create` and `archive create` exit 1 with "No Zarr v3 root metadata found". See "snapshot take accepts a Parquet directory, release create and archive create refuse it" below. The files are `src/firecube/core/controlplane/product_label.py` and `manager.py`.
+**Why.** A command cannot refuse a product of the wrong format when the product does not say its format.
+**Done when.** `product.json` records the format, and `snapshot take`, `archive create` and `release create` refuse a Parquet product with one message and exit code.
+
+### `rows_processed`, `rows_ingested` and `PipelineResult.output_format` are not written
+**What.** No template writes `rows_processed` or `rows_ingested` of `ResultMetrics` (`src/firecube/ingestor/types/result_metrics.py`), so `extract_rows_processed` in `src/firecube/ingestor/runtime/telemetry.py` returns 0 for every batch. Nothing reads `PipelineResult.output_format` (`src/firecube/ingestor/types/context.py`).
+**Why.** The metric `firecube_rows_processed_total` stays at 0, and the field suggests a value it does not carry.
+**Done when.** Each template writes the row counts of a batch, or the fields are removed, and a test reads the metric after a Parquet run.
+
+### The listing of a glob target and the escape of a trailing `*`
+**What.** `_glob_matches` in `src/firecube/_api/parquet.py` lists the whole parent recursively, so `s3://bucket/one*` lists the bucket. A target that ends in `*` is read as a glob, and a directory name that ends in `*` is not escaped.
+**Why.** 29 objects were listed for 2 matches (measured, 2026-12-14).
+**Done when.** The listing is scoped to the prefix, or a decision keeps it and records the cost.
+
+### The untracked fixture `tests/fixtures/stores/branch-layout`
+**What.** `git ls-files tests/fixtures/stores` lists no `branch-layout`. The directory exists, ignored, in the main checkout only. Five tests fail in every other checkout: two cases of `test_failed_listing_of_a_marker_prefix_never_leaves_the_store_upgraded` in `tests/integration/test_active_run_markers.py`, `test_compact_rebuild_on_a_store_of_the_old_layout_upgrades_it_and_changes_nothing_else` in `tests/unit/test_cli_chunks_snapshots.py`, and two tests of `tests/unit/test_controlplane_ledger.py`.
+**Why.** A clean clone fails the fast lane.
+**Done when.** The fixture is tracked or built by `tests/fixtures/stores/build_store.py`, and the fast lane passes in a clean clone.
+
+### Open findings in the DuckDB and Parquet code
+**What.** Nine items stay open.
+
+1. An S3 prefix named `*.parquet` fails in `_ReadThroughFilesystem.modified` (`src/firecube/core/duckdb/bridge.py`) with `IsADirectoryError`.
+2. The `obstore` driver with a single local Parquet file fails at the product label with "Not a directory (os error 20)" (`src/firecube/core/controlplane/product_label.py`).
+3. `src/firecube/cli/catalog.py` still says in the help of `--output`: "s3:// accepted but runtime support coming later".
+4. The remote branch of `replace_atomic` in `src/firecube/core/filesystem/fsspec_backend.py` still commits on an exception, as `write_atomic` did. The docstring of `FsspecAtomicWriter` says "single conditional PutObject on close", which holds only below the block size.
+5. `parquet consolidate` relies on DuckDB 2.0.1 resolving a link before its allow-list check. The behaviour is measured and documented nowhere but the docstring of `_link_inputs` in `src/firecube/_api/parquet.py`.
+6. An output inside a local product stays readable through the allowance of the product directory, despite its exclusion from the bound list of inputs.
+7. The `obstore` driver reports an empty local directory named `x.parquet` as missing.
+8. The docstring of `on_pipeline_start` in `src/firecube/ingestor/runtime/base.py` says "persistent DuckDB schema". The bandit comment in `pyproject.toml` names `ingestor/utils/duckdb_utils.py` and `_quote_ident()`, which no longer exist. `docs/guides/plugins/extensions.md` keeps bare public names without links. `plans/DESIGN.md` and `plans/DONE.md` keep semicolons that the sentence check flags.
+9. Weak tests. Five `pytest.raises` blocks of `tests/unit/test_duckdb_connection.py` have no `match`. No test covers the glob boundary (a `one*` target reads only its matches and refuses siblings, local and S3) or a symlinked product. No test asserts the ordered trace of the lock-down or guards a second `duckdb.connect`. `tests/unit/test_tier_configurator.py` has no competing plugin section and carries the marker `unit` while it writes files. `tests/unit/test_duckdb_bridge.py` has an unneeded `type: ignore[override]`. `tests/cli/test_parquet_validate_contract.py` names a test `before_sql`.
+
+**Done when.** Each item is fixed or deleted with a reason, and the entry is removed.
 
 ### Parquet slice identity and replay
 **What.** `GenericParquetIngestor` accepts a fresh target only, and `tests/integration/test_parquet_target_safety.py` covers the guard. Resume and force-reingest need a stable, plugin-declared logical slice identity independent of batching and temporary paths.
@@ -1510,10 +1545,30 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** The advice names the wrong option.
 **Done when.** The sentence names the option that was checked and the pinned tests carry the new text.
 
-### The `[database.duckdb]` options have no typed route to `DuckDbMixin`
-**What.** `get_plugin_defaults` in `src/firecube/core/config.py` does not merge `[database.duckdb]`, `TierConfigurator` allowlists the `duckdb_*` keys only when they already sit in `ctx.options`, and `_enumerate_all_valid_keys` in `src/firecube/cli/_typed_options.py` omits them.
-**Why.** `--show-options` hides the keys and typed `--option` rejects them, so `DuckDbMixin` has no coherent public route for its resource settings.
-**Done when.** Config-file and `--option` values reach `DuckDbMixin` typed, `--show-options` lists the keys only for plugins with the DuckDB capability, other plugins reject them, and the configuration docs describe the same surface.
+### The fsspec S3 instance has a pool of 10 connections
+**What.** `src/firecube/core/filesystem/fsspec_backend.py` builds the S3 instance with `fsspec.filesystem("s3", ...)`. It sets no `max_pool_connections`. The botocore default is 10 connections. DuckDB reads remote Parquet through this instance. The reads stay near 10 requests in flight.
+**Why.** Measured on 2026-12-14 with a `COPY` benchmark against a local S3 emulator behind a delay proxy: 500 small parts, 40 ms added to each request. The `COPY` took 2.59 s at a pool of 10 and 1.37 s at a pool of 64. The same read through httpfs took 1.17 s. Without added latency the three times differ by less than 0.2 s.
+**Done when.** The pool size is a decided, configurable setting of the instance, and a measurement on the 500-part case shows the time at the chosen size.
+
+### Plain opens of the fsspec S3 instance read ahead 50 MiB
+**What.** The s3fs default is the `readahead` cache with a 50 MiB block. The instance in `src/firecube/core/filesystem/fsspec_backend.py` keeps it, so every plain `open` reads the bytes it needs plus up to 50 MiB. Only the DuckDB wrapper opens with `cache_type="none"`.
+**Why.** Measured on 2026-12-14, one read of 2 MiB became a ranged GET of 54.5 MB. A consolidation of 20 parts of 28.5 MB moved 4,579 MB for 570 MB of data. Other reads that open without arguments, such as `verify-read`, pay the same cost.
+**Done when.** A decision names the cache and the block size of plain opens. A measurement shows the bytes of one read at an offset.
+
+### The `--in-memory` flag of `ingest` does nothing
+**What.** `--in-memory` of `firecube ingest` ("use in-memory DuckDB") configured the DuckDB of `DuckDbMixin`, which is removed. The flag does nothing. The flag, `IngestContext.in_memory`, `PluginContext.in_memory` and the `in_memory` argument of the Python API are to be removed.
+**Why.** A flag that does nothing misleads whoever passes it.
+**Done when.** The four names are gone and the flag has a rename hint in `src/firecube/cli/_rename_hints.py`. `CHANGELOG.md` lists the removal under `Removed`.
+
+### Bandit skips `B608` for the whole project
+**What.** `pyproject.toml` skips bandit's `B608` (SQL built from strings) with the comment that the SQL is safe by construction. Every DuckDB statement now binds the values that vary, and the consolidation `COPY` statement binds every value, the codec included.
+**Why.** The skip hides a new string-built statement from the scanner.
+**Done when.** The skip is removed, and each remaining finding is fixed or carries an inline `# nosec B608` with its reason.
+
+### DuckDB 2.0 reserves a large address space
+**What.** A process that imported Firecube reserved 7.3 GB of address space after a trivial DuckDB query with DuckDB 2.0.1, against 1.1 GB with 1.5.5. Under `ulimit -v 12000000` the process aborted. `MALLOC_ARENA_MAX=2` brought it to 1.0 GB.
+**Why.** An Argo or Kubeflow container with an address-space limit can fail on the first DuckDB call. The cause is inferred to be the glibc arenas.
+**Done when.** A run of `parquet consolidate` under a `ulimit -v` is measured, and the operations docs state the limit that works, or the cause is removed.
 
 ### The finding order of `advise compliance --profile cf-18` changes between runs
 **What.** `validate_cf18` in `src/firecube/core/cf/validator.py` appends the findings of each check in the order of the dataset variables, and `src/firecube/core/cf/report.py` does not sort them. On a throwaway cube of eight variables, four runs of `firecube advise compliance --profile cf-18 -f json` gave four different outputs: the `CF010` findings named `v3, v4, v7, v2, ...` in one run and `v4, v2, v3, v7, ...` in the next.
@@ -1725,11 +1780,6 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **What.** `ChunkManager.time_coverage_summary` in `src/firecube/core/controlplane/manager.py` and `read_run_segment` in `src/firecube/core/controlplane/_wal_reader.py` have no caller in `src/`. `tests/unit/test_chunk_manager.py` and `tests/integration/test_force_reingest_state.py` call `time_coverage_summary`.
 **Why.** Dead code keeps tests that pin it.
 **Done when.** Both methods and their tests are removed.
-
-### Plan-style labels remain in tests
-**What.** Five tests still carry task labels that the gate `tests/architecture/test_no_planning_notation_leaks.py` does not catch: `tests/architecture/test_storage_redaction.py`, `tests/integration/test_phase2_behavior_preserved.py`, `tests/unit/test_resume_guard_enforce_op_counts.py`, `tests/unit/test_chunk_manager.py` and `tests/unit/test_controlplane_checkpoint.py`.
-**Why.** A reader meets labels that name nothing in the repository.
-**Done when.** The labels are gone and the gate flags each of these forms.
 
 ### A docstring names a class that no longer exists
 **What.** The docstring in `tests/architecture/test_cli_boundary.py` names `ClaimService._claim_path_for`. The class is `FilesystemClaimService` in `src/firecube/core/controlplane/claims.py`.

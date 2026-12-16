@@ -14,11 +14,11 @@
 
 """Verify that slot_range and slot_group survive run-terminal recording.
 
-T4: extend ``record_run_terminal`` across the three control-plane facade layers
-so explicit slot kwargs are threaded down to ``_writer`` / ``_build_run_record``
-and end up in the rewritten ``run.json``. Prior to this fix, the terminal record
-relied entirely on resumed metadata; callers that override slot fields (or
-recover from a torn ``run.json``) silently lost them.
+``record_run_terminal`` threads explicit slot kwargs through the three
+control-plane facade layers down to ``_writer`` / ``_build_run_record``, and
+they end up in the rewritten ``run.json``. The terminal record must not rely
+entirely on resumed metadata; callers that override slot fields (or recover
+from a torn ``run.json``) must not lose them.
 """
 
 from __future__ import annotations

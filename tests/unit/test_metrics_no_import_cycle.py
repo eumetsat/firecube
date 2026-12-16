@@ -20,7 +20,7 @@ Dual-probe: catches the regression from both entry directions — filesystem-fir
 fails when filesystem is loaded before metrics, and metrics-first fails when
 metrics is loaded before filesystem.
 
-History: commit beaef0a introduced a module-level controlplane import
+History: a module-level controlplane import
 (``from firecube.core.controlplane.types import IndexEnsuredEvent``) that
 closed an 8-hop cycle through filesystem.instrumentation. The fix moved that
 import inside the function body (lazy) and moved annotation-only symbols under

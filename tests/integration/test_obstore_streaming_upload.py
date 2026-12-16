@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RED test: proves obstore upload loads full file into memory (Path.read_bytes bug).
+"""Obstore upload must stream, not load the full file into memory (``Path.read_bytes``).
 
 A 256 MiB synthetic file upload through ``ObstoreFilesystem.multipart_upload``
 must satisfy four properties:
@@ -33,7 +33,7 @@ On the current buggy implementation
   * Assertion 3 fails — ``store.put`` is called with ``bytes`` and no
     ``use_multipart`` kwarg.
 
-After T19 (streaming fix) all four assertions pass.
+With a streaming upload all four assertions pass.
 
 The upload + tracemalloc measurement runs inside a fresh ``python -c``
 subprocess so the peak-allocation baseline is not polluted by allocations
@@ -78,9 +78,9 @@ _FILE_SIZE_BYTES = _CHUNK_SIZE_BYTES * _NUM_CHUNKS
 # Calibrated 2026-05-22: subprocess-isolated peak for a 256 MiB upload is
 # ~2.6 KiB across 5 deterministic runs — obstore streams the file in Rust, so
 # Python tracemalloc only sees small wrapper allocations. Budget kept at 64 MiB
-# (review ceiling: 96 MiB) as a generous regression guard well below the
+# (ceiling: 96 MiB) as a generous regression guard well below the
 # Path.read_bytes()-style leak it must catch. tracemalloc.reset_peak() was
-# removed from production in fix(filesystem): bf03eeb; subprocess isolation
+# removed from production; subprocess isolation
 # (see ``_SUBPROCESS_SCRIPT`` below) now provides a clean per-run baseline.
 _MEMORY_BUDGET_BYTES = 64 * _MIB
 _LARGE_BYTESIO_THRESHOLD_BYTES = _MIB

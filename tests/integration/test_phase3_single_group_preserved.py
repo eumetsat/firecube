@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""T9: Phase 3 single-group plugin behavior regression tests.
+"""Single-group plugin behavior regression tests.
 
 Verifies that a single-group capable plugin works correctly with slot-range
 flags, both with and without an explicit --slot-group, and that an incorrect

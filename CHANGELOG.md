@@ -7,6 +7,75 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- Firecube requires `duckdb>=2.0.1,<3`. If your environment pins DuckDB 1.x,
+  move the pin to 2.x.
+- `firecube parquet consolidate` marks a column without nulls as NOT NULL in
+  the output schema. Accept both forms when you compare schemas.
+- `firecube parquet consolidate` reads every `.parquet` file below the product
+  root, subdirectories of groups included, in sorted order. It read only the
+  files directly in the root. The output of a product with groups grows.
+- `firecube parquet consolidate` refuses a remote `--output` and a remote
+  product directory whose path holds `*`, `?` or `[`. It creates the parent
+  directory of a local output. Write the output to a local path.
+- `ParquetConsolidation.source` holds the product URI, not the path or glob
+  that the query read.
+- `firecube parquet validate` parses the footer of each file and fails a file
+  with a broken footer with the reason "Footer does not parse". It passed such
+  a file before. It raises a `StorageError` when the listing fails. It
+  reported "no files" before.
+- Remote Parquet under the `obstore` driver fails with a configuration error,
+  not a `RuntimeError`. Run the command with `--storage-driver fsspec`.
+- `ProductChunks.delete_span` refuses a product that is open as `parquet` with
+  a `ConfigurationError`. `firecube chunks delete-span` opens every product as
+  Zarr, so on a Parquet product it still exits 0 and deletes nothing.
+- The recovery text of a failed Parquet run says to ingest into a fresh target
+  and to delete the parts of the failed run. It no longer advises
+  `resume_existing` or `force_reingest`, which a Parquet product refuses.
+- The default `write_parquet` refuses a local write when no storage
+  configuration is bound. A plugin that overrides `write_parquet` receives a
+  private local path as `output_path`.
+
+### Removed
+
+- `DuckDbMixin` and its module `firecube.ingestor.extensions.duck`. A plugin
+  that needs DuckDB opens its own connection.
+- The engine options `duckdb_persist_batches`, `duckdb_memory_limit`,
+  `duckdb_threads`, `duckdb_max_temp_directory_size` and `duckdb_filename`.
+  A config file, the `options=` argument of the Python API and
+  `--option duckdb_threads=2` refuse them with a message that names the
+  removal. The command line exits with code 2. Remove the option. A
+  `duckdb_*` field that a plugin declares itself is not affected.
+- The `[database.duckdb]` section of the config file. A config file with a
+  `[database]` section is refused with a message that names the removal.
+  Remove the section.
+- The option `parquet_partition_by` of the Parquet template. It changed no
+  output. A config file or a command line that names it exits with code 2. The
+  `options=` argument of the Python API raises a `ConfigurationError`. Remove
+  the option.
+
+### Fixed
+
+- `parquet_row_group_size` sets the row groups of each Parquet part. The
+  template accepted the option and ignored it.
+- The Parquet template never replaces an existing part. A failed write leaves
+  no file.
+- A failed multipart upload under the `fsspec` driver on S3 is discarded. It
+  was committed with the bytes written so far.
+- `firecube parquet consolidate` no longer writes a predictable
+  `tmp_<output name>` file next to the output. A symlink at that name
+  redirected the write into another file.
+- `firecube parquet consolidate` refuses an `--output` that names an existing
+  part of the product and changes nothing. It overwrote the part and dropped
+  its rows. A re-run into an earlier consolidation output still replaces that
+  output. The command marks its output with the Parquet metadata key
+  `firecube.consolidation`. An output file from a release before this one has
+  no mark. Move or delete that file before the re-run.
+- `firecube parquet consolidate` and `firecube parquet validate` read a
+  product at a bucket root such as `s3://bucket`. They reported "no .parquet
+  file".
+
 ## [0.1.9] - 2026-12-07
 
 ### Added

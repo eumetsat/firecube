@@ -12,14 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""T16: ``cli/chunks/_manager.py`` keeps storage config typed end-to-end.
+"""``cli/chunks/_manager.py`` keeps storage config typed end-to-end.
 
-These tests pin the post-T16 contract:
+These tests pin the contract:
 
 - ``chunks delete`` hands no ``[storage]`` config to the deletion engine: the
   manager is bound to the product and deletes through its own filesystem.
-- ``storage_config_dict_from_ctx`` (the typed→dict bridge introduced before
-  T16) is gone.
+- ``storage_config_dict_from_ctx`` (the typed→dict bridge) is gone.
 - ``ChunkManager.execute_deletion`` and ``DeletionEngine.execute_deletion``
   accept ``StorageConfig | None`` instead of ``dict[str, Any] | None``.
 - Static guard: ``_manager.py`` does not synthesise dicts from storage-config
@@ -47,9 +46,9 @@ from tests.helpers.chunks import bound
 
 
 def test_storage_config_dict_from_ctx_is_removed() -> None:
-    """The dict-returning bridge function is gone after T16."""
+    """The dict-returning bridge function is gone."""
     assert not hasattr(cli_manager, "storage_config_dict_from_ctx"), (
-        "T16: storage_config_dict_from_ctx must be removed; the typed StorageConfig is "
+        "storage_config_dict_from_ctx must be removed; the typed StorageConfig is "
         "never turned into a dict"
     )
 
@@ -59,11 +58,11 @@ def test_chunk_manager_execute_deletion_signature_accepts_typed_storage_config()
     annotation = sig.parameters["storage_config"].annotation
     rendered = str(annotation)
     assert "StorageConfig" in rendered, (
-        f"T16: ChunkManager.execute_deletion(storage_config=) must be typed as "
+        f"ChunkManager.execute_deletion(storage_config=) must be typed as "
         f"StorageConfig | None (got annotation {rendered!r})"
     )
     assert "dict" not in rendered, (
-        f"T16: ChunkManager.execute_deletion(storage_config=) must not accept a "
+        f"ChunkManager.execute_deletion(storage_config=) must not accept a "
         f"dict (got annotation {rendered!r})"
     )
 
@@ -73,11 +72,11 @@ def test_deletion_engine_execute_deletion_signature_accepts_typed_storage_config
     annotation = sig.parameters["storage_config"].annotation
     rendered = str(annotation)
     assert "StorageConfig" in rendered, (
-        f"T16: DeletionEngine.execute_deletion(storage_config=) must be typed as "
+        f"DeletionEngine.execute_deletion(storage_config=) must be typed as "
         f"StorageConfig | None (got annotation {rendered!r})"
     )
     assert "dict" not in rendered, (
-        f"T16: DeletionEngine.execute_deletion(storage_config=) must not accept a "
+        f"DeletionEngine.execute_deletion(storage_config=) must not accept a "
         f"dict (got annotation {rendered!r})"
     )
 

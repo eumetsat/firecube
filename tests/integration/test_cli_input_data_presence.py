@@ -38,10 +38,10 @@ pytestmark = pytest.mark.integration
 
 
 def test_default_discovery_missing_input_data_fails_clean(tmp_path: Path) -> None:
-    """T3: omitting --input-data on a default-discovery plugin raises ConfigurationError.
+    """Omitting --input-data on a default-discovery plugin raises ConfigurationError.
 
     cli_test_plugin does NOT override discover_source_files, so it uses the base
-    implementation which (after T9 fix) requires ctx.source to be non-empty.
+    implementation which requires ctx.source to be non-empty.
     """
     target = tmp_path / "out.zarr"
     target.mkdir()
@@ -81,7 +81,7 @@ def test_default_discovery_missing_input_data_fails_clean(tmp_path: Path) -> Non
 
 
 def test_override_discovery_no_input_data_succeeds(tmp_path: Path) -> None:
-    """T4: override-discovery plugin (ignores ctx.source) works without --input-data.
+    """Override-discovery plugin (ignores ctx.source) works without --input-data.
 
     direct_zarr_capable_test_plugin overrides discover_source_files to return
     synthetic data (list(range(200))), so the guard in the base implementation
@@ -133,7 +133,7 @@ def test_override_discovery_no_input_data_succeeds(tmp_path: Path) -> None:
 
 
 def test_show_options_without_input_data_succeeds() -> None:
-    """T5: --show-options informational path always works without --input-data.
+    """The --show-options informational path always works without --input-data.
 
     firecube ingest <plugin> --show-options skips all run-time validation
     (IngestCommandConfig is not constructed when show_options=True).
@@ -156,7 +156,7 @@ def test_show_options_without_input_data_succeeds() -> None:
 
 
 def test_default_discovery_empty_input_data_fails_clean(tmp_path: Path) -> None:
-    """T6: --input-data "" (empty string) treated same as omitted for default discovery.
+    """An --input-data "" (empty string) treated same as omitted for default discovery.
 
     Without the guard, Path("") → CWD scan via fsspec. With the guard, it raises
     ConfigurationError before any I/O occurs.
@@ -200,7 +200,7 @@ def test_default_discovery_empty_input_data_fails_clean(tmp_path: Path) -> None:
 
 
 def test_literal_none_string_preserved_as_user_provided_input(tmp_path: Path) -> None:
-    """T7 (SHOULD): --input-data None (literal string) preserved, not collapsed to omitted.
+    """An --input-data None (literal string) preserved, not collapsed to omitted.
 
     When a user passes --input-data None, it is the literal string "None", which is not a
     source URI, NOT the omitted case. Admission refuses it with exit 2 before discovery.

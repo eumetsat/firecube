@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Storage test helpers (storage-flat-uri, T24).
+"""Storage test helpers.
 
 Replace recurring StorageBinding / StorageSession / IngestContext
 boilerplate. Helpers accept typed entry points only (``tmp_path`` or
@@ -47,7 +47,7 @@ from firecube.ingestor.types.context import ExecutionParams, IngestContext, Stor
 #
 # A sentinel test in ``tests/helpers/test_storage_helpers.py`` AST-scans the
 # source tree and FAILS if a new module-level import site is introduced without
-# being added here — this is the regression guard for Finding 4 (T5.1).
+# being added here — this is the regression guard for aliased imports.
 _OPEN_FSSPEC_URL_PATCH_TARGETS: tuple[str, ...] = (
     # Source — also catches function-local ``from … import _open_fsspec_url``
     # in ``firecube/core/formats/netcdf.py`` and ``firecube/ingestor/runtime/workspace.py``.

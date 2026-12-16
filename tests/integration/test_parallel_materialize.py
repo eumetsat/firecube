@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RED test — locks the FUTURE contract of _materialize_remote_uri after T10 (per-URI lock dict).
+"""Locks the contract of _materialize_remote_uri.
 
-Fails against current global-lock implementation.
+One lock per URI (per-URI lock dict), not a global lock.
 """
 
 from __future__ import annotations

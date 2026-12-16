@@ -31,7 +31,7 @@ from firecube.cli._errors import render
 from firecube.cli.main import cli
 from firecube.core.config import StorageConfig, derive_target_uri
 from firecube.core.controlplane import ChunkManager
-from firecube.core.errors import StorageError
+from firecube.core.errors import ConfigurationError, StorageError
 from firecube.core.filesystem.store_factory import create_zarr_store
 from firecube.core.storage import StorageWriteResult
 from firecube.ingestor.templates.direct_zarr import (
@@ -502,16 +502,14 @@ def test_obstore_duckdb_remote_hard_error() -> None:
             driver=StorageDriverConfig(driver="obstore"),
         )
     )
-    con = MagicMock()
-
     with pytest.raises(
-        RuntimeError,
+        ConfigurationError,
         match=(
             "DuckDB remote parquet is not supported under storage_driver=obstore\\. "
             "Re-run this command with storage_driver=fsspec\\."
         ),
     ) as refused:
-        session.duckdb.apply(con)
+        session.duckdb.filesystem()
     validate = cli.commands["parquet"].commands["validate"]  # type: ignore[attr-defined]
     assert render(refused.value, click.Context(validate)).endswith("with --storage-driver=fsspec.")
 
@@ -533,4 +531,4 @@ def test_obstore_duckdb_remote_hard_error() -> None:
         )
     )
 
-    assert local_session.duckdb.apply(con) is None
+    assert local_session.duckdb.filesystem() is None

@@ -46,7 +46,7 @@ SCAN_DIRS: list[Path] = [
     Path("src/firecube/maintenance"),
 ]
 
-# No file-path exemptions are needed once T6 routes the call site through
+# No file-path exemptions are needed because the call site goes through
 # ``_array_is_all_fill``. Function-name based exemption (below) covers the
 # canonical NaN-aware comparators that legitimately own the raw probe.
 PERMANENT_ALLOWLIST: frozenset[str] = frozenset()

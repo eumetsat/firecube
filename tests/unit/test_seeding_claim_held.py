@@ -193,7 +193,7 @@ def test_metadata_pre_batch_hook_runs_before_claim(
     ``host._process_batch(...)`` — which is where
     ``AppendStrategy.write_groups`` opens the per-group append claim.
     Snapshotting ``held_claims`` from inside the pre-batch hook must show
-    NO ``zarr_append`` claim. This documents WHY data-chunk seeding (T8/T9),
+    NO ``zarr_append`` claim. This documents WHY data-chunk seeding,
     not metadata seeding, is the correct target for a claim-held assertion:
     the metadata hook fires too early to be under the append claim.
     """

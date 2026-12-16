@@ -215,7 +215,7 @@ def test_static_array_allocator_respects_time_indexed_even_when_expected_time_co
     is mutated post-construction (via dataclasses.replace, deserialization, etc.).
 
     Uses object.__setattr__ to bypass the frozen-dataclass construction validation and
-    simulate a poisoned spec reaching indexed_region.py:220-228. The guard added by T7
+    simulate a poisoned spec reaching indexed_region.py:220-228. The guard
     makes the safety explicit instead of relying on upstream augmentation.
     """
 
@@ -241,7 +241,7 @@ def test_static_array_allocator_respects_time_indexed_even_when_expected_time_co
 
 @pytest.mark.unit
 def test_time_indexed_array_shape_still_substituted() -> None:
-    """GREEN-only smoke: time-indexed substitution must still work after T7 guard is applied.
+    """Smoke test: time-indexed substitution must still work with the time_indexed guard.
 
     Verifies that the explicit time_indexed guard does not break the legitimate substitution
     for time-indexed arrays. Uses legitimate construction (no object.__setattr__ bypass).
@@ -322,7 +322,7 @@ def test_static_replay_dtype_safety(tmp_path: Path, dtype: Any, data: np.ndarray
     strategy.write_groups(group_to_intents={"g": [intent]})
 
 
-# Static resume across array ranks (#84). The replay check must read back a
+# Static resume across array ranks. The replay check must read back a
 # committed static array of any rank, including 0-d scalars such as a CF
 # grid-mapping variable (``spatial_ref``), which plugins emit as numpy scalars.
 _STATIC_RANK_CASES = [

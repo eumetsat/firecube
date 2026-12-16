@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Driver-parity tests for CLI helpers (T4.2).
+"""Driver-parity tests for CLI helpers.
 
 Covers the staged-metadata seeding helper (with ``session=`` kwarg) and
 ``session.zarr.open_dataset`` — both of which back common CLI flows.

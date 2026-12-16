@@ -15,8 +15,7 @@
 """Self-tests for ``tests/helpers/storage.py``.
 
 Regression guards prevent re-introducing previously fixed test-helper bugs —
-notably the ``assert_no_fsspec_bypass`` aliased-import blind spot
-(Finding 4, T5.1).
+notably the ``assert_no_fsspec_bypass`` aliased-import blind spot.
 """
 
 from __future__ import annotations
@@ -50,9 +49,9 @@ def test_assert_no_fsspec_bypass_catches_source_calls() -> None:
 
 
 def test_assert_no_fsspec_bypass_catches_aliased_imports() -> None:
-    """Regression guard for Finding 4 (T5.1): module-level aliased imports.
+    """Regression guard: module-level aliased imports.
 
-    Before T5.1, calling ``validation._open_fsspec_url(...)`` slipped through
+    Calling ``validation._open_fsspec_url(...)`` slipped through
     because the helper only patched ``ops._open_fsspec_url`` — but
     ``validation.py:20`` does ``from ...ops import _open_fsspec_url`` which
     creates an independent module-local binding unaffected by patching the

@@ -138,7 +138,27 @@ class _MotoS3Writer(io.BytesIO):
         super().close()
 
 
+class _MotoAtomicWriter:
+    def __init__(self, writes: list[tuple[str, bytes]]) -> None:
+        self.writes = writes
+
+    def write_atomic(self, uri: StorageUri, data: bytes) -> None:
+        assert uri.authority is not None
+        self.writes.append((f"s3://{uri.authority}{uri.path}", data))
+        boto3.client("s3", region_name="us-east-1").put_object(
+            Bucket=uri.authority, Key=uri.path.lstrip("/"), Body=data
+        )
+
+
 class _MotoStorageFilesystem(_FakeStorageFilesystem):
+    def __init__(self) -> None:
+        super().__init__({})
+        self.atomic_writes: list[tuple[str, bytes]] = []
+
+    @property
+    def atomic_writer(self) -> _MotoAtomicWriter:
+        return _MotoAtomicWriter(self.atomic_writes)
+
     def open(self, uri: StorageUri, mode: str = "rb", **kwargs: Any) -> Any:
         if "w" in mode:
             assert uri.authority is not None
@@ -244,9 +264,11 @@ def test_generic_parquet_remote_write_uses_obstore_driver_when_configured(
         open_fsspec_calls["count"] += 1
         raise AssertionError("write_parquet must not use open_fsspec_url under obstore")
 
+    moto_fs = _MotoStorageFilesystem()
+
     def _from_binding(binding: StorageBinding) -> _MotoStorageFilesystem:
         obstore_calls.append(binding)
-        return _MotoStorageFilesystem()
+        return moto_fs
 
     monkeypatch.setattr(
         "firecube.ingestor.templates.generic.open_fsspec_url",
@@ -290,7 +312,10 @@ def test_generic_parquet_remote_write_uses_obstore_driver_when_configured(
         )
 
         s3.head_object(Bucket=bucket, Key="product.parquet/part-0.parquet")
+        stored = s3.get_object(Bucket=bucket, Key="product.parquet/part-0.parquet")["Body"].read()
 
+    assert [uri for uri, _ in moto_fs.atomic_writes] == [output_path]
+    assert moto_fs.atomic_writes[0][1] == stored
     assert rows == 3
     assert open_fsspec_calls["count"] == 0
     assert [binding.driver.driver for binding in obstore_calls] == ["obstore"]

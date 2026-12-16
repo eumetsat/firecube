@@ -17,7 +17,7 @@
 This test exercises the full operator-facing recovery flow after a crash
 leaves stale claims and non-terminal runs behind. Phases 2/5 assert the
 compaction guard blocks rebuild; Phase 6 asserts rebuild succeeds once
-non-terminal state is resolved. A companion test pins the T5 cache-wiring
+non-terminal state is resolved. A companion test pins the cache-wiring
 bound (no ls of runs/ per enforce() on the ledger, one when a failed run holds spans) end-to-end.
 """
 
@@ -385,7 +385,7 @@ def test_the_sweep_never_abandons_a_started_run_with_an_unusable_age(
     }, listed.output
 
 
-# --- Test 2: T5 op-count assertion (end-to-end enforce()) ---------------------
+# --- Test 2: op-count assertion (end-to-end enforce()) ---------------------
 
 
 class _PathCountingFilesystem(CountingFilesystem):
@@ -419,7 +419,7 @@ def test_enforce_reads_runs_directory_once_after_recovery(
 
     The ledger answers the refused plain rerun (bounds: C + 2 + s + t), so a store that no
     failed run left spans in lists `runs/` not at all. A failed run that recorded spans is
-    what the ledger cannot decide: the guard reads the history, once per invocation (T5 cache
+    what the ledger cannot decide: the guard reads the history, once per invocation (cache
     scope), and refuses the plain rerun.
 
     This is an integration-level regression check that complements the unit

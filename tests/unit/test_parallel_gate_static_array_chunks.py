@@ -103,14 +103,14 @@ def test_static_array_chunks_excluded_from_alignment_check() -> None:
     ]
     ingestor = _CapableIngestor(global_expected={"data": 1000}, schema=schema)
 
-    # Without T10's fix, lat's (100, 4) chunks would force slot_start/end
-    # to be multiples of 100. With the fix, only `values` chunks (10, 4) drive
+    # If static arrays counted, lat's (100, 4) chunks would force slot_start/end
+    # to be multiples of 100. Because they do not, only `values` chunks (10, 4) drive
     # alignment, so [0, 50) is valid (50 % 10 == 0).
     validate_parallel_capability(ingestor, 0, 50, ctx=_ctx())
 
 
 def test_time_indexed_chunks_still_checked() -> None:
-    """T10's filter must not break legitimate misalignment detection for
+    """The static-array filter must not break legitimate misalignment detection for
     time-indexed arrays."""
     schema = [
         ZarrGroupSpec(

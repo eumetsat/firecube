@@ -14,10 +14,10 @@
 
 """Resume-safety regression tests for the ``zarr_compression`` default flip.
 
-The T1 change flipped the effective default of
+The effective default of
 :attr:`firecube.ingestor.templates.config.ZarrTemplateConfig.zarr_compression`
-so that GenericZarr ingests produce compressed on-disk pipelines. These tests
-verify that the flip does not break the two dominant real-world resume paths:
+makes GenericZarr ingests produce compressed on-disk pipelines. These tests
+verify that the default does not break the two dominant real-world resume paths:
 
 1. A store first written with the *new* default (compressed) can be resumed
    under the same default without raising codec drift.
@@ -108,7 +108,7 @@ def test_resume_default_compressed_store_succeeds(tmp_path: Path) -> None:
     )
     assert second.exit_code == 0, (
         "resuming a store created with the new default (compressed) failed; "
-        f"the T1 flip must not break its own resume path:\n{second.output}"
+        f"the compressed default must not break its own resume path:\n{second.output}"
     )
 
 

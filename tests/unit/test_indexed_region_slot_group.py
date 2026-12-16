@@ -133,7 +133,7 @@ def test_slot_group_none_validates_all_groups_intents(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Phase 3 regression: when slot_group is None, every group is validated."""
+    """Regression: when slot_group is None, every group is validated."""
     dispatched: list[tuple[str, int]] = []
     _patch_writer(monkeypatch, dispatched)
 

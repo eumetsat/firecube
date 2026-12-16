@@ -133,7 +133,10 @@ def test_static_spec_preserved_via_cli_preallocate(tmp_path: Path) -> None:
 
 
 def test_static_spec_preserved_via_indexed_region_strategy(tmp_path: Path) -> None:
-    """GREEN-only smoke — IndexedRegion allocator is implicitly safe in the legitimate-construction case (expected_time_count=None); T7 makes it explicit."""
+    """Smoke test — IndexedRegion allocator is safe in the legitimate-construction case.
+
+    The case is ``expected_time_count=None``.
+    """
     _preallocate_mixed(tmp_path)
     strategy = _make_strategy_mixed(f"file://{tmp_path}")
     lat_values = np.arange(_Y, dtype=np.float64)
@@ -150,7 +153,7 @@ def test_static_spec_preserved_via_indexed_region_strategy(tmp_path: Path) -> No
 
 
 def test_static_spec_resume_idempotent_via_indexed_region(tmp_path: Path) -> None:
-    """GREEN-only smoke — NORDLIS-style resume regression."""
+    """Smoke test — NORDLIS-style resume regression."""
     _preallocate_mixed(tmp_path)
     strategy = _make_strategy_mixed(f"file://{tmp_path}")
     lat_values = np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float64)

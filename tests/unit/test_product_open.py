@@ -1011,8 +1011,8 @@ def test_ingest_refuses_run_id_in_options(sandbox: Path) -> None:
 # baseline.json). The key list is the exact baseline text: a new `precip_daily` option changes it.
 _USAGE = "Usage: cli ingest [OPTIONS] PLUGIN\nTry 'cli ingest --help' for help.\n\nError: "
 _KEYS = (
-    "Valid keys (34): allow_empty_source, cleanup_workspace, dask_scheduler, dask_write_threads, "
-    "duckdb_persist_batches, extract_workers, force_reingest, incremental, input_filters, layout, "
+    "Valid keys (33): allow_empty_source, cleanup_workspace, dask_scheduler, dask_write_threads, "
+    "extract_workers, force_reingest, incremental, input_filters, layout, "
     "no_progress, pipeline_batch_size, pipeline_workers, resume_existing, skip_preflight, "
     "stac_search, upload_workers, validate_zarr, validate_zarr_group, validate_zarr_max_chunks, "
     "validate_zarr_on_timeout, validate_zarr_timeout_s, workspace, zarr_async_concurrency, "
