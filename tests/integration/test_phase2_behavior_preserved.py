@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""T17: Phase 2 single-pod behavior must be PRESERVED EXACTLY when no slot flags are passed.
+"""Single-pod behavior must be PRESERVED EXACTLY when no slot flags are passed.
 
-These integration tests assert that the Phase 3 slot-range parallelism work did
-not regress Phase 2 single-pod ingestion. Specifically:
+These integration tests assert that the slot-range parallelism work did
+not regress single-pod ingestion. Specifically:
 
 - A non-capable plugin with no ``index_spec`` / ``inspect_item`` override
   must continue to ingest end-to-end without any parallel machinery being
@@ -26,7 +26,7 @@ not regress Phase 2 single-pod ingestion. Specifically:
   gate must not fire, no global schema setup claim (``zarr_schema_global``)
   must be written, the per-batch auto-compute schema path must be used,
   and run IDs must not carry a ``__slot=`` suffix.
-- The Phase 2 per-slot claim mechanism must remain operational so the
+- The single-pod per-slot claim mechanism must remain operational so the
   ingestion completes without deadlocking on the control plane.
 
 All assertions are made against on-disk artefacts under
@@ -181,7 +181,7 @@ def _assert_direct_zarr_rows(target_path: Path, *, expected_rows: int) -> None:
 def test_non_capable_subclass_phase2_behavior(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Non-capable plugin (SUPPORTS=False default) runs as standard Phase 2.
+    """Non-capable plugin (SUPPORTS=False default) runs as standard single-pod.
 
     Asserts:
         - exit code 0
@@ -206,7 +206,7 @@ def test_non_capable_subclass_phase2_behavior(
     _assert_no_slot_suffix_in_run_ids(target_path)
 
     assert _PARALLEL_EVIDENCE_MARKER not in combined, (
-        "Phase 2 single-pod mode must not emit parallel evidence log lines; "
+        "Single-pod mode must not emit parallel evidence log lines; "
         f"found marker in output:\n{combined}"
     )
 
@@ -214,7 +214,7 @@ def test_non_capable_subclass_phase2_behavior(
 def test_capable_plugin_no_flags_behaves_as_single_pod(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Capable plugin (SUPPORTS=True) without slot flags == Phase 2 single-pod.
+    """Capable plugin (SUPPORTS=True) without slot flags == single-pod.
 
     The key invariant: declaring the index-spec / item-inspection surface
     alone must NOT change runtime behavior when the operator does not pass

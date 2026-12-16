@@ -65,7 +65,7 @@ use each command's generated CLI reference for its accepted options.
 
 The `obstore` driver has these limits:
 
-- DuckDB reads no remote Parquet under `obstore`. A command that needs it fails and names `fsspec`.
+- DuckDB reads no remote Parquet under `obstore`. A command that needs it fails with a configuration error and names `fsspec`.
 - `obstore` cannot read an object by version. A command that reads a pinned release needs `fsspec`.
 
 ## Next Steps

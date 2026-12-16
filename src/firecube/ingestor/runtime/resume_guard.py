@@ -214,7 +214,7 @@ class ResumeGuard:
             finally:
                 self._record_runs_enumerated(product=product, metrics=metrics)
 
-        # Phase 3.1 T5: Slot-range-aware completed-span check (split bypass).
+        # Slot-range-aware completed-span check (split bypass).
         # When slot_range is set, the new pod uses group+range-aware overlap instead of
         # the broad legacy check below (which treats ANY plugin span as a conflict and
         # incorrectly blocks disjoint slot-range pods). Under resume_existing the write
@@ -400,6 +400,21 @@ class ResumeGuard:
                     reason="Failed-run spans exist, no resume flag",
                 )
             )
+            # A Parquet run takes neither option: name what it can do instead.
+            if getattr(ctx, "output_format", None) == "parquet":
+                raise ResumeConflictError(
+                    Message(
+                        "Pipeline run {run_id!r} failed and left {count} part(s) in product "
+                        "'{product}' (batches: {batches}). A Parquet product takes one run, so "
+                        "this run is refused. Ingest into a fresh target; remove the failed "
+                        "run's parts when they are not needed.",
+                        run_id=failed_run_id,
+                        count=len(failed_conflicts),
+                        batches=span_summary,
+                        product=product,
+                        plugin=self.plugin_name,
+                    )
+                )
             raise ResumeConflictError(
                 Message(
                     "Pipeline run {run_id!r} left {count} succeeded span(s) in the store "
@@ -463,6 +478,15 @@ class ResumeGuard:
                 reason="Existing data, no resume flag",
             )
         )
+        if getattr(ctx, "output_format", None) == "parquet":
+            raise ResumeConflictError(
+                Message(
+                    "Existing entries for product '{product}' (plugin={plugin}) detected. "
+                    "A Parquet product takes one run; ingest into a fresh target.",
+                    product=product,
+                    plugin=self.plugin_name,
+                )
+            )
         raise ResumeConflictError(
             Message(
                 "Existing entries for product '{product}' (plugin={plugin}) detected. "

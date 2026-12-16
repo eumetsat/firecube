@@ -14,7 +14,7 @@
 
 """Assumption-lock tests for zarr-python 3.x public API.
 
-These tests lock the external API contracts that Phase 1 (issue #25) depends on.
+These tests lock the external API contracts that custom compression codec support depends on.
 If a zarr-python upgrade breaks any of these, it signals that
 resolve_codec_pipeline() or _build_zarr_encoding() need review.
 """
@@ -78,7 +78,7 @@ def test_disable_compression_encoding_shape() -> None:
     Shape B: {"compressors": None} (winner variant) -> no BytesBytesCodec.
     Shape C: {"compressors": []} (WINNER) -> no BytesBytesCodec.
 
-    T7's _build_zarr_encoding uses {"compressors": []} for the
+    _build_zarr_encoding uses {"compressors": []} for the
     disabled-compression branch because it is explicit and deterministic
     (Shape B also works but is equivalent; Shape A is excluded because it
     silently adds a default compressor).

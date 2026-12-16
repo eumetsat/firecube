@@ -18,9 +18,9 @@ Pins the contract of six helpers introduced by the observability-boundary
 refactor: ``span``, ``set_current_span_attribute``, ``capture_context``,
 ``attach_context``, ``detach_context``, ``propagated_context``.
 
-The helpers do NOT exist yet. Each test imports them at call time so test
-collection succeeds (4 items visible) while the tests themselves fail with
-``ImportError`` until T5 ships the facade. Do not "fix" the deferred imports
+Each test imports the helpers at call time so test collection succeeds even
+when a helper is missing, and the test itself then fails with
+``ImportError``. Do not "fix" the deferred imports
 or add fallbacks — the failing imports ARE the test.
 """
 

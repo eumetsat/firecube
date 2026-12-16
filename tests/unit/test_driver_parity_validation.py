@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Driver-parity tests for zarr validation, scrub, and resume guard (T4.2).
+"""Driver-parity tests for zarr validation, scrub, and resume guard.
 
 Each test seeds a real Zarr V3 store under ``tmp_path``, exercises the
 production code path through the typed-fs seam, and asserts that the
-legacy ``_open_fsspec_url`` adapter is never invoked. This generalizes
-the T2.4 vertical slice across the validation/scrub/resume_guard subsystem.
+legacy ``_open_fsspec_url`` adapter is never invoked. This covers
+the validation/scrub/resume_guard subsystem.
 """
 
 from __future__ import annotations

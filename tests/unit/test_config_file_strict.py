@@ -15,8 +15,10 @@
 from __future__ import annotations
 
 import copy
+import json
 import pickle
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -24,6 +26,11 @@ from click.testing import CliRunner
 import firecube.core.errors as errors
 from firecube.cli.main import cli
 from firecube.core.config import get_plugin_defaults, load_config_file
+from firecube.core.errors import ConfigurationError
+from firecube.ingestor.runtime.configure import TierConfigurator
+from firecube.ingestor.templates.generic import GenericParquetIngestor
+from firecube.ingestor.types.config import PluginConfig
+from firecube.ingestor.types.context import IngestContext
 
 pytestmark = pytest.mark.contract
 
@@ -81,9 +88,6 @@ def test_known_top_level_sections_are_accepted_in_strict_mode(tmp_path: Path) ->
                 "[storage]",
                 'type = "local"',
                 "",
-                "[database.duckdb]",
-                "duckdb_threads = 2",
-                "",
                 "[plugins.cli_test_plugin]",
                 "plugin_flag = true",
                 "",
@@ -99,10 +103,80 @@ def test_known_top_level_sections_are_accepted_in_strict_mode(tmp_path: Path) ->
 
     cfg = load_config_file(config_path, strict=True)
     assert cfg["storage"]["type"] == "local"
-    assert cfg["database"]["duckdb"]["duckdb_threads"] == 2
     assert cfg["plugins"]["cli_test_plugin"]["plugin_flag"] is True
     assert cfg["archive"]["compression"] == "zstd"
     assert cfg["metrics"]["pushgateway_url"] == "http://localhost:9091"
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_database_section_is_refused_with_the_removal_message(tmp_path: Path, strict: bool) -> None:
+    config_path = _write_config(tmp_path, "[database.duckdb]\nduckdb_threads = 2\n")
+
+    with pytest.raises(ConfigurationError, match=r"\[database\] section was removed"):
+        load_config_file(config_path, strict=strict)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "duckdb_max_temp_directory_size",
+        "duckdb_memory_limit",
+        "duckdb_threads",
+        "duckdb_persist_batches",
+        "duckdb_filename",
+        "duckdb_invented_knob",
+    ],
+)
+def test_duckdb_plugin_option_is_refused_with_the_removal_message(name: str) -> None:
+    ctx = IngestContext(source="input", options={name: 1})
+    configurator = TierConfigurator(
+        template_config_class=None, plugin_config_class=PluginConfig, plugin_name="demo"
+    )
+
+    with pytest.raises(ConfigurationError, match=f"Option '{name}' of demo was removed"):
+        configurator.configure(ctx)
+
+
+@pytest.mark.parametrize("via", ["run_option", "config_file"])
+def test_parquet_partition_by_is_refused_and_row_group_size_is_kept(
+    tmp_path: Path, via: str
+) -> None:
+    class _Probe(GenericParquetIngestor):
+        PRODUCT_NAME = name = "probe"
+
+    def configure(options: dict) -> Any:
+        return TierConfigurator(
+            template_config_class=_Probe.template_config_class,
+            plugin_config_class=None,
+            plugin_name="probe",
+        ).configure(IngestContext(source="input", options=options))
+
+    def as_options(key: str, value: str | int) -> dict:
+        if via == "run_option":
+            return {key: value}
+        path = _write_config(tmp_path, f"[plugins.probe]\n{key} = {json.dumps(value)}\n")
+        return get_plugin_defaults(load_config_file(path), "probe")
+
+    with pytest.raises(ConfigurationError, match="removed"):
+        configure(as_options("parquet_partition_by", "x"))
+    _, template_config, _ = configure(as_options("parquet_row_group_size", 10))
+    assert template_config.parquet_row_group_size == 10
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_cli_exits_2_for_removed_duckdb_option_in_config_file(
+    tmp_path: Path, explicit: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _write_config(tmp_path, "[plugins.cli_test_plugin]\nduckdb_threads = 2\n")
+    head = ["--config-file", str(cfg)] if explicit else []
+    if not explicit:
+        monkeypatch.setenv("FIRECUBE_CONFIG", str(cfg))
+    args = [*head, "ingest", "cli_test_plugin", "--target", f"{tmp_path.as_uri()}/q.zarr"]
+    result = CliRunner().invoke(cli, [*args, "--product-name", "qa", "--write-mode", "direct"])
+
+    assert result.exit_code == 2, result.output
+    assert "DuckDB extension of plugins" in " ".join(result.output.split())
+    assert "--debug" not in result.output
 
 
 def test_missing_config_file_raises_in_strict_mode(tmp_path: Path) -> None:
@@ -134,7 +208,7 @@ def test_cli_exits_2_with_unknown_section_text(tmp_path: Path) -> None:
     assert result.exit_code == 2
     assert result.output.endswith(
         "Error: Unknown config section(s) ['bogus_section']. Valid sections: "
-        "['archive', 'database', 'metrics', 'plugins', 'storage']\n"
+        "['archive', 'metrics', 'plugins', 'storage']\n"
     )
 
 

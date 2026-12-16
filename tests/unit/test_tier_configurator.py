@@ -26,36 +26,36 @@ from firecube.ingestor.types.context import IngestContext
 
 
 @dataclass
-class _PluginWithoutDuckDb(PluginConfig):
+class _PluginWithoutExtra(PluginConfig):
     plugin_flag: bool = False
 
 
 @dataclass
-class _PluginWithDuckDb(PluginConfig):
+class _PluginWithExtra(PluginConfig):
     plugin_flag: bool = False
-    duckdb_memory_limit: str | None = None
-    duckdb_threads: int | None = None
-    duckdb_max_temp_directory_size: str | None = None
+    scratch_limit: str | None = None
+    retries: int | None = None
+    spool_size: str | None = None
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("plugin_name", "plugin_config_class"),
     [
-        ("without_duckdb", _PluginWithoutDuckDb),
-        ("with_duckdb", _PluginWithDuckDb),
+        ("without_extra", _PluginWithoutExtra),
+        ("with_extra", _PluginWithExtra),
     ],
 )
-def test_database_duckdb_tier(
+def test_plugin_section_options_stay_in_the_plugin_tier(
     tmp_path, plugin_name: str, plugin_config_class: type[PluginConfig]
 ) -> None:
     plugin_lines = [f"[plugins.{plugin_name}]", "plugin_flag = true"]
-    if plugin_name == "with_duckdb":
+    if plugin_name == "with_extra":
         plugin_lines.extend(
             [
-                'duckdb_max_temp_directory_size = "100GiB"',
-                'duckdb_memory_limit = "8GB"',
-                "duckdb_threads = 4",
+                'spool_size = "100GiB"',
+                'scratch_limit = "8GB"',
+                "retries = 4",
             ]
         )
 
@@ -63,10 +63,8 @@ def test_database_duckdb_tier(
     config_path.write_text(
         "\n".join(
             [
-                "[database.duckdb]",
-                'duckdb_max_temp_directory_size = "100GiB"',
-                'duckdb_memory_limit = "8GB"',
-                "duckdb_threads = 4",
+                "[storage]",
+                'type = "local"',
                 "",
                 *plugin_lines,
                 "",
@@ -90,21 +88,21 @@ def test_database_duckdb_tier(
     assert engine_config.pipeline_workers == 1
     assert template_config is None
     assert plugin_config is not None
-    typed_base_plugin = cast(_PluginWithoutDuckDb | _PluginWithDuckDb, plugin_config)
+    typed_base_plugin = cast(_PluginWithoutExtra | _PluginWithExtra, plugin_config)
     assert typed_base_plugin.plugin_flag is True
 
-    if plugin_name == "with_duckdb":
-        assert options["duckdb_memory_limit"] == "8GB"
-        assert options["duckdb_threads"] == 4
-        assert options["duckdb_max_temp_directory_size"] == "100GiB"
-        typed_plugin = cast(_PluginWithDuckDb, plugin_config)
-        assert typed_plugin.duckdb_memory_limit == "8GB"
-        assert typed_plugin.duckdb_threads == 4
-        assert typed_plugin.duckdb_max_temp_directory_size == "100GiB"
+    if plugin_name == "with_extra":
+        assert options["scratch_limit"] == "8GB"
+        assert options["retries"] == 4
+        assert options["spool_size"] == "100GiB"
+        typed_plugin = cast(_PluginWithExtra, plugin_config)
+        assert typed_plugin.scratch_limit == "8GB"
+        assert typed_plugin.retries == 4
+        assert typed_plugin.spool_size == "100GiB"
     else:
-        assert "duckdb_memory_limit" not in options
-        assert "duckdb_threads" not in options
-        assert "duckdb_max_temp_directory_size" not in options
+        assert "scratch_limit" not in options
+        assert "retries" not in options
+        assert "spool_size" not in options
 
 
 @pytest.mark.unit

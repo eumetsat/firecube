@@ -22,7 +22,7 @@ import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from firecube.core.filesystem import conditional, publication, staging
 from firecube.core.filesystem.protocol import (
@@ -42,6 +42,9 @@ from firecube.core.filesystem.protocol import (
 )
 from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.uri import StorageUri
+
+if TYPE_CHECKING:
+    from fsspec import AbstractFileSystem
 
 log = logging.getLogger(__name__)
 
@@ -243,6 +246,15 @@ class FsspecAtomicWriter:
         # so a 409 counts as a refusal only once `commit` has started.
         committing = False
         opened = False
+        fh: Any = None
+
+        def discard() -> None:
+            # Abort the unfinished upload and mark the file closed, so no later close commits it.
+            with contextlib.suppress(Exception):
+                fh.discard()
+            with contextlib.suppress(Exception):
+                fh.closed = True
+
         try:
             with self._fs.open(path, "xb") as fh:
                 opened = True
@@ -255,10 +267,21 @@ class FsspecAtomicWriter:
                         return commit()
 
                     fh.commit = conditional_commit
-                fh.write(data)
+                try:
+                    fh.write(data)
+                except BaseException:
+                    # Before the `with` exit: its close would commit the bytes written so far.
+                    discard()
+                    raise
         except FileExistsError:
+            if opened:
+                # A refused commit in close leaves the multipart upload open: abort it.
+                discard()
             raise
         except Exception as exc:
+            if opened:
+                # The final upload or the commit failed in close: abort what is left.
+                discard()
             conflict_refuses = committing or not opened
             if getattr(exc, "errno", None) == errno.EEXIST or _is_precondition_failed(
                 exc, conflict_refuses=conflict_refuses
@@ -381,6 +404,10 @@ class FsspecFilesystem:
             if multipart_uploader is not None
             else FsspecMultipartUploader(self._fs)
         )
+
+    def fsspec_instance(self) -> AbstractFileSystem:
+        """Return the fsspec filesystem this adapter built, not a copy."""
+        return self._fs
 
     def _to_path(self, uri: StorageUri) -> str:
         """Convert StorageUri to fsspec-native path string."""

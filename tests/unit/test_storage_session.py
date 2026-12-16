@@ -18,7 +18,6 @@ import importlib
 from pathlib import Path
 from typing import Any, cast
 
-import duckdb
 import numpy as np
 import pytest
 import xarray as xr
@@ -36,7 +35,6 @@ StorageDriverConfig = importlib.import_module(
 ).StorageDriverConfig
 storage_session_module = importlib.import_module("firecube.core.storage.session")
 StorageSession = storage_session_module.StorageSession
-_DUCKDB_OBSTORE_REMOTE_MESSAGE = storage_session_module._DUCKDB_OBSTORE_REMOTE_MESSAGE
 
 
 def _binding(uri: str, *, driver: str = "fsspec") -> StorageBinding:
@@ -139,32 +137,14 @@ def test_control_plane_returns_chunk_manager_scoped() -> None:
     cm.close()
 
 
-def test_duckdb_apply_obstore_remote_raises() -> None:
-    session = StorageSession(_binding("s3://bucket/test_product.zarr", driver="obstore"))
-    con = duckdb.connect(":memory:")
-
-    with pytest.raises(RuntimeError, match=_DUCKDB_OBSTORE_REMOTE_MESSAGE):
-        session.duckdb.apply(con)
-
-    con.close()
-
-
-def test_duckdb_apply_obstore_local_noop() -> None:
-    session = StorageSession(_binding("/tmp/test_product.zarr", driver="obstore"))
-    con = duckdb.connect(":memory:")
-
-    assert session.duckdb.apply(con) is None
-
-    con.close()
-
-
-def test_duckdb_apply_fsspec_does_not_raise() -> None:
+def test_duckdb_filesystem_fsspec_remote_is_registered_filesystem() -> None:
     session = StorageSession(_binding("s3://bucket/test_product.zarr"))
-    con = duckdb.connect(":memory:")
 
-    assert session.duckdb.apply(con) is None
+    wrapper = session.duckdb.filesystem()
 
-    con.close()
+    assert wrapper is not None
+    assert wrapper._inner is session.fs().fsspec_instance()  # type: ignore[attr-defined]
+    assert wrapper.protocol == session.fs().fsspec_instance().protocol
 
 
 def test_no_global_state(tmp_path) -> None:
@@ -203,7 +183,7 @@ def _local_session_for_pickle(tmp_path: Path) -> StorageSession:
 
 
 def test_storage_session_rejects_pickle(tmp_path):
-    """T2 regression: StorageSession is process-local; pickling must raise TypeError."""
+    """Regression: StorageSession is process-local; pickling must raise TypeError."""
     import pickle as _pickle
 
     session = _local_session_for_pickle(tmp_path)
@@ -212,14 +192,14 @@ def test_storage_session_rejects_pickle(tmp_path):
 
 
 def test_storage_session_rejects_reduce(tmp_path):
-    """T2 regression: __reduce__ must raise TypeError."""
+    """Regression: __reduce__ must raise TypeError."""
     session = _local_session_for_pickle(tmp_path)
     with pytest.raises(TypeError, match="process-local"):
         session.__reduce__()
 
 
 def test_storage_session_rejects_reduce_ex(tmp_path):
-    """T2 regression: __reduce_ex__ must raise TypeError (catches cloudpickle/dask)."""
+    """Regression: __reduce_ex__ must raise TypeError (catches cloudpickle/dask)."""
     import pickle as _pickle
 
     session = _local_session_for_pickle(tmp_path)

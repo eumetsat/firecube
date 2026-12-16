@@ -275,7 +275,7 @@ def test_scrub_aborts_when_product_has_active_writer_claim(
     )
     session = make_test_session(tmp_path, product=product)
 
-    # T3.4 migrated scrub to validate_group_with_fs (fs-aware seam) — mock that.
+    # scrub uses validate_group_with_fs (fs-aware seam) — mock that.
     monkeypatch.setattr(
         "firecube.core.zarr.scrub.validate_group_with_fs",
         lambda *args, **kwargs: SimpleNamespace(extra_chunks=[f"{product}/F024/FWI/c/0/0/0"]),

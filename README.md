@@ -125,7 +125,7 @@ available as optional runtime extras:
 
 | dependency | version | license | copyright | home_url | comments |
 | --- | --- | --- | --- | --- | --- |
-| `duckdb` | 1.5.5 | MIT |  | https://github.com/duckdb/duckdb-python | Direct dependency. |
+| `duckdb` | 2.0.1 | MIT |  | https://github.com/duckdb/duckdb-python | Direct dependency. |
 | `pandas` | 3.0.5 | BSD-3-Clause |  | https://pandas.pydata.org | Direct dependency. |
 | `numpy` | 2.5.0 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |  | https://numpy.org | Direct dependency; the additional licences cover components bundled in the numpy distribution. |
 | `pyarrow` | 25.0.1 | Apache-2.0 |  | https://arrow.apache.org/ | Direct dependency. |

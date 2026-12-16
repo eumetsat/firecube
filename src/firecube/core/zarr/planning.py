@@ -199,15 +199,15 @@ def chunk_aligned_remaining(
     """Split each ``remaining`` interval into chunk-aligned + blocked sub-intervals.
 
     Returns ``(aligned, blocked)`` where:
-    - ``aligned`` is the executable list of chunk-aligned intervals (Phase 3.4 behavior preserved)
+    - ``aligned`` is the executable list of chunk-aligned intervals
     - ``blocked`` is the list of sub-intervals that cannot produce any aligned executable range:
       * pre-alignment prefix when ``start`` is misaligned (e.g. ``[(73, 1000)]`` slot=100 →
         aligned=[(100, 1000)], blocked=[(73, 100)])
       * fully-dropped interval when ``aligned_start >= clamped_end`` (e.g. ``[(950, 1000)]``
         slot=100 total=1000 → aligned=[], blocked=[(950, 1000)])
 
-    Callers MUST treat non-empty ``blocked`` as a fail-closed condition. Phase 3.5 introduced
-    this signature change to close the silent-drop bug surfaced by external review.
+    Callers MUST treat non-empty ``blocked`` as a fail-closed condition. The
+    ``blocked`` list closes the silent-drop bug for misaligned intervals.
     """
     aligned: list[tuple[int, int]] = []
     blocked: list[tuple[int, int]] = []

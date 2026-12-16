@@ -33,7 +33,7 @@ from firecube.core.controlplane._run_state import _DAMAGE_TEXT
 from firecube.core.controlplane._wal_writer import record_generation
 from firecube.core.controlplane.deletion import RECORD_ONLY_TYPES
 from firecube.core.controlplane.types import DeletionPlan
-from firecube.core.errors import ConfigurationError
+from firecube.core.errors import ConfigurationError, Message
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -842,7 +842,7 @@ class ProductChunks:
 
         Raises:
             ConfigurationError: `delete_span_plan` did not return `plan`, or another product
-                or storage endpoint made it.
+                or storage endpoint made it, or the product is Parquet: its spans name no files yet.
             StalePlanError: A planned span changed before payload is deleted; the planned
                 payload and span records stay. Make the plan again.
             StalePlanAfterDeletionError: The record commit found a planned span changed after
@@ -902,6 +902,14 @@ class ProductChunks:
         """
         self._product._require_open()
         product = self._product
+        if product.identity.format == "parquet":
+            raise ConfigurationError(
+                Message(
+                    "A span of the Parquet product {product!r} does not yet name its files, "
+                    "so delete_span cannot delete them; nothing was deleted.",
+                    product=product.label,
+                )
+            )
         _refuse_unissued_plan(plan, SpanDeletionPlan, "delete_span_plan")
         _refuse_foreign_plan(product, plan._identity, plan._endpoint, "delete_span_plan")
         outcome = product.manager.delete_spans(

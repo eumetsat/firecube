@@ -16,7 +16,7 @@
 
 PERMANENT: allowlist entries are permanent exceptions only. Format:
 ``'src/path.py': PERMANENT: <reason>``. Empty allowlists are the correct
-post-Wave-2 state.
+state.
 
 Three boundary categories are enforced here:
 
@@ -53,7 +53,7 @@ _SRC_ROOT = _REPO_ROOT / "src" / "firecube"
 _OBSERVABILITY_BOUNDARY_PREFIX = "src/firecube/core/observability/"
 _TELEMETRY_BOUNDARY_PREFIX = "src/firecube/core/observability/telemetry/"
 
-# PERMANENT: empty allowlist is the correct post-Wave-2 state.
+# PERMANENT: empty allowlist is the correct state.
 _PERMANENT_ALLOWLIST_OTEL: frozenset[str] = frozenset()
 
 # PERMANENT: no allowlist — dynamic OTel imports defeat the static lint.

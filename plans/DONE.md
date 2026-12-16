@@ -1,5 +1,41 @@
 # Done
 
+## 2026-12-15 — The Parquet output writes a part whole or not at all, and its commands read what they say
+
+**Decision.** Six rules hold for the Parquet output.
+
+- The template serialises a part in memory and publishes it create-only through the atomic writer of the configured driver (`GenericParquetIngestor._publish_part` in `src/firecube/ingestor/templates/generic.py`). A failed write leaves no file, and an existing part is never replaced. An override of `write_parquet` writes to a private staging path, and the template publishes that file.
+- `parquet_row_group_size` is applied. `parquet_partition_by` is removed, and an undeclared `duckdb_` option is refused the same way. Both refusals exit 2 and say that the option was removed (`removed_options_error` in `src/firecube/ingestor/errors.py`).
+- `parquet consolidate` reads every `.parquet` file below the product root in sorted order, without `.firecube` and without the output. It writes into a staging directory it creates beside the output, then replaces the output with an atomic rename. The connection may reach only the product and that directory. A remote output is refused.
+- `parquet validate` parses the footer of each file with PyArrow. A listing error raises `StorageError`.
+- `ProductChunks.delete_span` refuses a product that is open as `parquet`. The CLI command `chunks delete-span` does not, because it opens every product as Zarr. `plans/TODO.md` records the gap.
+- Under the `fsspec` driver on S3, a failed multipart upload is discarded and not committed. The recovery texts of a Parquet run name a fresh target and no longer advise `resume_existing` or `force_reingest`.
+
+**Why.** The template could leave a partial part. `consolidate` read only the top level of the product. It also allowed a predictable `tmp_<name>` file that a symlink redirected. `validate` passed a file with a broken footer. Two options changed no output.
+
+**Evidence.** Tests: `tests/integration/test_parquet_target_safety.py`, `tests/integration/test_parquet_drivers.py`, `tests/cli/test_parquet_consolidate_output_artifact.py`, `tests/cli/test_parquet_validate_contract.py` and `tests/unit/test_config_file_strict.py`.
+
+**Output stamp.** The maintainer decided on 2026-12-16 that `parquet consolidate` writes the footer key `firecube.consolidation` into its output. The key tells an earlier output inside the product from a part. The module `tests/cli/test_parquet_consolidate_output_artifact.py` holds the test.
+
+---
+
+## 2026-12-14 — DuckDB opens one way, locked, and reads remote Parquet through the storage layer
+
+**Decision.** Firecube requires `duckdb>=2.0.1,<3` and opens every DuckDB connection through `open_locked_connection` (`src/firecube/core/duckdb/connection.py`). The rules are in `plans/DESIGN.md`, Decided Questions, "How does Firecube use DuckDB?".
+
+- The lock-down sets the startup options, the directories and the resource limits. It then runs the fixed `SET` statements, sets the allow-lists, closes external access and locks the configuration. A value is a bound parameter.
+- DuckDB reads remote Parquet through the fsspec instance of the storage layer, behind `_ReadThroughFilesystem` (`src/firecube/core/duckdb/bridge.py`). The wrapper holds no configuration and opens a read with `cache_type="none"`. Firecube loads no httpfs, gives DuckDB no credential and installs nothing at run time.
+- Remote Parquet under the `obstore` driver raises `ConfigurationError`. It raised `RuntimeError`.
+- `parquet consolidate` allows only the product, the output and the output's `tmp_<name>` file. It reads one file, or the exact matches of a glob. It closes its connection in every case.
+- `DuckDbMixin`, `firecube.ingestor.utils.duckdb_utils`, the `duckdb_persist_batches` option, the `duckdb_*` options and the `[database]` section are removed. A config file with `[database]`, and an unknown plugin option that starts with `duckdb_`, are refused with a message that names the removal.
+- DuckDB 2.0 writes a column without nulls as NOT NULL in the output of `parquet consolidate`. The tests compare the output without nullability.
+
+**Why.** DuckDB had its own route to storage and to credentials, beside the driver. The connections ran unlocked, with SQL built from strings and `INSTALL httpfs` at run time. A single route through the storage layer gives one place for credentials, drivers and limits. The 2.0 line is the long-term support line.
+
+**Evidence.** Tests: `tests/unit/test_duckdb_connection.py`, `tests/unit/test_duckdb_bridge.py`, `tests/integration/test_parquet_drivers.py` and `tests/cli/test_parquet_consolidate_output_artifact.py`.
+
+---
+
 ## 2026-12-07 — Fixes for 0.1.9: a replaced span in listings, an empty filter of delete-span and the stored shards of ArrayLayout
 
 **Decision.** Three fixes hold for 0.1.9.

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RED test: ``FilesystemClaimService.acquire()`` against obstore S3 has a TOCTOU race.
+"""``FilesystemClaimService.acquire()`` against obstore S3 must have no TOCTOU race.
 
 The buggy path (current code, ``src/firecube/core/filesystem/obstore_backend.py:105-111``)
 implements ``open(uri, "x")`` as:
@@ -26,8 +26,8 @@ can win the race** — multiple concurrent ``acquire()`` calls each see "claim a
 and each writes its payload. The last writer wins on disk, but every caller returns
 a ClaimHandle as if it owns the claim.
 
-After T18 (``ObstoreAtomicWriter`` using ``PutMode.Create``) + T24 (wire it into
-``FilesystemClaimService.acquire()``), exactly one writer succeeds and the others
+With ``ObstoreAtomicWriter`` (using ``PutMode.Create``) wired into
+``FilesystemClaimService.acquire()``, exactly one writer succeeds and the others
 raise ``ClaimConflictError``.
 
 This integration test uses a real ``moto[server]`` HTTP endpoint because ``obstore``
@@ -201,8 +201,8 @@ def test_concurrent_claim_acquisition_against_obstore_s3(
             f"got {len(successes)} winners and {len(failures)} ClaimConflictErrors. "
             "Current obstore_backend.open('x') uses exists()+deferred put() "
             "instead of a backend-native atomic create (PutMode.Create). "
-            "Fix: T18 (ObstoreAtomicWriter) + T24 (wire into "
-            "FilesystemClaimService.acquire())."
+            "Fix: ObstoreAtomicWriter wired into "
+            "FilesystemClaimService.acquire()."
         )
         assert len(failures) == _THREADS - 1, (
             f"Expected exactly {_THREADS - 1} ClaimConflictError, got {len(failures)}"

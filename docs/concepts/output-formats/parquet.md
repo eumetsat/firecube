@@ -22,6 +22,12 @@ Each group and batch writes its own part. Firecube never appends to one shared f
 
 Non-default groups sit in separate subdirectories, so their parts never share a path. Firecube refuses a duplicate part path.
 
+A part appears whole or not at all. A failed write leaves no file. The part is held twice in memory while Firecube writes it.
+
+Firecube never replaces an existing part. If a part exists at the path, the batch fails. A plugin that overrides [`write_parquet`][firecube.plugin_sdk.GenericParquetIngestor.write_parquet] writes to a private staging path. Firecube then publishes that file in the same way.
+
+The option `parquet_row_group_size` sets the row groups of each part. Firecube has no option `parquet_partition_by`. A command line or a config file that names it exits with code 2. The `options=` argument of the Python API raises a [`ConfigurationError`][firecube.errors.ConfigurationError].
+
 Sequential Zarr appends differ. Writes to one Zarr group pass through one writer. See [Write Domains](../parallel-writes/write-domains.md). The trade-off is that consumers treat the target as a dataset of parts. They must also keep the table schema compatible across batches.
 
 ## A Fresh Target For Each Run
@@ -35,6 +41,18 @@ Error: Parquet ingestion requires a fresh target with no previous runs. Resume a
 ```
 
 A run holds the claim on its product from the first write until Firecube records the end of the run. A second run cannot start inside that time. [Re-Running A Product](zarr/rerun.md) states what each plugin class does with a second run.
+
+A failed run leaves the parts that it wrote. The recovery text of the run tells you to ingest into a fresh target. Delete the parts of the failed run when you do not need them.
+
+## Commands On A Parquet Product
+
+Two commands act on a finished Parquet product. Each reads the product as a directory of parts.
+
+[`ProductParquet.validate`][firecube.ProductParquet.validate] reads the footer of every `.parquet` file below the product root. It reports each file whose footer does not parse. A listing that fails is an error.
+
+[`ProductParquet.consolidate`][firecube.ProductParquet.consolidate] merges the parts into one file. It reads every `.parquet` file below the product root, subdirectories of groups included, in sorted order. The output must be local. A remote output is refused. The output carries the metadata key `firecube.consolidation`. An `--output` that names a part of the product is refused.
+
+A third method refuses a Parquet product. [`ProductChunks.delete_span`][firecube.ProductChunks.delete_span] refuses a product that is open as `parquet`.
 
 !!! note "Limits"
     Firecube refuses a target that already holds data or an earlier run. This holds for every run state, a failed or damaged run included. After a failed run, write to a new target and keep the old one for inspection.

@@ -1,6 +1,6 @@
 # API Reference
 
-Firecube has two public Python modules: `firecube` and `firecube.plugin_sdk`. Plugins can also import the optional module `firecube.ingestor.extensions`. It holds regridding and DuckDB helpers.
+Firecube has two public Python modules: `firecube` and `firecube.plugin_sdk`. Plugins can also import the optional module `firecube.ingestor.extensions`. It holds regridding helpers.
 
 Import only from these modules. Other Firecube modules can change without notice.
 
@@ -83,8 +83,7 @@ Import only from these modules. Other Firecube modules can change without notice
 
     ---
 
-    Optional HEALPix and lat/lon regridding helpers and DuckDB batch
-    support.
+    Optional HEALPix and lat/lon regridding helpers.
 
     [:octicons-arrow-right-24: Extensions](extensions.md)
 

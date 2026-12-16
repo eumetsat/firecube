@@ -14,7 +14,7 @@
 
 """GenericZarrIngestor datasets that mix time-indexed and static data variables.
 
-Regression for issue #83: static data variables (no time dimension, e.g.
+Regression: static data variables (no time dimension, e.g.
 ``lat_bnds (lat, nv)``) were listed in ``span.arrays`` and could be picked as
 the primary array whose shape seeds the resume cursor. ``chunks delete-span``
 then failed on them, and a resumed run started appending at the wrong slot.

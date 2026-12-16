@@ -12,6 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Importing this package registers the `fc_test_stub` ingestor (T4.3 fixture)."""
+"""Importing this package registers the `fc_test_stub` ingestor."""
 
 from . import plugin  # noqa: F401

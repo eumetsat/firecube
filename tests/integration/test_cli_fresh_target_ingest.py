@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""T4.3 — CLI fresh-target smoke test for the storage-flat-uri regression (fixed in T1.2)."""
+"""CLI fresh-target ingest smoke test."""
 
 from __future__ import annotations
 

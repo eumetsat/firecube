@@ -29,7 +29,7 @@ from click.testing import CliRunner
 import firecube
 from firecube._api.parquet import ParquetFileIssue
 from firecube.cli.main import cli
-from firecube.core.errors import ConfigurationError
+from firecube.core.errors import ConfigurationError, StorageError
 from firecube.core.storage.session import StorageSession
 from firecube.core.storage.uri import StorageUri
 
@@ -58,26 +58,33 @@ def test_file_uri_no_storage_flags(tmp_path: Path) -> None:
 
 def test_s3_uri_infers_storage_type(monkeypatch: Any) -> None:
     observed: dict[str, str] = {}
+    touched: set[str] = set()
+    sink = io.BytesIO()
+    pq.write_table(pa.table({"a": [1, 2, 3]}), sink)
+    content = sink.getvalue()
 
     class FakeFS:
         def exists(self, uri: StorageUri) -> bool:
-            observed["exists_uri"] = uri.to_str()
+            touched.add(uri.to_str())
             return True
 
         def isdir(self, uri: StorageUri) -> bool:
+            touched.add(uri.to_str())
             return False
 
         def find(self, uri: StorageUri) -> list[StorageUri]:
+            touched.add(uri.to_str())
             return [uri]
 
-        def info(self, uri: StorageUri) -> dict[str, int]:
-            observed["info_uri"] = uri.to_str()
-            return {"size": 8}
+        def info(self, uri: StorageUri) -> dict[str, Any]:
+            touched.add(uri.to_str())
+            return {"size": len(content), "type": "file"}
 
-        def open(self, uri: StorageUri, mode: str) -> io.BytesIO:
+        def open(self, uri: StorageUri, mode: str = "rb") -> io.BytesIO:
             assert mode == "rb"
+            touched.add(uri.to_str())
             observed["open_uri"] = uri.to_str()
-            return io.BytesIO(b"PAR1PAR1")
+            return io.BytesIO(content)
 
     def fake_fs(self: StorageSession) -> FakeFS:
         observed["session_product_uri"] = self.product.product_uri.to_str()
@@ -99,10 +106,9 @@ def test_s3_uri_infers_storage_type(monkeypatch: Any) -> None:
         "session_product_uri": "s3://bucket/x.parquet",
         "session_protocol": "s3",
         "session_driver": "fsspec",
-        "exists_uri": "s3://bucket/x.parquet",
-        "info_uri": "s3://bucket/x.parquet",
         "open_uri": "s3://bucket/x.parquet",
     }
+    assert touched == {"s3://bucket/x.parquet"}
 
 
 def test_invalid_product_exits_1(tmp_path: Path) -> None:
@@ -160,6 +166,45 @@ def test_validate_method_reports_each_invalid_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.contract
+def test_validate_rejects_a_file_with_magic_bytes_and_no_footer(tmp_path: Path) -> None:
+    bad = tmp_path / "zeros.parquet"
+    bad.write_bytes(b"PAR1" + bytes(64) + b"PAR1")
+    with firecube.open_product(bad.as_uri(), format="parquet", require_label=False) as p:
+        result = p.parquet.validate()
+
+    assert result.is_valid is False
+    assert result.files_checked == 1
+    assert [i.path for i in result.invalid_files] == [bad.as_uri()]
+    assert result.invalid_files[0].reason.strip()
+
+
+@pytest.mark.contract
+def test_validate_raises_storage_error_when_the_listing_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_parquet(tmp_path / "a.parquet")
+    with firecube.open_product(tmp_path.as_uri(), format="parquet", require_label=False) as p:
+
+        def failing_find(*args: Any, **kwargs: Any) -> list[StorageUri]:
+            raise OSError("listing denied")
+
+        monkeypatch.setattr(type(p._core_handle().session.fs()), "find", failing_find)
+        with pytest.raises(StorageError, match="listing denied"):
+            p.parquet.validate()
+
+
+@pytest.mark.contract
+def test_validate_reports_an_empty_parquet_named_directory_as_no_files(tmp_path: Path) -> None:
+    empty = tmp_path / "x.parquet"
+    empty.mkdir()
+    with firecube.open_product(empty.as_uri(), format="parquet", require_label=False) as p:
+        result = p.parquet.validate()
+
+    assert (result.exists, result.files_checked, result.invalid_files) == (True, 0, ())
+    assert result.is_valid is False
+
+
+@pytest.mark.contract
 def test_consolidate_method_writes_one_file_and_refuses_before_sql(tmp_path, monkeypatch):
     src, out = tmp_path / "src", tmp_path / "out.parquet"
     src.mkdir()
@@ -173,7 +218,7 @@ def test_consolidate_method_writes_one_file_and_refuses_before_sql(tmp_path, mon
         with pytest.raises(ConfigurationError, match="file:// output"):
             p.parquet.consolidate(output=f"memory://{tmp_path}/mem.parquet")
 
-    assert (done.source, done.output) == (f"{src.as_uri()}/*.parquet", str(out))
+    assert (done.source, done.output) == (src.as_uri(), str(out))
     assert pq.read_table(out).num_rows == 6
     assert sorted(f.name for f in tmp_path.iterdir()) == ["out.parquet", "src"]
     with pytest.raises(dataclasses.FrozenInstanceError):

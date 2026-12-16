@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""End-to-end CLI regression guard for GenericZarr codec defaults (issue #25).
+"""End-to-end CLI regression guard for GenericZarr codec defaults.
 
 Drives the ``firecube ingest`` command through :class:`click.testing.CliRunner`
 using the in-tree ``cf_time_dim`` fixture plugin (a
@@ -20,8 +20,8 @@ using the in-tree ``cf_time_dim`` fixture plugin (a
 verify:
 
 1. Default (no codec options) → a compressor (``BytesBytesCodec``) IS present.
-   This is the PR #25 silent-regression guard: previously the default was
-   uncompressed; after the T1 flip it must be compressed.
+   This is the silent-regression guard: the default must not fall back to
+   uncompressed.
 2. ``--option zarr_compression=false`` → no ``BytesBytesCodec`` in metadata.
 3. ``--option zarr_codecs='[{"name":"zstd","configuration":{"level":3}}]'`` →
    the on-disk pipeline contains a Zstd codec with ``level=3``.
@@ -99,10 +99,10 @@ def test_default_ingest_writes_compressed_array_regression_guard(
 ) -> None:
     """Default GenericZarr ingest MUST produce a compressed on-disk pipeline.
 
-    Before PR #25 the effective default was uncompressed; T1 restored the
-    upstream zarr default (``ZstdCodec(level=0)``). If ``BytesBytesCodec`` is
-    absent from on-disk metadata for a bare-defaults ingest, the PR #25 silent
-    regression has returned and this assertion must fail loudly.
+    The effective default is the upstream zarr default (``ZstdCodec(level=0)``).
+    If ``BytesBytesCodec`` is absent from on-disk metadata for a bare-defaults
+    ingest, the silent regression to uncompressed output has returned and
+    this assertion must fail loudly.
     """
     target = tmp_path / "default.zarr"
 
@@ -113,7 +113,7 @@ def test_default_ingest_writes_compressed_array_regression_guard(
     codecs = _codecs_of(target, _ARRAY_PATH)
     has_compressor = any(isinstance(c, BytesBytesCodec) for c in codecs)
     assert has_compressor, (
-        "PR #25 regression: default GenericZarr ingest wrote an uncompressed "
+        "Regression: default GenericZarr ingest wrote an uncompressed "
         f"array. Expected a BytesBytesCodec (zstd default) in the pipeline, "
         f"got codecs={_codec_names(codecs)!r}."
     )

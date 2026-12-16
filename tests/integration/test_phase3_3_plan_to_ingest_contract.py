@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Phase 3.3 plan-to-ingest contract tests for terminal partial chunks."""
+"""Plan-to-ingest contract tests for terminal partial chunks."""
 
 from __future__ import annotations
 

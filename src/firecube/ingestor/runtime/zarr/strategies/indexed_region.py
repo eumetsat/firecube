@@ -394,7 +394,7 @@ class IndexedRegionStrategy:
                 )
 
         for group_name, intents in group_to_intents.items():
-            # Phase 3.1 T7: When slot_group is set, skip writes for other groups
+            # When slot_group is set, skip writes for other groups
             # (warning already logged above during the assertion pass).
             if slot_group is not None and slot_range is not None and group_name != slot_group:
                 continue

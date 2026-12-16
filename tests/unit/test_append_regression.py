@@ -286,7 +286,7 @@ def test_resume_append_transitions(subtests: Any, tmp_path: Path) -> None:
         assert resume_entry.cursor == 7
 
     with table_row(subtests, "overlap_state1_silent_filter_no_raise", tmp_path) as (workdir, _):
-        # Overlapping state=1 timestamps under resume_existing are silently skipped (T25/E3).
+        # Overlapping state=1 timestamps under resume_existing are silently skipped.
         store = str(workdir / "overlap.zarr")
         _write_initial_store(store, "G1", n_timestamps=4)
         overlap_ts = pd.date_range("2024-01-01T02:00:00", periods=2, freq="h")

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Optional plugin extensions: parsing, spatial regridding and DuckDB batch support.
+"""Optional plugin extensions: parsing and spatial regridding.
 
 Plugins may import from this package in addition to ``firecube.plugin_sdk``. Symbols are
 imported lazily so that importing the package does not require the optional
@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from firecube.ingestor.extensions._binning import aggregate_by_position
-    from firecube.ingestor.extensions.duck import DuckDbMixin
     from firecube.ingestor.extensions.grid import (
         LatLonBinner,
         build_latlon_binner,
@@ -42,7 +41,6 @@ if TYPE_CHECKING:
     from firecube.ingestor.extensions.patterns import parse_pattern
 
 __all__ = [
-    "DuckDbMixin",
     "HealpixBinner",
     "LatLonBinner",
     "aggregate_by_position",
@@ -57,7 +55,6 @@ __all__ = [
 ]
 
 _LAZY_EXPORTS = {
-    "DuckDbMixin": "firecube.ingestor.extensions.duck",
     "HealpixBinner": "firecube.ingestor.extensions.healpix",
     "LatLonBinner": "firecube.ingestor.extensions.grid",
     "aggregate_by_position": "firecube.ingestor.extensions._binning",

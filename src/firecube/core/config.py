@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from firecube.core.errors import ConfigFileError, Message, Placeholder
+from firecube.core.errors import ConfigFileError, ConfigurationError, Message, Placeholder
 
 try:  # Python 3.12+
     import tomllib  # type: ignore[import-not-found]
@@ -35,18 +35,14 @@ except Exception:  # pragma: no cover - fallback for older interpreters
     tomllib = None  # type: ignore[assignment]
 
 
-DATABASE_DUCKDB_KEYS = frozenset(
-    {
-        "duckdb_max_temp_directory_size",
-        "duckdb_memory_limit",
-        "duckdb_threads",
-    }
+DATABASE_SECTION_REMOVED_MESSAGE = Message(
+    "The [database] section was removed together with the DuckDB extension of plugins. "
+    "Delete the section from the config file."
 )
 
 KNOWN_TOP_LEVEL_SECTIONS = frozenset(
     {
         "storage",
-        "database",
         "plugins",
         "archive",
         "metrics",
@@ -147,6 +143,8 @@ def load_config_file(path: Path | str | None = None, *, strict: bool = False) ->
     config files shared with sibling firecube tools (which may define their own
     top-level sections) continue to load; the CLI entry point opts into strict
     mode so typos in user-facing config files surface at startup.
+
+    A ``[database]`` section raises ``ConfigurationError`` in both modes.
     """
     if path is None:
         path = _default_config_path()
@@ -172,6 +170,14 @@ def load_config_file(path: Path | str | None = None, *, strict: bool = False) ->
             return {}
 
     data = data or {}
+    if "database" in data:
+        raise ConfigurationError(
+            Message(
+                "{removed} File: {path}",
+                removed=DATABASE_SECTION_REMOVED_MESSAGE,
+                path=str(path),
+            )
+        )
     if strict:
         _reject_unknown_top_level_sections(data, path)
     return data
@@ -338,12 +344,6 @@ def get_plugin_defaults(cfg: dict[str, Any], plugin_name: str) -> dict[str, Any]
     """Return default options for a given plugin from config file.
 
     Returns only the plugin-specific settings under ``[plugins.<name>]``.
-    Global settings under ``[database.duckdb]`` are intentionally **not**
-    merged here — they are owned by the dedicated ``DatabaseDuckDB`` tier in
-    ``TierConfigurator`` (see ``ingestor/runtime/configure.py``) and reach
-    DuckDB setup via that tier, not by leaking into every plugin's options.
-
-    Returns the plugin-specific defaults from the config.
     """
     plugins_section = cfg.get("plugins", {}) or {}
     plugin_cfg = plugins_section.get(plugin_name) or {}

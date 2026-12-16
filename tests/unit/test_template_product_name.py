@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""T11: built-in templates stay abstract; describe_options exposes PRODUCT_NAME."""
+"""Built-in templates stay abstract; describe_options exposes PRODUCT_NAME."""
 
 from __future__ import annotations
 

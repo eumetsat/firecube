@@ -729,7 +729,7 @@ def test_sessionless_completion_recovers_prefix_from_ctx_target(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Finding 3 regression: programmatic API caller with full prefixed ctx.target but
+    """Regression: programmatic API caller with full prefixed ctx.target but
     bound storage must NOT lose the prefix.
     """
     from firecube.core.storage import StorageWriteResult
@@ -775,7 +775,7 @@ def test_local_completion_uses_bound_product_prefix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T1 regression: programmatic local caller with relative ctx.target + absolute
+    """Regression: programmatic local caller with relative ctx.target + absolute
     bound product storage must land under its configured product URI, NOT under cwd.
     """
     captured: dict[str, str] = {}

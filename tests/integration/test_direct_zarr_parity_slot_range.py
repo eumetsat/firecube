@@ -14,7 +14,7 @@
 
 """Slot-range parity regression with the new ZarrArraySpec fields and static intents.
 
-Wave-3 lock-in for Phase-3 slot-range semantics combined with the
+Lock-in for slot-range semantics combined with the
 ``ZarrArraySpec`` fields added earlier in this branch (``shards``, ``attrs``,
 ``dimension_names``, ``time_indexed``) and the ``kind="static"`` write-intent
 dispatch path on ``IndexedRegionStrategy``.
@@ -63,7 +63,7 @@ _GLOBAL_EXPECTED: dict[str, int] = {_GROUP: _TIME_LEN}
 def _make_schema() -> list[ZarrGroupSpec]:
     """Mixed-schema fixture: one time-indexed array + one static coordinate.
 
-    Mirrors the ``direct_zarr_capable_test_plugin`` shape after T18: every
+    Mirrors the ``direct_zarr_capable_test_plugin`` shape: every
     new ``ZarrArraySpec`` field (``chunks``, ``shards``, ``attrs``,
     ``dimension_names``, ``time_indexed``) is exercised, plus
     ``expected_time_count`` on the time-indexed array.
@@ -100,7 +100,7 @@ def _preallocate(store_uri: str) -> None:
 
     Mirrors the parallel-mode pod-startup pre-allocation path so that
     ``write_groups(..., slot_range=...)`` enters parallel mode and skips the
-    sequential-mode schema-augmentation path (notepad T16). Time-indexed
+    sequential-mode schema-augmentation path. Time-indexed
     arrays use ``expected_time_count`` for the leading axis; static arrays
     keep the declared shape verbatim.
     """

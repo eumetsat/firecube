@@ -12,13 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RED test — ``upload_tree`` multipart failure must hard-fail without fallback.
+"""``upload_tree`` multipart failure must hard-fail without fallback.
 
-Confirms the bug at ``src/firecube/core/storage/session.py:359-369`` where
-``except Exception: pass`` silently swallows multipart-upload errors and then
-falls back to ``fs.open(dst, "wb")``. Policy (notepads HIGH-2) is the opposite:
-the original exception must propagate unwrapped and ``fs.open`` must not be
-invoked. This file goes GREEN after T10 hardens the code path.
+Guards against ``except Exception: pass`` silently swallowing multipart-upload
+errors and then falling back to ``fs.open(dst, "wb")``. The policy is the
+opposite: the original exception must propagate unwrapped and ``fs.open`` must
+not be invoked.
 """
 
 from __future__ import annotations
@@ -173,7 +172,7 @@ def test_upload_tree_multipart_unwraps_instrumented_filesystem(
 ) -> None:
     """``InstrumentedFilesystem`` must be unwrapped before multipart routing.
 
-    Current code (T7 RED) — ``_upload_tree_multipart`` at
+    Without the unwrap, ``_upload_tree_multipart`` at
     ``src/firecube/core/storage/session.py:372-389``:
 
     - ``getattr(instrumented_fs, "put_file", None)`` returns ``None`` because
@@ -187,7 +186,7 @@ def test_upload_tree_multipart_unwraps_instrumented_filesystem(
       and silently falls back to ``fs.open(dst, "wb")``. The multipart
       streaming path is bypassed; ``multipart_upload`` is never invoked.
 
-    After T10 GREEN: the proxy is unwrapped before multipart routing, so the
+    The proxy must be unwrapped before multipart routing, so the
     underlying adapter's ``multipart_upload`` is invoked and ``fs.open("wb")``
     is never used.
     """

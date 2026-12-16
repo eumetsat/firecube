@@ -15,17 +15,17 @@
 """Full-pipeline integration coverage for coordinate-keyed ``IndexedWrite`` elements.
 
 Exercises the ``IndexedWrite`` + ``_compile_indexed_write`` surface introduced
-by Plan B end-to-end through the public ``firecube ingest`` CLI. Every
+end-to-end through the public ``firecube ingest`` CLI. Every
 fixture from ``tests/fixtures/indexed_write_test_plugin`` (B7) is driven
 through the real engine so the composed contract (schema seeding →
 coordinate resolution → write dispatch → callable payload → static write)
 survives together, not just per unit.
 
-The last three tests also exercise the cross-plan surfaces the plan-B
-milestone introduced together with Plan A (``IrregularTimeAxis``, values
-resolved with ``AUTO``) and Plan C (``WriteIntent.data`` callable payloads
-resolved once at dispatch). These integration-level assertions guard the
-"three milestones interact" claim that unit-level tests cannot see.
+The last three tests also exercise the cross-feature surfaces that
+``IndexedWrite`` shares with ``IrregularTimeAxis`` (values resolved with
+``AUTO``) and with ``WriteIntent.data`` callable payloads (resolved once
+at dispatch). These integration-level assertions guard the "three
+features interact" claim that unit-level tests cannot see.
 """
 
 from __future__ import annotations
@@ -89,15 +89,15 @@ def _canonical_timestamps(count: int = _ITEM_COUNT) -> tuple[np.datetime64, ...]
 # Registered at module scope; re-added into the plugin registry by the
 # autouse reset fixture below so the CLI can look it up after the fixture
 # reloads the sibling package. Composes:
-#   * Plan A — IrregularTimeAxis(values=AUTO)  → engine-owned discovery
-#   * Plan B — IndexedWrite elements            → coordinate-keyed compile
-#   * Plan C — WriteIntent.data callable       → dispatch-time resolution
+#   * IrregularTimeAxis(values=AUTO)  → engine-owned discovery
+#   * IndexedWrite elements           → coordinate-keyed compile
+#   * WriteIntent.data callable       → dispatch-time resolution
 # ---------------------------------------------------------------------------
 
 _COMPOSED_ITEM_COUNT = 3
 _COMPOSED_TIMESTAMPS = _canonical_timestamps(_COMPOSED_ITEM_COUNT)
 # Stable module-level payloads: satisfies the callable lifetime contract
-# (Plan C). Each slot's payload is unique so slot-to-payload placement is
+# (callable payloads). Each slot's payload is unique so slot-to-payload placement is
 # provable byte-for-byte.
 _COMPOSED_PAYLOADS: tuple[np.ndarray, ...] = tuple(
     np.full((_Y_ROWS, _X_COLS), float(i + 1) * 10.0, dtype=np.float32)
@@ -157,7 +157,7 @@ class _ComposedAutoIndexedCallableIngestor(DirectZarrIngestor):
             assert isinstance(item, int)
             payload_ref = _COMPOSED_PAYLOADS[item]
 
-            # Callable closes over a module-level ndarray (Plan C lifetime
+            # Callable closes over a module-level ndarray (callable lifetime
             # contract point 1: stable module reference).
             def _resolve_payload(payload: np.ndarray = payload_ref) -> np.ndarray:
                 return payload
@@ -379,7 +379,7 @@ def test_indexed_write_error_fails_ingest_with_compilation_error(tmp_path: Path)
 
 
 def test_cross_plan_a_alignment_compiler_resolves_against_irregular_axis() -> None:
-    """Plan A + Plan B: ``_compile_indexed_write`` resolves coordinates on IrregularTimeAxis.
+    """``_compile_indexed_write`` resolves coordinates on IrregularTimeAxis.
 
     Build a real ``ResolvedIndex`` from an ``IrregularTimeAxis`` with
     concrete timestamp values (``AUTO`` requires an engine discovery
@@ -442,7 +442,7 @@ def test_cross_plan_a_alignment_compiler_resolves_against_irregular_axis() -> No
 def test_cross_plan_c_alignment_callable_payload_passes_through_compile_and_dispatch(
     tmp_path: Path,
 ) -> None:
-    """Plan B + Plan C: callable ``IndexedWrite.data`` survives compilation and dispatch.
+    """Callable ``IndexedWrite.data`` survives compilation and dispatch.
 
     Two independent proofs:
 
@@ -456,7 +456,7 @@ def test_cross_plan_c_alignment_callable_payload_passes_through_compile_and_disp
        ``indexed_write_with_statics`` end-to-end. Its schema pre-
        allocates ``data/lat`` at ``fill_value=0.0`` and the static write
        hands back the same zero payload, so shape and dtype are the
-       cross-plan witnesses that both the region compile (with an
+       cross-feature witnesses that both the region compile (with an
        eager payload here) AND the static dispatch flowed through the
        callable-aware code paths without regression.
     """
@@ -516,19 +516,19 @@ def test_cross_plan_c_alignment_callable_payload_passes_through_compile_and_disp
 def test_composed_auto_indexed_callable_writes_byte_equivalent_to_eager_baseline(
     tmp_path: Path,
 ) -> None:
-    """Plan A + Plan B + Plan C composition: AUTO + IndexedWrite + callable payload.
+    """Composition: AUTO + IndexedWrite + callable payload.
 
     The inline ``_ComposedAutoIndexedCallableIngestor`` combines all
-    three milestones:
+    three features:
 
-    * Plan A — ``IrregularTimeAxis(coordinate="timestamp", values=AUTO)``
+    * ``IrregularTimeAxis(coordinate="timestamp", values=AUTO)``
       triggers the engine's discovery pass; every ``inspect_item`` is
       called to build the axis before preallocation.
-    * Plan B — the intent list carries one ``IndexedWrite.region``
+    * ``IndexedWrite`` — the intent list carries one ``IndexedWrite.region``
       per item, keyed by the discovered coordinate; the default
       ``build_write_intents`` compiles them through
       ``_compile_indexed_write`` against the resolved axis.
-    * Plan C — every ``IndexedWrite.data`` is a callable that closes over
+    * Callable payload — every ``IndexedWrite.data`` is a callable that closes over
       a module-level ndarray. Dispatch invokes the callable exactly once
       and hands the array to the writer.
 

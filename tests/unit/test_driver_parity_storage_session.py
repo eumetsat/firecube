@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Driver-parity tests for StorageSession (T4.2).
+"""Driver-parity tests for StorageSession.
 
 These tests prove the no-fsspec-bypass invariant for the primary
 ``StorageSession`` operations: ``upload_tree`` (with parallel workers) and

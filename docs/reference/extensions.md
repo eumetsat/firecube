@@ -15,7 +15,6 @@ require the `firecube[healpix]` extra.
     "grid_data_to_latlon",
     "grid_xarray_dataset",
     "aggregate_by_position",
-    "DuckDbMixin",
     "parse_pattern",
 ]) }}
 
@@ -44,18 +43,6 @@ require the `firecube[healpix]` extra.
 ## Positional Binning
 
 ::: firecube.ingestor.extensions.aggregate_by_position
-
-## DuckDB Support
-
-`DuckDbMixin` adds a per-batch DuckDB connection to a plugin through the
-cooperative `batch_setup`/`batch_teardown` lifecycle hooks.
-
-::: firecube.ingestor.extensions.DuckDbMixin
-    options:
-        members:
-          - setup_duckdb
-          - teardown_duckdb
-          - prepare_duckdb_schema
 
 ## String Patterns
 

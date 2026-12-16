@@ -352,7 +352,7 @@ def test_callable_dispatch_covers_region_and_static_kinds() -> None:
     branch fails loudly here rather than during a plugin release.
 
     ``kind="1d"`` and ``kind="timestamp"`` are out of scope for callable
-    payloads in this milestone — ``1d`` passes ``intent.data`` directly to
+    payloads — ``1d`` passes ``intent.data`` directly to
     the writer, and ``timestamp`` carries ``timestamp_val`` instead of a
     payload.
     """

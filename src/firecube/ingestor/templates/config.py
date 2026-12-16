@@ -362,11 +362,9 @@ class ParquetTemplateConfig(TemplateConfig):
     """Configuration for GenericParquetIngestor.
 
     Attributes:
-        parquet_partition_by: Optional Hive-style partition columns.
         parquet_row_group_size: Optional rows per Parquet row group.
     """
 
-    parquet_partition_by: list[str] | None = None
     parquet_row_group_size: int | None = None
 
 

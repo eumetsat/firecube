@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Integration tests for fail-closed blocked-ranges behavior (Phase 3.5)."""
+"""Integration tests for fail-closed blocked-ranges behavior."""
 
 from __future__ import annotations
 
@@ -115,10 +115,10 @@ def test_plan_error_message_format(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "blocked" in output_lower
     assert "group_a" in result.output
     assert "coverage" in output_lower or "global_expected" in result.output
-    # Phase 3.7: error must name real remediation primitives (delete-span, not bare delete --range)
+    # The error must name real remediation primitives (delete-span, not bare delete --range)
     assert "firecube chunks delete-span" in output_lower, result.output
     assert "force_reingest=true" in output_lower, result.output
-    # Phase 3.8: lock the full runnable command shape (--target/--dry-run/--force/--yes-i-really-mean-it)
+    # Lock the full runnable command shape (--target/--dry-run/--force/--yes-i-really-mean-it)
     assert "--target" in output_lower, result.output
     assert "--dry-run" in output_lower, result.output
     assert "--force" in output_lower, result.output

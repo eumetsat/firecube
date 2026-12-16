@@ -15,11 +15,11 @@
 """Characterization tests for ``derive_target_uri``.
 
 These tests pin the behavior of
-``firecube.core.config.derive_target_uri`` after the T16 cleanup: the
-function now branches **only** on ``storage_type`` (``local`` reads
+``firecube.core.config.derive_target_uri``: the
+function branches **only** on ``storage_type`` (``local`` reads
 ``target_path``; ``s3`` reads ``bucket``).  The legacy
 ``getattr(storage_config, "target_uri", None)`` fallback that historically
-let bridge subclasses (e.g. ``_StorageConfigView``, removed in T15) carry a
+let bridge subclasses (e.g. ``_StorageConfigView``, since removed) carry a
 fully-prefixed base URI is gone.
 
 The "target_uri attribute no longer used" test below is the safety net for
@@ -51,12 +51,12 @@ def test_derive_target_uri_s3_with_bucket() -> None:
 
 
 def test_derive_target_uri_target_uri_attribute_no_longer_used() -> None:
-    """Tombstone: ``target_uri`` attribute is IGNORED after T16.
+    """Tombstone: the ``target_uri`` attribute is ignored.
 
-    Before T16, a truthy ``target_uri`` attribute short-circuited every
+    A truthy ``target_uri`` attribute used to short-circuit every
     other branch (the legacy bridge fallback for ``_StorageConfigView``).
-    After T16, the function branches solely on ``storage_type``; the
-    ``target_uri`` attribute is no longer consulted.
+    The function branches solely on ``storage_type``; the
+    ``target_uri`` attribute is not consulted.
 
     A duck-typed config carrying both ``bucket`` and ``target_uri`` must
     resolve to the ``bucket``-derived ``s3://...`` form — proving the

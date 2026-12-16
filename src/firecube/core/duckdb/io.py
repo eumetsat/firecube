@@ -14,11 +14,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from firecube.core.duckdb.bridge import apply_duckdb_storage
+from firecube.core.duckdb.bridge import duckdb_filesystem
 
 if TYPE_CHECKING:
+    from fsspec import AbstractFileSystem
+
     from firecube.core.storage.session import StorageSession
 
 
@@ -26,5 +28,6 @@ class DuckDBIO:
     def __init__(self, session: StorageSession) -> None:
         self.session = session
 
-    def apply(self, con: Any, *, output_uri: str | None = None) -> None:
-        return apply_duckdb_storage(con, self.session, output_uri=output_uri)
+    def filesystem(self) -> AbstractFileSystem | None:
+        """Return the filesystem DuckDB reads the product through, or `None` when local."""
+        return duckdb_filesystem(self.session)

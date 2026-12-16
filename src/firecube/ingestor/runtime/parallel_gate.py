@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Capability gate for slot-range parallel ingestion (Phase 3)."""
+"""Capability gate for slot-range parallel ingestion."""
 
 from __future__ import annotations
 

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RF-11: template-config consumers must declare their template config class."""
+"""Template-config consumers must declare their template config class."""
 
 from __future__ import annotations
 
@@ -211,9 +211,9 @@ def test_template_config_consumers_declare_template_config_class(
             )
 
     if int(getattr(request.config.option, "verbose", 0) or 0) > 0:
-        print("RF-11 checked classes:")
+        print("checked classes:")
         print("\n".join(checked) if checked else "<none>")
-        print("RF-11 skipped classes:")
+        print("skipped classes:")
         print("\n".join(skipped) if skipped else "<none>")
 
     assert not offenders, "\n".join(offenders)

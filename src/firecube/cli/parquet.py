@@ -145,7 +145,7 @@ See also: firecube parquet validate
     "--output",
     required=True,
     type=str,
-    help="Output artifact URI (file:///abs/path); s3:// accepted but runtime support coming later",
+    help="Output file URI (file:///abs/path); a remote URI is refused",
 )
 @click.option("--codec", default="zstd", help="compression codec (default: zstd)")
 @storage_type_option(required=False)

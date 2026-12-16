@@ -22,7 +22,7 @@ from firecube.ingestor.runtime.zarr.strategies.append import AppendStrategy
 
 @pytest.mark.unit
 def test_append_strategy_passes_constructed_session_when_self_session_is_none(tmp_path):
-    """T5.4 (Finding 3): constructed fallback session must reach append_time_groups."""
+    """Constructed fallback session must reach append_time_groups."""
     mock_session = MagicMock(name="fallback_session")
     mock_zarr_store = MagicMock(name="fallback_zarr_store")
     mock_zarr_store.store = object()

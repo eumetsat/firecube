@@ -12,10 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""RED test for ``JsonFormatter`` introduced by T20.
+"""Tests for ``JsonFormatter``.
 
-Until T20 lands, importing ``JsonFormatter`` raises ``ImportError``; once it
-exists, every parametrized hostile-input case must produce a single line of
+Every parametrized hostile-input case must produce a single line of
 valid JSON whose ``message`` field round-trips via ``json.loads``.
 """
 

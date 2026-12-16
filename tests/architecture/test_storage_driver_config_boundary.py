@@ -16,7 +16,7 @@
 
 The canonical seam for obtaining a ``StorageDriverConfig`` is the factory
 ``StorageDriverConfig.from_storage_config(cfg)`` (and the forthcoming
-``from_storage_config_or_default(cfg | None)`` helper landed by T4). Direct
+``from_storage_config_or_default(cfg | None)`` helper). Direct
 ``StorageDriverConfig(...)`` calls anywhere in ``src/firecube/`` are a
 regression unless explicitly documented in the deprecated-exemption list
 below.
