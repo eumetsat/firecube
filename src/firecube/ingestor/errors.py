@@ -53,6 +53,27 @@ class UnboundedAxisError(ConfigurationError):
         self.group = group
 
 
+def removed_options_error(
+    keys: set[str] | list[str], *, plugin_name: str
+) -> ConfigurationError | None:
+    """Return the error for removed options among undeclared ``keys``, or ``None``.
+
+    A removed option is an undeclared name that starts with ``duckdb_``, or ``parquet_partition_by``.
+    The caller passes only keys that no config class declares, so a declared field stays allowed.
+    """
+    removed = sorted(k for k in keys if k.startswith("duckdb_") or k == "parquet_partition_by")
+    if not removed:
+        return None
+    names = ", ".join(repr(key) for key in removed)
+    duckdb = any(key.startswith("duckdb_") for key in removed)
+    cause = "together with the DuckDB extension of plugins" if duckdb else "from the Parquet output"
+    if len(removed) == 1:
+        template = "Option {keys} of {plugin} was removed {cause}. Delete it from the options and the config file."
+    else:
+        template = "Options {keys} of {plugin} were removed {cause}. Delete them from the options and the config file."
+    return ConfigurationError(Message(template, keys=names, plugin=plugin_name, cause=cause))
+
+
 class RemovedConfigKeyError(ConfigurationError):
     """A config or option key that firecube no longer accepts was supplied.
 
