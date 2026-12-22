@@ -1096,6 +1096,11 @@ def test_delete_span_refuses_a_span_record_without_a_group_before_anything_start
             del event["record"]["meta"]["group"]
             del event["meta"]["group"]
     segment.write_text("".join(json.dumps(event, separators=(",", ":")) + "\n" for event in events))
+    # The store models an entry written by a version that recorded no segment digests.
+    for entry_path in _store_root(tmp_path).glob(".firecube/ledger/*/*.json"):
+        entry = json.loads(entry_path.read_text())
+        entry["run"].pop("segment_digests", None)
+        entry_path.write_text(json.dumps(entry, separators=(",", ":")))
     before = _hash_files(_store_root(tmp_path))
 
     result = CliRunner().invoke(

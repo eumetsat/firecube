@@ -541,8 +541,8 @@ def test_torn_wal_segment_raises_controlplane_corruption_error(
         with pytest.raises(ControlPlaneCorruptionError) as exc_info:
             verifier.list_spans(product=_PRODUCT, include_replaced=True)
         message = str(exc_info.value)
-        assert "Corrupt WAL event" in message, (
-            f"Expected 'Corrupt WAL event' in the corruption error message; got: {message!r}"
+        assert "changed after its ledger entry froze it" in message, (
+            f"Expected the changed-segment cause in the corruption error message; got: {message!r}"
         )
         assert target_segment.name in message, (
             f"Expected the corrupted segment filename {target_segment.name!r} "

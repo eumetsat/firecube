@@ -23,7 +23,8 @@ and `done`, the own entry's number, when the attempt's `run.json` lags behind it
 The first steps of an attempt: `schema.json`, its marker, `run.json` by compare-and-swap,
 then its segments `events-<attempt>-<NNNNN>.jsonl`, each created if absent. The last steps:
 the ledger entry, `run.json`, marker removal; the caller then releases the claims. The entry
-that takes effect, not `run.json`, says that a run completed.
+that takes effect, not `run.json`, says that a run completed. It records the length and
+sha256 of each segment its writer created, and readers check them.
 
 A completion writes `seen` and `op` into its marker by compare-and-swap, refuses a
 tombstone, creates its entry at the next free number, and reads back the entries from
@@ -64,6 +65,7 @@ from firecube.core.controlplane._run_state import (
     LedgerKind,
     RunRecord,
     RunState,
+    SegmentDigest,
     classify_run_json,
     first_terminal_entries,
     is_terminal_status,
@@ -528,11 +530,27 @@ class AttemptMarker:
                 except PreconditionFailed:
                     self._document = self._validator = None
                     continue
+                except Exception:
+                    # The outcome is unknown: a marker that holds the attempted values was written.
+                    landed = self._read_landed(changes)
+                    if landed is None:
+                        raise
+                    document, validator = landed
                 self._document, self._validator = document, validator
                 return MarkerOutcome.WRITTEN
             raise ManifestError(
                 f"Attempt marker {self.uri.to_str()} kept changing under its writer"
             )
+
+    def _read_landed(self, changes: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+        """Read the marker once; return it with its validator when it holds every value of `changes`."""
+        try:
+            found = read_marker(self._fs, self.uri)
+        except Exception:
+            return None
+        if found is None or any(found[0].get(key) != value for key, value in changes.items()):
+            return None
+        return found
 
     def beat(self) -> MarkerOutcome:
         """Renew `hb` by compare-and-swap, keeping `tomb`, `seen` and `op`."""
@@ -1147,6 +1165,8 @@ class LedgerRunWriter(RunEventWriter):
         self._heartbeat: AttemptHeartbeat | None = None
         self._run_validator: str | None = None
         self._segments: list[str] = []
+        # The digest of each segment this writer created, from the bytes it created.
+        self._digests: dict[str, SegmentDigest] = {}
         self._footprint: dict[str, list[list[int]]] | None = {}
         # A replacement event names span keys only: its slots are known when an own span
         # declares them under REPLACES_INDEX_RANGES.
@@ -1385,14 +1405,29 @@ class LedgerRunWriter(RunEventWriter):
 
     def _write_segment(self, name: str, data: bytes) -> None:
         self._refuse_if_ended()
+        uri = self._run_uri.join(name)
         try:
-            _conditional(self._fs).create_if_absent(self._run_uri.join(name), data)
+            _conditional(self._fs).create_if_absent(uri, data)
         except FileExistsError as exc:
-            raise ManifestError(
-                f"Segment {name} of run {self._run_id} exists already; another writer of the "
-                "same attempt wrote it."
-            ) from exc
+            if not self._segment_holds(uri, data):
+                raise ManifestError(
+                    f"Segment {name} of run {self._run_id} exists already; another writer of "
+                    "the same attempt wrote it."
+                ) from exc
+        except Exception:
+            # The outcome is unknown: the same bytes mean the create landed.
+            if not self._segment_holds(uri, data):
+                raise
         self._segments.append(name)
+        self._digests[name] = SegmentDigest.of(data)
+
+    def _segment_holds(self, uri: StorageUri, data: bytes) -> bool:
+        """Read the segment once; tell whether it holds exactly `data`. A failed read is no."""
+        try:
+            raw, _ = _conditional(self._fs).read_snapshot(uri)
+        except Exception:
+            return False
+        return raw == data
 
     def _write_run_meta(
         self,
@@ -1516,6 +1551,21 @@ class LedgerRunWriter(RunEventWriter):
         if self._footprint is None or (self._replacing and not self._declared):
             return None
         return footprint_of(self._footprint)
+
+    def _entry_run(self) -> dict[str, Any]:
+        """The entry's `run`: the directory, the segments it freezes, and their digests.
+
+        Each segment is created whole and never written again, so every segment this writer
+        created is frozen. A segment written before a join has no digest.
+        """
+        digests = {
+            name: self._digests[name].document() for name in self._segments if name in self._digests
+        }
+        return {
+            "dir": run_dir_key(self._run_id),
+            "segments": list(self._segments),
+            "segment_digests": digests,
+        }
 
     # --- end --------------------------------------------------------------------------------
 
@@ -1686,7 +1736,7 @@ class LedgerRunWriter(RunEventWriter):
                         "base": seen if plan is None else plan.base,
                         "footprint": self._entry_footprint(),
                         "other": self._other,
-                        "run": {"dir": run_dir_key(self._run_id), "segments": list(self._segments)},
+                        "run": self._entry_run(),
                         "producer": self._producer,
                         "replans": replans,
                     },

@@ -78,6 +78,7 @@ def test_missing_chunk_key_treated_as_absent(tmp_path):
 
     mock_fs = MagicMock()
     mock_fs.rm.side_effect = FileNotFoundError("chunk not found")
+    mock_fs.read_bytes.side_effect = FileNotFoundError("no schema.json")
 
     mock_base_uri = MagicMock()
     mock_base_uri.protocol = "file"
@@ -115,6 +116,7 @@ def test_real_error_still_fails(tmp_path):
 
     mock_fs = MagicMock()
     mock_fs.rm.side_effect = PermissionError("access denied")
+    mock_fs.read_bytes.side_effect = FileNotFoundError("no schema.json")
 
     mock_base_uri = MagicMock()
     mock_base_uri.protocol = "file"

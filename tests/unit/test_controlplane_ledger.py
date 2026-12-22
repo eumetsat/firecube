@@ -27,6 +27,7 @@ only inside the interleaving row, never at collection, so the file collects befo
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib
 import itertools
 import json
@@ -52,6 +53,7 @@ import pytest
 import zarr
 from click.testing import CliRunner
 
+import firecube
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.core.controlplane.claims import FilesystemClaimService
@@ -60,6 +62,7 @@ from firecube.core.controlplane.repo import ManifestRepository
 from firecube.core.controlplane.types import (
     MAINTENANCE_OP_SCRUB,
     CommitOutcomeUnknownError,
+    LayoutUnknownError,
     RunAlreadyTerminalError,
     RunCompletedFirstError,
     WriteDomain,
@@ -950,6 +953,349 @@ def test_a_lost_response_is_read_back_by_its_token(
     assert run_json(store, "a")["status"] == "complete"
 
 
+def test_a_lost_segment_create_is_read_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A segment create that landed and then raised `OSError` is read back: the run keeps all its spans."""
+    m, real, lost = open_manager(tmp_path), FsspecFilesystem.create_if_absent, []
+
+    def lose(self: Any, uri: Any, data: bytes) -> str:
+        if re.search(r"/runs/a/events-[^/]+\.jsonl$", uri.path) and not lost:
+            lost.append(uri.path)
+            real(self, uri, data)
+            raise OSError("connection reset")
+        return real(self, uri, data)
+
+    monkeypatch.setattr(FsspecFilesystem, "create_if_absent", lose)
+
+    start(m, "a")
+    for group in ("g", "h", "k"):
+        span(m, "a", group, 0, 10)
+    finish(m, "a")
+
+    assert lost
+    store = tmp_path / STORE
+    assert run_json(store, "a")["status"] == "complete"
+    assert kinds(store) == [("a", "complete")]
+    assert sorted(s.key for s in m.list_spans(product=PRODUCT)) == [
+        "span_a_b_g",
+        "span_a_b_h",
+        "span_a_b_k",
+    ]
+
+
+def test_a_lost_marker_update_is_read_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A commit-marker update that landed and then raised `OSError` leaves the run complete, not failed."""
+    m, real, lost = open_manager(tmp_path), FsspecFilesystem.compare_replace, []
+
+    def lose(self: Any, uri: Any, validator: Any, data: bytes) -> Any:
+        found = real(self, uri, validator, data)
+        if "/attempts/" in uri.path and not lost:
+            lost.append(uri.path)
+            raise OSError("connection reset")
+        return found
+
+    monkeypatch.setattr(FsspecFilesystem, "compare_replace", lose)
+
+    run(m, "a", "g", (0, 10))
+
+    assert lost
+    store = tmp_path / STORE
+    assert run_json(store, "a")["status"] == "complete"
+    assert kinds(store) == [("a", "complete")]
+
+
+def test_a_lost_segment_create_that_holds_other_bytes_still_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A segment create that raised and left other bytes under the name is not taken for the own."""
+    m, real, lost = open_manager(tmp_path), FsspecFilesystem.create_if_absent, []
+
+    def lose(self: Any, uri: Any, data: bytes) -> str:
+        if re.search(r"/runs/a/events-[^/]+\.jsonl$", uri.path) and not lost:
+            lost.append(uri.path)
+            real(self, uri, b'{"someone":"else"}\n')
+            raise OSError("connection reset")
+        return real(self, uri, data)
+
+    monkeypatch.setattr(FsspecFilesystem, "create_if_absent", lose)
+
+    with pytest.raises(OSError, match="connection reset"):
+        start(m, "a")
+
+    assert Path(lost[0]).read_bytes() == b'{"someone":"else"}\n'
+
+
+def test_a_lost_marker_update_that_did_not_land_raises_and_keeps_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit-marker update that raised before it wrote re-raises the error and leaves the marker as it was."""
+    m, real, lost = open_manager(tmp_path), FsspecFilesystem.compare_replace, []
+    marker_before: dict[str, bytes] = {}
+
+    def lose(self: Any, uri: Any, validator: Any, data: bytes) -> Any:
+        if "/attempts/" in uri.path and not lost:
+            lost.append(uri.path)
+            marker_before[uri.path] = Path(uri.path).read_bytes()
+            raise OSError("connection reset")
+        return real(self, uri, validator, data)
+
+    monkeypatch.setattr(FsspecFilesystem, "compare_replace", lose)
+
+    with pytest.raises(OSError, match="connection reset"):
+        run(m, "a", "g", (0, 10))
+
+    assert lost
+    assert Path(lost[0]).read_bytes() == marker_before[lost[0]]
+
+
+def test_a_lost_segment_create_that_landed_is_covered_by_the_entry_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A segment adopted after a lost create is in the entry's digests, so a cut of it reads as damaged."""
+    m, real, lost = open_manager(tmp_path), FsspecFilesystem.create_if_absent, []
+
+    def lose(self: Any, uri: Any, data: bytes) -> str:
+        # lose the first segment that holds more than one line, so a cut at a line boundary changes it
+        if (
+            re.search(r"/runs/a/events-[^/]+\.jsonl$", uri.path)
+            and data.count(b"\n") > 1
+            and not lost
+        ):
+            lost.append(uri.path)
+            real(self, uri, data)
+            raise OSError("connection reset")
+        return real(self, uri, data)
+
+    monkeypatch.setattr(FsspecFilesystem, "create_if_absent", lose)
+    start(m, "a")
+    for group in ("g", "h", "k"):
+        span(m, "a", group, 0, 10)
+    finish(m, "a")
+    m.close()
+
+    assert lost
+    segment = Path(lost[0])
+    stored = segment.read_bytes()
+    (entry,) = fc(tmp_path / STORE).glob("ledger/*/*.json")
+    digests = json.loads(entry.read_text())["run"]["segment_digests"]
+    assert digests[segment.name] == {
+        "bytes": len(stored),
+        "sha256": hashlib.sha256(stored).hexdigest(),
+    }
+    segment.write_bytes(b"".join(stored.splitlines(keepends=True)[:1]))
+    info = open_manager(tmp_path).read_run(product=PRODUCT, run_id="a")
+    assert (info.status, info.error) == ("damaged", "unreadable_run_segment")
+
+
+# --- a frozen segment that changed (the entry of a finished run names its segments) ------------------
+
+
+def _three_span_run(parent: Path) -> tuple[Path, Path]:
+    """Complete run ``a`` with one span in each of groups ``g``, ``h`` and ``k``; return the store and its last segment."""
+    m = open_manager(parent)
+    start(m, "a")
+    for group in ("g", "h", "k"):
+        span(m, "a", group, 0, 10)
+    finish(m, "a")
+    m.close()
+    store = parent / STORE
+    return store, sorted((fc(store) / "runs" / "a").glob("events-*.jsonl"))[-1]
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("reader", ["ledger_tail", "checkpoint_writer"])
+@pytest.mark.parametrize(
+    "keep_lines",
+    [
+        pytest.param(1, id="cut_after_line_1"),
+        pytest.param(2, id="cut_after_line_2"),
+        pytest.param(3, id="cut_after_line_3"),
+        pytest.param(0, id="cut_to_zero_bytes"),
+        pytest.param(None, id="one_byte_changed_length_kept"),
+    ],
+)
+def test_a_frozen_segment_that_changed_is_refused(
+    tmp_path: Path, keep_lines: int | None, reader: str
+) -> None:
+    """A segment of a committed run that was cut or changed raises corruption naming it, and no checkpoint follows."""
+    store, segment = _three_span_run(tmp_path)
+    raw = segment.read_bytes()
+    if keep_lines is None:
+        changed = raw.replace(b'"timestamps_written":10', b'"timestamps_written":11', 1)
+    else:
+        changed = b"".join(raw.splitlines(keepends=True)[:keep_lines])
+    assert changed != raw
+    segment.write_bytes(changed)
+    asks: dict[str, Callable[[ChunkManager], Any]] = {
+        "ledger_tail": lambda m: m.list_spans(product=PRODUCT),
+        "checkpoint_writer": lambda m: m.write_checkpoint(PRODUCT),
+    }
+    reader_manager = open_manager(tmp_path)
+
+    with pytest.raises(ControlPlaneCorruptionError, match=re.escape(segment.name)):
+        asks[reader](reader_manager)
+
+    assert list(fc(store).glob("checkpoint/manifests/*/*.json")) == []
+    assert not (fc(store) / "checkpoint" / "_hint.json").exists()
+
+
+@pytest.mark.contract
+def test_an_entry_without_segment_digests_reads_as_before(tmp_path: Path) -> None:
+    """An entry written without the digest key, over a segment cut at a line boundary, reads without error."""
+    store, segment = _three_span_run(tmp_path)
+    (entry,) = fc(store).glob("ledger/*/*.json")
+    document = json.loads(entry.read_text())
+    document["run"].pop("segment_digests", None)
+    entry.write_text(json.dumps(document))
+    segment.write_bytes(b"".join(segment.read_bytes().splitlines(keepends=True)[:2]))
+    reader = open_manager(tmp_path)
+
+    found = reader.list_spans(product=PRODUCT)
+
+    assert sorted(s.key for s in found) == ["span_a_b_g", "span_a_b_h"]
+    reader.write_checkpoint(PRODUCT)
+    assert list(fc(store).glob("checkpoint/manifests/*/*.json"))
+
+
+@pytest.mark.contract
+def test_a_run_whose_segment_was_cut_at_a_line_boundary_reads_as_damaged(tmp_path: Path) -> None:
+    """A committed segment cut after a whole line still parses, so only its recorded digest shows the cut."""
+    _, segment = _three_span_run(tmp_path)
+    segment.write_bytes(b"".join(segment.read_bytes().splitlines(keepends=True)[:2]))
+
+    info = open_manager(tmp_path).read_run(product=PRODUCT, run_id="a")
+
+    assert (info.status, info.error) == ("damaged", "unreadable_run_segment")
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    "digests",
+    [
+        pytest.param(None, id="null"),
+        pytest.param(["not", "an", "object"], id="not_an_object"),
+        pytest.param({"events-x.jsonl": "text"}, id="item_not_an_object"),
+        pytest.param({"events-x.jsonl": {"sha256": "0" * 64}}, id="item_without_bytes"),
+        pytest.param({"events-x.jsonl": {"bytes": 1, "sha256": "0" * 63}}, id="sha256_too_short"),
+        pytest.param({"events-x.jsonl": {"bytes": 1, "sha256": "A" * 64}}, id="sha256_uppercase"),
+    ],
+)
+def test_an_entry_with_malformed_segment_digests_is_damaged_not_unchecked(
+    tmp_path: Path, digests: object
+) -> None:
+    """A malformed digest key raises corruption naming the entry instead of reading as an entry without digests."""
+    store, _ = _three_span_run(tmp_path)
+    (entry,) = fc(store).glob("ledger/*/*.json")
+    document = json.loads(entry.read_text())
+    document["run"]["segment_digests"] = digests
+    entry.write_text(json.dumps(document))
+
+    with pytest.raises(ControlPlaneCorruptionError, match=re.escape(entry.name) + ".*damaged"):
+        open_manager(tmp_path).list_spans(product=PRODUCT)
+
+
+def _start_with_producer(m: ChunkManager) -> None:
+    m.record_run_started(
+        product=PRODUCT,
+        run_id="a",
+        output_path="file:///tmp/x",
+        output_format="zarr",
+        size=1,
+        meta={"plugin": "t", "producer": {"plugin": {"name": "t"}}},
+    )
+    span(m, "a", "g", 0, 10)
+    finish(m, "a")
+
+
+def _cut_after_first_line(raw: bytes) -> bytes:
+    return b"".join(raw.splitlines(keepends=True)[:1])
+
+
+_CONSOLIDATED_AT = "2026-12-22T00:00:00+00:00"
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("damaged", [False, True], ids=["intact", "changed"])
+@pytest.mark.parametrize(
+    ("write", "segment_glob", "change", "read", "expected"),
+    [
+        pytest.param(
+            lambda m: (start(m, "a"), span(m, "a", "g", 0, 10), finish(m, "a")),
+            "runs/a/events-*-00001.jsonl",
+            _cut_after_first_line,
+            lambda m: [c.key for c in m.repo.list_chunks(product=PRODUCT, include_replaced=True)],
+            ["span_a_b_g"],
+            id="history_listing_after_a_cut",
+        ),
+        pytest.param(
+            _start_with_producer,
+            "runs/a/events-*-00000.jsonl",
+            lambda raw: raw.replace(b'"name":"t"', b'"name":"u"', 1),
+            lambda m: m.latest_producer(product=PRODUCT).plugin,
+            "t",
+            id="latest_producer_after_a_same_length_change",
+        ),
+        pytest.param(
+            lambda m: m.record_time_coord_consolidation(("g",), _CONSOLIDATED_AT),
+            "runs/time-coord-consolidation/events-*-00000.jsonl",
+            lambda raw: raw.replace(b'["g"]', b'["h"]', 1),
+            lambda m: [e.groups for e in m.list_time_coord_consolidations(product=PRODUCT)],
+            [("g",)],
+            id="time_coord_consolidations_after_a_same_length_change",
+        ),
+        pytest.param(
+            lambda m: (
+                start(m, "a"),
+                span(m, "a", "g", 0, 10),
+                m.record_replacement_committed(
+                    product=PRODUCT,
+                    run_id="a",
+                    replacing_run_id="b",
+                    replaced_span_keys=["span_a_b_g"],
+                ),
+                finish(m, "a"),
+            ),
+            "runs/a/events-*-00001.jsonl",
+            _cut_after_first_line,
+            lambda m: m.record_replacement_committed(
+                product=PRODUCT,
+                run_id="a",
+                replacing_run_id="b",
+                replaced_span_keys=["span_a_b_g"],
+            ),
+            None,
+            id="replacement_commit_after_a_cut",
+        ),
+    ],
+)
+def test_every_reader_of_a_frozen_segment_checks_its_digest(
+    tmp_path: Path,
+    write: Callable[[ChunkManager], object],
+    segment_glob: str,
+    change: Callable[[bytes], bytes],
+    read: Callable[[ChunkManager], object],
+    expected: object,
+    damaged: bool,
+) -> None:
+    """Each read that needs a committed segment raises corruption naming it once its bytes changed, and reads on an intact store."""
+    writer = open_manager(tmp_path)
+    write(writer)
+    writer.close()
+    (segment,) = (fc(tmp_path / STORE)).glob(segment_glob)
+    if damaged:
+        changed = change(segment.read_bytes())
+        assert changed != segment.read_bytes()
+        segment.write_bytes(changed)
+    reader = open_manager(tmp_path)
+
+    if damaged:
+        with pytest.raises(ControlPlaneCorruptionError, match=re.escape(segment.name)):
+            read(reader)
+    else:
+        assert read(reader) == expected
+
+
 # --- reads, listings, upgrade-independent rules (spec rules 16 to 18) ---------------------------------------
 
 
@@ -1487,6 +1833,101 @@ def test_a_control_plane_writer_refuses_a_layout_it_does_not_know(
             writes[call](writer)
 
         assert tree() == before
+
+
+@pytest.mark.parametrize(
+    ("schema", "named"),
+    [
+        (json.dumps({"schema_version": "v9", "layout": "ledger-v9", "created_at": 0}), "ledger-v9"),
+        ("{not json", "schema.json"),
+    ],
+    ids=["unknown", "damaged"],
+)
+@pytest.mark.contract
+@pytest.mark.parametrize("copy", ["ledger", "legacy"])
+def test_a_reader_refuses_a_layout_it_does_not_know(
+    tmp_path: Path, copy: str, schema: str, named: str
+) -> None:
+    """A read through the product's records and `chunks runs list` refuse; neither guesses a layout."""
+    if copy == "legacy":
+        store = fixture_store(tmp_path, "v018-minimal")
+    else:
+        store = tmp_path / STORE
+        m = open_manager(tmp_path)
+        run(m, "a", "g", (0, 10))
+        m.close()
+    (fc(store) / "schema.json").write_text(schema)
+
+    with (
+        firecube.open_product(store.as_uri(), format="zarr", require_label=False) as product,
+        pytest.raises(LayoutUnknownError),
+    ):
+        product.records.list_runs()
+    result = CliRunner().invoke(cli, ["chunks", "runs", "list", "--target", store.as_uri()])
+
+    assert result.exit_code == 1 and named in result.output, result.output
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize("read", ["compact_status", "claims_list", "held_claims"])
+def test_a_checkpoint_or_claims_read_refuses_a_layout_it_does_not_know(
+    tmp_path: Path, read: str
+) -> None:
+    """`chunks compact status`, `chunks claims list` and `held_claims` refuse a store with a checkpoint."""
+    store = tmp_path / STORE
+    m = open_manager(tmp_path)
+    run(m, "a", "g", (0, 10))
+    m.write_checkpoint(PRODUCT)
+    m.close()
+    doc = {"schema_version": "v9", "layout": "ledger-v9", "created_at": 0}
+    (fc(store) / "schema.json").write_text(json.dumps(doc))
+    argv = {
+        "compact_status": ["chunks", "compact", "status", "--target", store.as_uri()],
+        "claims_list": ["chunks", "claims", "list", "--target", store.as_uri()],
+    }
+
+    if read == "held_claims":
+        with (
+            firecube.open_product(store.as_uri(), format="zarr", require_label=False) as product,
+            pytest.raises(LayoutUnknownError),
+        ):
+            product.records.held_claims()
+    else:
+        result = CliRunner().invoke(cli, argv[read])
+        assert result.exit_code == 1 and "ledger-v9" in result.output, result.output
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    ("copy", "expected"),
+    [
+        pytest.param("legacy", sorted([*OLD_RUNS, "run-started"]), id="v018_minimal"),
+        pytest.param("ledger", ["a"], id="ledger"),
+        pytest.param("fresh", [], id="no_schema_json"),
+    ],
+)
+def test_a_reader_reads_known_and_fresh_layouts_as_before(
+    tmp_path: Path, copy: str, expected: list[str]
+) -> None:
+    """The old layout, the ledger layout and a store with no `schema.json` list their runs and exit 0."""
+    if copy == "legacy":
+        store = fixture_store(tmp_path, "v018-minimal")
+    else:
+        store = tmp_path / STORE
+        if copy == "fresh":  # a labelled product that has never recorded a run
+            fc(store).mkdir(parents=True)
+            (fc(store) / "product.json").write_text(json.dumps({"product": PRODUCT}))
+        if copy == "ledger":
+            m = open_manager(tmp_path)
+            run(m, "a", "g", (0, 10))
+            m.close()
+
+    with firecube.open_product(store.as_uri(), format="zarr", require_label=False) as product:
+        listed = sorted(r.run_id for r in product.records.list_runs())
+    result = CliRunner().invoke(cli, ["chunks", "runs", "list", "--target", store.as_uri()])
+
+    assert listed == expected
+    assert result.exit_code == 0, result.output
 
 
 def test_the_first_maintenance_run_on_a_v2_store_scans_runs_once(

@@ -108,7 +108,11 @@ Location = tuple[str, str]
 Seq = tuple[int, int]
 """Where a key was first inserted: the entry number and the event's index in it."""
 ReadEvents = Callable[[LedgerEntry], list[dict[str, Any]]]
-"""Return the events an entry puts in effect, from its frozen segments."""
+"""Return the events an entry puts in effect, from its frozen segments.
+
+It raises `ControlPlaneCorruptionError` for a segment that differs from the entry's digest,
+so the fold stops and writes no checkpoint.
+"""
 ReadEntry = Callable[[int], LedgerEntry | None]
 """Return ledger entry `n`, or None when it is absent."""
 
