@@ -1,0 +1,1 @@
+{"schema_version":"v2","product":"store.zarr","run_id":"run-abandoned","status":"abandoned","parts":2,"events":2,"started_at":1795436626.9662867,"updated_at":1795436626.9683504,"run_uri":"file:///tmp/firecube-fixtures/branch/store.zarr/.firecube/runs/run-abandoned","run_stale_threshold_s":3600,"error":"fixture abandon","completed_at":1795436626.9683504,"timestamps_skipped":0}
