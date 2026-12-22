@@ -2976,8 +2976,15 @@ class ChunkManager:
             ValueError: `run_id` does not fit `consistency`, or `trigger` is empty.
             ManifestError: A coherent snapshot's claim is absent, unreadable or owned by
                 another run. Or the inventory refuses a listed key or a missing object,
-                or a metadata document changed while it was taken. Nothing is written.
-            ControlPlaneCorruptionError: `refs/latest.json` does not parse. Nothing is written.
+                or a metadata document changed while it was taken. Once the stamp is
+                written, a refusal leaves the product label stamp and any layout-upgrade
+                writes. An observation stamps first; a coherent snapshot stamps once its
+                first claim check passes. A refused stamp, such as an unreadable run
+                record, leaves nothing.
+            ControlPlaneCorruptionError: `refs/latest.json` does not parse. At the start of
+                the take, only the stamp and any layout-upgrade writes are left. At
+                publication, they and the blobs, the manifest, the snapshot record and,
+                when `inventory` is true and written, the inventory are left; the ref is kept.
             ProductLabelMismatchError: The store records another label. Nothing is written.
         """
         from firecube.core.controlplane import metadata_snapshots

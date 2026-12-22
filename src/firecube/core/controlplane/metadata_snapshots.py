@@ -22,6 +22,9 @@ never a chunk. Layout below .firecube/metadata/:
   records/<hex>.json        one snapshot event; <hex> hashes the file
   refs/latest.json          the id of the newest record, published last
 
+The newest record sorts last by ``taken_at``, then by id. With conditional writes the ref
+moves only forward, by compare-and-swap; without them a take replaces it.
+
 Blobs, manifests and records are created once and never rewritten. Records and
 refs name other files by id, never by an absolute path. A record may name a digest
 inventory under .firecube/releases/inventories/, taken with it. Only the ChunkManager
@@ -33,6 +36,7 @@ previews a snapshot of an open product; callers use it rather than the pieces.
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -42,6 +46,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast, overload
 from firecube.core.controlplane._content_addressed import (
     HEX_ID,
     create,
+    makedirs,
     publish,
     read_verified,
     require_id,
@@ -60,7 +65,11 @@ from firecube.core.controlplane.types import (
     canonical_json_bytes,
 )
 from firecube.core.errors import ControlPlaneCorruptionError, ManifestError
-from firecube.core.filesystem.protocol import StorageFilesystemFull
+from firecube.core.filesystem.protocol import (
+    ConditionalWrite,
+    PreconditionFailed,
+    StorageFilesystemFull,
+)
 from firecube.core.storage.uri import StorageUri
 from firecube.core.zarr.metadata_documents import (
     MetadataDocument,
@@ -70,6 +79,8 @@ from firecube.core.zarr.metadata_documents import (
 
 if TYPE_CHECKING:
     from firecube.core.product.open import Product
+
+log = logging.getLogger(__name__)
 
 SnapshotConsistency = Literal["observation", "coherent"]
 """How a snapshot was taken: ``observation`` on a live store, ``coherent`` under the exclusive claim."""
@@ -84,6 +95,7 @@ MANIFESTS_DIRNAME: Final = "manifests"
 RECORDS_DIRNAME: Final = "records"
 REFS_DIRNAME: Final = "refs"
 LATEST_REF_FILENAME: Final = "latest.json"
+_REF_CAS_RETRIES: Final = 8
 
 _CONSISTENCIES: Final = frozenset({CONSISTENCY_OBSERVATION, CONSISTENCY_COHERENT})
 _CONTROL_KINDS: Final = frozenset(
@@ -356,6 +368,11 @@ def take_snapshot_for_product(
     run returns the plan and writes nothing. A real run takes no maintenance claim and
     records the snapshot with no run id, so only an ``observation`` fits.
 
+    A real run checks the label, then stamps it and upgrades an older layout before the
+    capture. A refusal after the stamp leaves the stamp and any layout-upgrade writes. A
+    refusal by the label check leaves nothing. See `take_snapshot` for what a refusal
+    after the capture leaves.
+
     Args:
         product: The open product, bound to the label its store records.
         dry_run: Return a `SnapshotPreview` and write nothing.
@@ -372,8 +389,12 @@ def take_snapshot_for_product(
         ValueError: *trigger* is empty, or *consistency* does not fit a snapshot with no run id.
         ProductLabelMismatchError: The store records another label.
         ManifestError: The label stamp, a run or claim record cannot be read, or the
-            inventory is refused as `take_paired_inventory` refuses it. Nothing is written.
-        ControlPlaneCorruptionError: ``refs/latest.json`` does not parse.
+            inventory is refused as `take_paired_inventory` refuses it. A dry run and a
+            refused label check write nothing. A refusal after the stamp leaves the stamp
+            and any layout-upgrade writes.
+        ControlPlaneCorruptionError: ``refs/latest.json`` does not parse. A dry run writes
+            nothing. A real run leaves the stamp, any layout-upgrade writes and what
+            `take_snapshot` leaves.
     """
     _check_take(run_id=None, trigger=trigger, consistency=consistency)
     fs = cast(StorageFilesystemFull, product.session.fs())
@@ -418,10 +439,81 @@ def _read_latest_id(fs: StorageFilesystemFull, root: StorageUri) -> str | None:
         data = fs.read_bytes(uri)
     except FileNotFoundError:
         return None
+    return _latest_id_of(data, uri)
+
+
+def _latest_id_of(data: bytes, uri: StorageUri) -> str:
+    """Return the snapshot id that the ref bytes *data* name.
+
+    Raises:
+        ControlPlaneCorruptionError: The bytes do not parse or name no id.
+    """
     snapshot_id = _load_json(data, uri).get("snapshot")
     if not isinstance(snapshot_id, str) or not HEX_ID.fullmatch(snapshot_id):
         raise ControlPlaneCorruptionError(f"{uri.to_str()} names no snapshot id")
     return snapshot_id
+
+
+def _ref_sorts_before(
+    fs: StorageFilesystemFull, root: StorageUri, ref_id: str, own: SnapshotRecord
+) -> bool:
+    """Tell whether the snapshot *ref_id* sorts before *own* by ``taken_at``, then by id.
+
+    A record that is missing, does not verify or does not parse sorts first; a warning names it.
+
+    Raises:
+        OSError: Reading the record failed other than by a missing file.
+    """
+    if ref_id == own.snapshot_id:
+        return False
+    uri = _record_uri(root, ref_id)
+    try:
+        held = _record_from_payload(ref_id, _load_json(read_verified(fs, uri, ref_id), uri), uri)
+    except FileNotFoundError:
+        log.warning("Replacing refs/latest.json: it names the missing record %s", uri.to_str())
+        return True
+    except ControlPlaneCorruptionError as exc:
+        log.warning("Replacing refs/latest.json: it names a damaged record: %s", exc)
+        return True
+    return (held.taken_at, held.snapshot_id) < (own.taken_at, own.snapshot_id)
+
+
+def _publish_latest(fs: StorageFilesystemFull, root: StorageUri, own: SnapshotRecord) -> None:
+    """Point ``refs/latest.json`` at *own* unless it names a snapshot that sorts after it.
+
+    With `ConditionalWrite`, create the ref or swap the bytes read, deciding again after a
+    refused swap. Without it, replace the ref.
+
+    Raises:
+        OSError: The record the ref names cannot be read; the ref is kept.
+        ControlPlaneCorruptionError: The ref does not parse; it is kept.
+        ManifestError: The ref changed under every attempt.
+    """
+    uri = _latest_uri(root)
+    data = canonical_json_bytes(
+        {"schema_version": SNAPSHOT_SCHEMA_VERSION, "snapshot": own.snapshot_id}
+    )
+    if ConditionalWrite not in fs.capabilities():
+        publish(fs, uri, data)
+        return
+    makedirs(fs, uri.parent())
+    writes = cast(ConditionalWrite, fs)
+    for _ in range(_REF_CAS_RETRIES):
+        try:
+            raw, validator = writes.read_snapshot(uri)
+        except FileNotFoundError:
+            raw, validator = None, None
+        if raw is not None and not _ref_sorts_before(fs, root, _latest_id_of(raw, uri), own):
+            return
+        try:
+            if validator is None:
+                writes.create_if_absent(uri, data)
+            else:
+                writes.compare_replace(uri, validator, data)
+        except (FileExistsError, PreconditionFailed):
+            continue
+        return
+    raise ManifestError(f"{uri.to_str()} kept changing under its writer")
 
 
 def take_snapshot(
@@ -435,7 +527,7 @@ def take_snapshot(
     take_inventory: Callable[[], Inventory] | None = None,
     write_inventory: Callable[[Inventory], str] | None = None,
 ) -> SnapshotRecord:
-    """Capture the store's metadata documents and publish a new record as ``refs/latest.json``.
+    """Capture the store's metadata documents, write a record and publish it as the latest.
 
     A coherent snapshot calls *verify_holder* before and after the capture, so a refusal
     writes nothing. Blobs and a manifest that already exist are not rewritten.
@@ -443,10 +535,23 @@ def take_snapshot(
     *take_inventory* pairs an inventory with the capture, as `take_paired_inventory` does,
     before the second holder check. *write_inventory* writes it before the record names it.
 
+    The ref keeps a snapshot that sorts after the new record; `_publish_latest` decides.
+
+    This function stamps no label; the caller does. A refusal before the blobs are written
+    leaves nothing here. Once the blobs are written, a refusal leaves the blobs and the
+    manifest, the inventory when *write_inventory* completed, and the record when it was
+    created. A failed *write_inventory* leaves the blobs and the manifest, and no record.
+
     Raises:
         ValueError: The arguments do not fit *consistency*, or one inventory callable comes alone.
-        ManifestError: The inventory is refused; nothing is written.
-        ControlPlaneCorruptionError: ``refs/latest.json`` does not parse; nothing is written.
+            Nothing is written.
+        ManifestError: The inventory is refused, or a holder check fails; nothing is written.
+            Or the ref changed under every publication attempt, after the record is written.
+        ControlPlaneCorruptionError: ``refs/latest.json`` does not parse. At the start of the
+            take, nothing is written. At publication, the blobs, the manifest, the inventory
+            when one was asked for, and the record are written, and the ref is kept.
+        OSError: The record the ref names cannot be read. The new record is written, and
+            the ref is kept.
     """
     if (take_inventory is None) != (write_inventory is None):
         raise ValueError("take_inventory and write_inventory are given together or not at all")
@@ -492,9 +597,9 @@ def take_snapshot(
     record_raw = canonical_json_bytes(payload)
     snapshot_id = sha256_hex(record_raw)
     create(fs, _record_uri(root, snapshot_id), record_raw)
-    latest = {"schema_version": SNAPSHOT_SCHEMA_VERSION, "snapshot": snapshot_id}
-    publish(fs, _latest_uri(root), canonical_json_bytes(latest))
-    return _record_from_payload(snapshot_id, payload, _record_uri(root, snapshot_id))
+    record = _record_from_payload(snapshot_id, payload, _record_uri(root, snapshot_id))
+    _publish_latest(fs, root, record)
+    return record
 
 
 def _record_from_payload(

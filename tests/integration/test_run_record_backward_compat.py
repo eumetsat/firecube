@@ -410,15 +410,13 @@ def _observe(
 
     documents, files, events = _read_state(copy)
     # The local driver leaves a permanent guard file beside a key it writes conditionally. The
-    # recorded cells hold the one of `claims/`; the ones of the control root and of a run
-    # directory come from the conditional writes of this version, so one the cube did not hold
-    # before the command is no state.
+    # recorded cells hold the one of `claims/`; the ones of the control root, of a run directory
+    # and of `metadata/refs/` come from the conditional writes of this version, so a guard file
+    # the cube did not hold before the command is no state. Any other new file stays compared.
     files = [
         n
         for n in files
-        if n in before_files
-        or not n.endswith(GUARD_FILE_NAME)
-        or not (n == GUARD_FILE_NAME or n.startswith("runs/"))
+        if n in before_files or n.rsplit("/", 1)[-1] != GUARD_FILE_NAME or n.startswith("claims/")
     ]
     checked = _check_sizes(copy, documents)
     if expect_upgrade:
