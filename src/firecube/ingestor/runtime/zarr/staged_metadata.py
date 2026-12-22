@@ -89,6 +89,9 @@ log = logging.getLogger(__name__)
 _CONTROL_PLANE_DIR = ".firecube"
 _GROUP_METADATA_NAMES = frozenset({"zarr.json", ".zgroup"})
 
+LISTED_KEYS = 10
+"""Most object keys a refusal lists for the leftovers of an unfinished promotion."""
+
 MAX_MERGED_UNIT_BYTES = 1 << 30
 """Largest decoded unit, in bytes, whose stored cells a staged run merges before promotion.
 
@@ -227,7 +230,7 @@ def merge_stored_cells(
                 "the run does not merge the target's stored cells into them"
             )
             continue
-        layout_differs = 0
+        orphaned: list[str] = []
         for unit in candidates:
             if (
                 target_arr is not None
@@ -248,14 +251,12 @@ def merge_stored_cells(
                 write_empty_chunks=write_empty_chunks,
             )
             if not merged:
-                layout_differs += 1
+                orphaned.append(key)
                 continue
             result.validators[key] = validator
-        if layout_differs:
-            result.notes[path] = (
-                f"the target stores {layout_differs} of them without an array document, so "
-                "the run does not merge their stored cells"
-            )
+        if orphaned:
+            nested = _holds_group_metadata(filesystem, target_uri.join(path))
+            result.notes[path] = _orphaned_objects_note(path, orphaned, nested=nested)
     if partial_units:
         log.info(
             "staged promotion: merged the target's stored cells into %d of %d unit(s) "
@@ -264,6 +265,33 @@ def merge_stored_cells(
             partial_units,
         )
     return result
+
+
+def _orphaned_objects_note(path: str, keys: Sequence[str], *, nested: bool) -> str:
+    """Explain data objects of array *path* that the target stores without its array document.
+
+    The note names the array, the key prefix and at most `LISTED_KEYS` keys with the total.
+    It advises deleting the whole prefix only when *nested* is false.
+    """
+    shown = sorted(keys)[:LISTED_KEYS]
+    listed = ", ".join(f"'{key}'" for key in shown)
+    more = f" (the first {len(shown)} of them)" if len(shown) < len(keys) else ""
+    head = (
+        f"the target holds {len(keys)} data object(s) of the array '{path}' but no array "
+        f"document for it: a staged promotion that did not finish published them, and the run "
+        f"does not merge their stored cells. They lie under the key prefix '{path}/': {listed}"
+        f"{more}. No reader can read objects of an array without its document, "
+    )
+    if nested:
+        return head + (
+            f"but the prefix '{path}/' also holds the documents of another array or group, "
+            f"so do not delete it as a whole: delete only the {len(keys)} data object(s) of "
+            f"'{path}' and keep the other documents and their objects, to let the run be "
+            "promoted again"
+        )
+    return head + (
+        f"so deleting everything under '{path}/' in the target lets the run be promoted again"
+    )
 
 
 def _target_array(target_store: Any, path: str) -> Any | None:
