@@ -52,6 +52,8 @@ CLAIM_CALLS = ("acquire_claim",)  # `MaintenanceRun.claimed` takes each of its c
 START_CALLS = ("record_maintenance_started", "record_run_started")
 END_CALLS = ("record_maintenance_completed", "record_run_terminal")
 CONTROL_PLANE = "firecube.core.controlplane:ChunkManager"
+REPOSITORY = "firecube.core.controlplane.repo:ManifestRepository"
+"""The plane of a deletion: it takes its claims and records its start on the repository."""
 
 _CHILD = r"""
 import functools, importlib, json, os, signal, sys
@@ -104,8 +106,10 @@ def reach(window):
         act()
 
 
-def wrap(path, *, before=None, after=None):
+def wrap(path, *, before=None, after=None, skip_missing=False):
     owner, name = resolve(path)
+    if skip_missing and not hasattr(owner, name):
+        return
     real = getattr(owner, name)
 
     @functools.wraps(real)
@@ -147,19 +151,22 @@ def started():
     reach("after_start")
 
 
+plane = spec["plane"]
+# A plane other than the default offers only some of these calls.
+partial = plane != "%(plane)s"
 for call in %(claims)r:
-    wrap("%(plane)s." + call, after=claimed)
+    wrap(plane + "." + call, after=claimed, skip_missing=partial)
 for call in %(starts)r:
-    wrap("%(plane)s." + call, after=started)
+    wrap(plane + "." + call, after=started, skip_missing=partial)
 for call in %(ends)r:
-    wrap("%(plane)s." + call, before=lambda: reach("after_last_write"), after=lambda: reach("after_completion"))
+    wrap(plane + "." + call, before=lambda: reach("after_last_write"), after=lambda: reach("after_completion"), skip_missing=partial)
 if spec["last_write_before_start"]:
     for call in %(starts)r:
-        wrap("%(plane)s." + call, before=lambda: reach("after_last_write"))
+        wrap(plane + "." + call, before=lambda: reach("after_last_write"), skip_missing=partial)
 for path in spec["writes"]:
     wrap(path, before=count_write)
 # The durable journal write is the one call every journaling command makes for its plan.json.
-wrap("%(plane)s.write_run_journal", after=journaled)
+wrap(plane + ".write_run_journal", after=journaled, skip_missing=partial)
 
 from firecube.cli.main import cli
 
@@ -179,6 +186,7 @@ def run_command(
     control_uri: str = "",
     label: str = "",
     observed: Path | None = None,
+    plane: str = CONTROL_PLANE,
     timeout: float = 180.0,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``firecube <args>`` in a child and do `action` the first time `window` is reached.
@@ -196,13 +204,16 @@ def run_command(
         control_uri: The product whose runs and claims the ``abandon`` action reads.
         label: The product label of `control_uri`.
         observed: Where the ``abandon`` action writes what it saw, as JSON.
+        plane: ``module:Class`` whose claim, start and end calls the windows watch. A command
+            that takes its claims and records its start on `REPOSITORY`, as a deletion does,
+            passes it; calls that class lacks are not watched.
         timeout: Seconds the child may run; past them it is killed and `TimeoutExpired` raises.
     """
     assert window in WINDOWS, window
     spec = {
         "args": list(args), "window": window, "action": action, "writes": list(writes),
         "mid_write": mid_write, "arm_on": arm_on, "control_uri": control_uri, "label": label,
-        "last_write_before_start": last_write_before_start,
+        "last_write_before_start": last_write_before_start, "plane": plane,
         "observed": str(observed) if observed else "",
     }  # fmt: skip
     script = _CHILD % {

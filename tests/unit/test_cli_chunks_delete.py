@@ -337,6 +337,34 @@ def test_repro_chunks_delete_without_config(
 
 
 @pytest.mark.contract
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "plans/TODO.md, 'A span removal whose record fails still completes'. Remove this mark "
+        "when the deletion records the run failed after a record-removal error."
+    ),
+)
+def test_chunks_delete_with_a_failed_record_removal_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from firecube.core.controlplane._wal_writer import ManifestWalWriter
+    from firecube.core.controlplane.repo import ManifestRepository
+
+    product_uri, _ = _seed_chunk_product(tmp_path, monkeypatch)
+
+    def fail_removal(self, *args, **kwargs):
+        raise RuntimeError("simulated record removal failure")
+
+    # The record removal goes through one of the two, by the options the command passes.
+    monkeypatch.setattr(ManifestRepository, "remove_from_manifest", fail_removal)
+    monkeypatch.setattr(ManifestWalWriter, "remove_from_manifest", fail_removal)
+    result = CliRunner().invoke(cli, _delete_args(product_uri, tmp_path, "--yes-i-really-mean-it"))
+
+    assert result.exit_code == 1, result.output
+    assert "simulated record removal failure" in result.output
+
+
+@pytest.mark.contract
 def test_repro_chunks_delete_config_base_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

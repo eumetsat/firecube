@@ -23,7 +23,6 @@ through ``ChunkManager.list_runs`` and the per-run ``run.json`` file.
 from __future__ import annotations
 
 import json
-import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -36,20 +35,24 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.core.archive.tensogram.converter import zarr_to_tgm
-from firecube.core.controlplane import ChunkManager, SpanInfo
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
     EVENT_MAINTENANCE_COMPLETED,
     EVENT_MAINTENANCE_FAILED,
     EVENT_MAINTENANCE_STARTED,
+    EVENT_RECORD_UPSERT,
+    SCHEMA_VERSION,
     DeletionPlan,
     SpanCoverage,
 )
+from firecube.core.errors import ManifestError
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.core.product.open import open_product
 from firecube.core.storage.driver_config import StorageDriverConfig
 from firecube.core.storage.uri import StorageUri
 from firecube.maintenance import archive as lib
 from tests.helpers.storage import make_test_binding
+from tests.integration.test_delete_span_region_nan_fill import PRODUCT, _manager, _seed_append_store
 
 pytestmark = pytest.mark.integration
 
@@ -192,62 +195,163 @@ def test_delete_spans_creates_audit_run_record(tmp_path):
         manager.close()
 
 
-def test_execute_deletion_manifest_errors_complete_with_error_details(tmp_path):
+_REMOVAL_FAILURE_REASON = (
+    "plans/TODO.md, 'A span removal whose record fails still completes'. Remove this mark "
+    "when the deletion records the run failed after a record-removal error."
+)
+_CHUNK_KEY = "G/FWI/c/0/0/0"
+
+
+def _seed_chunk_with_payload(tmp_path: Path, product: str) -> ChunkManager:
+    """A manager over a product with one completed run, one chunk record and its stored object."""
+    obj = tmp_path / product / _CHUNK_KEY
+    obj.parent.mkdir(parents=True)
+    obj.write_bytes(b"payload")
+    manager = ChunkManager(
+        binding=make_test_binding(tmp_path, product=product), workspace=tmp_path / "ws"
+    )
+    run = {
+        "product": product,
+        "run_id": "run-001",
+        "output_path": (tmp_path / product).as_uri(),
+        "output_format": "zarr",
+        "meta": {"plugin": "test"},
+    }
+    manager.record_run_started(**run, size=0)
+    # Chunk-type records have no producer in the facade; only legacy manifests hold them.
+    manager.repo._writer(product, "run-001", resume_existing=True).append(
+        EVENT_RECORD_UPSERT,
+        {
+            "type": "chunk",
+            "key": _CHUNK_KEY,
+            "size": 7,
+            "timestamp": 1.0,
+            "schema_version": SCHEMA_VERSION,
+        },
+        meta={},
+        flush=True,
+    )
+    manager.record_run_terminal(**run, size=7, status="complete")
+    return manager
+
+
+@pytest.mark.xfail(strict=True, reason=_REMOVAL_FAILURE_REASON)
+def test_execute_deletion_record_removal_failure_records_the_run_failed(tmp_path):
     product = "product.zarr"
-    manager = ChunkManager(binding=make_test_binding(tmp_path), workspace=tmp_path)
+    manager = _seed_chunk_with_payload(tmp_path, product)
+    real_remove = manager.repo.remove_from_manifest
+    failures: list[str] = []
 
-    bad_chunk = SpanInfo(
-        key="F024/FWI/c/0/0/0",
-        product=product,
-        chunk_type="chunk",
-        size=1,
-        timestamp=time.time(),
-        manifest_path="bad://manifest/uri",
-    )
-
-    original_remove = manager.repo.remove_from_manifest
-
-    def _boom(manifest_uri: str, chunks_to_remove, *, base=None):
-        raise RuntimeError("simulated mutation failure")
-
-    plan = DeletionPlan(
-        chunks=[bad_chunk],
-        total_size=1,
-        products_affected={product},
-        manifest_files={"bad://manifest/uri"},
-    )
+    def fail_once(*args, **kwargs):
+        if not failures:
+            failures.append("simulated mutation failure")
+            raise RuntimeError(failures[0])
+        return real_remove(*args, **kwargs)
 
     try:
-        manager.repo.remove_from_manifest = _boom
-        result = manager.execute_deletion(
-            plan,
-            delete_storage=False,
-            delete_manifest=True,
-            dry_run=False,
-        )
+        plan = manager.create_deletion_plan(product=product, chunk_type="chunk")
+        manager.repo.remove_from_manifest = fail_once
+        result = manager.execute_deletion(plan, delete_storage=True, delete_manifest=True)
+
         assert result["deleted_chunks"] == 0
         assert result["deleted_size_bytes"] == 0
         assert result["storage_errors"] == []
         assert len(result["manifest_errors"]) == 1
         assert "simulated mutation failure" in result["manifest_errors"][0]
+        (first,) = [
+            r
+            for r in manager.list_runs(product=product)
+            if r.run_id.startswith("maintenance-delete-")
+        ]
+        assert first.status == "failed"
+        types = [e["event_type"] for e in _read_events(tmp_path / product, first.run_id)]
+        assert EVENT_MAINTENANCE_COMPLETED not in types
 
-        runs = manager.list_runs(product=product)
-        maintenance_runs = [r for r in runs if r.run_id.startswith("maintenance-delete-")]
-        assert len(maintenance_runs) == 1
-        run = maintenance_runs[0]
-        assert run.status == "complete"
-
-        events = _read_events(tmp_path / product, run.run_id)
-        completed = [e for e in events if e["event_type"] == EVENT_MAINTENANCE_COMPLETED]
-        failed = [e for e in events if e["event_type"] == EVENT_MAINTENANCE_FAILED]
-        assert completed, (
-            "expected maintenance_completed event when remove_from_manifest reports errors"
-        )
-        assert not failed, (
-            "execute_deletion captures errors instead of raising — completed should fire"
-        )
+        # The same deletion, planned again without the failure, removes what remained.
+        plan = manager.create_deletion_plan(product=product, chunk_type="chunk")
+        assert [c.key for c in plan.chunks] == [_CHUNK_KEY]
+        second_result = manager.execute_deletion(plan, delete_storage=True, delete_manifest=True)
+        assert second_result["manifest_errors"] == []
+        assert manager.create_deletion_plan(product=product, chunk_type="chunk").chunks == []
+        statuses = {r.run_id: r.status for r in manager.list_runs(product=product)}
+        assert [
+            s
+            for rid, s in statuses.items()
+            if rid != first.run_id and rid.startswith("maintenance-delete-")
+        ] == ["complete"]
     finally:
-        manager.repo.remove_from_manifest = original_remove
+        manager.close()
+
+
+@pytest.mark.xfail(strict=True, reason=_REMOVAL_FAILURE_REASON)
+def test_execute_deletion_start_record_failure_deletes_nothing(tmp_path):
+    product = "product.zarr"
+    manager = _seed_chunk_with_payload(tmp_path, product)
+
+    def cannot_write(*args, **kwargs):
+        raise OSError("simulated full disk")
+
+    try:
+        plan = manager.create_deletion_plan(product=product, chunk_type="chunk")
+        manager.repo.record_maintenance_started = cannot_write
+        with pytest.raises(OSError, match="simulated full disk"):
+            manager.execute_deletion(plan, delete_storage=True, delete_manifest=True)
+
+        assert (tmp_path / product / _CHUNK_KEY).read_bytes() == b"payload"
+        remaining = manager.create_deletion_plan(product=product, chunk_type="chunk")
+        assert [c.key for c in remaining.chunks] == [_CHUNK_KEY]
+    finally:
+        manager.close()
+
+
+@pytest.mark.xfail(strict=True, reason=_REMOVAL_FAILURE_REASON)
+def test_delete_spans_record_removal_failure_records_the_run_failed(tmp_path):
+    _seed_append_store(tmp_path)
+    product = PRODUCT
+    manager = _manager(tmp_path)
+
+    def run_b_spans():
+        return [
+            s
+            for s in manager.list_spans(product=product, chunk_type="span")
+            if (s.meta or {}).get("run_id") == "run-b"
+        ]
+
+    try:
+        real_removals = manager.repo._wal_writer.record_span_removals
+        failures: list[bool] = []
+
+        def fail_once(**kwargs):
+            if not failures:
+                failures.append(True)
+                raise ManifestError("simulated record removal failure")
+            return real_removals(**kwargs)
+
+        manager.repo._wal_writer.record_span_removals = fail_once
+        result = manager.delete_spans(run_b_spans(), force=True, yes_i_really_mean_it=True)
+
+        assert "simulated record removal failure" in str(result["errors"])
+        (first,) = [
+            r
+            for r in manager.list_runs(product=product)
+            if r.run_id.startswith("maintenance-delete-spans-")
+        ]
+        assert first.status == "failed"
+        types = [e["event_type"] for e in _read_events(tmp_path / product, first.run_id)]
+        assert EVENT_MAINTENANCE_COMPLETED not in types
+
+        # The same deletion, listed again without the failure, removes the span that remained.
+        assert len(run_b_spans()) == 1
+        again = manager.delete_spans(run_b_spans(), force=True, yes_i_really_mean_it=True)
+        assert again["errors"] == []
+        assert run_b_spans() == []
+        (retry,) = [
+            r
+            for r in manager.list_runs(product=product)
+            if r.run_id.startswith("maintenance-delete-spans-") and r.run_id != first.run_id
+        ]
+        assert retry.status == "complete"
+    finally:
         manager.close()
 
 
