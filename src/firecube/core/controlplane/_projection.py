@@ -36,7 +36,7 @@ from firecube.core.controlplane._event_processor import (
     sorted_complete_runs,
 )
 from firecube.core.controlplane._ledger import LayoutMode, Ledger, winners
-from firecube.core.controlplane._paths import run_dir_for
+from firecube.core.controlplane._paths import _validate_run_id, run_dir_for
 from firecube.core.controlplane._run_state import (
     LedgerEntry,
     RunState,
@@ -256,13 +256,27 @@ class ManifestProjection:
             runs = [
                 self._run_info_from_summary(product, run_id, summary)
                 for run_id, summary in buckets.summaries.items()
-                if run_id not in live
+                if run_id not in live and self._has_valid_run_id(run_id)
             ]
             for run_id in sorted(live):
+                if not self._has_valid_run_id(run_id):
+                    continue
                 info = self._read_listed_run(product, run_id, winning)
                 if info is not None:
                     runs.append(info)
         return sorted(runs, key=lambda run: run.run_id)
+
+    def _has_valid_run_id(self, run_id: str) -> bool:
+        """Return whether `run_id` is a valid run id; say no for one an older writer recorded.
+
+        The listing leaves such a run out, as it leaves out a run that holds no readable record.
+        """
+        try:
+            _validate_run_id(run_id)
+        except ValueError as exc:
+            self._repo.log.debug("The run listing skips run %r: %s", run_id, exc)
+            return False
+        return True
 
     @staticmethod
     def _entries(ledger: Ledger, numbers: Iterable[int]) -> list[LedgerEntry] | None:

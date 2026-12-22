@@ -57,7 +57,7 @@ from firecube.core.controlplane._ledger import (
     rewrite_attempt_record,
     settle_attempt,
 )
-from firecube.core.controlplane._paths import run_dir_for
+from firecube.core.controlplane._paths import _validate_run_id, run_dir_for
 from firecube.core.controlplane._run_state import (
     LEDGER_WINDOW,
     RunState,
@@ -588,11 +588,14 @@ class ChunkManager:
         """Record the start of a new run, then check the product's exclusive maintenance claim.
 
         Raises:
+            ValueError: `run_id` is empty, has an empty or traversal segment, or has a
+                segment named `run.json`; nothing is written.
             ProductUnderMaintenanceError: Another owner holds that claim, or it cannot be
                 read. The run is recorded failed with the refusal text before the raise.
             ProductLabelMismatchError: The store records another product label; no run
                 is recorded.
         """
+        _validate_run_id(run_id)
         self.repo.record_run_started(
             product=product,
             run_id=run_id,
@@ -736,9 +739,12 @@ class ChunkManager:
         """Record informational replacement intent for a run, then check exclusive maintenance.
 
         Raises:
+            ValueError: `run_id` is empty, has an empty or traversal segment, or has a
+                segment named `run.json`; nothing is written.
             ProductUnderMaintenanceError: Another owner holds the product's exclusive
                 maintenance claim, or it cannot be read. The run is recorded failed first.
         """
+        _validate_run_id(run_id)
         self.repo.record_run_started_with_replacement(
             product=product,
             run_id=run_id,

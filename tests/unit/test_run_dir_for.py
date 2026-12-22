@@ -86,7 +86,19 @@ def test_run_dir_for_zero_io() -> None:
     assert run_uri == f"control-uri/{RUNS_DIRNAME}/run-123"
 
 
-@pytest.mark.parametrize("run_id", ["../escape", "./escape", "a//b", "/escape", ".."])
+@pytest.mark.parametrize(
+    "run_id",
+    [
+        "../escape",
+        "./escape",
+        "a//b",
+        "/escape",
+        "..",
+        "parent/run.json/child",
+        "a/run.json",
+        "run.json",
+    ],
+)
 def test_run_dir_for_unsafe_run_id(run_id: str) -> None:
     def resolver(_product: str) -> tuple[StorageUri, StorageUri]:
         uri = StorageUri.from_local_path("/tmp/product/.firecube")

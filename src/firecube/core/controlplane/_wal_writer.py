@@ -46,6 +46,7 @@ from firecube.core.controlplane._ledger import (
     tombstone,
     winners,
 )
+from firecube.core.controlplane._paths import _validate_run_id
 from firecube.core.controlplane._run_state import (
     LedgerKind,
     RunState,
@@ -510,6 +511,7 @@ class ManifestWalWriter:
         run_id: str,
         replaces: list[str],
     ) -> None:
+        _validate_run_id(run_id)
         record = {
             "replaces": list(replaces),
             "schema_version": SCHEMA_VERSION,
@@ -1347,14 +1349,21 @@ class ManifestWalWriter:
         """Return the cached writer of the run, or a new one that joins or starts an attempt.
 
         `resume_existing` joins the attempt `run.json` names; a run whose attempt another one
-        replaced refuses instead. A new writer without it starts a new attempt.
+        replaced refuses instead. A new attempt checks the run id before it writes anything.
+        That covers a new writer without `resume_existing` and one with it for a run that has
+        no record. A recorded run keeps the id it was recorded with.
 
         Raises:
             RunAlreadyTerminalError: `resume_existing` and the run's attempt was replaced.
+            ValueError: The run id of a new attempt is not valid; nothing is written.
         """
         key = (product, run_id)
         if resume_existing and key in self._superseded:
             raise self._superseded_error(product, run_id)
+        if not resume_existing:
+            _validate_run_id(run_id)
+        elif key not in self._repo._writers:
+            self._require_valid_or_recorded(product, run_id)
         self._repo._ensure_product_control_root(product)
         writer = self._repo._writers.get(key)
         if writer is not None:
@@ -1504,6 +1513,30 @@ class ManifestWalWriter:
                 product=product,
             )
         )
+
+    def _require_valid_or_recorded(self, product: str, run_id: str) -> None:
+        """Refuse an invalid run id that has no record; a recorded run keeps the id it has.
+
+        A resumed write starts a new attempt when the run has no record, so such an id is
+        checked before the first write. The check only reads.
+
+        Raises:
+            ValueError: The run id is invalid and the run has no record.
+        """
+        try:
+            _validate_run_id(run_id)
+        except ValueError:
+            self._repo._ensure_bound()
+            resolver = self._repo._resolver
+            assert resolver is not None and self._repo._wal_reader is not None
+            control_path, control_uri = resolver(product)
+            recorded = self._repo._wal_reader.read_run_entry(
+                product=product,
+                run_dir=control_path.join(types.RUNS_DIRNAME, run_id),
+                run_uri=control_uri.join(types.RUNS_DIRNAME, run_id).to_str(),
+            )
+            if recorded is None:
+                raise
 
     def _resume_meta_for_run(
         self,

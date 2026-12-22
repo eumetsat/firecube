@@ -57,6 +57,7 @@ from click.testing import CliRunner
 import firecube
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager, SpanCoverage
+from firecube.core.controlplane._checkpoint import read_run_buckets
 from firecube.core.controlplane.claims import FilesystemClaimService
 from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.controlplane.repo import ManifestRepository
@@ -3775,3 +3776,127 @@ def test_superseded_attempt_maintenance_failure_numbers_nothing(tmp_path: Path) 
     assert kinds(store) == [("restore", "abandon"), ("restore", "complete")]
     m.close()
     other.close()
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "start",
+        "start_with_replacement",
+        "maintenance_start",
+        "repository_start",
+        "resuming_writer",
+        "first_span_event",
+        "first_schema_verification_event",
+    ],
+)
+def test_a_run_id_with_a_run_json_segment_is_refused_and_writes_nothing(
+    tmp_path: Path, entry: str
+) -> None:
+    """A run id whose segment is ``run.json`` is refused before any file under ``.firecube/`` is written or changed."""
+    m = open_manager(tmp_path)
+    start(m, "other")
+    control = tmp_path / STORE / ".firecube"
+
+    def snapshot() -> dict[Path, bytes | None]:
+        return {
+            p.relative_to(control): p.read_bytes() if p.is_file() else None
+            for p in control.rglob("*")
+        }
+
+    before = snapshot()
+    bad = "parent/run.json/child"
+
+    with pytest.raises(ValueError, match="run_id"):
+        if entry == "start":
+            start(m, bad)
+        elif entry == "start_with_replacement":
+            m.record_run_started_with_replacement(product=PRODUCT, run_id=bad, replaces=[])
+        elif entry == "maintenance_start":
+            m.record_maintenance_started(product=PRODUCT, run_id=bad, op=MAINTENANCE_OP_SCRUB)
+        elif entry == "repository_start":
+            m.repo.record_run_started(
+                product=PRODUCT,
+                run_id=bad,
+                output_path="file:///tmp/x",
+                output_format="zarr",
+                size=1,
+                meta={"plugin": "t"},
+            )
+        elif entry == "resuming_writer":
+            m.repo._writer(PRODUCT, bad, resume_existing=True)
+        elif entry == "first_span_event":
+            m.repo.record_span_event(
+                product=PRODUCT, run_id=bad, batch_id="b", group="g", status="active"
+            )
+        else:
+            m.repo.record_schema_verification_event(
+                product=PRODUCT,
+                run_id=bad,
+                group="g",
+                plugin="t",
+                schema_hash="x",
+                verified_at="now",
+                expected_time_count=0,
+            )
+
+    assert not (control / "runs" / "parent").exists()
+    assert snapshot() == before
+    m.close()
+
+
+@pytest.mark.contract
+def test_a_listing_survives_a_run_json_segment_id_held_by_the_checkpoint(tmp_path: Path) -> None:
+    """A run id with a ``run.json`` segment that an older writer recorded and a checkpoint folded never aborts the listing."""
+    bad = "parent/run.json/child"
+    m = open_manager(tmp_path)
+    run(m, "ok", "g", (0, 10))
+    control = tmp_path / STORE / ".firecube"
+    child = control / "runs" / bad
+    child.mkdir(parents=True)
+    (child / "run.json").write_text(
+        json.dumps(
+            {
+                "run_id": bad,
+                "product": PRODUCT,
+                "attempt": "old",
+                "status": "abandoned",
+                "started_at": 1,
+                "updated_at": 2,
+                "completed_at": 2,
+                "events": 0,
+                "parts": 0,
+            }
+        )
+    )
+    (control / "runs" / "parent" / "events-00000.jsonl").write_text("{}\n")
+    entry = {
+        "attempt": "old",
+        "base": 0,
+        "footprint": {},
+        "kind": "abandon",
+        "n": 2,
+        "op": "abandon:old",
+        "replans": 0,
+        "run_id": bad,
+        "seen": None,
+    }
+    (control / "ledger" / "00000000" / "00000000000000000002.json").write_text(json.dumps(entry))
+    m.write_checkpoint(PRODUCT)
+    base = m.repo._view_base(PRODUCT, m.repo.ledger_view(PRODUCT))
+    assert base is not None, "the checkpoint was not published"
+    buckets = read_run_buckets(m.repo._checkpoint_store(PRODUCT), base)
+    assert bad in buckets.winners or bad in buckets.summaries
+    m.close()
+
+    argv = ["chunks", "runs", "list", "--target", (tmp_path / STORE).as_uri(), "--format", "json"]
+    result = CliRunner().invoke(cli, argv)
+
+    assert result.exit_code == 0, result.output
+    rows = {row["run_id"]: row for row in json.loads(result.output)}
+    assert rows["ok"]["status"] == "complete"
+    if bad in rows:
+        assert rows[bad]["status"] == "damaged"
+    with pytest.raises(ValueError, match="run_id"):
+        open_manager(tmp_path).read_run(product=PRODUCT, run_id=bad)
