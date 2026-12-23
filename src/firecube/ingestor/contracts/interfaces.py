@@ -226,6 +226,9 @@ class PipelineHost(Protocol):
         span here; a hook failure is logged as a bookkeeping error and does
         not demote the batch to a failure.
 
+        An interrupt does not wait for a write this hook makes. That write can
+        land after the run is recorded failed.
+
         Args:
             ctx: Plugin-facing run context.
             state: Run state as of this batch.

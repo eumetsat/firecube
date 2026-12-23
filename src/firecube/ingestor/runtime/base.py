@@ -21,6 +21,7 @@ ingestion using composition of runtime services.
 from __future__ import annotations
 
 import contextlib
+import functools
 import inspect
 import logging
 from abc import ABC, abstractmethod
@@ -70,7 +71,11 @@ from firecube.ingestor.runtime.configure import (
     ensure_chunk_manager_config,
     ensure_run_id,
 )
-from firecube.ingestor.runtime.engine import _create_batches_with_parallel_filter, run_sequential
+from firecube.ingestor.runtime.engine import (
+    _create_batches_with_parallel_filter,
+    run_drained,
+    run_sequential,
+)
 from firecube.ingestor.runtime.parallel_execution_state import _ParallelExecutionState
 from firecube.ingestor.runtime.parallel_run_id import derive_pod_run_id
 from firecube.ingestor.runtime.preflight import preflight
@@ -276,7 +281,8 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
 
     MUST override (abstract):
         ``_process_batch(batch, ctx) -> PipelineResult``
-            Core per-batch logic.  Called in worker threads for parallel mode.
+            Core per-batch logic.  Always called on a worker thread, one at a time
+            in sequential mode.
             Templates (``GenericZarrIngestor``, ``GenericParquetIngestor``)
             implement this; plain plugins may override it directly.
 
@@ -872,7 +878,7 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
 
     @abstractmethod
     def _process_batch(self, batch: PipelineBatch, ctx: PluginContext) -> PipelineResult:
-        """Process a single batch. Called in worker threads for parallel execution.
+        """Process a single batch on a worker thread; sequential mode runs one batch at a time.
 
         Subclasses must implement this.  Templates (``GenericZarrIngestor``,
         ``GenericParquetIngestor``) provide a default implementation via their
@@ -1148,6 +1154,8 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
         runtime_ctx: RuntimeIngestContext,
         ctx: PluginContext,
         product: str,
+        *,
+        inspect_storage: bool = True,
     ) -> None:
         guard.enforce(
             ctx=runtime_ctx,
@@ -1156,7 +1164,65 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             slot_range=_slot_range(runtime_ctx.execution),
             slot_group=runtime_ctx.execution.slot_group,
             validation_group=self.validation_group(ctx),
+            inspect_storage=inspect_storage,
         )
+
+    def _record_admitted_start(
+        self,
+        guard: ResumeGuard,
+        runtime_ctx: RuntimeIngestContext,
+        ctx: PluginContext,
+        *,
+        product: str,
+        run_id: str,
+        output_format: str,
+        start_meta: dict[str, Any],
+    ) -> None:
+        """Record the run's start under the run admission claim, after the resume guard again.
+
+        The guard's second pass reads the control plane afresh and decides, so a run that
+        started or completed during source discovery is seen. It skips the `validate_zarr`
+        inspection. The claim is released right after the start record.
+
+        Raises:
+            ClaimConflictError: Another start keeps the admission claim; nothing is recorded.
+            ResumeConflictError: The guard refuses the run; nothing is recorded.
+            ClaimReleaseError: The claim was not released; the run is recorded failed with
+                no ledger number.
+            ClaimLostError: Another writer took the claim; the run is recorded failed with
+                no ledger number.
+        """
+        manager = self._chunk_manager
+        execution = runtime_ctx.execution
+        output_path = str(runtime_ctx.target or "")
+        # A refusal, an error and an interrupt alike release the claim before they propagate.
+        with manager.run_admission(
+            product=product, owner_id=run_id, latch=self._run_claim_latch
+        ) as admission:
+            admission.acquire()
+            self._enforce_resume_guard(guard, runtime_ctx, ctx, product, inspect_storage=False)
+            self._span_recorder.register_run_started(
+                run_id=run_id,
+                product=product,
+                output_path=output_path,
+                output_format=output_format,
+                slice_meta=start_meta,
+                slot_range=_slot_range(execution),
+                slot_group=execution.slot_group,
+            )
+            # No payload is written yet: a start that fails from here ends with no ledger number.
+            admission.started(
+                lambda error: manager.record_run_failed(
+                    product=product,
+                    run_id=run_id,
+                    output_path=output_path,
+                    output_format=output_format,
+                    size=0,
+                    meta={**start_meta, "run_id": run_id},
+                    error=error,
+                    numbered=False,
+                )
+            )
 
     def _plan_dry_run(
         self, ctx: IngestContext, *, product: str, output_format: str
@@ -1366,6 +1432,12 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             ConfigurationError: ``ctx.output_format`` names a format other than the class's;
                 nothing is written.
             ZarrFormatRefusedError: The Zarr target holds v2 metadata; nothing is written.
+            ClaimConflictError: Another start keeps the run admission claim; nothing is
+                recorded.
+            KeyboardInterrupt: The run was interrupted. A started run is recorded failed
+                once the batches, the startup writes and the completion writes have ended,
+                and its claims are released. The run does not wait for a write that
+                ``on_batch_success`` makes or for a thread the plugin starts.
         """
         if ctx.storage is None or ctx.storage.output is None:
             raise ValueError(
@@ -1466,8 +1538,8 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
             ):
                 self._check_at_startup(runtime_plugin_ctx)
 
-                # 4. Resume Guard
-                slot_range_for_record = _slot_range(execution)
+                # 4. Resume Guard: this pass refuses early; the pass under the admission
+                # claim below decides.
                 guard = resume_guard = self._new_resume_guard()
                 self._enforce_resume_guard(guard, runtime_ctx, runtime_plugin_ctx, product)
 
@@ -1497,19 +1569,26 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                     },
                 )
                 slice_meta = self._run_record_meta(runtime_plugin_ctx)
-                self._span_recorder.register_run_started(
-                    run_id=run_id,
+                self._record_admitted_start(
+                    guard,
+                    runtime_ctx,
+                    runtime_plugin_ctx,
                     product=product,
-                    output_path=str(runtime_ctx.target or ""),
+                    run_id=run_id,
                     output_format=output_format,
-                    slice_meta={**slice_meta, "producer": producer},
-                    slot_range=slot_range_for_record,
-                    slot_group=execution.slot_group,
+                    start_meta={**slice_meta, "producer": producer},
                 )
                 run_started_recorded = True
 
-                self._ensure_index_record_at_startup(runtime_plugin_ctx)
-                self._verify_schema_at_pod_startup(runtime_plugin_ctx)
+                # Startup, the batches and output completion write on owned threads. An
+                # interrupt waits for them before the run is recorded failed. It does not
+                # wait for a write that on_batch_success makes, nor for a thread the
+                # plugin starts: such a write can land after the failed record.
+                def _start_up() -> None:
+                    self._ensure_index_record_at_startup(runtime_plugin_ctx)
+                    self._verify_schema_at_pod_startup(runtime_plugin_ctx)
+
+                run_drained(_start_up)
 
                 # 6. Planning
                 mode = determine_execution_mode(self.engine_config)
@@ -1561,8 +1640,13 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                     require_empty_data_target(
                         ctx.storage.output, format_label=self.fresh_target_format_label
                     )
-                execution_result = self._firecube_engine.complete_output(
-                    execution_result, runtime_ctx, host=self
+                execution_result = run_drained(
+                    functools.partial(
+                        self._firecube_engine.complete_output,
+                        execution_result,
+                        runtime_ctx,
+                        host=self,
+                    )
                 )
                 # A claim lost during output completion, or one whose loss only its later
                 # release would find: one read per claim still held, such as the product claim.
@@ -1584,7 +1668,11 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                 terminal_recorded = True
 
                 return execution_result
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt) as exc:
+            # An interrupt ends the run like an error, and it always propagates.
+            interrupted = isinstance(exc, KeyboardInterrupt)
+            if terminal_recorded and interrupted:
+                raise
             if terminal_recorded:
                 # The run's terminal record took effect; a later step, such as a claim
                 # release, records no failure and leaves the run complete.
@@ -1616,7 +1704,8 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                             output_path=str(runtime_ctx.target or ""),
                             output_format=str(runtime_ctx.output_format or ""),
                             slice_meta=failure_meta,
-                            error=str(exc),
+                            # An interrupt is recorded by its type; a bare one has no text.
+                            error=type(exc).__name__ if interrupted else str(exc),
                         )
                     except RunCompletedFirstError as found:
                         completed_first = found
@@ -1630,6 +1719,8 @@ class BaseIngestor(BaseIngestorHookMixin, Ingestor, ABC):
                     exc,
                     completed_first,
                 )
+                if interrupted:
+                    raise
                 return execution_result
             if exc.__cause__ is None and lost is not None and lost is not exc:
                 # The run is recorded failed; name the lost claim as the root cause.

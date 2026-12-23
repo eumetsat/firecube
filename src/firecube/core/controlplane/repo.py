@@ -1205,7 +1205,13 @@ class ManifestRepository:
         }
 
     def acquire_claim(
-        self, *, product: str, domain: WriteDomain, owner_id: str, upgrade: bool = True
+        self,
+        *,
+        product: str,
+        domain: WriteDomain,
+        owner_id: str,
+        upgrade: bool = True,
+        incarnation: str | None = None,
     ):
         """Acquire a claim; a marker-covered claim of an ended attempt is let go.
 
@@ -1214,7 +1220,7 @@ class ManifestRepository:
         attempt this process writes, its marker is read after the claim exists, so a sweep
         that tombstoned the marker before listing claims is never outrun. A claim of a dry
         run passes `upgrade=False`: a store written before the ledger is left as it is, and
-        an unknown layout is still refused.
+        an unknown layout is still refused. `incarnation` goes to the claim service as is.
 
         Raises:
             LayoutUnknownError: `schema.json` names a layout this version does not write.
@@ -1228,7 +1234,9 @@ class ManifestRepository:
             self.open_for_writing(product)
         else:
             self.refuse_unknown_layout(product)
-        handle = self.claims.acquire(product=product, domain=domain, owner_id=owner_id)
+        handle = self.claims.acquire(
+            product=product, domain=domain, owner_id=owner_id, incarnation=incarnation
+        )
         if domain.category not in MARKER_COVERED_CATEGORIES:
             return handle
         for (writer_product, run_id), writer in list(self._writers.items()):

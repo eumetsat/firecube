@@ -332,6 +332,11 @@ def exclusive_maintenance_domain(product: str) -> WriteDomain:
     return WriteDomain(product=product, category="maintenance", name=EXCLUSIVE_MAINTENANCE_NAME)
 
 
+def run_admission_domain(product: str) -> WriteDomain:
+    """Return the domain every run start holds from its peer comparison to its start record."""
+    return WriteDomain(product=product, category="run_admission", name="all")
+
+
 ADMISSION_CLAIM_DOMAINS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
     {
         # The exclusive claim, each per-operation claim of a maintenance run, and the claims of
@@ -345,6 +350,8 @@ ADMISSION_CLAIM_DOMAINS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType
         "fresh_output": ("product",),
         "resolved_index": ("current",),
         "coord_materialization": ("all",),
+        # A run start takes it before its attempt marker exists, so no marker covers it.
+        "run_admission": ("all",),
         "zarr_schema_global": ("{group}:setup",),
         "zarr_append": ("{group}",),
     }

@@ -316,6 +316,54 @@ def test_append_ingest_requests_stay_within_recorded_baseline(
     assert sum(driver_requests.values()) <= ceiling, (claims_taken, dict(driver_requests))
 
 
+# One ranged ingest start on a preallocated cube with no prior run and no peer, by driver method,
+# on the fsspec driver. The start of 1d0216f1 is the first dictionary: no admission claim and one
+# resume-guard pass. The other two are what a start adds to it: the run admission claim (its
+# create and its release together take one each of the five methods listed) and the second
+# resume-guard pass (the first pass's `ls` and `read_bytes` reads of the control plane again,
+# with no `validate_zarr` inspection). No claim is retried, so no retry read is added.
+START_BEFORE_ADMISSION = {
+    "compare_delete": 102,
+    "compare_replace": 3,
+    "create_if_absent": 106,
+    "exists": 150,
+    "ls": 20,
+    "makedirs": 103,
+    "open": 2,
+    "read_bytes": 169,
+    "read_snapshot": 106,
+}
+ADMISSION_CLAIM = {
+    "compare_delete": 1,
+    "create_if_absent": 1,
+    "exists": 1,
+    "makedirs": 1,
+    "read_bytes": 1,
+}
+SECOND_GUARD_PASS = {"ls": 5, "read_bytes": 5}
+
+
+@pytest.mark.unit
+def test_one_ranged_ingest_start_makes_the_stated_requests(
+    tmp_path: Path, driver_requests: RequestLog
+) -> None:
+    """A ranged ingest with no peer makes its earlier requests, the admission claim's two and the second guard pass."""
+    _, flags = _cube_with_prior_runs(tmp_path, 0)
+    driver_requests.clear()
+
+    ingested = CliRunner().invoke(
+        cli,
+        [
+            *["ingest", DIRECT_PLUGIN, "--input-data", "file:///tmp"],
+            *["--option", "no_progress=true", *flags, "--slot-start", "0", "--slot-end", "100"],
+        ],
+    )
+
+    assert ingested.exit_code == 0, ingested.output
+    stated = Counter(START_BEFORE_ADMISSION) + Counter(ADMISSION_CLAIM) + Counter(SECOND_GUARD_PASS)
+    assert dict(driver_requests) == dict(stated), dict(driver_requests)
+
+
 @pytest.mark.unit
 @pytest.mark.slow
 @pytest.mark.parametrize("driver", ["fsspec", "obstore"])
@@ -348,7 +396,7 @@ def test_runs_list_requests_stay_within_recorded_baseline(
     assert driver_requests.touching(r"/\.firecube/runs/[^/]+$", "ls") == 0
 
 
-SLOPE_PER_PRIOR_RUN = {"fsspec": 4.0, "obstore": 6.0}
+SLOPE_PER_PRIOR_RUN = {"fsspec": 6.0, "obstore": 6.0}
 SLOPE_TOLERANCE = 0.5
 LISTINGS_PER_PRIOR_RUN = {"fsspec": 1}
 QUESTION_REQUESTS = r"/\.firecube/(runs/[^/]+/run\.json|active(/.*)?)$"
@@ -465,7 +513,7 @@ def _assert_append_cost_is_flat_per_prior_run(
 def test_fsspec_append_cost_per_prior_run_stays_at_the_recorded_slope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On S3 with fsspec one append costs at most 4.0 requests more per prior run, no run HEAD."""
+    """On S3 with fsspec one append costs at most 6.0 requests more per prior run, no run HEAD."""
     _assert_append_cost_is_flat_per_prior_run(monkeypatch, "fsspec", 5, 15)
 
 
@@ -479,9 +527,9 @@ def test_obstore_append_cost_per_prior_run_stays_at_the_recorded_slope(
 
 
 GENERIC_ZARR_APPEND_REQUESTS = {
-    "fsspec": 229,
-    "obstore": 173,
-}  # measured on 30615711, three runs each
+    "fsspec": 240,
+    "obstore": 180,
+}  # measured on 01c798b0
 
 
 @pytest.mark.unit
@@ -959,8 +1007,9 @@ def _commit_op(cube: Path, driver: str, log: RequestLog) -> None:
 #
 # A row is (op, calls its formula adds to the same op on a store with no prior runs, whether that
 # baseline is added, how many logical tail traversals the formula allows). A traversal is one
-# question or one head listing: slot_range asks one question and commits (2), force_reingest asks
-# twice and commits (3: the bounds table allows the question twice, with no shared listing).
+# question or one head listing: slot_range asks one question in each of the two guard passes and
+# commits (3), force_reingest asks twice and commits (3: the bounds table allows the question
+# twice, with no shared listing).
 # The commit row's ``s - 1`` is a delta over the baseline, not the table's absolute formula
 # (1 + s + 1 + (c - seen)); e1a replaces it with the decomposition of the real terminal path.
 _SLOT_RANGE = ("--slot-start", "100", "--slot-end", "200")
@@ -973,7 +1022,7 @@ COST_ROWS = [
         _ingest_op(*_SLOT_RANGE),
         lambda t, s: SCHEMA_READ + _question(t, s, 1) + _commit(s),
         True,
-        2,
+        3,
         id="cost_slot_range",
     ),
     pytest.param(
@@ -1317,7 +1366,7 @@ def test_cost_delete_admits_without_reading_retained_released_claims(
 def test_cost_chunks_delete_span_pins_calls(tmp_path: Path, driver_requests: RequestLog) -> None:
     op = _cli_op("delete-span", "--run-id", "seed-span", "--yes-i-really-mean-it", chunks=True)
     op(_seed_cube(tmp_path, "fsspec"), "fsspec", driver_requests)
-    assert sum(driver_requests.values()) == 145, dict(driver_requests)  # measured, fsspec
+    assert sum(driver_requests.values()) == 146, dict(driver_requests)  # measured, fsspec
 
 
 @pytest.mark.unit

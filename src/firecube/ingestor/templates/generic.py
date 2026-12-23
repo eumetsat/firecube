@@ -190,7 +190,8 @@ class GenericZarrIngestor(BaseIngestor):
         (typically ``on_batch_success`` bookkeeping) so the access never
         overlaps a worker's append. It waits for the current batch write to
         finish, holds the writer slot for the block, and does not change the
-        batch order.
+        batch order. An interrupt does not wait for a write made under it from a
+        hook: that write can land after the run is recorded failed.
 
         Returns:
             A context manager holding exclusive access during its block.

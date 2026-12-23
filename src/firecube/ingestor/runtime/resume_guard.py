@@ -91,6 +91,9 @@ class ResumeGuard:
     │ True, all stale          │ True            │ any           │ continue (overwrite)│
     │ True, stale, same range  │ False           │ True          │ continue (resume)   │
     │ True, stale, overlapping │ False           │ any           │ BLOCK_STALE_RUN     │
+    │ (except a ranged request │                 │               │                     │
+    │ beside a stale run       │                 │               │                     │
+    │ without a range)         │                 │               │                     │
     │ False                    │ False           │ False         │ RuntimeError(conf.) │
     │ False                    │ False           │ True          │ continue (resume)   │
     │ False                    │ True            │ any           │ continue (overwrite)│
@@ -107,7 +110,8 @@ class ResumeGuard:
     When ``validate_zarr=true`` is also set, ``_run_optional_validation`` is
     called to check whether the Zarr store actually contains chunks matching
     the manifest.  This can be slow on large stores and should be reserved for
-    debugging or post-incident analysis.
+    debugging or post-incident analysis. A call with ``inspect_storage=False``
+    skips that inspection and makes the same decisions.
 
     Slice matching: if a plugin declares ``slice_meta_keys`` (e.g.
     ``["msg_region", "forecast_horizons"]``), the guard compares those values
@@ -135,7 +139,28 @@ class ResumeGuard:
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
         validation_group: str | None = None,
+        inspect_storage: bool = True,
     ) -> None:
+        """Refuse the run, or let it proceed, from a fresh read of the control plane.
+
+        Each call opens its own read scope, so a second call answers from the store, not
+        from the first call's reads.
+
+        Args:
+            ctx: The run's context; its options name `resume_existing`, `force_reingest`
+                and `validate_zarr`.
+            product: The product name.
+            slice_meta: The run's slice values, compared with the slice keys of span records.
+            slot_range: The run's half-open slot range, or None.
+            slot_group: The run's slot group, or None.
+            validation_group: The group that `validate_zarr` inspects when no option names one.
+            inspect_storage: False skips the `validate_zarr` inspection of the data store;
+                every decision stays the same.
+
+        Raises:
+            ResumeConflictError: The run conflicts with an unfinished run or recorded spans.
+            ControlPlaneCorruptionError: A run of the product cannot be read.
+        """
         with resume_guard_span() as metrics:
             try:
                 with self.chunk_manager.history_read_scope():
@@ -146,6 +171,7 @@ class ResumeGuard:
                         slot_range=slot_range,
                         slot_group=slot_group,
                         validation_group=validation_group,
+                        inspect_storage=inspect_storage,
                         metrics=metrics,
                     )
             finally:
@@ -184,10 +210,12 @@ class ResumeGuard:
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
         validation_group: str | None = None,
+        inspect_storage: bool = True,
         metrics: ResumeGuardMetrics,
     ) -> None:
         resume_existing = bool(ctx.option("resume_existing", False))
-        validate_zarr = bool(ctx.option("validate_zarr", False))
+        # Without the inspection a refusal keeps its decision and gives the plain text.
+        validate_zarr = inspect_storage and bool(ctx.option("validate_zarr", False))
         force_reingest = bool(getattr(ctx, "force_reingest", False)) or bool(
             ctx.option("force_reingest", False)
         )

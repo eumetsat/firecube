@@ -21,6 +21,7 @@ chosen `window` is reached:
 
 - ``exit``: ``os._exit(KILLED)``, a kill that runs no `finally` block and releases nothing.
 - ``sigint``: a real SIGINT to the child, which is a Ctrl-C.
+- ``sigterm``: a real SIGTERM to the child, which is what an orchestrator sends on shutdown.
 - ``abandon``: a second manager abandons the unfinished runs of the product, or clears its
   claims when no run is recorded yet, and the command carries on.
 
@@ -85,8 +86,8 @@ def act():
     state["fired"] = True
     if spec["action"] == "exit":
         os._exit(%(killed)d)
-    if spec["action"] == "sigint":
-        os.kill(os.getpid(), signal.SIGINT)
+    if spec["action"] in ("sigint", "sigterm"):
+        os.kill(os.getpid(), getattr(signal, spec["action"].upper()))
         return
     with second_manager() as product:
         manager, label = product.manager, spec["label"]
@@ -194,7 +195,7 @@ def run_command(
     Args:
         args: The command line without the program name.
         window: One of `WINDOWS`.
-        action: ``exit``, ``sigint`` or ``abandon``.
+        action: ``exit``, ``sigint``, ``sigterm`` or ``abandon``.
         writes: ``module:Owner.name`` of each call that writes the store, as the command makes
             it. Only the writes after the arming step count.
         mid_write: The write, counted from 1, before which `mid_write` is reached.

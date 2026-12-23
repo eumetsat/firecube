@@ -1549,12 +1549,15 @@ class DirectZarrIngestor(BaseIngestor):
                 )
 
     def _verify_schema_at_pod_startup(self, ctx: PluginContext) -> None:
-        """Verify global direct-Zarr schema once per pod process before batches run."""
+        """Verify the global direct-Zarr schema once per run, before any batch.
+
+        Runs on the engine's owned startup thread, not on the main thread.
+        """
         from firecube.ingestor.runtime.zarr.strategies.indexed_region import IndexedRegionStrategy
 
-        # Called once per run, on the main thread before any batch: every run
-        # kind gets its own session here (empty ledger, ownership unchecked),
-        # serial runs included.
+        # Called once per run, on the engine's owned startup thread before any
+        # batch: every run kind gets its own session here (empty ledger,
+        # ownership unchecked), serial runs included.
         session = self._begin_write_session(ctx)
 
         if self._parallel_execution_state is None:
@@ -1633,7 +1636,8 @@ class DirectZarrIngestor(BaseIngestor):
     def _begin_write_session(self, ctx: PluginContext) -> ZarrWriteSession:
         """Build this run's write session, closing any earlier run's.
 
-        Called on the main thread before any batch or worker. Window, slot
+        Called once per run on the engine's owned startup thread, before any
+        batch and not on the main thread. Window, slot
         group and write mode come from ``ctx.execution``; a staged session
         also gets the workspace URI, for its seeding authority, and the final
         target, opened at promotion for the authority promoted metadata is

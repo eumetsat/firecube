@@ -102,7 +102,11 @@ class BaseIngestorHookMixin:
         batch: PipelineBatch,
         result: PipelineResult,
     ) -> None:
-        """Called on successful batch completion (engine-owned bookkeeping)."""
+        """Called on successful batch completion (engine-owned bookkeeping).
+
+        An interrupt does not wait for a write this hook makes. That write can land
+        after the run is recorded failed.
+        """
         _ = state
         slice_meta = self.slice_meta(ctx)
         slice_meta.setdefault("plugin", self.name)

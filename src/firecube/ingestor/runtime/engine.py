@@ -34,9 +34,10 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import contextvars
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -315,6 +316,30 @@ def _process_batch_timed(
     return result
 
 
+@contextlib.contextmanager
+def _drained_pool(workers: int) -> Iterator[concurrent.futures.ThreadPoolExecutor]:
+    """Yield an owned pool; an exception in the block drains it before it propagates.
+
+    Queued work is cancelled and running work ends first, so the caller records the run's
+    end after its last write. A signal reaches only the main thread, never the pool.
+    """
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+        try:
+            yield executor
+        except BaseException:
+            executor.shutdown(wait=True, cancel_futures=True)
+            raise
+
+
+def run_drained[T](work: Callable[[], T]) -> T:
+    """Run `work` on an owned thread in a copy of this context, and return its result.
+
+    An exception while it runs, an interrupt included, propagates only once `work` has ended.
+    """
+    with _drained_pool(1) as pool:
+        return pool.submit(contextvars.copy_context().run, work).result()
+
+
 def _log_halt(
     ingestor: PipelineHost, product: str, failed_batch: PipelineBatch, not_attempted: int
 ) -> None:
@@ -385,6 +410,9 @@ class PipelineRunner:
       remaining batches are not attempted (pending futures are cancelled,
       running ones return ``attempted=False`` from the host's closed gate)
       and are reported in ``PipelineRunState.batches_not_attempted``.
+    - Run every batch on a pool thread, one at a time in sequential mode, so a
+      signal reaches only the main thread. An exception there, ``KeyboardInterrupt``
+      included, cancels the queued batches and propagates once the running ones end.
     """
 
     @staticmethod
@@ -475,37 +503,42 @@ class PipelineRunner:
         completed_batches = 0
 
         if execution_mode == "sequential":
-            for position, batch in enumerate(batches_list):
-                result = _process_batch_timed(
-                    ingestor,
-                    batch,
-                    plugin_ctx,
-                    _zarr_pre_batch_hook(ingestor, plugin_ctx),
-                )
-                halt = self._handle_completed_batch(
-                    ingestor=ingestor,
-                    ctx=plugin_ctx,
-                    accumulator=accumulator,
-                    batch=batch,
-                    result=result,
-                )
-                completed_batches += 1
-                if should_log_progress and (
-                    completed_batches % progress_log_step == 0
-                    or completed_batches == len(batches_list)
-                ):
-                    ingestor._log.info(
-                        "Pipeline progress product=%s completed=%d/%d",
-                        product,
-                        completed_batches,
-                        len(batches_list),
+            # The batch runs on the pool's one thread in a copy of this thread's context, so
+            # an interrupt here waits for it, and for the store writes it started, to end.
+            with _drained_pool(1) as executor:
+                for position, batch in enumerate(batches_list):
+                    result = executor.submit(
+                        contextvars.copy_context().run,
+                        _process_batch_timed,
+                        ingestor,
+                        batch,
+                        plugin_ctx,
+                        _zarr_pre_batch_hook(ingestor, plugin_ctx),
+                    ).result()
+                    halt = self._handle_completed_batch(
+                        ingestor=ingestor,
+                        ctx=plugin_ctx,
+                        accumulator=accumulator,
+                        batch=batch,
+                        result=result,
                     )
-                if halt:
-                    remaining = batches_list[position + 1 :]
-                    for skipped in remaining:
-                        accumulator.mark_not_attempted(skipped)
-                    _log_halt(ingestor, product, batch, len(remaining))
-                    break
+                    completed_batches += 1
+                    if should_log_progress and (
+                        completed_batches % progress_log_step == 0
+                        or completed_batches == len(batches_list)
+                    ):
+                        ingestor._log.info(
+                            "Pipeline progress product=%s completed=%d/%d",
+                            product,
+                            completed_batches,
+                            len(batches_list),
+                        )
+                    if halt:
+                        remaining = batches_list[position + 1 :]
+                        for skipped in remaining:
+                            accumulator.mark_not_attempted(skipped)
+                        _log_halt(ingestor, product, batch, len(remaining))
+                        break
         else:
             # Create immutable context for workers
             worker_ctx = PluginContext(ctx)
@@ -513,7 +546,7 @@ class PipelineRunner:
             # Capture OTel context once, then attach in worker threads to preserve trace correlation.
             parent_context = capture_context()
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=pipeline_workers) as executor:
+            with _drained_pool(pipeline_workers) as executor:
                 future_to_batch = {
                     executor.submit(
                         self._run_batch_with_context,
