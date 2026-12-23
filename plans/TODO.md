@@ -287,6 +287,11 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** A resume with a changed template codec raises nothing and the stored array keeps the old codec.
 **Done when.** Decision: a changed template codec on resume is drift and raises `SchemaDriftError`, or it is allowed and documented. A plugin that declares no codec still appends to an existing store.
 
+### An undeclared codec field is compared on a slot-range ingest
+**What.** `compare_pipelines` in `src/firecube/core/zarr/codec_pipeline.py` compares an undeclared `filters` or `compressors` (None) with the stored codecs. It reads a stored chain without compressors as None, so a declared `compressors=()` does not match it. A spec that declares only a serializer is refused against a store with zarr's default `zstd` compressor. A spec with `compressors=()` is refused against a store without compressors. Both refusals hold on every array, sharded or not. Only a slot-range ingest runs this check.
+**Why.** `plans/DESIGN.md` says the check compares only what the spec declares. A plugin that declares a serializer and no compressors cannot run a slot-range ingest into a store with zarr's default compressor.
+**Done when.** An undeclared field is not compared. A declared `()` matches a stored chain without compressors. A declared `()` against a stored compressor still raises. `tests/unit/test_verify_array_spec_codec_drift.py` has one row for each case.
+
 ### GenericZarr discards the filters and serializer of `zarr_codecs`
 **What.** `_build_zarr_encoding` in `src/firecube/ingestor/runtime/zarr/write.py` passes only the compressors of the validated pipeline to xarray. DirectZarr forwards all three.
 **Why.** A config with `bytes(endian=big)` is written as little-endian.
@@ -379,8 +384,8 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** Memory grows with the chunk grid.
 **Done when.** The check streams the expected keys or compares by count, and a test with a large grid stays small.
 
-### Seven sites parse a v3 codec chain on their own
-**What.** `read_codec_chain` in `src/firecube/core/zarr/codec_pipeline.py` serves `strict_compare.py` and the rechunk source. Seven sites keep their own parse: `read_chunk_grid_with_shards` and its handle variant in `validation.py`, `_codec_is_lossless` and `_chunk_shape` in `guard/unit_buffer.py`, and `_has_shards`, `_is_big_endian` and the v3 to v2 chain conversion in `crosswalk.py`.
+### Eight sites parse a v3 codec chain on their own
+**What.** `read_codec_chain` in `src/firecube/core/zarr/codec_pipeline.py` serves `strict_compare.py` and the rechunk source. Eight sites keep their own parse. `stored_chunk_codecs` in the same file reads the codec objects of an opened array and leaves a chain with codecs after `sharding_indexed` unchanged. The other seven are `read_chunk_grid_with_shards` and its handle variant in `validation.py`, `_codec_is_lossless` and `_chunk_shape` in `guard/unit_buffer.py`, and `_has_shards`, `_is_big_endian` and the v3 to v2 chain conversion in `crosswalk.py`.
 **Why.** A divergence between readers caused a past blocker.
 **Done when.** Each site agrees with `read_codec_chain` on a sharded chain, or carries a note on why it differs, with a test that feeds one chain to all of them.
 
