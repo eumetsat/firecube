@@ -416,6 +416,12 @@ def _restore_state(tmp_path: Path) -> tuple[list[str], list[str]]:
         manager.close()
 
 
+def _restore_records(tmp_path: Path) -> list[str]:
+    """The status in each run.json of an archive restore, whether or not a listing shows the run."""
+    runs = (tmp_path / "restored.zarr" / ".firecube" / "runs").glob("archive-restore-*/run.json")
+    return [json.loads(path.read_text())["status"] for path in runs]
+
+
 def _overwrite_restore(
     tmp_path: Path, kind: str, monkeypatch, on_write: Callable[[], None], *, library: bool = False
 ):
@@ -487,7 +493,8 @@ def test_interrupted_overwrite_restore_records_the_run_failed_and_frees_the_clai
 
     result = cast("Result", _overwrite_restore(tmp_path, kind, monkeypatch, interrupt))
     assert result.exit_code == 130, result.output
-    assert _restore_state(tmp_path) == ([], ["failed"])
+    assert _restore_state(tmp_path) == ([], [])  # no ledger number: the listing leaves it out
+    assert _restore_records(tmp_path) == ["failed"]
 
 
 @pytest.mark.parametrize("lib", ROUTES, ids=["cli", "library"])
@@ -534,7 +541,8 @@ def test_restore_archive_interrupt_records_the_run_failed_and_frees_claim(
     interrupt = Mock(side_effect=KeyboardInterrupt)
     with pytest.raises(KeyboardInterrupt):
         _overwrite_restore(tmp_path, kind, monkeypatch, interrupt, library=True)
-    assert _restore_state(tmp_path) == ([], ["failed"])
+    assert _restore_state(tmp_path) == ([], [])  # no ledger number: the listing leaves it out
+    assert _restore_records(tmp_path) == ["failed"]
 
 
 @pytest.mark.contract
@@ -915,7 +923,10 @@ def test_stale_exclusive_claim_still_refuses_writers_and_names_clear_claim(pair,
         assert (refused.value.owner_id, refused.value.stale) == (MAINT, True)
         text = render(refused.value)
         assert "firecube chunks claims clear" in text and "firecube chunks runs abandon" in text
-        assert {r.run_id: r.status for r in writer.list_runs(product=GATED)}["writer"] == "failed"
+        record = json.loads((tmp_path / GATED / ".firecube/runs/writer/run.json").read_text())
+        assert record["status"] == "failed"
+        listed = {r.run_id: r.status for r in writer.list_runs(product=GATED)}
+        assert "writer" not in listed, listed  # no ledger number and no attempt marker
     finally:
         claim.release()
 

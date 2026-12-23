@@ -24,8 +24,10 @@ breaks the markers and checks the next writer's verdict against it.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -37,8 +39,11 @@ from typing import Any, cast
 from unittest.mock import patch
 
 import boto3
+import numpy as np
 import pytest
+import zarr
 from click.testing import CliRunner
+from direct_zarr_capable_test_plugin import DirectZarrCapableTestIngestor
 
 from firecube.cli.main import cli
 from firecube.core.archive._common import clear_target
@@ -47,6 +52,7 @@ from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.controlplane.manager import ChunkManager
 from firecube.core.controlplane.types import RunAlreadyTerminalError
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
+from firecube.plugin_sdk import PluginContext, register_ingestor
 from tests.helpers.ledger import FIXTURES, attempt_markers, ledger_entries, schema_doc
 from tests.helpers.older_release import release_tree, run_cli
 from tests.helpers.runs import damage_run, write_intact_run
@@ -56,6 +62,7 @@ from tests.unit._helpers.counting_fs import CountingMotoServer, admission_reques
 pytestmark = pytest.mark.integration
 
 PLUGIN = "direct_zarr_capable_test_plugin"
+PARTIAL_PLUGIN = "partial_unit_test_plugin"
 KILLED = 99
 STORAGE = ["--storage-type", "local", "--storage-driver", "fsspec", "--write-mode", "direct"]
 ATTEMPTS = Path(".firecube/attempts")
@@ -63,38 +70,75 @@ WRITES = ("create_if_absent", "write_atomic", "replace_atomic", "compare_replace
 
 _KILL_CHILD = """\
 import functools, json, os, re, sys
+from pathlib import Path
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 spec = json.loads(sys.argv[1])
+ledger_dir, ledger_min = Path(spec["ledger"][0]), spec["ledger"][1]
 def hook(cls, name):
     real = getattr(cls, name)
     @functools.wraps(real)
     def hooked(self, uri, *args, **kwargs):
         mode = args[0] if args else kwargs.get("mode", "rb")
         if re.search(spec["path"], uri.path) and (name != "open" or set(mode) & set("wa")):
-            os._exit(99)
+            if len(list(ledger_dir.rglob("*.json"))) >= ledger_min:
+                os._exit(99)
         return real(self, uri, *args, **kwargs)
     setattr(cls, name, hooked)
 for name in spec["methods"]:
     for cls in (FsspecFilesystem, FsspecAtomicWriter):
         if hasattr(cls, name):
             hook(cls, name)
+import importlib
+importlib.import_module(spec["module"])
 from firecube.cli.main import cli
 cli(spec["args"], prog_name="firecube")
 """
 
 
-def _ingest_args(store: Path, slots: tuple[int, int] = (0, 100)) -> list[str]:
-    argv = ["ingest", PLUGIN, "--input-data", "file:///tmp", "--option", "no_progress=true"]
-    target = ["--target", store.as_uri(), "--product-name", "p", *STORAGE]
-    return [*argv, *target, "--slot-start", str(slots[0]), "--slot-end", str(slots[1])]
+@register_ingestor(PARTIAL_PLUGIN)
+class _PartialUnitIngestor(DirectZarrCapableTestIngestor):
+    """Slots 50 to 249 of an array whose stored units hold 100 slots each: three of them filled in part: 50-99, 100-149 and 200-249."""
+
+    def discover_source_files(self, ctx: PluginContext) -> list[int]:
+        return [*range(50, 150), *range(200, 250)]
 
 
-def _ingest(store: Path, slots: tuple[int, int] = (0, 100)) -> Any:
-    return CliRunner().invoke(cli, _ingest_args(store, slots))
+def _ingest_args(
+    store: Path,
+    slots: tuple[int, int] | None = (0, 100),
+    write_mode: str = "direct",
+    plugin: str = PLUGIN,
+) -> list[str]:
+    argv = ["ingest", plugin, "--input-data", "file:///tmp", "--option", "no_progress=true"]
+    target = ["--target", store.as_uri(), "--product-name", "p", *STORAGE[:-1], write_mode]
+    window = ["--slot-start", str(slots[0]), "--slot-end", str(slots[1])] if slots else []
+    return [*argv, *target, *window]
 
 
-def _kill_ingest(store: Path, methods: tuple[str, ...], path: str) -> int:
-    spec = {"args": _ingest_args(store), "methods": methods, "path": path}
+def _ingest(store: Path, slots: tuple[int, int] | None = (0, 100), **kwargs: Any) -> Any:
+    return CliRunner().invoke(cli, _ingest_args(store, slots, **kwargs))
+
+
+def _kill_ingest(
+    store: Path,
+    methods: tuple[str, ...],
+    path: str,
+    *,
+    ledger_entries_min: int = 0,
+    **kwargs: Any,
+) -> int:
+    """Run an ingest in a child that exits with code 99 at the first matching store call.
+
+    The call counts only once the store holds ``ledger_entries_min`` ledger entries. ``kwargs``
+    are those of ``_ingest_args``.
+    """
+    spec = {
+        "args": _ingest_args(store, **kwargs),
+        "methods": methods,
+        "path": path,
+        "ledger": [str(store / ".firecube/ledger"), ledger_entries_min],
+        "module": __name__,
+    }
     return subprocess.run(
         [sys.executable, "-c", _KILL_CHILD, json.dumps(spec)], capture_output=True, text=True
     ).returncode
@@ -159,6 +203,132 @@ def test_next_writer_after_a_kill_judges_the_run_by_its_own_record(
     next_writer = _ingest(store, next_slots)
     assert (next_writer.exit_code != 0) is refused, next_writer.output
     assert killed_run in next_writer.output or not refused
+
+
+def _age_markers(store: Path) -> None:
+    """Make every attempt marker of ``store`` older than the stale threshold."""
+    for marker in (store / ATTEMPTS).glob("*.json"):
+        marker.write_text(json.dumps({**json.loads(marker.read_text()), "hb": time.time() - 10000}))
+
+
+def _run_named(output: str, fragment: str) -> Any:
+    """Run the command that ``output`` names on the line holding ``fragment``."""
+    line = next(line for line in output.splitlines() if fragment in line)
+    words = shlex.split(line)
+    assert words[0] == "firecube", line
+    return CliRunner().invoke(cli, words[1:])
+
+
+def test_a_committed_run_whose_marker_remains_names_its_recovery(tmp_path: Path) -> None:
+    """A run killed after its ledger entry is complete, and the refusal names the sweep that ends it."""
+    store = _preallocated(tmp_path)
+    numbered = len(ledger_entries(store))
+    killed = _kill_ingest(
+        store, ("compare_replace",), r"/runs/[^/]+/run\.json$", ledger_entries_min=numbered + 1
+    )
+    assert killed == KILLED
+    entry = int(sorted((store / ".firecube/ledger").rglob("*.json"))[-1].stem)
+    assert entry == numbered + 1 and _markers(store)
+
+    refused = _ingest(store)
+
+    assert refused.exit_code != 0
+    message = re.search(r"Error:.*", refused.output, re.S)
+    assert message, refused.output
+    text = message.group(0)
+    assert re.search(r"\bcomplete\b", text, re.I), text
+    assert re.search(rf"ledger[^\n]*(?<!\d)0*{entry}(?!\d)", text, re.I), text
+    still = r"still (?:exists?|remains?|present)|remains?"  # not "does not remain", "been removed"
+    assert re.search(rf"marker\b(?:(?!\b(?:not|never|no longer)\b|been removed)[^.\n]){{0,60}}(?:{still})|marker\b[^.\n]{{0,40}}\bnot (?:yet )?(?:been )?removed", text, re.I), text  # fmt: skip
+    assert not re.search(r"\b(?:dead|died|crashed|no longer running|not running)\b", text, re.I)
+    assert "Non-terminal" not in text
+    assert "chunks runs abandon" in text and "--all-stale" in text
+
+    _age_markers(store)
+    swept = _run_named(text, "--all-stale")
+    assert swept.exit_code == 0 and _markers(store) == [], swept.output
+    data = lambda: {  # noqa: E731
+        p: p.stat().st_mtime_ns for p in store.rglob("*") if p.is_file() and ".firecube" not in p.parts
+    }  # fmt: skip
+    before = data()
+    resumed = CliRunner().invoke(cli, [*_ingest_args(store), "--option", "resume_existing=true"])
+    assert resumed.exit_code == 0, resumed.output
+    assert '"timestamps_skipped": 100' in resumed.output
+    assert data() == before
+
+
+def test_a_staged_run_killed_inside_its_promotion_has_a_named_way_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, subtests: pytest.Subtests
+) -> None:
+    """The refusal names the prefix of the objects a killed promotion left without an array document.
+
+    Killed at the third of three partly filled units, the target keeps two data objects. Deleting
+    everything under the named prefix lets the run resume to the data of a run never killed.
+    """
+    run: dict[str, Any] = {"write_mode": "staged", "slots": None, "plugin": PARTIAL_PLUGIN}
+    store, reference = tmp_path / "cube.zarr", tmp_path / "reference.zarr"
+    killed = _kill_ingest(store, WRITES, re.escape(store.as_posix()) + r"/data/data/c/2/0$", **run)
+    assert killed == KILLED
+    objects = (p for p in (store / "data/data").rglob("*") if p.is_file() and p.name == "0")
+    published = sorted(p.relative_to(store).as_posix() for p in objects)
+    assert published == ["data/data/c/0/0", "data/data/c/1/0"]
+
+    abandoned = _run_named(_ingest(store, **run).output, "chunks runs abandon")
+    assert abandoned.exit_code == 0, abandoned.output
+    waiting = _ingest(store, **run)
+    assert "--all-stale" in waiting.output, f"the refusal after the abandon names no sweep: {waiting.output}"  # fmt: skip
+    _age_markers(store)
+    swept = _run_named(waiting.output, "--all-stale")
+    assert swept.exit_code == 0 and _markers(store) == [], swept.output
+    refused = _ingest(store, **run)
+
+    assert refused.exit_code != 0
+    assert all(key in refused.output for key in published), refused.output
+    tokens = re.findall(r"data/data(?:/[^\s,;:'\"()\[\]]*)?", refused.output)
+    prefixes = [t for t in tokens if t != "data/data" and t not in published]
+    prefixes = [t for t in prefixes if published[0].startswith(t) and published[1].startswith(t)]
+    assert prefixes, f"no prefix of the published objects is named: {refused.output}"
+    prefix = prefixes[0]
+
+    homes = ("core.zarr.guard.chunk_geometry", "core.zarr.guard.unit_ownership")
+    homes += ("ingestor.runtime.zarr.staged_metadata", "ingestor.runtime.zarr.write_session")
+    modules = [importlib.import_module(f"firecube.{name}") for name in homes]
+    capped_in = [module for module in modules if hasattr(module, "LISTED_KEYS")]
+    assert capped_in, "no module of the promotion refusal defines LISTED_KEYS"
+    for module in capped_in:
+        monkeypatch.setattr(module, "LISTED_KEYS", 1)
+    again = [*_ingest_args(store, **run), "--option", "resume_existing=true"]
+    capped = CliRunner().invoke(cli, again).output
+    assert sum(key in capped for key in published) == 1, capped
+    assert re.search(r"\b2\s+(?:\w+\s+)?(?:objects?|keys?)\b|\b(?:objects?|keys?)\b[^.\n]{0,30}\b2\b", capped), capped  # fmt: skip
+
+    shutil.rmtree(store / prefix)
+    resumed = CliRunner().invoke(cli, [*_ingest_args(store, **run), "--option", "resume_existing=true"])  # fmt: skip
+    assert resumed.exit_code == 0, resumed.output
+    assert _ingest(reference, **run).exit_code == 0
+    for array in ("data/data", "data/lat"):
+        with subtests.test(msg=array):
+            got = zarr.open_array(store=store.as_posix(), path=array, mode="r")[:]
+            want = zarr.open_array(store=reference.as_posix(), path=array, mode="r")[:]
+            assert np.array_equal(got, want, equal_nan=True)
+
+
+def test_a_kill_between_a_payload_write_and_its_ledger_entry_is_refused_not_missed(
+    tmp_path: Path,
+) -> None:
+    """A run killed after its payload and before its ledger entry blocks writers and covers no slot."""
+    store = _preallocated(tmp_path)
+
+    assert _kill_ingest(store, ("create_if_absent",), r"/\.firecube/ledger/") == KILLED
+
+    assert (store / "data/data/c/0/0").is_file(), "the kill came before the payload write"
+    refused = _ingest(store)
+    assert refused.exit_code != 0, refused.output
+    assert next((store / ".firecube/runs").glob("*slot=0-100")).name in refused.output
+    reader = _manager(tmp_path, "reader")
+    assert list(reader.list_spans(product="p", chunk_type="span")) == []
+    assert reader.slot_coverage(product="p") == {}
+    reader.close()
 
 
 @pytest.mark.parametrize(

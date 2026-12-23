@@ -14,17 +14,21 @@
 
 from __future__ import annotations
 
+import gzip
+import itertools
 import json
 import logging
 import re
 import shutil
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, NamedTuple, cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import boto3
 import numpy as np
@@ -36,10 +40,12 @@ from direct_zarr_capable_test_plugin import DirectZarrCapableTestIngestor
 from s3fs import S3FileSystem
 
 from firecube.cli.main import cli
+from firecube.core.controlplane._checkpoint import bucket_of
+from firecube.core.controlplane._ledger import LedgerRunWriter
 from firecube.core.controlplane.claims import FilesystemClaimService
 from firecube.core.controlplane.events import RunEventWriter
 from firecube.core.controlplane.manager import ChunkManager
-from firecube.core.controlplane.types import SpanCoverage, WriteDomain
+from firecube.core.controlplane.types import RunAlreadyTerminalError, SpanCoverage, WriteDomain
 from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 from firecube.core.filesystem.obstore_backend import ObstoreAtomicWriter, ObstoreFilesystem
 from firecube.core.storage.uri import StorageUri
@@ -1173,6 +1179,39 @@ def test_cost_of_a_tail_across_a_shard_boundary_lists_at_most_two_shards(
 
 @pytest.mark.unit
 @pytest.mark.usefixtures("pinned_heartbeats")
+@pytest.mark.parametrize("tail", TAILS, ids=lambda tail: f"tail{tail}")
+@pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
+def test_runs_list_requests_stay_under_a_ceiling_that_ignores_history_length(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ledger_histories: Callable[[str, int | str, int], Path],
+    driver: str,
+    tail: int,
+) -> None:
+    """`chunks runs list` makes the same requests at head 1010, at head 2010 and across a shard boundary, but for two terms.
+
+    The listing reads each `~runs` bucket that the checkpoint holds once, and the histories fill
+    251 and 256 of the 256 buckets, so the calls differ by that number of buckets. A tail that
+    crosses a shard boundary lists one more ledger shard. Without those two terms the calls are
+    equal: no request is made per run, where a reader of every run record makes 1010 at head 1010.
+    The ceiling is therefore not a fixed number: it is the count at the shorter history plus
+    those two terms.
+    """
+    op = _cli_op("runs", "list", "-f", "json", chunks=True)
+    log = count_driver_requests(monkeypatch, *DRIVER_CLASSES[driver], root=tmp_path)
+    left_over: dict[int | str, int] = {}
+    for head in [*PRIOR_HEADS, *(["cross"] if tail else [])]:
+        met = _cost_of(op, ledger_histories(driver, head, tail), tmp_path / str(head), log, driver)
+        assert met.tail == tail, "the history holds no ledger with this checkpoint tail"
+        _assert_ledger_listings(met, 1)
+        buckets = len(_run_buckets(tmp_path / str(head) / "cube.zarr"))
+        shards = log.touching(r"/\.firecube/ledger(/|$)", "ls", "find")
+        left_over[head] = met.calls - buckets - shards
+    assert len(set(left_over.values())) == 1, left_over
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pinned_heartbeats")
 @pytest.mark.parametrize("driver", sorted(DRIVER_CLASSES))
 def test_cost_long_tail_checkpoint_write_is_the_same_at_any_ledger_shard(
     tmp_path: Path,
@@ -1279,3 +1318,307 @@ def test_cost_chunks_delete_span_pins_calls(tmp_path: Path, driver_requests: Req
     op = _cli_op("delete-span", "--run-id", "seed-span", "--yes-i-really-mean-it", chunks=True)
     op(_seed_cube(tmp_path, "fsspec"), "fsspec", driver_requests)
     assert sum(driver_requests.values()) == 145, dict(driver_requests)  # measured, fsspec
+
+
+@pytest.mark.unit
+@pytest.mark.usefixtures("pinned_heartbeats")
+def test_resume_ingest_reads_only_the_blocks_of_its_own_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver_requests: RequestLog
+) -> None:
+    """A resume ingest of 24 new slots makes the same storage requests on a store with ten times the stored slots.
+
+    Both stores hold the same number of runs and the same ten-slot span in a run after the newest
+    checkpoint, so the ledger head is not on a checkpoint and the tail holds a span. The larger
+    store adds stored slots in blocks of the slot index that the ingest does not touch.
+    One slot per chunk lets the 24 slots start anywhere.
+    """
+    real_schema = DirectZarrCapableTestIngestor.zarr_schema
+
+    def one_slot_chunks(self: Any, ctx: Any) -> Any:
+        return [
+            replace(
+                group,
+                arrays=[
+                    replace(a, chunks=(1, 10)) if a.name == "data" else a for a in group.arrays
+                ],
+            )
+            for group in real_schema(self, ctx)
+        ]
+
+    monkeypatch.setattr(DirectZarrCapableTestIngestor, "zarr_schema", one_slot_chunks)
+
+    def seeded(name: str, spans: int, slots_per_span: int) -> Path:
+        (tmp_path / name).mkdir()
+        cube, _ = _cube_with_prior_runs(tmp_path / name, 0)
+
+        def record(run_id: str, ranges: list[tuple[int, int]]) -> None:
+            manager = _open_manager(cube, "fsspec")
+            try:
+                manager.record_run_started(**_run_record(run_id))
+                for index, (first, last) in enumerate(ranges):
+                    coverage = SpanCoverage(
+                        group="data", arrays=["data"], time_index_ranges=[[first, last]]
+                    )
+                    meta = {"plugin": DIRECT_PLUGIN, "group": "data"}
+                    manager.record_span(
+                        "p",
+                        run_id,
+                        f"batch-{index}",
+                        "data",
+                        "active",
+                        coverage=coverage,
+                        meta=meta,
+                    )
+                manager.record_run_terminal(**_run_record(run_id), status="complete")
+            finally:
+                manager.close()
+
+        record(
+            "stored",
+            [(200 + i * slots_per_span, 199 + (i + 1) * slots_per_span) for i in range(spans)],
+        )
+        while _head(cube) % CHECKPOINT_EVERY != 0 or _head(cube) < CHECKPOINT_EVERY:
+            _add_runs(cube, "fsspec", 1)
+        # A run with spans after the newest checkpoint: a question about slots must look past it.
+        record("latest", [(180, 189)])
+        assert _head(cube) % CHECKPOINT_EVERY != 0, "the head sits on a checkpoint"
+        return cube
+
+    def resume_requests(cube: Path) -> int:
+        driver_requests.clear()
+        argv = [
+            "ingest",
+            DIRECT_PLUGIN,
+            "--input-data",
+            "file:///tmp",
+            *_cube_flags(cube, "fsspec"),
+        ]
+        argv += ["--option", "no_progress=true", "--option", "resume_existing=true"]
+        ingested = CliRunner().invoke(cli, [*argv, "--slot-start", "150", "--slot-end", "174"])
+        assert ingested.exit_code == 0, ingested.output
+        stored = cast("Any", zarr.open_group(store=str(cube), mode="r", zarr_format=3)["data/data"])
+        assert [float(v) for v in stored[150:174, 0]] == [float(slot) for slot in range(150, 174)]
+        return sum(driver_requests.values())
+
+    small, large = seeded("small", 1, 800), seeded("large", 8, 1000)
+    assert _head(small) == _head(large), "the two stores hold different numbers of runs"
+
+    requests = {"small": resume_requests(small), "large": resume_requests(large)}
+
+    assert requests["large"] == requests["small"], requests
+
+
+# A run whose summary a fold missed costs two reads per listing: its ledger entry and its
+# run.json. Each test below ends the run, then asks a fresh manager for the listing and counts
+# the reads of that one run's run.json; a stored summary is what makes that count zero.
+LAGGING = "slow"
+STUCK = "stuck"
+RUN_JSON_READS = ("open", "read_bytes", "read_snapshot")
+
+
+def _complete(manager: ChunkManager, run_id: str) -> None:
+    manager.record_run_started(**_run_record(run_id))
+    manager.record_run_terminal(**_run_record(run_id), status="complete")
+
+
+def _complete_many(manager: ChunkManager, prefix: str, count: int) -> None:
+    for index in range(count):
+        _complete(manager, f"{prefix}-{index}")
+
+
+def _run_buckets(cube: Path) -> dict[str, Any]:
+    """The ``~runs`` buckets that the newest checkpoint names, by bucket; none without a checkpoint."""
+    checkpoint = cube / ".firecube" / "checkpoint"
+    if not (checkpoint / "_hint.json").is_file():
+        return {}
+    number = int(json.loads((checkpoint / "_hint.json").read_text())["N"])
+    manifest_file = checkpoint / "manifests" / f"{number // 10000:08d}" / f"{number:020d}.json"
+    return json.loads(manifest_file.read_text())["records"].get("~runs", {})
+
+
+def _stored_summary(cube: Path, run_id: str) -> dict[str, Any] | None:
+    """The run summary that the newest checkpoint stores for ``run_id``; None when it has none."""
+    ref = _run_buckets(cube).get(bucket_of(f"run_{run_id}"))
+    if ref is None:
+        return None
+    block = json.loads(gzip.decompress((cube / ".firecube" / ref["key"]).read_bytes()))
+    return block.get("summaries", {}).get(run_id)
+
+
+def _listed_without_reading_run_json(
+    cube: Path, driver_requests: RequestLog, *run_ids: str, label: str = "p"
+) -> dict[str, str]:
+    """List the runs with a fresh manager; each of ``run_ids`` must come from a stored summary.
+
+    The listing reads the run.json of every run that still has an attempt marker, summary or
+    not, so no marker of ``run_ids`` may be left when the listing is measured.
+    """
+    attempts = cube / ".firecube" / "attempts"
+    marked = [r for r in run_ids if list(attempts.glob(f"{r}~*.json"))]
+    assert marked == [], f"attempt markers are left for {marked}"
+    binding = make_test_binding(cube.parent, product=cube.name, label=label)
+    with closing(ChunkManager(binding=binding, workspace=cube.parent)) as manager:
+        driver_requests.clear()
+        listed = {run.run_id: run.status for run in manager.list_runs(product=label)}
+    pattern = r"/runs/{}/run\.json$"
+    reads = {
+        r: driver_requests.touching(pattern.format(re.escape(r)), *RUN_JSON_READS) for r in run_ids
+    }
+    assert {r: n for r, n in reads.items() if n} == {}, "run.json reads of the listing, by run"
+    missing = [r for r in run_ids if _stored_summary(cube, r) is None]
+    assert missing == [], f"no summary is stored for {missing}"
+    return listed
+
+
+def _checkpoint_folds_the_entry_before_run_json_catches_up(
+    monkeypatch: pytest.MonkeyPatch, cube: Path
+) -> tuple[ChunkManager, ChunkManager]:
+    """``slow`` ends while another writer numbers entry 10: the checkpoint folds ``slow``'s entry first.
+
+    The other writer completes nine runs between ``slow``'s ledger entry (number 1) and the
+    final write of ``slow``'s run.json, so the checkpoint at 10 sees a run.json that still says
+    ``started``. Returns the owner and the other manager, with the head at 10.
+    """
+    owner, other = _open_manager(cube, "fsspec"), _open_manager(cube, "fsspec")
+    real = LedgerRunWriter._write_own_record
+    fired: list[bool] = []
+
+    def write_own_record(self: Any, payload: dict[str, Any], *, final: bool = False) -> None:
+        if final and self._run_id == LAGGING and not fired:
+            fired.append(True)
+            _complete_many(other, "early", 9)
+        real(self, payload, final=final)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(LedgerRunWriter, "_write_own_record", write_own_record)
+        _complete(owner, LAGGING)
+    assert _head(cube) == 10, "the other writer did not number entry 10"
+    assert _stored_summary(cube, LAGGING) is None, "the checkpoint summarized a run.json that lags"
+    return owner, other
+
+
+@pytest.mark.unit
+def test_missed_summary_is_written_when_a_later_fold_rewrites_the_block_of_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver_requests: RequestLog
+) -> None:
+    """A run that run.json lagged at its fold gets its summary at the next fold of its ``~runs`` block."""
+    cube = tmp_path / "cube.zarr"
+    owner, other = _checkpoint_folds_the_entry_before_run_json_catches_up(monkeypatch, cube)
+    same_block = next(
+        f"mate-{i}"
+        for i in itertools.count()
+        if bucket_of(f"run_mate-{i}") == bucket_of(f"run_{LAGGING}")
+    )
+    try:
+        _complete(other, same_block)
+        _complete_many(other, "late", 9)
+    finally:
+        owner.close()
+        other.close()
+    assert _head(cube) == 20
+
+    listed = _listed_without_reading_run_json(cube, driver_requests, LAGGING)
+
+    assert listed[LAGGING] == "complete"
+
+
+@pytest.mark.unit
+def test_missed_summary_is_written_by_compact_rebuild_at_an_unmoved_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, driver_requests: RequestLog
+) -> None:
+    """``chunks compact rebuild`` at the head of the existing checkpoint gives a run whose run.json caught up its summary."""
+    cube = tmp_path / "cube.zarr"
+    owner, other = _checkpoint_folds_the_entry_before_run_json_catches_up(monkeypatch, cube)
+    try:
+        other.write_checkpoint("p")
+    finally:
+        owner.close()
+        other.close()
+    assert _head(cube) == 10
+
+    listed = _listed_without_reading_run_json(cube, driver_requests, LAGGING)
+
+    assert listed[LAGGING] == "complete"
+
+
+def _abandon_by_id(owner: ChunkManager, other: ChunkManager) -> None:
+    owner.record_run_started(**_run_record(STUCK))
+    _complete_many(other, "done", 9)
+    other.abandon_run(product="p", run_id=STUCK, reason="stopped")
+    # The stopped owner leaves the tombstoned marker; only the sweep of a stale marker retires
+    # it, and it numbers nothing for a run that is abandoned already.
+    real = time.time
+    with patch.object(time, "time", lambda: real() + 4000):
+        other.abandon_stale_runs(product="p", reason="sweep", dry_run=False)
+
+
+def _abandon_by_the_stale_sweep(owner: ChunkManager, other: ChunkManager) -> None:
+    owner.record_run_started(**_run_record(STUCK))
+    _complete_many(other, "done", 9)
+    real = time.time
+    with patch.object(time, "time", lambda: real() + 4000):
+        swept = other.abandon_stale_runs(product="p", reason="sweep", dry_run=False)
+    assert swept.abandoned == [STUCK], swept
+
+
+def _completion_that_loses_to_the_window(owner: ChunkManager, other: ChunkManager) -> None:
+    """The completion's entry is numbered more than the ledger window after the head it saw, so it is void and the attempt is abandoned at once."""
+    owner.record_run_started(**_run_record(STUCK))
+    real = LedgerRunWriter._write_commit_marker
+    fired: list[bool] = []
+
+    def write_commit_marker(self: Any, seen: int, op: str) -> None:
+        real(self, seen, op)
+        if not fired:
+            fired.append(True)
+            _complete_many(other, "done", 1008)
+
+    with (
+        patch.object(LedgerRunWriter, "_write_commit_marker", write_commit_marker),
+        pytest.raises(RunAlreadyTerminalError, match="abandoned"),
+    ):
+        owner.record_run_terminal(**_run_record(STUCK), status="complete")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "end",
+    [_abandon_by_id, _abandon_by_the_stale_sweep, _completion_that_loses_to_the_window],
+    ids=lambda end: end.__name__.removeprefix("_"),
+)
+def test_missed_summary_of_an_abandoned_run_is_written_when_its_abandon_is_a_multiple_of_ten(
+    tmp_path: Path, driver_requests: RequestLog, end: Callable[[ChunkManager, ChunkManager], None]
+) -> None:
+    """The abandon that takes a ledger number that is a multiple of ten publishes the checkpoint, and the abandoned run has its summary."""
+    cube = tmp_path / "cube.zarr"
+    owner, other = _open_manager(cube, "fsspec"), _open_manager(cube, "fsspec")
+    try:
+        end(owner, other)
+    finally:
+        owner.close()
+        other.close()
+    assert _head(cube) % CHECKPOINT_EVERY == 0
+
+    listed = _listed_without_reading_run_json(cube, driver_requests, STUCK)
+
+    assert listed[STUCK] == "abandoned"
+
+
+@pytest.mark.unit
+def test_missed_summary_of_an_upgraded_run_is_built_by_the_upgrade(
+    tmp_path: Path, driver_requests: RequestLog
+) -> None:
+    """The checkpoint that the upgrade of a v0.1.8 store writes holds a summary of each run it numbered."""
+    cube = tmp_path / "cube.zarr"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "stores" / "v018-minimal", cube)
+    label = "store.zarr"  # the label that the fixture's run records carry
+    binding = make_test_binding(tmp_path, product=cube.name, label=label)
+    with closing(ChunkManager(binding=binding, workspace=tmp_path)) as manager:
+        record = {**_run_record("first-write"), "product": label}
+        manager.record_run_started(**record)  # the first write upgrades the store
+        manager.record_run_terminal(**record, status="complete")
+    ended = ["run-complete-0", "run-complete-1", "run-complete-2", "run-failed"]
+
+    listed = _listed_without_reading_run_json(cube, driver_requests, *ended, label=label)
+
+    assert [listed[run_id] for run_id in ended] == ["complete"] * 3 + ["failed"]

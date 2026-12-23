@@ -1002,10 +1002,29 @@ class AbandonOutcome(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Settled:
-    """The terminal entry that won for one attempt, as an abandon or a recovery found it."""
+    """The terminal entry that won for one attempt, as an abandon or a recovery found it.
+
+    Attributes:
+        outcome: What the abandon found.
+        winner: The attempt's winning terminal entry, or None.
+        numbered: The abandon entry this call numbered and the head it planned on, or None
+            when it numbered none. The caller passes it to `after_abandon`.
+    """
 
     outcome: AbandonOutcome
     winner: LedgerEntry | None
+    numbered: tuple[int, int] | None = None
+
+
+def after_abandon(ledger: Ledger, settled: Settled) -> None:
+    """Pass the abandon entry that `settled` numbered to the ledger's hook, once `run.json` follows.
+
+    The hook may write the checkpoint at that number, and the checkpoint keeps a run summary
+    only when it reads `run.json` with the abandon recorded. A caller whose record write
+    fails may skip this call; a later writer then writes the checkpoint.
+    """
+    if settled.numbered is not None:
+        ledger.numbered(*settled.numbered)
 
 
 class MarkerRenewedError(Exception):
@@ -1064,7 +1083,11 @@ def abandon_token(run_id: str, attempt: str) -> str:
 
 
 def number_abandon(ledger: Ledger, view: MarkerView | None, run_id: str, attempt: str) -> Settled:
-    """Number the abandon of a tombstoned attempt and read back whether it took effect."""
+    """Number the abandon of a tombstoned attempt and read back whether it took effect.
+
+    It does not call the ledger's hook: the caller rewrites `run.json`, then calls
+    `after_abandon`.
+    """
     seen = view.seen if view is not None else None
     start = ledger.head() if seen is None else seen
     own = ledger.append(
@@ -1082,10 +1105,10 @@ def number_abandon(ledger: Ledger, view: MarkerView | None, run_id: str, attempt
     )
     window = ledger.read_range((seen if seen is not None else own.n - 1) + 1, own.n)
     winner = winners(window).get((run_id, attempt))
-    ledger.numbered(own.n, start)
+    numbered = (own.n, start)
     if winner is not None and winner.kind is not LedgerKind.ABANDON:
-        return Settled(AbandonOutcome.COMPLETED_FIRST, winner)
-    return Settled(AbandonOutcome.ABANDONED, winner or own)
+        return Settled(AbandonOutcome.COMPLETED_FIRST, winner, numbered)
+    return Settled(AbandonOutcome.ABANDONED, winner or own, numbered)
 
 
 def settle_attempt(
@@ -1098,7 +1121,8 @@ def settle_attempt(
     renewed marker settles nothing and returns RENEWED, and a marker that is gone abandons
     nothing and returns NO_MARKER: whoever removed it saw the attempt's terminal entry. A
     marker with `op` is then searched for from `seen + 1` to `seen + H`; a hit that is a
-    terminal entry of the attempt settles it. Otherwise the attempt's abandon is numbered.
+    terminal entry of the attempt settles it. Otherwise the attempt's abandon is numbered,
+    and the caller calls `after_abandon` once `run.json` follows the winner.
     Recovery never completes a run: it only finds a completion its own attempt numbered.
     """
     found = read_run_record(fs, control.join(RUNS_DIRNAME, view.run_id, "run.json"), view.run_id)
@@ -1338,10 +1362,14 @@ class LedgerRunWriter(RunEventWriter):
         raise ManifestError(f"run.json of run {self._run_id} kept changing under its restart")
 
     def _abandon_previous(self, previous: str) -> None:
-        """Abandon the attempt `run.json` names; the take-over that follows replaces its record."""
+        """Abandon the attempt `run.json` names; the take-over that follows replaces its record.
+
+        The replaced record names the new attempt, so no summary of the abandoned attempt
+        follows from it, and the hook runs at once.
+        """
         view = tombstone(self._fs, self._ledger, self._control_uri, self._run_id, previous)
         if view is not None:  # a marker that is gone means nothing is abandoned
-            number_abandon(self._ledger, view, self._run_id, previous)
+            after_abandon(self._ledger, number_abandon(self._ledger, view, self._run_id, previous))
 
     def _finish_lagging_records(self) -> None:
         """Write `run.json` of an attempt whose entry took effect and whose record lags.
@@ -1651,14 +1679,15 @@ class LedgerRunWriter(RunEventWriter):
             )
             self._checkpoint_if_due()
             return
-        self._checkpoint_if_due()
         self._status = RunState.ABANDONED.value
         attempt = cast(str, self._attempt)
         winner = result.winner
+        settled: Settled | None = None
         with contextlib.suppress(Exception):
             if winner is None:
                 # Void by the window H: the attempt still gets a terminal entry.
-                winner = number_abandon(self._ledger, None, self._run_id, attempt).winner
+                settled = number_abandon(self._ledger, None, self._run_id, attempt)
+                winner = settled.winner
         with contextlib.suppress(Exception):
             rewrite_attempt_record(
                 self._fs,
@@ -1667,6 +1696,10 @@ class LedgerRunWriter(RunEventWriter):
                 attempt=attempt,
                 change=attempt_record_change(RunState.ABANDONED, ledger_number=None, again=True),
             )
+        # The hook runs after `run.json` records the abandon, so a checkpoint keeps its summary.
+        self._checkpoint_if_due()
+        if settled is not None:
+            after_abandon(self._ledger, settled)
         with contextlib.suppress(Exception):
             self._end(remove_marker=True)
         raise RunAlreadyTerminalError(

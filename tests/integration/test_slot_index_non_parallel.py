@@ -510,6 +510,53 @@ def test_resume_existing_records_each_skipped_batch_and_the_skipped_count(
     assert resume_run["timestamps_skipped"] == 100
 
 
+@pytest.mark.parametrize("write_mode", ["direct", "staged"])
+def test_resume_over_several_batches_skips_exactly_the_committed_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_mode: str
+) -> None:
+    from firecube.core.controlplane import ChunkManager
+    from tests.helpers.storage import make_test_binding
+
+    target_path = tmp_path / "out.zarr"
+    # Slots 0-1 and 8-9 are whole batches of two; slot 5 is half of the batch 4-5. The
+    # checkpoint holds slots 0-1 and 5; the run of slots 8-9 lies in the tail after it.
+    for first, count in ((0, 2), (5, 6), (8, 10)):
+        if first == 8:
+            manager = ChunkManager(
+                binding=make_test_binding(tmp_path, product="out.zarr", label=_RESUME_PRODUCT),
+                workspace=tmp_path / "checkpoint-workspace",
+            )
+            try:
+                manager.write_checkpoint(_RESUME_PRODUCT)
+            finally:
+                manager.close()
+        _ingest_slots(
+            monkeypatch,
+            target_path,
+            write_mode=write_mode,
+            first_item=first,
+            item_count=count,
+            batch_size=2,
+            resume_existing=first > 0,
+        )
+
+    _ingest_slots(
+        monkeypatch,
+        target_path,
+        write_mode=write_mode,
+        item_count=10,
+        batch_size=2,
+        offset=_RESUME_OFFSET,
+        resume_existing=True,
+    )
+
+    committed = {0, 1, 5, 8, 9}
+    expected = [slot if slot in committed else slot + _RESUME_OFFSET for slot in range(10)]
+    assert _stored_slot_values(target_path, 10) == expected
+    assert _active_slot_coverage(target_path) == dict.fromkeys(range(10), 1)
+    assert _run_records(target_path)[-1][0]["timestamps_skipped"] == len(committed)
+
+
 def _resume_with_negative_time_index(
     monkeypatch: pytest.MonkeyPatch, target_path: Path, write_mode: str
 ) -> Any:
@@ -549,6 +596,47 @@ def test_direct_resume_refuses_a_negative_time_index_and_keeps_the_last_slot(
     assert "A resume cannot judge a negative time index" in result.output
     assert _stored_slot_values(target_path, 100)[99] == 99.0
     assert [run["status"] for run, _ in _run_records(target_path)] == ["complete", "failed"]
+
+
+def test_direct_resume_on_a_store_without_a_span_writes_a_negative_time_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import direct_zarr_capable_test_plugin as plugin_module
+    import numpy as np
+
+    from firecube.plugin_sdk import WriteIntent
+
+    target_path = tmp_path / "out.zarr"
+    # The preallocated array has its full length and no span, so slot -1 is the last slot.
+    preallocated = CliRunner().invoke(
+        cli,
+        [
+            *("zarr", "preallocate", "direct_zarr_capable_test_plugin"),
+            *("--target", target_path.as_uri(), "--product-name", _RESUME_PRODUCT),
+            *("--storage-type", "local", "--storage-driver", "fsspec"),
+            *("--write-mode", "direct"),
+        ],
+    )
+    assert preallocated.exit_code == 0, preallocated.output
+
+    def last_slot(self: Any, batch: Any, ctx: Any) -> list[Any]:
+        data = np.full((10,), 9999.0, dtype="float32")
+        return [WriteIntent(group="data", array="data", ts_index=-1, data=data, kind="1d")]
+
+    monkeypatch.setattr(
+        plugin_module.DirectZarrCapableTestIngestor, "build_write_intents", last_slot
+    )
+    args = _ingest_args(
+        "direct_zarr_capable_test_plugin",
+        _RESUME_PRODUCT,
+        target_path,
+        resume_existing=True,
+    )
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 0, result.output
+    assert _stored_slot_values(target_path, 1000)[999] == 9999.0
 
 
 def test_staged_resume_skips_the_slot_of_a_negative_time_index(

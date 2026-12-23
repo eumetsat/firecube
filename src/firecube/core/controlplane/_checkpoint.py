@@ -30,12 +30,18 @@ buckets of the key's sha256. A span record sits in every block of 256 slots that
 or its overwritten slots meet. A record of a group without slots sits in block `unslotted`.
 Each record keeps where its key was first inserted, so a reader rebuilds the fold's order.
 A `~runs` bucket also maps a run id to the blocks of its records. A span whose key drops the
-run's trailing `_` is mapped under the run without them as well (`span_alias`).
+run's trailing `_` is mapped under the run without them as well (`span_alias`). It keeps the
+summary of each ended run whose `run.json` recorded that end when the fold read it
+(`RunSummary`); the run listing reads it instead of the run's `run.json`. A fold that
+rewrites a bucket retries each of its runs that has a winning entry and no summary, and
+`chunks compact rebuild` retries every such run. Until then the listing reads that run's
+`run.json`.
 
 The writer of every tenth number writes the checkpoint at its number. So does a writer
 that saw more than twenty entries after the checkpoint. A reader that meets a damaged hint,
 manifest or block answers by the full replay. The next writer that reads a damaged block
-rebuilds it from its predecessor and the entries between.
+rebuilds it from its predecessor and the entries between. When the rebuild does not
+reproduce the block's digest, that writer folds every entry from 1 and publishes new blocks.
 """
 
 from __future__ import annotations
@@ -54,7 +60,14 @@ from typing import Any, Final, cast
 from urllib.parse import quote
 
 from firecube.core.controlplane._event_processor import record_from_event
-from firecube.core.controlplane._run_state import LEDGER_WINDOW, LedgerEntry, LedgerKind
+from firecube.core.controlplane._run_state import (
+    LEDGER_WINDOW,
+    LedgerEntry,
+    LedgerKind,
+    RunState,
+    classify_entry,
+    defers_to_the_run,
+)
 from firecube.core.controlplane.ranges import normalize_index_ranges, subtract_index_ranges
 from firecube.core.controlplane.types import (
     CHECKPOINT_DIRNAME,
@@ -87,13 +100,14 @@ EMPTY_GROUP_FAMILY: Final = "~empty"
 UNSLOTTED: Final = "unslotted"
 NO_ATTEMPT: Final = "~"
 """The attempt key of a winning entry that names no attempt; an attempt id is hex."""
-SUMMARY_VERSION: Final = 4
+SUMMARY_VERSION: Final = 5
 """The meaning of a manifest's counts, cover, `failed` count and blocks.
 
 Counts and cover take the spans `is_listed_span` admits. `failed` counts as `may_hold_failed_spans`
-says. Version 3 could keep two copies of a key that two runs spell alike (`span_key_owners`), so
-readers and writers ignore it. Version 2 left out a failed run whose spans another attempt
-recorded. A manifest without a version counts spans of status `active` only and records no `failed`.
+says. Version 4 kept no run summaries in the `~runs` buckets (`Block.summaries`). Version 3
+could keep two copies of a key that two runs spell alike (`span_key_owners`), so readers and
+writers ignore it. Version 2 left out a failed run whose spans another attempt recorded. A
+manifest without a version counts spans of status `active` only and records no `failed`.
 """
 _SPAN_KEY_PREFIX: Final = "span_"
 """The start of the key `build_span_entry` gives a span."""
@@ -115,6 +129,8 @@ so the fold stops and writes no checkpoint.
 """
 ReadEntry = Callable[[int], LedgerEntry | None]
 """Return ledger entry `n`, or None when it is absent."""
+ReadRun = Callable[[str], Mapping[str, Any] | None]
+"""Return the run entry that the `run.json` of a run gives, or None when none can be read."""
 
 
 class CheckpointDamageError(ManifestError):
@@ -645,6 +661,155 @@ def _parse_ref(location: Location, entry: Any, *, group: bool) -> BlockRef:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RunSummary:
+    """What the run listing prints of a run that a winning terminal entry ended.
+
+    The fields hold what the run's `run.json` recorded when the fold read it.
+
+    Attributes:
+        n: The number of the winning entry that decides the run's state.
+        status: The state that entry gives the run: complete, failed or abandoned.
+        started_at: Start time, epoch seconds.
+        updated_at: Last update time, epoch seconds.
+        completed_at: Completion time, epoch seconds, or None.
+        events: The number of recorded events.
+        parts: The number of event segments.
+        error: The recorded error, or None.
+        slot_range: The recorded half-open slot range, or None.
+        slot_group: The recorded slot group, or None.
+        timestamps_skipped: The timestamps the run skipped as already present.
+        stale_threshold_s: The run's own stale threshold, or None when it records none.
+    """
+
+    n: int
+    status: str
+    started_at: float
+    updated_at: float
+    completed_at: float | None
+    events: int
+    parts: int
+    error: str | None
+    slot_range: tuple[int, int] | None
+    slot_group: str | None
+    timestamps_skipped: int
+    stale_threshold_s: int | None
+
+    def document(self) -> dict[str, Any]:
+        """Return the summary as a block stores it."""
+        return {
+            "n": self.n,
+            "status": self.status,
+            "started_at": self.started_at,
+            "updated_at": self.updated_at,
+            "completed_at": self.completed_at,
+            "events": self.events,
+            "parts": self.parts,
+            "error": self.error,
+            "slot_range": list(self.slot_range) if self.slot_range is not None else None,
+            "slot_group": self.slot_group,
+            "timestamps_skipped": self.timestamps_skipped,
+            "stale_threshold_s": self.stale_threshold_s,
+        }
+
+    @classmethod
+    def parse(cls, document: Mapping[str, Any]) -> RunSummary:
+        """Parse a stored summary.
+
+        Raises:
+            ValueError: A field is absent or holds a value of the wrong type.
+        """
+        slot_range = document["slot_range"]
+        if slot_range is not None:
+            first, last = (_integer(value) for value in slot_range)
+            slot_range = (first, last)
+        status = document["status"]
+        if not isinstance(status, str) or RunState(status) not in _ENDED_STATES:
+            raise ValueError(f"run summary status {status!r}")
+        return cls(
+            n=_integer(document["n"]),
+            status=status,
+            started_at=_real(document["started_at"]),
+            updated_at=_real(document["updated_at"]),
+            completed_at=_optional(_real, document["completed_at"]),
+            events=_integer(document["events"]),
+            parts=_integer(document["parts"]),
+            error=_optional(_text, document["error"]),
+            slot_range=slot_range,
+            slot_group=_optional(_text, document["slot_group"]),
+            timestamps_skipped=_integer(document["timestamps_skipped"]),
+            stale_threshold_s=_optional(_integer, document["stale_threshold_s"]),
+        )
+
+
+_ENDED_STATES: Final = frozenset({RunState.COMPLETE, RunState.FAILED, RunState.ABANDONED})
+
+
+def _integer(value: Any) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{value!r} is not an integer")
+    return value
+
+
+def _real(value: Any) -> float:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        raise ValueError(f"{value!r} is not a number")
+    return float(value)
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{value!r} is not a string")
+    return value
+
+
+def _optional[T](convert: Callable[[Any], T], value: Any) -> T | None:
+    return None if value is None else convert(value)
+
+
+def run_summary(
+    entry: LedgerEntry, run: Mapping[str, Any] | None, *, winners: Mapping[str, int]
+) -> RunSummary | None:
+    """Return the summary of the run that winning entry `entry` ends, from its run entry `run`.
+
+    `winners` maps each attempt of the run to the number of its winning entry, `NO_ATTEMPT`
+    for none; it includes `entry`. The summary takes the state of `entry`. It needs a
+    `run.json` that records that end for the attempt of `entry`. When `entry` is the run's
+    newest winner, a `run.json` that records another attempt as failed without a winning
+    entry also qualifies (`defers_to_the_run`). That summary keeps no error. Any other record
+    gives None, and a reader then reads the run's `run.json` itself.
+    """
+    if run is None or entry.state is None:
+        return None
+    record = classify_entry(run)
+    attempt = run.get("attempt")
+    error = run.get("error")
+    if (attempt if isinstance(attempt, str) else None) == entry.attempt:
+        if record.state is not entry.state or not (error is None or isinstance(error, str)):
+            return None
+    elif defers_to_the_run(
+        record, attempt, has_own_winner=isinstance(attempt, str) and attempt in winners
+    ) and entry.n == max(winners.values(), default=entry.n):
+        # The error belongs to an attempt that ended without a ledger number.
+        error = None
+    else:
+        return None
+    return RunSummary(
+        n=entry.n,
+        status=entry.state.value,
+        started_at=record.started_at,
+        updated_at=record.updated_at,
+        completed_at=record.completed_at,
+        events=record.events,
+        parts=record.parts,
+        error=error,
+        slot_range=record.slot_range,
+        slot_group=record.slot_group,
+        timestamps_skipped=record.timestamps_skipped,
+        stale_threshold_s=record.stale_threshold_s,
+    )
+
+
 @dataclass(slots=True)
 class Block:
     """The content of one block.
@@ -654,15 +819,22 @@ class Block:
         where: In a `~runs` bucket, the blocks that hold group records of each run.
         winners: In a `~runs` bucket, per run, the winning terminal entry of each attempt
             that has one. `NO_ATTEMPT` stands for an entry without attempt.
+        summaries: In a `~runs` bucket, the stored `RunSummary` of each run that has one.
     """
 
     records: dict[str, tuple[Seq, dict[str, Any]]] = field(default_factory=dict)
     where: dict[str, set[Location]] = field(default_factory=dict)
     winners: dict[str, dict[str, int]] = field(default_factory=dict)
+    summaries: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def is_empty(self) -> bool:
         """True when the block holds nothing."""
-        return not self.records and not any(self.where.values()) and not self.winners
+        return (
+            not self.records
+            and not any(self.where.values())
+            and not self.winners
+            and not self.summaries
+        )
 
     def winner(self, key: tuple[str, str | None]) -> int | None:
         """Return the winning terminal entry of attempt `key`, `(run_id, attempt)`, or None."""
@@ -682,7 +854,14 @@ class Block:
             document["where"] = dict(sorted(where.items()))
         if self.winners:
             document["winners"] = self.winners
+        if self.summaries:
+            document["summaries"] = self.summaries
         return _dumps(document, sort=True)
+
+
+def _stored_form(location: Location, block: Block) -> bytes | None:
+    """Return the canonical JSON of a block at `location`, or None for an empty block."""
+    return None if block.is_empty() else block.canonical(location)
 
 
 def encode_block(canonical: bytes) -> bytes:
@@ -710,6 +889,9 @@ def decode_block(raw: bytes, location: Location, digest: str) -> Block:
             block.where[str(run_id)] = {(str(f), str(b)) for f, b in locs}
         for run_id, attempts in dict(document.get("winners") or {}).items():
             block.winners[str(run_id)] = {str(a): int(n) for a, n in dict(attempts).items()}
+        for run_id, summary in dict(document.get("summaries") or {}).items():
+            RunSummary.parse(summary)
+            block.summaries[str(run_id)] = summary
     except (AssertionError, ValueError, TypeError, KeyError, OSError, EOFError) as exc:
         raise CheckpointDamageError(f"Block {location} is damaged: {exc}") from exc
     return block
@@ -911,11 +1093,12 @@ class CheckpointStore:
                 continue
         raise ManifestError(f"Checkpoint object {uri.to_str()} kept changing under its writer")
 
-    def put_manifest(self, n: int, data: bytes) -> bytes:
+    def put_manifest(self, n: int, data: bytes, *, replace: bool = False) -> bytes:
         """Store the manifest of checkpoint `n` and return the bytes that stand there.
 
         A stored manifest that verifies and counts under the current summary is kept,
-        whoever wrote it. Any other is replaced by compare-and-swap.
+        whoever wrote it, unless `replace` asks to replace it. Any other is replaced by
+        compare-and-swap.
         """
         uri = self.uri(manifest_key(n))
         writes = _conditional(self.fs)
@@ -933,7 +1116,7 @@ class CheckpointStore:
             if stored == data:
                 return data
             try:
-                if parse_manifest(stored, n).summary_current:
+                if not replace and parse_manifest(stored, n).summary_current:
                     return stored
             except CheckpointDamageError:
                 pass
@@ -967,6 +1150,12 @@ class Fold:
     Every other block stays as the base names it.
     `read_entry` reads an earlier entry of a run with several attempts, for the `failed`
     count; without it such an entry counts.
+    `read_run` reads the run of each winning terminal entry once, for its `RunSummary`.
+    Without it, and for any other terminal entry, the run keeps no summary.
+    A `~runs` bucket that an entry changes also gets the summary of each of its runs that has
+    a winning entry and none yet (`_retry_summaries`). The retry reads a run once per fold;
+    it reads it again after each terminal entry of the run that does not win. A run with
+    several winning attempts is read once for each of them.
     """
 
     def __init__(
@@ -976,11 +1165,13 @@ class Fold:
         *,
         repair: Callable[[Location, BlockRef], Block] | None = None,
         read_entry: ReadEntry | None = None,
+        read_run: ReadRun | None = None,
     ) -> None:
         self._store = store
         self._base = base
         self._repair = repair
         self._read_entry = read_entry
+        self._read_run = read_run
         self.n = base.n if base is not None else 0
         self._slots: dict[Location, _Slot] = {}
         self._index: dict[str, frozenset[Location]] = {}
@@ -991,6 +1182,8 @@ class Fold:
         self._summary_known = base is None or base.summary_current
         self.failed = base.failed or 0 if base is not None else 0
         self._touched: set[Location] = set()
+        # The runs whose run entry this fold read, or tried to.
+        self._runs_read: set[str] = set()
 
     # --- blocks ---------------------------------------------------------------------------
 
@@ -1046,7 +1239,91 @@ class Fold:
                 self._apply(entry, read_events(entry))
             if won and self._counts_as_failed(entry):
                 self.failed += 1
+            if entry.is_terminal:
+                self._summarize(entry, won=won)
             self._settle(entry.n)
+
+    def retry_summaries(self, locations: Iterable[Location] | None = None) -> bool:
+        """Retry the missing summaries of the `~runs` buckets `locations`; return whether one is stored.
+
+        Without `locations`, it retries every bucket of the base and of this fold. A bucket
+        that gains a summary takes the fold's number as its version.
+        """
+        if locations is None:
+            known = set(self._slots) | (set(self._base.refs) if self._base is not None else set())
+            locations = (loc for loc in known if loc[0] == RUNS_FAMILY)
+        self._touched = set()
+        for location in sorted(set(locations)):
+            if self._retry_summaries(self.slot(location).block):
+                self._touched.add(location)
+        gained = bool(self._touched)
+        self._settle(self.n)
+        return gained
+
+    def _retry_summaries(self, block: Block) -> bool:
+        """Store the summary of each run of a `~runs` bucket that has a winning entry and none.
+
+        It skips a run this fold read already (`Fold`). A run whose `run.json` never catches up
+        is read again only when a later fold rewrites its bucket, or at `chunks compact rebuild`.
+        Returns whether a summary was stored.
+        """
+        if self._read_run is None:
+            return False
+        gained = False
+        for run_id in sorted(block.winners.keys() - block.summaries.keys() - self._runs_read):
+            self._runs_read.add(run_id)
+            found = self._missed_summary(run_id, block.winners[run_id])
+            if found is not None:
+                block.summaries[run_id] = found.document()
+                gained = True
+        return gained
+
+    def _missed_summary(self, run_id: str, winners: Mapping[str, int]) -> RunSummary | None:
+        """Return the summary of run `run_id`, whose winning entries are `winners`, or None.
+
+        The winning entry of the attempt that `run.json` names decides, else the newest one,
+        as `run_summary` judges them. A `run.json` that records no end reads no entry.
+        """
+        assert self._read_run is not None
+        run = self._read_run(run_id)
+        if run is None or not classify_entry(run).is_terminal or self._read_entry is None:
+            return None
+        attempt = run.get("attempt")
+        n = winners.get(attempt if isinstance(attempt, str) else NO_ATTEMPT)
+        if n is None:
+            n = max(winners.values(), default=None)
+        if n is None:
+            return None
+        try:
+            entry = self._read_entry(n)
+        except (ManifestError, OSError) as exc:
+            _log.warning("Run %s not summarized: ledger entry %d not read: %s", run_id, n, exc)
+            return None
+        if entry is None or entry.run_id != run_id:
+            return None
+        return run_summary(entry, run, winners=winners)
+
+    def _summarize(self, entry: LedgerEntry, *, won: bool) -> None:
+        """Store the `RunSummary` of a winning entry's run, or drop the run's summary.
+
+        A terminal entry that does not win may come with a rewritten `run.json`, so the
+        run's summary goes, and the retry of its bucket reads `run.json` again in this fold.
+        """
+        location = (RUNS_FAMILY, bucket_of(f"run_{entry.run_id}"))
+        block = self.slot(location).block
+        found = None
+        if not won:
+            self._runs_read.discard(entry.run_id)
+        elif self._read_run is not None:
+            self._runs_read.add(entry.run_id)
+            winners = block.winners.get(entry.run_id, {})
+            found = run_summary(entry, self._read_run(entry.run_id), winners=winners)
+        summaries = block.summaries
+        if found is not None:
+            summaries[entry.run_id] = found.document()
+        elif summaries.pop(entry.run_id, None) is None:
+            return
+        self._touched.add(location)
 
     def _counts_as_failed(self, entry: LedgerEntry) -> bool:
         """Apply `may_hold_failed_spans` to a winning entry, its run's winners read from its bucket."""
@@ -1085,14 +1362,22 @@ class Fold:
         return True
 
     def _settle(self, n: int) -> None:
-        """Give every block entry `n` changed the version `n`."""
-        for location in self._touched:
+        """Give every block entry `n` changed the version `n`.
+
+        A `~runs` bucket that changes first gets its missing summaries (`_retry_summaries`).
+        """
+        for location in sorted(self._touched):
             current = self._slots[location]
-            canonical = None if current.block.is_empty() else current.block.canonical(location)
-            if canonical != current.canonical:
-                current.canonical = canonical
-                current.version = n
-                current.changed = True
+            canonical = _stored_form(location, current.block)
+            if canonical == current.canonical:
+                continue
+            if location[0] == RUNS_FAMILY and self._retry_summaries(current.block):
+                canonical = _stored_form(location, current.block)
+                if canonical == current.canonical:
+                    continue  # the retry gave back the summary that a void entry dropped
+            current.canonical = canonical
+            current.version = n
+            current.changed = True
 
     def _apply(self, entry: LedgerEntry, events: list[dict[str, Any]]) -> None:
         for index, event in enumerate(events):
@@ -1294,14 +1579,23 @@ class CheckpointWriter:
     Blocks first, then the manifest, then the hint. Every step is create-if-absent or
     compare-and-swap of content that follows from the ledger. A step repeated after an
     unknown outcome, or by a second writer of the same checkpoint, changes nothing.
+    The run summaries follow from the `run.json` that `read_run` returns, so two writers
+    that read a run before and after its record ends store different bytes; the manifest
+    that stands names one of them.
     """
 
     def __init__(
-        self, store: CheckpointStore, *, read_entry: ReadEntry, read_events: ReadEvents
+        self,
+        store: CheckpointStore,
+        *,
+        read_entry: ReadEntry,
+        read_events: ReadEvents,
+        read_run: ReadRun | None = None,
     ) -> None:
         self._store = store
         self._read_entry = read_entry
         self._read_events = read_events
+        self._read_run = read_run
         self._repaired: list[str] = []
 
     def write(self, target: int, *, hint: Hint | None, verify: bool) -> WriteResult:
@@ -1310,9 +1604,18 @@ class CheckpointWriter:
         `hint` is the hint as `Ledger.head` verified it, or None. A hint at or past `target`
         ends an unverified write: the hint only moves forward.
 
+        With `verify` the writer also retries the summary of every run that has a winning
+        entry and none, at a base of `target` too. When one is stored, its checkpoint
+        replaces a stored manifest of `target`.
+
+        A damaged block that does not rebuild to its recorded digest makes the writer fold
+        every entry from 1 once. That checkpoint replaces a stored manifest of `target`, so
+        its new blocks replace the damaged ones.
+
         Raises:
             CheckpointUnavailableError: An entry from the base to `target` is missing.
-            CheckpointDamageError: A damaged block cannot be rebuilt to its recorded digest.
+            CheckpointDamageError: A block of the fold from entry 1 is damaged as soon as
+                it is stored and does not rebuild.
         """
         if target < 1:
             return WriteResult(n=hint.n if hint else 0, written=False)
@@ -1323,14 +1626,44 @@ class CheckpointWriter:
             # Its counts and cover mean something else: fold every entry from 1, once.
             _log.info("Checkpoint %d predates the current summary; folding from entry 1", base.n)
             base = None
-        if base is not None and base.n == target:
-            return self._finish(base, verify=verify)
-        fold = Fold(self._store, base, repair=self._rebuild, read_entry=self._read_entry)
+        try:
+            if base is not None and base.n == target and not verify:
+                return self._finish(base, verify=verify)
+            return self._fold_onto(base, target, verify=verify)
+        except CheckpointDamageError as exc:
+            _log.warning(
+                "Checkpoint %d is not repaired block by block (%s); folding from entry 1",
+                target,
+                exc,
+            )
+        return self._fold_onto(None, target, verify=verify, replace=True)
+
+    def _fold_onto(
+        self, base: Manifest | None, target: int, *, verify: bool, replace: bool = False
+    ) -> WriteResult:
+        """Fold the entries after `base` up to `target` and store the checkpoint at `target`.
+
+        With `replace`, its manifest replaces a stored one of `target` that names other bytes.
+        With `verify`, the fold retries every run without a summary (`Fold.retry_summaries`).
+        A summary it stores so makes the manifest replace a stored one too. A base of
+        `target` that gains none stays as it is.
+        """
+        fold = Fold(
+            self._store,
+            base,
+            repair=self._rebuild,
+            read_entry=self._read_entry,
+            read_run=self._read_run,
+        )
         fold.fold(self._entries((base.n if base else 0) + 1, target), self._read_events)
+        if verify and fold.retry_summaries():
+            replace = True
+        elif base is not None and base.n == target:
+            return self._finish(base, verify=verify)
         manifest, objects = fold.result()
         for key, data in sorted(objects.items()):
             self._store.put(key, data)
-        stored = self._store.put_manifest(target, manifest)
+        stored = self._store.put_manifest(target, manifest, replace=replace)
         return self._finish(parse_manifest(stored, target), verify=verify, wrote=True)
 
     def _finish(self, manifest: Manifest, *, verify: bool, wrote: bool = False) -> WriteResult:
@@ -1369,7 +1702,9 @@ class CheckpointWriter:
         The predecessor is the newest manifest before the version that verifies. When that
         predates the current summary, or one of its blocks is damaged too, the fold starts
         from the empty state. The result
-        must reproduce the recorded digest, and is stored under the key it had.
+        must reproduce the recorded digest, and is stored under the key it had. A run whose
+        `run.json` changed since the block was written gives another summary, so its bucket
+        does not reproduce the digest; `write` then folds every entry from 1.
 
         Raises:
             CheckpointDamageError: The rebuilt block does not reproduce the recorded digest.
@@ -1378,12 +1713,15 @@ class CheckpointWriter:
         for base in (predecessor, None):
             if base is not None and (base.n >= ref.version or not base.summary_current):
                 continue
-            fold = Fold(self._store, base, read_entry=self._read_entry)
+            fold = Fold(self._store, base, read_entry=self._read_entry, read_run=self._read_run)
             try:
                 fold.slot(location)
                 fold.fold(
                     self._entries((base.n if base else 0) + 1, ref.version), self._read_events
                 )
+                if location[0] == RUNS_FAMILY:
+                    # A rebuild at an unmoved head may have stored summaries no entry brought.
+                    fold.retry_summaries([location])
             except CheckpointDamageError:
                 continue
             block = fold.content(location)
@@ -1391,7 +1729,7 @@ class CheckpointWriter:
             if _sha(data) != ref.sha256:
                 raise CheckpointDamageError(
                     f"Block {ref.key} rebuilt from the ledger does not reproduce its recorded "
-                    "digest; write a new checkpoint after the next entry."
+                    "digest."
                 )
             self._store.put(ref.key, data)
             self._repaired.append(ref.key)
@@ -1639,6 +1977,39 @@ def _tail_counts_as_failed(
         return None if found is None else found.kind
 
     return may_hold_failed_spans(entry, others, kind_of)
+
+
+@dataclass(frozen=True, slots=True)
+class RunBuckets:
+    """The runs that a checkpoint's `~runs` buckets hold.
+
+    Attributes:
+        summaries: The `RunSummary` of each run that has one.
+        winners: Per run, the winning terminal entry of each attempt; `NO_ATTEMPT` stands
+            for an entry without attempt.
+    """
+
+    summaries: dict[str, RunSummary]
+    winners: dict[str, dict[str, int]]
+
+
+def read_run_buckets(store: CheckpointStore, base: Manifest) -> RunBuckets:
+    """Read every `~runs` bucket that checkpoint `base` names, one call each.
+
+    Raises:
+        CheckpointDamageError: A bucket is missing or damaged.
+    """
+    summaries: dict[str, RunSummary] = {}
+    winners: dict[str, dict[str, int]] = {}
+    for location, ref in sorted(base.refs.items()):
+        if location[0] != RUNS_FAMILY:
+            continue
+        block = store.read_block(ref, location)
+        winners.update(block.winners)
+        summaries.update(
+            (run_id, RunSummary.parse(document)) for run_id, document in block.summaries.items()
+        )
+    return RunBuckets(summaries=summaries, winners=winners)
 
 
 def group_cover(manifest: Manifest, family: str) -> tuple[tuple[int, int], ...]:

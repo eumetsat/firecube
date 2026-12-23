@@ -33,6 +33,8 @@ from firecube.core.controlplane._ledger import (
     LedgerRunWriter,
     ReplanLimitError,
     RunRecordSnapshot,
+    Settled,
+    after_abandon,
     append_ended_attempt_event,
     attempt_record_change,
     footprint_of,
@@ -934,7 +936,8 @@ class ManifestWalWriter:
     ) -> dict[str, Any] | None:
         """Abandon the attempt `run.json` names: tombstone, number, read back, then `run.json`.
 
-        A terminal run keeps its status. A marker that is gone means nothing is abandoned: the
+        The ledger's hook, which may write the checkpoint, runs after the `run.json` rewrite
+        (`after_abandon`). A terminal run keeps its status. A marker that is gone means nothing is abandoned: the
         record is finished from the winning entry, or the attempt that left no marker is
         numbered abandoned. A damaged record gets every marker of the run tombstoned and a
         fresh `run.json`. Returns None for a run recorded before the ledger layout.
@@ -974,25 +977,28 @@ class ManifestWalWriter:
                 )
                 return self._abandon_result(product, run_id, winner.state, abandoned=False)
         settled = number_abandon(ledger, view, run_id, attempt)
-        if settled.outcome is AbandonOutcome.COMPLETED_FIRST:
-            winner = settled.winner
-            raise types.RunAlreadyTerminalError(
-                Message(
-                    "Run {run_id} of {product} completed before the abandon: ledger entry "
-                    "{n} completes it, so the abandon changes nothing.",
-                    run_id=run_id,
-                    product=product,
-                    n=winner.n if winner is not None else "unknown",
+        try:
+            if settled.outcome is AbandonOutcome.COMPLETED_FIRST:
+                winner = settled.winner
+                raise types.RunAlreadyTerminalError(
+                    Message(
+                        "Run {run_id} of {product} completed before the abandon: ledger entry "
+                        "{n} completes it, so the abandon changes nothing.",
+                        run_id=run_id,
+                        product=product,
+                        n=winner.n if winner is not None else "unknown",
+                    )
                 )
+            self._write_abandon_segment(product, run_id, attempt, entry, reason)
+            rewrite_attempt_record(
+                fs,
+                run_meta,
+                run_id=run_id,
+                attempt=attempt,
+                change=attempt_record_change(RunState.ABANDONED, ledger_number=None, error=reason),
             )
-        self._write_abandon_segment(product, run_id, attempt, entry, reason)
-        rewrite_attempt_record(
-            fs,
-            run_meta,
-            run_id=run_id,
-            attempt=attempt,
-            change=attempt_record_change(RunState.ABANDONED, ledger_number=None, error=reason),
-        )
+        finally:
+            after_abandon(ledger, settled)
         return self._abandon_result(product, run_id, RunState.ABANDONED, abandoned=True)
 
     def _write_abandon_segment(
@@ -1042,17 +1048,22 @@ class ManifestWalWriter:
         fs, control = self._repo._control_fs(product)
         ledger = self._repo.ledger(product)
         attempts = [attempt for rid, attempt in list_markers(fs, control) if rid == run_id]
-        for attempt in attempts:
-            view = tombstone(fs, ledger, control, run_id, attempt)
-            if view is not None:
-                number_abandon(ledger, view, run_id, attempt)
-        self.record_legacy_abandon(
-            product=product,
-            run_id=run_id,
-            reason=reason,
-            found=found,
-            attempt=attempts[-1] if attempts else LEGACY_ATTEMPT,
-        )
+        settled: list[Settled] = []
+        try:
+            for attempt in attempts:
+                view = tombstone(fs, ledger, control, run_id, attempt)
+                if view is not None:
+                    settled.append(number_abandon(ledger, view, run_id, attempt))
+            self.record_legacy_abandon(
+                product=product,
+                run_id=run_id,
+                reason=reason,
+                found=found,
+                attempt=attempts[-1] if attempts else LEGACY_ATTEMPT,
+            )
+        finally:
+            for done in settled:
+                after_abandon(ledger, done)
         return self._abandon_result(product, run_id, RunState.ABANDONED, abandoned=True)
 
     def record_legacy_abandon(
@@ -1133,10 +1144,29 @@ class ManifestWalWriter:
         fs, control = self._repo._control_fs(product)
         ledger = self._repo.ledger(product)
         attempts = [attempt for rid, attempt in list_markers(fs, control) if rid == run_id]
-        for attempt in attempts:
-            view = tombstone(fs, ledger, control, run_id, attempt)
-            if view is not None:
-                number_abandon(ledger, view, run_id, attempt)
+        settled: list[Settled] = []
+        try:
+            for attempt in attempts:
+                view = tombstone(fs, ledger, control, run_id, attempt)
+                if view is not None:
+                    settled.append(number_abandon(ledger, view, run_id, attempt))
+            self._write_damaged_abandon(product, run_id, reason, entry, found, attempts)
+        finally:
+            for done in settled:
+                after_abandon(ledger, done)
+        return self._abandon_result(product, run_id, RunState.ABANDONED, abandoned=True)
+
+    def _write_damaged_abandon(
+        self,
+        product: str,
+        run_id: str,
+        reason: str,
+        entry: dict[str, Any],
+        found: Any,
+        attempts: list[str],
+    ) -> None:
+        """Write the `run_abandoned` event and the fresh `run.json` of a damaged run's abandon."""
+        fs, control = self._repo._control_fs(product)
         record = classify_entry(entry)
         last = attempts[-1] if attempts else LEGACY_ATTEMPT
         self._append_abandon_event(product, run_id, reason, record.size, last)
@@ -1163,7 +1193,6 @@ class ManifestWalWriter:
             writes.create_if_absent(run_meta, data)
         else:
             writes.compare_replace(run_meta, found.validator, data)
-        return self._abandon_result(product, run_id, RunState.ABANDONED, abandoned=True)
 
     @staticmethod
     def _abandon_result(

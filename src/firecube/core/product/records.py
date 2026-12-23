@@ -157,10 +157,14 @@ class ProductRecords:
     ) -> tuple[RunInfo, ...]:
         """Return the runs of the product, of one `status` when it is given.
 
+        On a store with a ledger, each run has the outcome that the ledger holds. A later
+        attempt that failed without a ledger entry keeps the run's earlier outcome. A failed run
+        with no ledger entry and no unfinished attempt is not listed; `read_run` returns it.
+
         `order="listing"` keeps the store's own enumeration; the default sorts by start time.
 
         Args:
-            status: Keep only runs of this status, such as `"complete"`. `None` keeps every run.
+            status: Keep only runs of this status, such as `"complete"`. `None` keeps every listed run.
             order: `"oldest_first"` sorts by start time; `"listing"` keeps the store's order.
 
         Returns:

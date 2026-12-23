@@ -474,7 +474,7 @@ def _seed_spans(base: Path) -> tuple[Path, Callable[[], None]]:
 
     def regions_read_as_fill() -> None:
         values = np.asarray(
-            zarr.open_group(base / DELETE_LABEL / "default", mode="r")["precipitation"][:]
+            zarr.open_array(base / DELETE_LABEL, path="default/precipitation", mode="r")[:]
         )
         assert np.isnan(values).all(), "a span region still holds data"
 
@@ -631,7 +631,13 @@ def test_ctrl_c_records_the_run_failed_releases_the_claim_and_exits_130(tmp_path
     )
 
     assert child.returncode == 130, child.stderr[-1500:]
-    assert _new_statuses(world, before) == ["failed"]
+    if name == "archive_restore":
+        # A restore ends without a ledger number, so no listing shows it; its run.json says failed.
+        records = (world.control / ".firecube" / "runs").glob("archive-restore-*/run.json")
+        assert _new_statuses(world, before) == []
+        assert [json.loads(p.read_text())["status"] for p in records] == ["failed"]
+    else:
+        assert _new_statuses(world, before) == ["failed"]
     assert _claims_left(world) == {}
 
 

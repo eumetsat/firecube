@@ -17,15 +17,17 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
 from firecube.core.controlplane import ChunkManager
+from firecube.core.filesystem.fsspec_backend import FsspecAtomicWriter, FsspecFilesystem
 from tests.helpers.rows import table_row
 from tests.helpers.storage import make_test_binding
+from tests.unit._helpers.counting_fs import RequestLog, count_driver_requests
 
 pytestmark = pytest.mark.unit
 
@@ -65,7 +67,18 @@ def _record_terminal_run(
     )
 
 
-def test_list_runs_terminal_timestamps_skipped(subtests: Any, tmp_path: Path) -> None:
+def _assert_no_event_segment_read(log: RequestLog) -> None:
+    """The listing read run.json, and read no ``runs/<id>/events-*.jsonl`` segment."""
+    reads = log.touching(r"/runs/[^/]+/run\.json$", "open", "read_bytes", "read_snapshot")
+    assert reads > 0, "the listing must read run.json"
+    segments = [p for _, p in log.paths if re.search(r"/runs/[^/]+/events-[^/]*\.jsonl$", p)]
+    assert segments == [], "terminal list_runs must not read run event segments"
+
+
+def test_list_runs_terminal_timestamps_skipped(
+    subtests: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = count_driver_requests(monkeypatch, FsspecFilesystem, FsspecAtomicWriter, root=tmp_path)
     with table_row(
         subtests, "list_runs_reads_terminal_timestamps_skipped_without_wal_scan", tmp_path
     ) as (workdir, _):
@@ -82,14 +95,10 @@ def test_list_runs_terminal_timestamps_skipped(subtests: Any, tmp_path: Path) ->
         manager.close()
         manager = _fresh_manager(workdir)
 
-        with patch.object(
-            manager.repo,
-            "_read_run_events",
-            wraps=manager.repo._read_run_events,
-        ) as spy:
-            runs = manager.list_runs(product=product)
+        log.clear()
+        runs = manager.list_runs(product=product)
 
-        assert spy.call_count == 0, "terminal list_runs must not scan run WAL events"
+        _assert_no_event_segment_read(log)
         assert len(runs) == 1
         assert runs[0].run_id == run_id
         assert runs[0].timestamps_skipped == 5
@@ -116,7 +125,9 @@ def test_list_runs_terminal_timestamps_skipped(subtests: Any, tmp_path: Path) ->
         manager.close()
         manager = _fresh_manager(workdir)
 
+        log.clear()
         runs = manager.list_runs(product=product)
 
+        _assert_no_event_segment_read(log)
         assert len(runs) == 1
         assert runs[0].timestamps_skipped == 0

@@ -34,13 +34,21 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from firecube.core.config import StorageConfig
-from firecube.core.controlplane._checkpoint import Scope, group_cover, group_family
+from firecube.core.controlplane._checkpoint import (
+    CheckpointDamageError,
+    Scope,
+    entry_needed,
+    group_cover,
+    group_family,
+    may_move,
+)
 from firecube.core.controlplane._ledger import (
     ATTEMPT_STALE_S,
     AbandonOutcome,
     EntryPlan,
     LayoutMode,
     MarkerView,
+    after_abandon,
     attempt_record_change,
     list_markers,
     marker_uri,
@@ -51,6 +59,7 @@ from firecube.core.controlplane._ledger import (
 )
 from firecube.core.controlplane._paths import run_dir_for
 from firecube.core.controlplane._run_state import (
+    LEDGER_WINDOW,
     RunState,
     classify_entry,
     describe_damage,
@@ -66,7 +75,12 @@ from firecube.core.controlplane.product_label import (
     stamp_product_label,
 )
 from firecube.core.controlplane.ranges import merge_index_ranges
-from firecube.core.controlplane.repo import ClaimOwner, ManifestRepository, _owner_candidates
+from firecube.core.controlplane.repo import (
+    ClaimOwner,
+    ManifestRepository,
+    MarkedAttempt,
+    _owner_candidates,
+)
 from firecube.core.controlplane.types import (
     ARCHIVE_CREATE_JOURNAL_KIND,
     ARCHIVE_CREATE_RUN_PREFIX,
@@ -1184,13 +1198,47 @@ class ChunkManager:
         )
 
     def slot_coverage(
-        self, *, product: str, group: str | None = None
+        self,
+        *,
+        product: str,
+        group: str | None = None,
+        slot_range: tuple[int, int] | None = None,
     ) -> dict[str, tuple[tuple[int, int], ...]]:
         """Return, per group, the merged half-open slot ranges that active spans store.
 
         With `group`, only that group is reported. A group without a span is absent. On a
         ledger store the checkpoint's cover answers while no later entry can change it.
+
+        `slot_range`, half-open and used with `group`, limits the answer to the slots in it, and
+        the store reads only the spans that meet it. A store with no usable checkpoint has
+        no block to read by range, so it answers as it does without a range: the history is
+        read whole, and a damaged run record in it is refused.
         """
+        ranged = slot_range is not None and group is not None
+        if ranged:
+            assert slot_range is not None and group is not None
+            with self.repo.read_scope():
+                summary = self.repo.checkpoint_summary(product, Scope(group=group, spans_only=True))
+                ranged = summary is not None
+                if summary is not None and summary.needed:
+                    slots = Scope(
+                        touching=(group, slot_range[0], slot_range[1]), spans_only=True, runs=False
+                    )
+                    self._read_tail_events(product, Scope(group=group, spans_only=True), slots)
+        if ranged:
+            assert slot_range is not None and group is not None
+            spans = self.spans_overlapping(
+                product=product, group=group, start=slot_range[0], end=slot_range[1]
+            )
+            clipped = [
+                [max(first, slot_range[0]), min(stop, slot_range[1]) - 1]
+                for span in spans
+                for first, stop in span.slot_ranges
+                if first < slot_range[1] and stop > slot_range[0]
+            ]
+            if not clipped:
+                return {}
+            return {group: tuple((a, b + 1) for a, b in merge_index_ranges(clipped))}
         with self.repo.read_scope():
             summary = self.repo.checkpoint_summary(product, Scope(group=group, spans_only=True))
             if summary is not None and not summary.needed:
@@ -1216,6 +1264,44 @@ class ChunkManager:
             name: tuple((first, last + 1) for first, last in merge_index_ranges(found))
             for name, found in ranges.items()
         }
+
+    def _read_tail_events(self, product: str, scope: Scope, slots: Scope) -> None:
+        """Read the events of the tail entries that `scope` needs and that take effect.
+
+        A ranged question skips the entries outside its slots and calls this to refuse a damaged
+        run record as the whole-product question does. The walk follows the tail only, no
+        block of the group. It skips a completion created more than the ledger window after its
+        `seen`, a second terminal entry of an attempt, and an entry whose attempt won in the
+        checkpoint. An entry that may move under the question is read unless one of these rules
+        it out. `slots` is the ranged scope: it loads the blocks of the question's slots, whose
+        winners answer the last rule. When the checkpoint cannot say, nothing is read here and the
+        entry is left to the history read that follows, which replays the ledger only when its
+        own blocks are unreadable.
+
+        Raises:
+            ControlPlaneCorruptionError: A segment of a needed tail entry is damaged.
+        """
+        state = self.repo.checkpoint_state(product, slots)
+        if state is None or state.prior is None:
+            return
+        view = self.repo.ledger_view(product)
+        won: set[tuple[str, str | None]] = set()
+        for n in range(state.n + 1, view.head + 1):
+            entry = view.ledger.read(n)
+            if entry is None or not entry.is_terminal or entry.key in won:
+                continue
+            if entry.seen is not None and entry.n - entry.seen > LEDGER_WINDOW:
+                continue
+            won.add(entry.key)
+            if entry.puts_spans_in_effect and (
+                entry_needed(entry, scope) or may_move(entry, scope)
+            ):
+                try:
+                    if state.prior.won(entry):
+                        continue
+                except CheckpointDamageError:
+                    return
+                self.repo._read_entry_events(product, entry)
 
     def mark_chunks_replaced(
         self,
@@ -1731,6 +1817,8 @@ class ChunkManager:
     def write_checkpoint(self, product: str) -> dict[str, Any]:
         """Write the checkpoint at the head of the product's ledger; repair a damaged block.
 
+        It also reads the `run.json` of every run that has a winning entry and no run summary,
+        at an unmoved head too, and stores the summary that a final record allows.
         Returns the checkpoint number, the ledger head, the manifest and the repaired blocks.
 
         Raises:
@@ -2533,6 +2621,7 @@ class ChunkManager:
                             else None,
                         ),
                     )
+                after_abandon(ledger, settled)
                 abandoned = abandoned or settled.outcome is AbandonOutcome.ABANDONED
             # A run whose listing holds a marker that is no tombstone, not done and not ended by
             # this sweep has a live attempt. The listing is the one the sweep already holds.
@@ -3360,6 +3449,13 @@ class ChunkManager:
         """
         runs, unreadable = self.repo.unfinished_runs(product=product, upgrade=upgrade)
         return UnfinishedRuns(runs=tuple(runs), unreadable=tuple(unreadable))
+
+    def marked_attempt(self, *, product: str, run_id: str) -> MarkedAttempt | None:
+        """Return the terminal entry of a run whose attempt marker remains, or None.
+
+        It reads the run's markers and the ledger entries after their `seen`, never the run history.
+        """
+        return self.repo.marked_attempt(product, run_id)
 
     def open_for_writing(self, *, product: str) -> None:
         """Read `schema.json` before a command's first write; upgrade a store of the old layout.

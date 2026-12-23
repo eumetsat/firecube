@@ -389,6 +389,35 @@ def _commands(cube: Path, tmp_path: Path) -> dict[str, list[str]]:
     }
 
 
+_RUNS_TABLE_WITH_SCOPE = re.compile(r"Run ID +Status +State +Parts +Events(?: +Skipped)? +Scope")
+
+
+def _without_scope_column(table: str) -> str:
+    """Take back what the Scope column of a runs table adds, so the recorded cells stay valid.
+
+    That is the ` Scope` suffix of the header, six characters of the rule line and the
+    ` <cell>` suffix of each row, padding untouched. Any other table is returned as it is.
+    """
+    header, *rows = table.splitlines()
+    if not _RUNS_TABLE_WITH_SCOPE.fullmatch(header):
+        return table
+    rows = [r[:-6] if r.startswith("-") else r[: -len(r.rsplit(" ", 1)[1]) - 1] for r in rows]
+    return "\n".join([header.removesuffix(" Scope"), *rows])
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "Run ID  Status  State  Parts  Events\n-------\nrun-base  complete  active  2  14",
+        "Run ID  Status  State  Parts  Events  Skipped\n-------\nrun-base  complete  active  2  14  3",
+        "Run ID Execution Scope\n----------------------\nrun-base all locations",
+    ],
+    ids=["unscoped", "unscoped_with_skipped", "unrelated_header_ending_in_scope"],
+)
+def test_scope_column_is_taken_back_only_from_a_scoped_runs_table(table: str) -> None:
+    assert _without_scope_column(table) == table
+
+
 def _observe(
     original: Path, command: str, tmp_path: Path, expect_upgrade: bool = False
 ) -> tuple[int, dict[str, Any], str]:
@@ -444,7 +473,7 @@ def _observe(
         assert storage["latest_pointer"] == hint, storage
         storage["latest_pointer"] = f"{copy.as_uri()}/.firecube/compact/LATEST.json"
     if isinstance(stdout, str) and stdout.startswith("Run ID"):
-        header, *rows = stdout.splitlines()
+        header, *rows = _without_scope_column(stdout).splitlines()
         # The listing follows the directory order of the store, which is not part of the contract.
         stdout = "\n".join([norm.text(header), *sorted(norm.text(row) for row in rows)])
     elif isinstance(stdout, list):
@@ -626,3 +655,26 @@ def test_run_records_classify_as_they_do_today(cube: tuple[str, Path]) -> None:
         ("v2", "complete"),
         ("v2", "complete"),
     ]
+
+
+@pytest.mark.skipif(bool(RECAPTURE), reason="capture run: comparisons are not run")
+def test_runs_list_table_scope_cells_are_the_slot_ranges_and_groups_the_runs_record(
+    cube: tuple[str, Path],
+) -> None:
+    _, path = cube
+    completed = run_cli(current_tree(), "chunks", "runs", "list", "--target", path.as_uri())
+
+    assert completed.returncode == 0, completed.stderr
+    header, _rule, *rows = completed.stdout.splitlines()
+    assert header.split()[-1] == "Scope", header
+    stored = {}
+    for run_json in (path / ".firecube" / "runs").glob("*/run.json"):
+        record = json.loads(run_json.read_text())
+        start, end = record["slot_range"] if record.get("slot_range") else (None, None)
+        span = "" if start is None else f"[{start},{end})"
+        group = record.get("slot_group")
+        stored[record["run_id"]] = (
+            f"{group}:{span}" if group is not None and span else group or span or "-"
+        )
+    assert {row.split()[0]: row.split()[-1] for row in rows} == stored
+    assert any(cell != "-" for cell in stored.values()), stored

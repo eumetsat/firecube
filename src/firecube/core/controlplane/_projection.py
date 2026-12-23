@@ -17,19 +17,26 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
 
-from firecube.core.controlplane._checkpoint import CheckpointDamageError, Scope, touching_closed
+from firecube.core.controlplane._checkpoint import (
+    CheckpointDamageError,
+    RunSummary,
+    Scope,
+    read_run_buckets,
+    touching_closed,
+)
 from firecube.core.controlplane._event_processor import (
     apply_events,
     record_from_event,
     record_to_chunk_info,
     sorted_complete_runs,
 )
-from firecube.core.controlplane._ledger import LayoutMode
+from firecube.core.controlplane._ledger import LayoutMode, Ledger, winners
+from firecube.core.controlplane._paths import run_dir_for
 from firecube.core.controlplane._run_state import (
     LedgerEntry,
     RunState,
@@ -45,7 +52,7 @@ from firecube.core.controlplane.ranges import (
 )
 from firecube.core.controlplane.repo_utils import parse_pod_run_id_slot
 from firecube.core.controlplane.types import CONTROL_DIRNAME, RunInfo, SpanInfo
-from firecube.core.errors import ManifestError
+from firecube.core.errors import ControlPlaneCorruptionError, ManifestError
 from firecube.core.storage.uri import StorageUri
 
 
@@ -158,22 +165,158 @@ class ManifestProjection:
         yield from self.list_chunks(product=product, include_replaced=True)
 
     def list_runs(self, *, product: str, status: str | None = None) -> list[RunInfo]:
-        """List every run from `runs/`; in the ledger layout the ledger decides each state.
+        """List the runs of the product, of one `status` when it is given.
 
-        A run whose record is damaged keeps the damage reason in `error` even when the ledger
-        decides its state. The status `damaged` also matches such a run.
+        Any status but `damaged` is answered from the checkpoint when it can
+        (`_runs_from_checkpoint`). Otherwise every run under `runs/` is read. In the ledger
+        layout each run gets the outcome the ledger holds (`ledger_run_state`). A failed run
+        without a ledger number or an attempt marker is not listed. The status `damaged`
+        also matches a run whose damaged record the ledger overrules; only that listing shows
+        its damage.
         """
+        damaged_only = status == RunState.DAMAGED.value
+        if not damaged_only:
+            listed = self._runs_from_checkpoint(product)
+            if listed is not None:
+                return [run for run in listed if status is None or run.status == status]
         entries = self._repo._list_run_entries(product)
         winning = self._repo._ledger_winners(product) if self._is_ledger(product) else None
-        runs = [self._run_info_from_entry(product, entry, winning=winning) for entry in entries]
+        runs = [
+            self._run_info_from_entry(product, entry, winning=winning, show_damage=damaged_only)
+            for entry in entries
+        ]
         if status is not None:
-            damaged_match = status == RunState.DAMAGED.value
             runs = [
                 run
                 for run, entry in zip(runs, entries, strict=True)
-                if run.status == status or (damaged_match and classify_entry(entry).is_damaged)
+                if run.status == status or (damaged_only and classify_entry(entry).is_damaged)
             ]
+        if winning is not None and not damaged_only:
+            runs = self._without_unnumbered_failures(product, runs, winning)
         return runs
+
+    def _without_unnumbered_failures(
+        self,
+        product: str,
+        runs: list[RunInfo],
+        winning: Mapping[tuple[str, str | None], LedgerEntry],
+    ) -> list[RunInfo]:
+        """Leave out each failed run that has no winning entry for any attempt and no marker.
+
+        Such a run was refused before its first payload write, or is a failed archive
+        restore; `_runs_from_checkpoint` leaves it out too. The markers are listed only when
+        such a run is found.
+        """
+        numbered = {run_id for run_id, _ in winning}
+        unnumbered = {
+            run.run_id
+            for run in runs
+            if run.status == RunState.FAILED.value and run.run_id not in numbered
+        }
+        if not unnumbered:
+            return runs
+        marked = {marker.run_id for marker in self._repo.attempt_markers(product)}
+        return [run for run in runs if run.run_id not in unnumbered - marked]
+
+    def _runs_from_checkpoint(self, product: str) -> list[RunInfo] | None:
+        """List the runs from the checkpoint's run summaries, in run id order.
+
+        Reads every `~runs` bucket, the ledger entries after the checkpoint and the attempt
+        markers. A run with a summary, no tail entry and no marker is listed from its
+        summary. Every other run reads its `run.json`, and the ledger decides its state. A
+        run without a ledger number or a marker is not listed. None without a ledger, a
+        current checkpoint or a readable bucket.
+        """
+        if not self._is_ledger(product):
+            return None
+        with self._repo.read_scope():
+            view = self._repo.ledger_view(product)
+            base = self._repo._view_base(product, view) if view.head else None
+            if base is None or not base.summary_current:
+                return None
+            try:
+                buckets = read_run_buckets(self._repo._checkpoint_store(product), base)
+            except CheckpointDamageError as exc:
+                self._repo.log.warning(
+                    "Checkpoint not used; the run listing reads every run: %s", exc
+                )
+                return None
+            tail = self._entries(view.ledger, range(base.n + 1, view.head + 1))
+            if tail is None:
+                return None
+            marked = {marker.run_id for marker in self._repo.attempt_markers(product)}
+            unsummarized = set(buckets.winners) - set(buckets.summaries)
+            live = marked | {entry.run_id for entry in tail} | unsummarized
+            # The ledger decides a run that is read: its winners up to the checkpoint and after.
+            numbers = sorted(n for run_id in live for n in buckets.winners.get(run_id, {}).values())
+            earlier = self._entries(view.ledger, numbers)
+            if earlier is None:
+                return None
+            winning = winners([*earlier, *tail])
+            runs = [
+                self._run_info_from_summary(product, run_id, summary)
+                for run_id, summary in buckets.summaries.items()
+                if run_id not in live
+            ]
+            for run_id in sorted(live):
+                info = self._read_listed_run(product, run_id, winning)
+                if info is not None:
+                    runs.append(info)
+        return sorted(runs, key=lambda run: run.run_id)
+
+    @staticmethod
+    def _entries(ledger: Ledger, numbers: Iterable[int]) -> list[LedgerEntry] | None:
+        """Read the ledger entries `numbers`; None when one is absent."""
+        found: list[LedgerEntry] = []
+        for n in numbers:
+            entry = ledger.read(n)
+            if entry is None:
+                return None
+            found.append(entry)
+        return found
+
+    def _read_listed_run(
+        self,
+        product: str,
+        run_id: str,
+        winning: Mapping[tuple[str, str | None], LedgerEntry],
+    ) -> RunInfo | None:
+        """Read one run's `run.json` for the listing; None when it holds no run.
+
+        Raises:
+            ControlPlaneCorruptionError: Storage cannot read the run.
+        """
+        try:
+            entry = self._repo._get_run_entry(product=product, run_id=run_id)
+        except ControlPlaneCorruptionError:
+            raise
+        except ManifestError:
+            return None
+        return self._run_info_from_entry(product, entry, winning=winning, show_damage=False)
+
+    def _run_info_from_summary(self, product: str, run_id: str, summary: RunSummary) -> RunInfo:
+        """Project a run from its checkpoint summary; its paths follow from the run id."""
+        run_dir, run_uri = run_dir_for(self._repo._resolver, product, run_id)
+        slot_range, slot_group = self._healed_slots(run_id, summary.slot_range, summary.slot_group)
+        threshold = summary.stale_threshold_s
+        return RunInfo(
+            product=product,
+            run_id=run_id,
+            status=summary.status,
+            run_dir=run_dir.to_str(),
+            run_uri=run_uri,
+            started_at=summary.started_at,
+            updated_at=summary.updated_at,
+            completed_at=summary.completed_at,
+            events=summary.events,
+            parts=summary.parts,
+            error=summary.error,
+            stale_threshold_s=self._repo.run_stale_threshold_s if threshold is None else threshold,
+            slot_range=slot_range,
+            slot_group=slot_group,
+            timestamps_skipped=summary.timestamps_skipped,
+            ledger_number=summary.n,
+        )
 
     def list_chunks(
         self,
@@ -474,32 +617,32 @@ class ManifestProjection:
         payload: dict[str, Any],
         *,
         winning: Mapping[tuple[str, str | None], LedgerEntry] | None = None,
+        show_damage: bool = True,
     ) -> RunInfo:
         """Project a run entry through the classifier; a damaged entry gives a damaged run.
 
         With `winning`, the winning ledger entries, the ledger decides the state and
-        `ledger_number` names the entry that numbers the run; without, it is None.
+        `ledger_number` names the entry that numbers the run; without, it is None. Without
+        `show_damage`, a damaged record whose state the ledger decides gives no `error`. A
+        record whose state another attempt's entry decides gives no `error` either.
         """
         record = classify_entry(payload)
         run_id = str(payload.get("run_id", ""))
         state = record.state
         ledger_number: int | None = None
+        error = record.reason if record.is_damaged else payload.get("error")
         if winning is not None:
             attempt = payload.get("attempt")
             state = ledger_run_state(record, attempt, winning, run_id=run_id)
             entry = deciding_entry(record, attempt, winning, run_id=run_id)
             ledger_number = entry.n if entry is not None else None
-        slot_range, slot_group = record.slot_range, record.slot_group
-        if slot_range is None or slot_group is None:
-            parsed_range, parsed_group = parse_pod_run_id_slot(run_id)
-            if slot_range is None and parsed_range is not None:
-                self._repo.log.info(
-                    "Healed missing slot_range for run_id=%s via run-id suffix recovery",
-                    run_id,
-                )
-                slot_range = parsed_range
-            if slot_group is None and parsed_group is not None:
-                slot_group = parsed_group
+            named = attempt if isinstance(attempt, str) else None
+            if not record.is_damaged and entry is not None and entry.attempt != named:
+                # The error belongs to an attempt that ended without a ledger number.
+                error = None
+        slot_range, slot_group = self._healed_slots(run_id, record.slot_range, record.slot_group)
+        if record.is_damaged and state is not RunState.DAMAGED and not show_damage:
+            error = None
         threshold = record.stale_threshold_s
         return RunInfo(
             product=product,
@@ -512,10 +655,26 @@ class ManifestProjection:
             completed_at=record.completed_at,
             events=record.events,
             parts=record.parts,
-            error=record.reason if record.is_damaged else payload.get("error"),
+            error=error,
             stale_threshold_s=self._repo.run_stale_threshold_s if threshold is None else threshold,
             slot_range=slot_range,
             slot_group=slot_group,
             timestamps_skipped=record.timestamps_skipped,
             ledger_number=ledger_number,
         )
+
+    def _healed_slots(
+        self, run_id: str, slot_range: tuple[int, int] | None, slot_group: str | None
+    ) -> tuple[tuple[int, int] | None, str | None]:
+        """Fill a slot range or group the record lacks from a pod run id's suffix."""
+        if slot_range is None or slot_group is None:
+            parsed_range, parsed_group = parse_pod_run_id_slot(run_id)
+            if slot_range is None and parsed_range is not None:
+                self._repo.log.info(
+                    "Healed missing slot_range for run_id=%s via run-id suffix recovery",
+                    run_id,
+                )
+                slot_range = parsed_range
+            if slot_group is None and parsed_group is not None:
+                slot_group = parsed_group
+        return slot_range, slot_group

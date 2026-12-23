@@ -43,6 +43,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from functools import partial
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 from unittest.mock import patch
@@ -1930,6 +1931,34 @@ def test_a_reader_reads_known_and_fresh_layouts_as_before(
     assert result.exit_code == 0, result.output
 
 
+def test_the_run_listing_of_an_upgraded_v018_store_has_the_rows_of_the_old_layout_listing(
+    tmp_path: Path,
+) -> None:
+    """After the upgrade and a checkpoint, each run the old layout listed has the same row."""
+
+    def rows(m: ChunkManager) -> list[tuple[Any, ...]]:
+        row = attrgetter(
+            "run_id", "status", "started_at", "updated_at", "completed_at", "events", "parts",
+            "error", "slot_range", "slot_group", "timestamps_skipped",
+        )  # fmt: skip
+        return sorted(row(r) for r in m.list_runs(product=PRODUCT) if r.run_id in OLD_RUNS)
+
+    store = fixture_store(tmp_path, "v018-minimal")
+    old = rows(open_manager(tmp_path))
+    m = open_manager(tmp_path)
+    run(m, "new", "grp", (30, 40))
+    m.abandon_run(product=PRODUCT, run_id="run-started", reason="r")
+    for marker in markers(store, "run-started"):
+        marker.unlink()
+    m.write_checkpoint(PRODUCT)
+
+    upgraded = rows(open_manager(tmp_path))
+
+    assert [row[0] for row in old] == sorted(OLD_RUNS)
+    assert upgraded == old
+    assert (fc(store) / "checkpoint" / "_hint.json").is_file()
+
+
 def test_the_first_maintenance_run_on_a_v2_store_scans_runs_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2637,7 +2666,8 @@ def test_a_run_refused_before_its_first_write_takes_no_number(tmp_path: Path, ca
             with pytest.raises(ProductUnderMaintenanceError):
                 start(m, "refused")
             assert len(entries(store)) == 1
-        assert {r.run_id: r.status for r in m.list_runs(product=PRODUCT)}["refused"] == "failed"
+        assert "refused" not in {r.run_id for r in m.list_runs(product=PRODUCT)}
+        assert run_json(store, "refused")["status"] == "failed"
         return
 
     class Parquet(GenericParquetIngestor):
@@ -2666,6 +2696,121 @@ def test_a_run_refused_before_its_first_write_takes_no_number(tmp_path: Path, ca
     Parquet().run(context())
 
     assert list((tmp_path / "parquet_safety").glob("*.parquet"))
+
+
+def test_a_run_refused_after_a_checkpoint_is_left_out_of_the_listing_but_its_record_says_failed(
+    tmp_path: Path,
+) -> None:
+    """A refused run takes no number, so no listing shows it; `run.json` and a read of the run still say failed."""
+    m, other, store = open_manager(tmp_path), open_manager(tmp_path), tmp_path / STORE
+    run(m, "a", "g", (0, 10))
+    m.write_checkpoint(PRODUCT)
+    with (
+        hold_exclusive_maintenance(other, PRODUCT, "maint"),
+        pytest.raises(ProductUnderMaintenanceError),
+    ):
+        start(m, "refused")
+
+    listed = {r.run_id: r.status for r in open_manager(tmp_path).list_runs(product=PRODUCT)}
+
+    assert run_json(store, "refused")["status"] == "failed"
+    assert m.read_run(product=PRODUCT, run_id="refused").status == "failed"
+    assert listed.get("refused") is None and listed["a"] == "complete", listed
+    assert open_manager(tmp_path).list_runs(product=PRODUCT, status="damaged") == []
+    shutil.rmtree(fc(store) / "checkpoint")
+    full = {r.run_id: r.status for r in open_manager(tmp_path).list_runs(product=PRODUCT)}
+    assert full.get("refused") is None and full["a"] == "complete", full
+    assert run_json(store, "refused")["status"] == "failed"
+
+
+def _refused_retry_store(parent: Path) -> Path:
+    """Run ``r`` completes with ledger number 1; a second attempt under ``r`` is refused."""
+    m, holder, store = open_manager(parent), open_manager(parent), parent / STORE
+    run(m, "r", "g", (0, 10))
+    with (
+        hold_exclusive_maintenance(holder, PRODUCT, "maint"),
+        pytest.raises(ProductUnderMaintenanceError),
+    ):
+        start(m, "r")
+    assert run_json(store, "r")["status"] == "failed"
+    return store
+
+
+def _cli_statuses(store: Path, *flags: str) -> dict[str, str]:
+    argv = ["chunks", "runs", "list", "--target", store.as_uri(), "--format", "json", *flags]
+    result = CliRunner().invoke(cli, argv)
+    assert result.exit_code == 0, result.output
+    return {row["run_id"]: row["status"] for row in json.loads(result.output)}
+
+
+def test_a_refused_retry_keeps_the_ledger_outcome_in_a_listing_without_a_checkpoint(
+    tmp_path: Path,
+) -> None:
+    """The ledger holds run r as complete, so the full read lists it complete, not failed from the refused retry."""
+    store = _refused_retry_store(tmp_path)
+    assert not (fc(store) / "checkpoint").exists()
+
+    assert _cli_statuses(store) == {"r": "complete"}
+    listed = {r.run_id: r for r in open_manager(tmp_path).list_runs(product=PRODUCT)}
+    assert (listed["r"].status, listed["r"].ledger_number) == ("complete", 1), listed
+
+
+def test_a_refused_retry_keeps_the_ledger_outcome_when_the_first_checkpoint_follows_it(
+    tmp_path: Path,
+) -> None:
+    """A checkpoint first published after the refusal folds the entry of r: r is complete, with a summary or not."""
+    store = _refused_retry_store(tmp_path)
+
+    rebuilt = CliRunner().invoke(cli, ["chunks", "compact", "rebuild", "--target", store.as_uri()])
+    assert rebuilt.exit_code == 0, rebuilt.output
+    assert (fc(store) / "checkpoint").exists()
+
+    listed = {r.run_id: r for r in open_manager(tmp_path).list_runs(product=PRODUCT)}
+    assert (listed["r"].status, listed["r"].ledger_number) == ("complete", 1), listed
+    assert _cli_statuses(store) == {"r": "complete"}
+
+
+@pytest.mark.parametrize("checkpoint", ["before_refusal", "after_refusal", "none"])
+def test_the_status_filter_agrees_with_the_ledger_outcome_of_a_refused_retry(
+    tmp_path: Path, checkpoint: str
+) -> None:
+    """`--status complete` lists run r and `--status failed` does not, whenever the checkpoint was written."""
+    m, holder, store = open_manager(tmp_path), open_manager(tmp_path), tmp_path / STORE
+    run(m, "r", "g", (0, 10))
+    if checkpoint == "before_refusal":
+        m.write_checkpoint(PRODUCT)
+    with (
+        hold_exclusive_maintenance(holder, PRODUCT, "maint"),
+        pytest.raises(ProductUnderMaintenanceError),
+    ):
+        start(m, "r")
+    if checkpoint == "after_refusal":
+        m.write_checkpoint(PRODUCT)
+    assert (fc(store) / "checkpoint").exists() == (checkpoint != "none")
+
+    reader = open_manager(tmp_path)
+    by_status = {
+        s: [r.run_id for r in reader.list_runs(product=PRODUCT, status=s)]
+        for s in ("complete", "failed")
+    }
+
+    assert by_status == {"complete": ["r"], "failed": []}
+    assert list(_cli_statuses(store, "--status", "complete")) == ["r"]
+    assert _cli_statuses(store, "--status", "failed") == {}
+
+
+def test_a_refused_retry_reads_back_with_the_ledger_outcome_and_no_damage(tmp_path: Path) -> None:
+    """A read of run r gives complete with the number of its entry, and reports no damage."""
+    _refused_retry_store(tmp_path)
+
+    info = open_manager(tmp_path).read_run(product=PRODUCT, run_id="r")
+
+    assert (info.status, info.ledger_number, info.is_damaged, info.error) == (
+        "complete",
+        1,
+        False,
+        None,
+    )
 
 
 def test_markers_are_flat_names_and_the_listing_does_not_grow(

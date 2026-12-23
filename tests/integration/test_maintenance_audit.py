@@ -515,10 +515,13 @@ def test_archive_restore_failure_emits_maintenance_failed(tmp_path, monkeypatch)
     finally:
         manager.close()
 
-    failed_runs = [r for r in runs if r.status == "failed"]
-    assert len(failed_runs) >= 1, [r.status for r in runs]
+    # A restore that fails has no ledger outcome, so no listing shows it; its run.json keeps it.
+    assert runs == []
+    records = sorted((restored / ".firecube" / "runs").glob("archive-restore-*/run.json"))
+    failed_ids = [p.parent.name for p in records if json.loads(p.read_text())["status"] == "failed"]
+    assert failed_ids, [p.parent.name for p in records]
 
-    events = _read_events(restored, failed_runs[0].run_id)
+    events = _read_events(restored, failed_ids[0])
     types = [e["event_type"] for e in events]
     assert EVENT_MAINTENANCE_STARTED in types
     assert EVENT_MAINTENANCE_FAILED in types

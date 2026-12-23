@@ -594,10 +594,11 @@ def ledger_run_state(
 ) -> RunState:
     """Return the state of a run of the ledger layout, its `run.json` judged as `record`.
 
-    The winning terminal entry of the attempt that `run.json` names decides; without one,
-    `run.json` decides, except that a recorded completion without an entry is no completion.
-    A damaged `run.json` takes the newest winning entry of the run. A record that names no
-    attempt was written before the ledger, and `run.json` decides.
+    The winning terminal entry of the attempt that `run.json` names decides. When `run.json`
+    records that attempt as failed without a winning entry, the run's newest winning entry
+    decides; a damaged `run.json` takes it too. Without a deciding entry, `run.json` decides,
+    except that a recorded completion without an entry is no completion. A record that names
+    no attempt was written before the ledger, and `run.json` decides.
     """
     if not isinstance(attempt, str) and not record.is_damaged:
         return record.state
@@ -618,16 +619,37 @@ def deciding_entry(
 ) -> LedgerEntry | None:
     """Return the winning ledger entry that numbers the run, or None when none does.
 
-    It is the entry of the attempt `run.json` names, or the run's newest for a damaged
-    `run.json`. For a record without an attempt it is the entry the upgrade numbered.
+    It is the winning entry of the attempt that `run.json` names. A damaged `run.json` takes
+    the run's newest winning entry, and so does a failed attempt without a winning entry (see
+    `defers_to_the_run`). For a record without an attempt it is the entry the upgrade numbered.
     """
     if record.is_damaged:
-        own = [entry for (rid, _), entry in winners.items() if rid == run_id]
-        newest = max(own, key=lambda entry: entry.n) if own else None
-        return newest if newest is not None and newest.state is not None else None
+        return newest_winner(winners, run_id=run_id)
     key = attempt if isinstance(attempt, str) else None
     found = winners.get((run_id, key))
-    return found if found is not None and found.state is not None else None
+    if found is not None and found.state is not None:
+        return found
+    if defers_to_the_run(record, attempt, has_own_winner=found is not None):
+        return newest_winner(winners, run_id=run_id)
+    return None
+
+
+def defers_to_the_run(record: RunRecord, attempt: object, *, has_own_winner: bool) -> bool:
+    """Tell whether the newest winning entry of the run decides instead of this record.
+
+    It does when `run.json` records its attempt as failed and that attempt has no winning
+    entry. Only a refusal before the first payload write and a failed archive restore end so.
+    """
+    return isinstance(attempt, str) and record.state is RunState.FAILED and not has_own_winner
+
+
+def newest_winner(
+    winners: Mapping[tuple[str, str | None], LedgerEntry], *, run_id: str
+) -> LedgerEntry | None:
+    """Return the winning terminal entry of `run_id` with the highest number, or None."""
+    own = [entry for (rid, _), entry in winners.items() if rid == run_id]
+    newest = max(own, key=lambda entry: entry.n) if own else None
+    return newest if newest is not None and newest.state is not None else None
 
 
 def _optional_int(value: object) -> int | None:

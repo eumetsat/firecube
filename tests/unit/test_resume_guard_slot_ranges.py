@@ -12,14 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import time
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from firecube.cli._errors import render
+from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import RunInfo, UnfinishedRuns
 from firecube.ingestor.errors import RangeOverlapError, ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
+from tests.helpers.storage import make_test_binding
 
 
 def _make_ctx(*, force_reingest: bool = False, **options):
@@ -118,31 +123,130 @@ def test_range_invocation_blocked(
 
 
 @pytest.mark.unit
-def test_same_range_with_resume_allows_without_span_scan():
-    """A windowed resume_existing run over the same range is allowed; the guard reads no spans."""
+def test_same_range_with_resume_is_refused_beside_a_live_run():
+    """A live run on the same range blocks a resume_existing run; no span is read."""
     chunk_manager = _make_chunk_manager([_make_run(slot_range=(0, 100))])
     guard = _make_guard(chunk_manager)
 
-    guard.enforce(
-        ctx=_make_ctx(resume_existing=True), product="P", slot_range=(0, 100), slot_group=None
-    )
+    with pytest.raises(ResumeConflictError, match="run-123"):
+        guard.enforce(
+            ctx=_make_ctx(resume_existing=True), product="P", slot_range=(0, 100), slot_group=None
+        )
 
-    guard.log.warning.assert_called_once()  # pyright: ignore[reportAttributeAccessIssue]
     chunk_manager.list_spans.assert_not_called()
 
 
 @pytest.mark.unit
-def test_same_range_with_force_reingest_allows_without_run_scan():
+def test_same_range_with_force_reingest_is_refused_beside_a_live_run():
+    """force_reingest asks the unfinished-run question, and a live run on its range refuses it."""
     chunk_manager = _make_chunk_manager([_make_run(slot_range=(0, 100))])
     guard = _make_guard(chunk_manager)
 
-    guard.enforce(
-        ctx=_make_ctx(force_reingest=True), product="P", slot_range=(0, 100), slot_group=None
-    )
+    with pytest.raises(ResumeConflictError, match="run-123"):
+        guard.enforce(
+            ctx=_make_ctx(force_reingest=True), product="P", slot_range=(0, 100), slot_group=None
+        )
 
-    guard.log.warning.assert_not_called()  # pyright: ignore[reportAttributeAccessIssue]
-    chunk_manager.unfinished_runs.assert_not_called()
+    chunk_manager.unfinished_runs.assert_called_once()
     chunk_manager.list_spans.assert_not_called()
+
+
+@pytest.mark.unit
+def test_resume_existing_same_range_is_refused_beside_a_live_run_and_admitted_once_its_marker_is_stale(
+    tmp_path: Path,
+) -> None:
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product="P"), workspace=tmp_path)
+    manager.record_run_started(
+        product="P",
+        run_id="run-a",
+        output_path=f"{manager.base_uri.rstrip('/')}/P",
+        output_format="zarr",
+        size=0,
+        meta={"plugin": "test_product"},
+        slot_range=(0, 100),
+    )
+    guard = _make_guard(manager)  # pyright: ignore[reportArgumentType]
+    ctx = _make_ctx(resume_existing=True)
+
+    with pytest.raises(ResumeConflictError) as excinfo:
+        guard.enforce(ctx=ctx, product="P", slot_range=(0, 100), slot_group=None)
+
+    root = manager.get_product_root("P")
+    assert "run-a" in str(excinfo.value)
+    assert f"firecube chunks runs abandon --target {root} --all-stale" in render(excinfo.value)
+
+    # Closing the seeding manager stops its heartbeat, so nothing renews the aged marker.
+    manager.close()
+    markers = list(tmp_path.rglob("attempts/run-a~*.json"))
+    assert markers, "run-a has no attempt marker"
+    for marker in markers:
+        document = json.loads(marker.read_text(encoding="utf-8"))
+        marker.write_text(json.dumps({**document, "hb": time.time() - 3600}), encoding="utf-8")
+
+    reader = ChunkManager(binding=make_test_binding(tmp_path, product="P"), workspace=tmp_path)
+    try:
+        _make_guard(reader).enforce(  # pyright: ignore[reportArgumentType]
+            ctx=ctx, product="P", slot_range=(0, 100), slot_group=None
+        )
+    finally:
+        reader.close()
+
+
+@pytest.mark.unit
+def test_a_plain_same_range_start_beside_a_live_run_is_not_told_to_resume(
+    tmp_path: Path,
+) -> None:
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product="P"), workspace=tmp_path)
+    try:
+        manager.record_run_started(
+            product="P",
+            run_id="run-a",
+            output_path=f"{manager.base_uri.rstrip('/')}/P",
+            output_format="zarr",
+            size=0,
+            meta={"plugin": "test_product"},
+            slot_range=(0, 100),
+        )
+        with pytest.raises(ResumeConflictError) as excinfo:
+            _make_guard(manager).enforce(  # pyright: ignore[reportArgumentType]
+                ctx=_make_ctx(), product="P", slot_range=(0, 100), slot_group=None
+            )
+        rendered = render(excinfo.value)
+    finally:
+        manager.close()
+
+    assert "resume_existing" not in rendered
+    assert f"abandon --target {manager.get_product_root('P')} --run-id run-a" in rendered
+
+
+@pytest.mark.unit
+def test_a_plain_same_range_start_beside_a_stale_run_is_told_to_resume(tmp_path: Path) -> None:
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product="P"), workspace=tmp_path)
+    manager.record_run_started(
+        product="P",
+        run_id="run-a",
+        output_path=f"{manager.base_uri.rstrip('/')}/P",
+        output_format="zarr",
+        size=0,
+        meta={"plugin": "test_product"},
+        slot_range=(0, 100),
+    )
+    manager.close()
+    for marker in tmp_path.rglob("attempts/run-a~*.json"):
+        document = json.loads(marker.read_text(encoding="utf-8"))
+        marker.write_text(json.dumps({**document, "hb": time.time() - 3600}), encoding="utf-8")
+
+    reader = ChunkManager(binding=make_test_binding(tmp_path, product="P"), workspace=tmp_path)
+    try:
+        with pytest.raises(ResumeConflictError) as excinfo:
+            _make_guard(reader).enforce(  # pyright: ignore[reportArgumentType]
+                ctx=_make_ctx(), product="P", slot_range=(0, 100), slot_group=None
+            )
+        rendered = render(excinfo.value)
+    finally:
+        reader.close()
+
+    assert "--option resume_existing=true" in rendered
 
 
 @pytest.mark.unit
