@@ -49,6 +49,7 @@ from firecube.core.controlplane.types import (
     DeletionPlan,
     SpanInfo,
     WriteDomain,
+    admission_domain_ids,
 )
 from firecube.core.errors import (
     ClaimConflictError,
@@ -1037,8 +1038,6 @@ class DeletionEngine:
 
         One listing of the product root names the stored groups, then one read per key.
         """
-        from firecube.core.controlplane.manager import admission_domain_ids
-
         groups = self.manager.top_level_directories(product=product)
         domain_ids = admission_domain_ids(product, groups)
         return list(self.manager.find_claims(product=product, domain_ids=domain_ids))

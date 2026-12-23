@@ -36,11 +36,10 @@ Fourteen checks walk ``src/firecube`` with :mod:`ast` or read ``firecube.__all__
 11. No ``cli/`` module still imports from ``firecube.core`` what the read view exports
     (``_SURFACE_READ_VIEW_ROWS``, allowed until then, never required).
 12. Every ``WriteDomain`` category in ``src/firecube`` is in ``ADMISSION_CLAIM_DOMAINS`` or in
-    the marker-covered set of ``maintenance/_run.py``, both read from its source.
-13. The marker-covered set of ``maintenance/_run.py`` equals the one of ``core/controlplane/repo.py``
-    (``core`` may not import ``maintenance``, so the set is written twice).
+    ``MARKER_COVERED_CATEGORIES``, both read from the source of ``core/controlplane/types.py``.
+13. Both tables are defined once, in ``core/controlplane/types.py``; ``core`` and ``maintenance``
+    import them from there, so no copy exists to drift.
 14. Every maintenance claim name taken in ``src/firecube`` is in ``ADMISSION_CLAIM_DOMAINS``.
-    The admission table of ``core/controlplane/manager.py`` equals it.
 
 Existing debt is listed in the row tables below. Each row carries a tag,
 ``PERMANENT: <reason>`` or ``UNTIL <owner>: <reason>``. Rows only shrink by
@@ -730,7 +729,7 @@ def _write_domain_categories() -> dict[str, str]:
 
 
 def _admission_tables() -> dict[str, set[str]]:
-    """Read the category tables of ``maintenance/_run.py`` from its source, without importing it.
+    """Read the category tables of ``core/controlplane/types.py`` from source, without importing it.
 
     Exactly two module-level names count: ``ADMISSION_CLAIM_DOMAINS`` and
     ``MARKER_COVERED_CATEGORIES`` (the marker-covered set). Any other assignment is ignored. The
@@ -740,7 +739,7 @@ def _admission_tables() -> dict[str, set[str]]:
     """
     names = ("ADMISSION_CLAIM_DOMAINS", "MARKER_COVERED_CATEGORIES")
     tables: dict[str, set[str]] = {}
-    for node in _parse(_SRC_ROOT / "maintenance" / "_run.py").body:
+    for node in _parse(_SRC_ROOT / "core" / "controlplane" / "types.py").body:
         targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
         value = getattr(node, "value", None)
         for target in targets:
@@ -775,33 +774,17 @@ def test_every_write_domain_category_is_admitted_or_marker_covered() -> None:
     tables = _admission_tables()
     missing = {"ADMISSION_CLAIM_DOMAINS", "MARKER_COVERED_CATEGORIES"} - tables.keys()
     if missing:
-        pytest.fail(f"maintenance/_run.py defines no {sorted(missing)}", pytrace=False)
+        pytest.fail(f"core/controlplane/types.py defines no {sorted(missing)}", pytrace=False)
     covered = set().union(*tables.values())
     _fail(
         "every WriteDomain category is in ADMISSION_CLAIM_DOMAINS or in the marker-covered set",
         [
-            f"{where}: category {category!r} is in neither table of maintenance/_run.py"
+            f"{where}: category {category!r} is in neither table of core/controlplane/types.py"
             for category, where in categories.items()
             if category not in covered
         ],
         [],
     )
-
-
-def test_marker_covered_sets_of_core_and_maintenance_agree() -> None:
-    """A category covered by the marker in one module and not in the other is a missed conflict."""
-    from firecube.core.controlplane import repo
-    from firecube.maintenance import _run
-
-    assert vars(repo)["_MARKER_COVERED_CATEGORIES"] == _run.MARKER_COVERED_CATEGORIES
-
-
-def test_admission_tables_of_core_and_maintenance_agree() -> None:
-    """The delete admits by the core table, a maintenance run by its own; a drift misses a claim."""
-    from firecube.core.controlplane import manager
-    from firecube.maintenance import _run
-
-    assert dict(vars(manager)["_ADMISSION_CLAIM_DOMAINS"]) == dict(_run.ADMISSION_CLAIM_DOMAINS)
 
 
 def _callee(call: ast.Call) -> str:
@@ -863,7 +846,7 @@ def _maintenance_claim_names() -> set[str]:
 
 def test_every_maintenance_claim_name_taken_in_src_is_admitted() -> None:
     """A maintenance claim whose name the admission does not read is a conflict it would miss."""
-    from firecube.maintenance._run import ADMISSION_CLAIM_DOMAINS
+    from firecube.core.controlplane.types import ADMISSION_CLAIM_DOMAINS
 
     names = _maintenance_claim_names()
     assert {"exclusive", "delete_chunks", "delete_spans", "scrub"} <= names, names

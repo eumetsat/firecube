@@ -98,6 +98,7 @@ from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     DEFAULT_RUN_STALE_THRESHOLD_S,
     EVENT_CONSOLIDATED_TIME_COORD,
+    MARKER_COVERED_CATEGORIES,
     RUNS_DIRNAME,
     SCHEMA_FILENAME,
     TIME_COORD_CONSOLIDATION_RUN_ID,
@@ -123,14 +124,6 @@ from firecube.core.storage.session import _literal_delete
 from firecube.core.storage.uri import StorageUri
 
 log = logging.getLogger(__name__)
-
-# The claim categories an attempt takes only after its run start, so while it holds a marker
-# (the maintenance admission refuses on every marker); `acquire_claim` refuses such a claim
-# once that marker is a tombstone or gone. The set equals `MARKER_COVERED_CATEGORIES` of
-# `firecube.maintenance._run`.
-_MARKER_COVERED_CATEGORIES = frozenset(
-    {"zarr_region", "parquet_path", "zarr_append", "zarr_schema_global"}
-)
 
 
 class UnparseableSpanBoundsError(ManifestError):
@@ -1236,7 +1229,7 @@ class ManifestRepository:
         else:
             self.refuse_unknown_layout(product)
         handle = self.claims.acquire(product=product, domain=domain, owner_id=owner_id)
-        if domain.category not in _MARKER_COVERED_CATEGORIES:
+        if domain.category not in MARKER_COVERED_CATEGORIES:
             return handle
         for (writer_product, run_id), writer in list(self._writers.items()):
             covered = owner_id == run_id or owner_id.startswith(f"{run_id}:")

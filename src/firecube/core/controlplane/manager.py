@@ -85,10 +85,8 @@ from firecube.core.controlplane.types import (
     ARCHIVE_CREATE_JOURNAL_KIND,
     ARCHIVE_CREATE_RUN_PREFIX,
     CONTROL_DIRNAME,
-    EXCLUSIVE_MAINTENANCE_NAME,
     INDEX_CURRENT_FILENAME,
     INDEX_DIRNAME,
-    MAINTENANCE_OPS,
     METADATA_REVISION_RUN_PREFIX,
     RESOLVED_INDEX_ATTR,
     RESOLVED_INDEX_IDENTITY_HASH_ATTR,
@@ -117,6 +115,7 @@ from firecube.core.controlplane.types import (
     WriteDomain,
     canonical_index_bytes,
     exclusive_maintenance_domain,
+    scopes_meet,
 )
 from firecube.core.errors import (
     ClaimConflictError,
@@ -1403,67 +1402,56 @@ class ChunkManager:
             # Serial (non-range) runs own the full extent by convention; keep
             # symmetric with resume_guard._check_non_terminal_runs (reverse leg).
             if serial_peers:
-                serial_peer = serial_peers[0]
-                elapsed = "unknown"
-                if serial_peer.started_at:
-                    elapsed_s = datetime.now(tz=UTC).timestamp() - float(serial_peer.started_at)
-                    elapsed = f"{elapsed_s:.0f}s"
-                product_uri = self.get_product_root(product)
-                raise ConfigurationError(
-                    Message(
-                        "conflicting serial ingest run {run_id} is live "
-                        "(holds full extent; state: {status}, running for {elapsed}); "
-                        "if this run is confirmed dead, abandon it explicitly, then re-run "
-                        "preallocate. Automatic timeout is not implemented.\n  {abandon}",
-                        run_id=serial_peer.run_id,
-                        status=serial_peer.status,
-                        elapsed=elapsed,
-                        abandon=_abandon_operation(product_uri, serial_peer.run_id),
-                        product=product,
-                        product_uri=product_uri,
-                    )
-                )
+                raise self._peer_refusal(product, serial_peers[0])
             for group, window in windows_by_group.items():
                 chunk_size = coord_chunk_sizes.get(group)
                 if chunk_size is None:
                     continue
-                proposed_chunks = set(chunk_axis_range(window[0], window[1], chunk_size))
+                proposed_chunks = chunk_axis_range(window[0], window[1], chunk_size)
+                if not proposed_chunks:
+                    continue  # An empty window touches no coordinate chunk.
                 for peer in ranged_peers:
                     peer_range = peer.slot_range
                     assert peer_range is not None
-                    if peer.slot_group is not None and peer.slot_group != group:
+                    peer_chunks = chunk_axis_range(peer_range[0], peer_range[1], chunk_size)
+                    # Both windows widen to the coordinate chunks they touch before the comparison.
+                    if not peer_chunks or not scopes_meet(
+                        _chunk_bounds(proposed_chunks, chunk_size),
+                        group,
+                        _chunk_bounds(peer_chunks, chunk_size),
+                        peer.slot_group,
+                    ):
                         continue
-                    peer_chunks = set(chunk_axis_range(peer_range[0], peer_range[1], chunk_size))
-                    overlap = sorted(proposed_chunks & peer_chunks)
-                    if overlap:
-                        elapsed = "unknown"
-                        if peer.started_at:
-                            elapsed_s = datetime.now(tz=UTC).timestamp() - float(peer.started_at)
-                            elapsed = f"{elapsed_s:.0f}s"
-                        product_uri = self.get_product_root(product)
-                        raise ConfigurationError(
-                            Message(
-                                "group {group!r} window [{slot_window[0]}, {slot_window[1]}) "
-                                "touches coordinate chunk(s) {overlap} owned by run {run_id} "
-                                "(state: {status}, materializing for {elapsed}); "
-                                "if this run is confirmed dead, abandon it explicitly, then "
-                                "re-run preallocate. Automatic timeout is not implemented.\n"
-                                "  {abandon}",
-                                group=group,
-                                slot_window=(window[0], window[1]),
-                                overlap=overlap,
-                                run_id=peer.run_id,
-                                status=peer.status,
-                                elapsed=elapsed,
-                                abandon=_abandon_operation(product_uri, peer.run_id),
-                                product=product,
-                                product_uri=product_uri,
-                            )
+                    overlap = sorted(set(proposed_chunks) & set(peer_chunks))
+                    elapsed = "unknown"
+                    if peer.started_at:
+                        elapsed_s = datetime.now(tz=UTC).timestamp() - float(peer.started_at)
+                        elapsed = f"{elapsed_s:.0f}s"
+                    product_uri = self.get_product_root(product)
+                    raise ConfigurationError(
+                        Message(
+                            "group {group!r} window [{slot_window[0]}, {slot_window[1]}) "
+                            "touches coordinate chunk(s) {overlap} owned by run {run_id} "
+                            "(state: {status}, materializing for {elapsed}); "
+                            "if this run is confirmed dead, abandon it explicitly, then "
+                            "re-run preallocate. Automatic timeout is not implemented.\n"
+                            "  {abandon}",
+                            group=group,
+                            slot_window=(window[0], window[1]),
+                            overlap=overlap,
+                            run_id=peer.run_id,
+                            status=peer.status,
+                            elapsed=elapsed,
+                            abandon=_abandon_operation(product_uri, peer.run_id),
+                            product=product,
+                            product_uri=product_uri,
                         )
+                    )
             whole = dict(whole_extent_groups or {})
             for group in whole:
                 for peer in ranged_peers:
-                    if peer.slot_group is not None and peer.slot_group != group:
+                    # Preallocate writes the group's engine-owned arrays whole: no range of its own.
+                    if not scopes_meet(None, group, peer.slot_range, peer.slot_group):
                         continue
                     peer_range = peer.slot_range
                     assert peer_range is not None
@@ -1503,6 +1491,58 @@ class ChunkManager:
             handle.release()
             raise
         return handle
+
+    def refuse_unscoped_start(self, *, product: str, run_id: str) -> None:
+        """Refuse a run that records no slot range and no group while another run is unfinished.
+
+        Such a run's scope meets every unfinished run, stale or not. Call it before the start record.
+
+        Raises:
+            ConfigurationError: Another run is unfinished; the refusal names it and its abandon.
+            ControlPlaneCorruptionError: A run of the product cannot be read.
+        """
+        for peer in self.repo.unfinished_runs_strict(product=product, upgrade=True):
+            if peer.run_id != run_id and scopes_meet(None, None, peer.slot_range, peer.slot_group):
+                raise self._peer_refusal(product, peer)
+
+    def _peer_refusal(self, product: str, peer: RunInfo) -> ConfigurationError:
+        """Return the refusal of a full-extent preallocate beside the unfinished run `peer`."""
+        elapsed = "unknown"
+        if peer.started_at:
+            elapsed_s = datetime.now(tz=UTC).timestamp() - float(peer.started_at)
+            elapsed = f"{elapsed_s:.0f}s"
+        product_uri = self.get_product_root(product)
+        if peer.slot_range is None:
+            return ConfigurationError(
+                Message(
+                    "conflicting serial ingest run {run_id} is live "
+                    "(holds full extent; state: {status}, running for {elapsed}); "
+                    "if this run is confirmed dead, abandon it explicitly, then re-run "
+                    "preallocate. Automatic timeout is not implemented.\n  {abandon}",
+                    run_id=peer.run_id,
+                    status=peer.status,
+                    elapsed=elapsed,
+                    abandon=_abandon_operation(product_uri, peer.run_id),
+                    product=product,
+                    product_uri=product_uri,
+                )
+            )
+        return ConfigurationError(
+            Message(
+                "conflicting ingest run {run_id} is live on window "
+                "[{slot_window[0]}, {slot_window[1]}) (state: {status}, running for {elapsed}), "
+                "and preallocate writes the full extent; if that run is confirmed dead, abandon "
+                "it explicitly, then re-run preallocate. Automatic timeout is not implemented.\n"
+                "  {abandon}",
+                run_id=peer.run_id,
+                slot_window=(peer.slot_range[0], peer.slot_range[1]),
+                status=peer.status,
+                elapsed=elapsed,
+                abandon=_abandon_operation(product_uri, peer.run_id),
+                product=product,
+                product_uri=product_uri,
+            )
+        )
 
     def time_coverage_summary(
         self, product: str, *, meta: dict[str, Any] | None = None
@@ -3754,6 +3794,11 @@ class ChunkManager:
         return inventories.read_inventory(fs, root, inventory_id)
 
 
+def _chunk_bounds(chunks: range, chunk_size: int) -> tuple[int, int]:
+    """Return the half-open slot range that the coordinate chunks `chunks` cover."""
+    return (chunks.start * chunk_size, chunks.stop * chunk_size)
+
+
 def _abandon_operation(product_uri: str, run_id: str) -> Operation:
     """Name the abandon of one run, its reason left as a placeholder; the CLI prints the confirmation."""
     return Operation(
@@ -3825,43 +3870,6 @@ def maintenance_refusal_message(
             )
         )
     return Message.join("", lines)
-
-
-# The root group, as writers spell it in a per-group claim name.
-_ADMISSION_ROOT_GROUPS = ("", "/")
-
-# The claims an admission reads by key: category to claim names, `{group}` per stored group.
-# It equals `ADMISSION_CLAIM_DOMAINS` of `firecube.maintenance._run`; `core` may not import
-# `maintenance`, so the table is written twice, as the marker-covered set is in `repo.py`.
-_ADMISSION_CLAIM_DOMAINS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {
-        "maintenance": (
-            EXCLUSIVE_MAINTENANCE_NAME,
-            *sorted(MAINTENANCE_OPS),
-            "delete_chunks",
-            "delete_spans",
-        ),
-        "fresh_output": ("product",),
-        "resolved_index": ("current",),
-        "coord_materialization": ("all",),
-        "zarr_schema_global": ("{group}:setup",),
-        "zarr_append": ("{group}",),
-    }
-)
-
-
-def admission_domain_ids(product: str, groups: Sequence[str]) -> tuple[str, ...]:
-    """Return the domain id of every claim an admission reads for `product` and its `groups`.
-
-    The root group is always read, in both its spellings.
-    """
-    every = (*_ADMISSION_ROOT_GROUPS, *groups)
-    return tuple(
-        WriteDomain(product=product, category=category, name=name.format(group=group)).identifier
-        for category, names in _ADMISSION_CLAIM_DOMAINS.items()
-        for name in names
-        for group in (every if "{group}" in name else ("",))
-    )
 
 
 def admission_refusal_message(

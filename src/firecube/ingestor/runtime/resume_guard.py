@@ -24,6 +24,7 @@ from typing import Any, cast
 
 from firecube.core.controlplane._run_state import RunState, describe_damage
 from firecube.core.controlplane.repo import MarkedAttempt
+from firecube.core.controlplane.types import scopes_meet
 from firecube.core.errors import (
     ControlPlaneCorruptionError,
     Message,
@@ -41,14 +42,6 @@ from firecube.ingestor.runtime.resume_types import ResumeDecision, ResumeVerdict
 _RESUME_EXISTING = PluginOption("resume_existing", "true")
 _FORCE_REINGEST = PluginOption("force_reingest", "true")
 _VALIDATE_ZARR = PluginOption("validate_zarr", "true")
-
-
-def _ranges_overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
-    """Return True if half-open ranges [start, end) overlap.
-
-    Back-to-back ranges like [0,100) and [100,200) are disjoint.
-    """
-    return a[0] < b[1] and b[0] < a[1]
 
 
 def _ranges_overlap_inclusive_vs_halfopen(
@@ -749,24 +742,16 @@ class ResumeGuard:
 
             if slot_range is not None and existing_slot_range is not None:
                 existing_slot_group = getattr(run, "slot_group", None)
-                if (
-                    new_slot_group is not None
-                    and existing_slot_group is not None
-                    and new_slot_group != existing_slot_group
+                if not scopes_meet(
+                    existing_slot_range, existing_slot_group, slot_range, new_slot_group
                 ):
                     self.log.info(
-                        "Active run %s (slot_group=%s) targets different group than new run "
-                        "(slot_group=%s); allowing.",
+                        "Active run %s (slot_group=%s, slot_range=%s) does not meet new run "
+                        "(slot_group=%s, slot_range=%s); allowing.",
                         run.run_id,
                         existing_slot_group,
-                        new_slot_group,
-                    )
-                    continue
-                if not _ranges_overlap(existing_slot_range, slot_range):
-                    self.log.info(
-                        "Active run %s (slot_range=%s) is disjoint from new range %s; allowing.",
-                        run.run_id,
                         existing_slot_range,
+                        new_slot_group,
                         slot_range,
                     )
                     continue
