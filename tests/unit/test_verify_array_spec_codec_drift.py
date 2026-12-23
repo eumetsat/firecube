@@ -29,6 +29,7 @@ pytestmark = pytest.mark.unit
 
 _BLOSC_5 = [BloscCodec(cname="zstd", clevel=5)]
 _BLOSC_9 = ({"name": "blosc", "configuration": {"cname": "zstd", "clevel": 9}},)
+_BLOSC_5_DECLARED = ({"name": "blosc", "configuration": {"cname": "zstd", "clevel": 5}},)
 _CODEC_DRIFT_ROWS: tuple[tuple[str, dict[str, Any], dict[str, Any], str | None], ...] = (
     # (row id, stored-array kwargs, declared-spec kwargs, expected drifted field or None)
     (
@@ -55,6 +56,38 @@ _CODEC_DRIFT_ROWS: tuple[tuple[str, dict[str, Any], dict[str, Any], str | None],
         {"compressors": _BLOSC_5},
         {"compressors": ({"configuration": {"clevel": 5, "cname": "zstd"}, "name": "blosc"},)},
         None,
+    ),
+    (
+        "sharded_array_declared_inner_codecs_do_not_drift",
+        {
+            "chunks": (5,),
+            "shards": (10,),
+            "serializer": BytesCodec(endian="little"),
+            "compressors": _BLOSC_5,
+        },
+        {
+            "chunks": (5,),
+            "shards": (10,),
+            "serializer": {"name": "bytes", "configuration": {"endian": "little"}},
+            "compressors": _BLOSC_5_DECLARED,
+        },
+        None,
+    ),
+    (
+        "sharded_array_inner_compressor_drift_raises",
+        {
+            "chunks": (5,),
+            "shards": (10,),
+            "serializer": BytesCodec(endian="little"),
+            "compressors": _BLOSC_5,
+        },
+        {
+            "chunks": (5,),
+            "shards": (10,),
+            "serializer": {"name": "bytes", "configuration": {"endian": "little"}},
+            "compressors": _BLOSC_9,
+        },
+        "compressors",
     ),
 )
 
