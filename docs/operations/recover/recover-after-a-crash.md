@@ -11,6 +11,8 @@ Operators use this task to free a product after a crash, an eviction or a SIGKIL
 
 The examples run in the directory of the learning path, `/tmp/firecube-docs` or any directory built the same way. On S3, substitute your target URI.
 
+If Ctrl-C (exit 130) or SIGTERM (exit 143) stopped the ingest, skip this page. Firecube recorded the run as `failed` and removed its marker. Run the original command with `--option resume_existing=true`. A hard kill, such as SIGKILL, needs this page.
+
 To recover one killed maintenance command, see [Recover After A Killed Maintenance Command](recover-after-a-killed-maintenance-command.md).
 
 ## Step 1: Find The Stuck State
@@ -200,6 +202,8 @@ The new run has the status `complete`. The sweep kept the old run as `abandoned`
 | A `Skipped fresh:` list | A newer attempt of the run is live. | Leave the run alone. Its new process can still write. |
 | `runs abandon --all-stale` exits 1 with `could not be listed` | Firecube could not list the claims, so it abandoned no run. | Fix the listing error. Run the sweep again. |
 | The ingest refuses with `spans from a failed run exist` | The retry needs an explicit choice about earlier work. | See [Resume After A Failed Batch](resume-after-a-failed-batch.md). |
+| The ingest refuses with `is complete as ledger entry` and says that the attempt marker is still present | The run committed. Its process did not finish its cleanup, or stopped before it. | Wait until the marker is stale, 120 seconds after its last heartbeat. Run the sweep of step 3. Then run the ingest again as in step 5. |
+| A staged ingest refuses with `data object(s) of the array` and `no array document` | A staged promotion stopped after it published some data objects. The refusal names the array and a key prefix. It lists up to 10 keys and the total. | If the refusal says that the prefix also holds the documents of another array or group, keep those documents and their objects. Delete all data objects of the named array, including objects beyond the listed keys. Otherwise, delete everything under the named prefix. Then run the ingest again with `--option resume_existing=true`. |
 | The ingest refuses with `has no readable metadata of its primary array but holds stored keys` | A group was created in part before the crash. A resume would restart it over the stored keys. | Restore the metadata of the group, or remove all keys under the group that the message names. Then run the ingest again. |
 
 ## What's Next

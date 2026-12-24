@@ -52,7 +52,7 @@ A resume does not compare incoming values with the stored values of a kept slot.
 
 ## Slot Windows And Other Active Runs
 
-With `resume_existing`, the resume guard admits a slot window that overlaps completed spans or equals the window of an active run. A window that overlaps an active run and differs from it raises [`RangeOverlapError`][firecube.plugin_sdk.RangeOverlapError]. [Concurrent Runs](../../parallel-writes/concurrent-runs.md) states the complete admission rule.
+With `resume_existing`, the resume guard admits a slot window that overlaps completed spans. It admits a window that equals the window of an unfinished run only when that run is stale. A window that overlaps an unfinished run and differs from it raises [`RangeOverlapError`][firecube.plugin_sdk.RangeOverlapError]. [Concurrent Runs](../../parallel-writes/concurrent-runs.md) states the complete admission rule.
 
 ## What's Next
 

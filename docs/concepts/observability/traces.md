@@ -22,7 +22,7 @@ The figure shows the nesting of the spans of one ingest.
 
 [`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] adds `firecube.batch.prepare` and `firecube.batch.zarr_write` below each batch. [`GenericParquetIngestor`][firecube.plugin_sdk.GenericParquetIngestor] and [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor] end the tree at the batch span. A plugin adds its own spans through [`ctx.telemetry`][firecube.plugin_sdk.PluginContext.telemetry].
 
-If `pipeline_workers` is 2 or more, Firecube carries the trace context into the worker threads. Each batch span stays below `firecube.ingest`.
+Every batch runs on a worker thread, so Firecube carries the trace context into the worker threads. Each batch span stays below `firecube.ingest`.
 
 The example sets `OTEL_DEBUG=1` and runs one ingest of the example plugin. The second command lists the span names. A span prints when it ends, so a child prints before its parent.
 

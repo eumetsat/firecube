@@ -54,7 +54,7 @@ Other repeated workflows have a prompt file in `.prompts/`. Prefer it over a new
 
 ## Architectural invariants
 
-Core design rules, the control-plane model and the observability rules. → See [plans/DESIGN.md](plans/DESIGN.md)
+Core design rules and the observability rules → [plans/DESIGN.md](plans/DESIGN.md). Control-plane rules and the standard for a change to them → [plans/CONTROL_PLANE.md](plans/CONTROL_PLANE.md)
 
 ## Where things live
 
@@ -64,7 +64,7 @@ Core design rules, the control-plane model and the observability rules. → See 
 - Guarded layer: DirectZarr payload writes go through `guarded_write` or `guarded_publish`. `zarr.json` changes only under a `MetadataAuthority`. Rules: `plans/DESIGN.md`, Guarded writes in DirectZarr flows.
 - Control plane: `ChunkManager` is internal. The public door is `Product.records` of `firecube.Product`.
 - Python door: a CLI command calls a method of `firecube.Product` (`src/firecube/_api/`). Gate: `tests/architecture/test_cli_boundary.py`. A new violation is not given a row. Flag, config-file and environment precedence is in `src/firecube/cli/_resolve.py`.
-- Claims: mixed writer versions are not compatible, and `.firecube-claims.lock` is never removed. Rules: `plans/DESIGN.md`, Control-Plane Model.
+- Claims: mixed writer versions are not compatible, and `.firecube-claims.lock` is never removed. Rules: `plans/CONTROL_PLANE.md`, Claims.
 
 ## Gotchas / debugging
 

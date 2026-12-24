@@ -7,6 +7,11 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `firecube chunks runs list` shows a Scope column when a listed run has a
+  slot range or a slot group.
+
 ### Changed
 
 - Firecube requires `duckdb>=2.0.1,<3`. If your environment pins DuckDB 1.x,
@@ -36,6 +41,51 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - The default `write_parquet` refuses a local write when no storage
   configuration is bound. A plugin that overrides `write_parquet` receives a
   private local path as `output_path`.
+- `firecube chunks runs list` reads a bounded number of objects on a ledger
+  store, after the first checkpoint publication that follows the upgrade. A run
+  whose later attempt was refused before its first write keeps the status of
+  the attempt that took effect, not `failed`. The command omits a failed run
+  that has no ledger number, such as a refused start. It still lists a finished
+  run whose `run.json` is damaged, and hides the damage. Run
+  `firecube chunks runs list --status damaged` to see the damage. That command
+  reads every run record.
+- `firecube chunks runs abandon` and the stale sweep release the claims of a
+  killed `firecube chunks delete` or `firecube chunks delete-span`. If an
+  earlier version left such claims, run `firecube chunks claims clear`.
+- A read of the current state, such as `firecube chunks list`, refuses a layout
+  that this version does not know. It changes nothing and exits with code 1.
+  `firecube chunks list --include-replaced` does not check the layout.
+- A local command exits with code 4 when the claims guard stays held for 30 s.
+  A ledger write can wait 150 s, and contention from other writers can lengthen
+  the wait. The command waited without limit before.
+- A run id must not contain a path segment named `run.json`. Firecube refuses
+  such an id before it writes anything.
+- A reader refuses an event segment that has changed since its ledger entry
+  recorded it. Entries from earlier versions carry no digest, so Firecube does
+  not check their segments.
+- `force_reingest` and `resume_existing` refuse to start beside a live run whose
+  slot range and group meet those of the new run. Wait for that run to end. A
+  stale run no longer blocks `force_reingest`, and a damaged run still blocks
+  it.
+- Two simultaneous starts with conflicting slot ranges and groups can no longer
+  both write. A plain start that overlaps a run that completed during its
+  source discovery is refused. If a start is killed, wait 120 s. Then run
+  `firecube chunks claims clear --all-stale` with `--target` and
+  `--yes-i-really-mean-it`.
+- `firecube zarr preallocate` refuses to run beside an unfinished run that holds
+  the coordinate chunks or the groups it writes. It exits with code 2 and names
+  the run and the abandon command. If the only time axis of a product is
+  irregular and the product has no engine-owned arrays, it refuses beside every
+  unfinished run.
+- `firecube ingest` exits with code 143 after SIGTERM, once the batches in
+  flight have stopped. Let the batches stop before a hard kill. If Ctrl-C or
+  SIGTERM interrupts batch execution, the run records `failed` and an immediate
+  `resume_existing` ingest is admitted. An interrupt between the start record
+  and its acknowledgement, or a hard kill, still leaves the run `started`. A
+  write that `on_batch_success` makes can land after the failure record.
+- Every batch of an ingest runs on a worker thread, also with
+  `pipeline_workers` set to 1. Create thread-affine state inside the batch
+  hook. A signal handler that a batch installs raises `ValueError`.
 
 ### Removed
 
@@ -75,6 +125,13 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - `firecube parquet consolidate` and `firecube parquet validate` read a
   product at a bucket root such as `s3://bucket`. They reported "no .parquet
   file".
+- Two refusals name their cause. A run with a ledger entry and a leftover
+  attempt marker names the stale sweep command that removes the marker. An
+  unfinished staged promotion names the array, the key prefix and the objects
+  to delete.
+- On a store that supports conditional writes, `metadata/refs/latest.json`
+  moves forward only. Two simultaneous snapshot takes leave `latest` on the
+  newest snapshot. It could name the older one.
 
 ## [0.1.9] - 2026-12-07
 

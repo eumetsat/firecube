@@ -160,6 +160,7 @@ print(ds[\"firecube_timestamp_state\"].values.tolist())
 |---|---|---|
 | `Existing entries for product 'quickstart_plugin' (plugin=quickstart_plugin) detected` (exit 1) | The ingest lacks a re-run option. | Add `--option force_reingest=true`. To continue a run instead, see [Re-Running A Product](../../concepts/output-formats/zarr/rerun.md). |
 | `Cannot run delete_spans for product …: run(s) hold an attempt marker` (exit 1) | A run that has not ended holds a marker. | Run the command that the message prints, after you stop the writer. See [Recover After A Crash](../recover/recover-after-a-crash.md). |
+| The ingest refuses and names a live run (exit 1) | A run that has not ended and whose scope meets the ingest has a fresh marker. `force_reingest` skips only a stale run. | Stop the writer. Run the complete `firecube chunks runs abandon` command that the refusal prints. Then ingest again. |
 
 For the refusals of the clearing, see [Delete The Data Of A Span](delete-the-data-of-a-span.md#failure-recovery).
 

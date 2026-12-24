@@ -112,6 +112,7 @@ List the claims again.
 | `Refusing to clear active claim …; rerun with --force to override.` (exit 1) | The heartbeat of the claim is fresh. A live process can own it. | Stop the writer. Wait until the claim is stale. Or add `--force` after you verify that no writer is active. |
 | `Error: No claim found for product=… domain=…` (exit 1) | No claim holds the domain. | List the claims. Copy the domain from the column `Domain`. |
 | The command exits 1 and keeps the claim | Another writer took the claim after the command read it. | List the claims again. Stop the new owner. Clear the claim. |
+| `waited 30 s for the guard file …/.firecube-claims.lock and wrote nothing` (exit 4) | A process holds the claims guard or the attempts guard of a local product, often a suspended or stopped process. A write waits at most 30 s for the guard. A ledger append tries up to five times when the outcome of a create is unknown. With the guard held throughout, it can wait 150 s. Contention from other writers can lengthen the wait. The message names the pid of the holder, or says the holder is unknown. The write that timed out changed nothing. | Resume or stop the process. Run the command again. Do not delete the guard file. |
 | A run still refuses after the clear | The attempt marker of the run stays after a clear. | Follow [Recover After A Killed Maintenance Command](recover-after-a-killed-maintenance-command.md). |
 
 ## What's Next

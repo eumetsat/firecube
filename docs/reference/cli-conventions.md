@@ -72,6 +72,7 @@ The `--help` text of any other command that takes `--yes-i-really-mean-it` state
 | 4 | Storage, a path or an optional dependency failed the command. |
 | 70 | An unexpected error ended the command. It is a bug. |
 | 130 | The operator interrupted or declined the command. |
+| 143 | A SIGTERM ended the command. |
 
 An unexpected error exits with code 70. The command prints one error line and one hint line. The hint names `--debug` and `FIRECUBE_DEBUG=1`. With `--debug`, the command prints the full traceback.
 

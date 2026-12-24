@@ -50,11 +50,6 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** The help of a shipped command is wrong.
 **Done when.** The help lists every accepted value, or the option refuses the others.
 
-### Control-plane specification gives the wrong manifest summary version
-**What.** `docs/reference/control-plane-spec.md` says the `summary` value is `3`, and `SUMMARY_VERSION` in `src/firecube/core/controlplane/_checkpoint.py` is 4.
-**Why.** The normative spec of a shipped format is wrong.
-**Done when.** The spec says `4` and `tests/sdk/test_control_plane_spec_consistency.py` pins it.
-
 ### zarr index show --derived help is wrong for non-Gregorian axes
 **What.** The help in `src/firecube/cli/index.py` says "No-op for IrregularTimeAxis and IntegerAxis groups". `_derived_coordinates_for_group` returns decoded timestamps for a non-Gregorian `irregular_time` group.
 **Why.** The help of a shipped option is wrong.
@@ -112,10 +107,10 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** A resume costs full I/O and replaces stored values when the source changed. Direct mode skips present timestamps.
 **Done when.** A test in `tests/integration/test_staged_write_resume.py` shows the staged resume skipping present timestamps and writing no data file.
 
-### Interrupted ingest leaves the run started
-**What.** Ctrl-C exits 130 and SIGTERM exits 143, and the run stays `started` with its attempt marker. `except Exception` in `src/firecube/ingestor/runtime/base.py` does not catch `KeyboardInterrupt`, so `register_run_failure` never runs. No SIGTERM handler exists. Maintenance commands record `failed` on Ctrl-C (`src/firecube/maintenance/_run.py`). Decide whether ingest records `failed` and releases its claims on SIGTERM.
-**Why.** The next ingest is refused with "Non-terminal run(s) ... exist".
-**Done when.** An interrupted ingest ends the run `failed` and releases its claims, or `plans/DESIGN.md` states the limit and its recovery.
+### An interrupt after the start record and before the run is marked started leaves the run started
+**What.** The flag that tells the run it recorded its start is set after the start record returns. One interrupt in that gap leaves the run `started` with its attempt marker.
+**Why.** A start with a conflicting scope is refused until the stale sweep removes the marker. An eligible stale resume needs no sweep.
+**Done when.** A test interrupts in the gap and finds the run `failed` with no marker.
 
 ### zarr_consolidate option docstring promises a write that ingest does not make
 **What.** The docstring of `zarr_consolidate` in `src/firecube/ingestor/templates/config.py` says "Consolidate Zarr metadata after writes". An ingest writes no consolidated image with the pinned `zarr`. `docs/operations/zarr/consolidate-metadata.md` describes the consolidation command.
@@ -266,11 +261,6 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **What.** `_glob_matches` in `src/firecube/_api/parquet.py` lists the whole parent recursively, so `s3://bucket/one*` lists the bucket. A target that ends in `*` is read as a glob, and a directory name that ends in `*` is not escaped.
 **Why.** 29 objects were listed for 2 matches (measured, 2026-12-14).
 **Done when.** The listing is scoped to the prefix, or a decision keeps it and records the cost.
-
-### The untracked fixture `tests/fixtures/stores/branch-layout`
-**What.** `git ls-files tests/fixtures/stores` lists no `branch-layout`. The directory exists, ignored, in the main checkout only. Five tests fail in every other checkout: two cases of `test_failed_listing_of_a_marker_prefix_never_leaves_the_store_upgraded` in `tests/integration/test_active_run_markers.py`, `test_compact_rebuild_on_a_store_of_the_old_layout_upgrades_it_and_changes_nothing_else` in `tests/unit/test_cli_chunks_snapshots.py`, and two tests of `tests/unit/test_controlplane_ledger.py`.
-**Why.** A clean clone fails the fast lane.
-**Done when.** The fixture is tracked or built by `tests/fixtures/stores/build_store.py`, and the fast lane passes in a clean clone.
 
 ### Open findings in the DuckDB and Parquet code
 **What.** Nine items stay open.
@@ -521,10 +511,10 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** A refused run exits 1 but changes files outside `.firecube/`.
 **Done when.** Ownership refusals are decided for the whole plan before any array is created, and a test checks the target is byte-identical after a refused run.
 
-### A `zarr preallocate` of an irregular axis is not refused while an ingest is live
-**What.** `preallocate_product` in `src/firecube/ingestor/runtime/preallocate.py` takes no coordinate-materialization claim for a product whose only time axis is irregular, because `coord_chunk_sizes` and `whole_extent_groups` are empty. A full-extent preallocate of a regular axis is refused with exit 2 while a ranged ingest of the same product is live ("touches coordinate chunk(s) owned by run"). For the irregular axis it succeeds with exit 0.
-**Why.** The peer check differs between the two axes. No data hazard was found: two concurrent preallocates were safe in 40 attempts, because the group setup claim covers the coordinate write.
-**Done when.** A preallocate is refused while an ingest is live, for an irregular axis as for a regular one, shown by a test for each.
+### A `zarr preallocate` of a product with regular and irregular groups does not compare the irregular groups
+**What.** The claimed branch of `preallocate_product` in `src/firecube/ingestor/runtime/preallocate.py` compares per-group coordinate windows and whole-extent groups only. An irregular group in neither set is not compared.
+**Why.** A live ranged writer of such a group does not refuse the preallocate.
+**Done when.** A test with a live ranged writer of the irregular group shows the refusal.
 
 ### `group_exists` ignores `group` in its fallback
 **What.** `group_exists` in `src/firecube/core/zarr/validation.py` falls back to `zarr.open_group(store=store_target, ...)` without the group name and returns True when the store root opens.
@@ -713,10 +703,30 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** Maintenance depends on private methods, and a rename in the manager breaks them.
 **Done when.** A public question method on the manager replaces them and a search for the private names outside `manager.py` is empty.
 
-### Two tables of claim and admission categories are defined twice
-**What.** `_MARKER_COVERED_CATEGORIES` in `src/firecube/core/controlplane/repo.py` and `MARKER_COVERED_CATEGORIES` in `src/firecube/maintenance/_run.py` are one table. `_ADMISSION_CLAIM_DOMAINS` in `manager.py` and `ADMISSION_CLAIM_DOMAINS` in `_run.py` are the other. A gate in `tests/architecture/test_cli_boundary.py` checks each pair agrees.
-**Why.** Four definitions can drift between a change and the gate.
-**Done when.** Each table is defined once and the gate is removed.
+### The guard compares groups only where both runs carry a slot range
+**What.** `scopes_meet` would admit three cases that stay refusals. A ranged start of group a meets a live range-less run of group b. A range-less start of group a meets a run of group b. `claim_coord_materialization_window` meets a serial peer of another group.
+**Why.** A start is refused beside a run of another group.
+**Done when.** Each case compares the groups.
+
+### A write that `on_batch_success` makes is not waited for on interrupt
+**What.** An interrupted ingest waits for its batches and for its startup and completion writes. It does not wait for a write of the `on_batch_success` hook or for a thread that a plugin starts.
+**Why.** Such a write can land after the failure record and after a later start is admitted.
+**Done when.** The interrupt waits for those writes, and a test holds one.
+
+### A recapture of the run-record goldens rewrites three cells that the comparison refuses
+**What.** `FIRECUBE_RECAPTURE_GOLDEN` rewrites the `append_ingest`, `release_create` and `stale_sweep` cells of both goldens of `tests/integration/test_run_record_backward_compat.py`. The comparison then fails on them.
+**Why.** A maintainer who recaptures the goldens gets a red test and no way to a green one.
+**Done when.** A recapture at the current commit leaves a comparison that passes.
+
+### A colliding admission-claim create costs two claim reads
+**What.** After a refused create, the claim service reads the held record. The retry then polls it again.
+**Why.** The goal is one read for each retry.
+**Done when.** An operation-count test shows one read for each retry.
+
+### The concurrent-runs figure shows the old admission decision
+**What.** `docs/assets/images/firecube-concurrent-runs-admission-light.svg` and its internal `<desc>` admit every forced run before the damage check. They admit an equal-range resume without staleness.
+**Why.** The figure contradicts the rules of the page that shows it.
+**Done when.** The figure, its dark pair and their `<desc>` show the current decision.
 
 ### The rename of `list_chunks` to `list_spans` stopped at the manager
 **What.** `list_chunks` still exists on the repository (`src/firecube/core/controlplane/repo.py`) and the projection, with callers in `manager.py`, `deletion.py`, `_wal_writer.py` and the replacement listing in `src/firecube/ingestor/runtime/recording.py`. Mapping that listing to `list_spans(include_replaced=True, group=...)` returns the span of a later failed run, not of the run that replaced it.
@@ -918,6 +928,21 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 **Why.** `docs/concepts/maintenance-runs.md` gives the retry message. The guard sends the operator to abandon a live maintenance run.
 **Done when.** The guard leaves a maintenance run to the admission, with a test of the message for a live release.
 
+### A killed deletion keeps its claims when the kill comes before its `run.json` exists
+**What.** A kill before the deletion writes its `run.json` leaves the claims of the deletion in place. This happens at 8 of about 54 crash points. The recovery is the stale sweep, `chunks claims clear --domain`, the stale sweep again and a re-run of the deletion.
+**Why.** The operator needs a manual claim clear to finish a deletion that was killed early.
+**Done when.** A killed deletion releases its claims at every crash point. The fix belongs with the entry "A span removal whose record fails still completes", and a crash-point test shows it.
+
+### Two checkpoint repairs at one ledger head can leave the hint naming a superseded manifest
+**What.** Two writers that repair the checkpoint at the same ledger head can leave `_hint.json` naming a manifest that the other writer replaced. Readers recover through the ledger. `chunks compact status` fails until a verified checkpoint write heals the hint. The race was reproduced on both local drivers.
+**Why.** An operator who reads `chunks compact status` sees a failure that no operator action caused.
+**Done when.** A test forces two repairs at one head, and the hint names a manifest that exists afterwards. Alternatively, the specification states the behaviour and how it heals.
+
+### A committed segment deleted under a checkpoint goes unnoticed
+**What.** If a checkpoint covers a committed segment and someone deletes the segment, no read notices. The listings, `chunks compact rebuild` and the resume ingest answer from the checkpoint. The resume skips the slots that the segment held. `chunks list --include-replaced` prints "No chunks found" and exits 0. Without a checkpoint, the reads refuse and name the segment.
+**Why.** The segment digests do not cover a deleted segment, so a loss of control-plane records looks like an empty history.
+**Done when.** A read that relies on a checkpoint refuses or warns when a segment that the checkpoint covers is missing, with a test. Alternatively, the specification states that a checkpoint is trusted over its segments.
+
 ## Maintenance commands
 
 ### A scrub lists the chunks of every product
@@ -928,7 +953,7 @@ These are decided fixes for the release. Each entry leaves this file when its fi
 ### A span removal whose record fails still completes
 **What.** `delete_spans` and `execute_deletion` in `src/firecube/core/controlplane/deletion.py` collect a `ManifestError` of the span removal in a list, then record the maintenance run complete after the payload was filled. `ReplanLimitError` joins that list.
 **Why.** The run reads `complete` while its span records were not removed.
-**Done when.** A test makes the span removal record fail and the run is recorded failed.
+**Done when.** The deletion records the run failed and exits 1 after a record-removal error, and the four tests pass with their `xfail` marks removed.
 
 ### `chunks delete` and `zarr scrub` keep a run lifecycle of their own
 **What.** `DeletionEngine.execute_deletion` in `src/firecube/core/controlplane/deletion.py` records start, completion and failure with its own methods and catches `Exception`, so Ctrl-C leaves the run `started`. `MaintenanceRun` records `failed` and exits 130, but `firecube.core` must not import `firecube.maintenance` (`tests/architecture/test_core_independence.py`).

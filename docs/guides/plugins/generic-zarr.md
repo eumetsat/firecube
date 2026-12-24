@@ -213,7 +213,7 @@ To write the dataset at the store root instead of the group `default`, follow
 | `SchemaDriftError` on append | A variable without `TIME_DIM` changed, appeared, or was force-reingested with a different value. Firecube writes such variables once and refuses to change them. Add `TIME_DIM` to it in `read_dataset` if it varies per file, or create a new store. |
 | `Group attributes differ from stored; keeping first-write values` on every append | Group attributes are written once. Per-file attributes such as `history` or `date_created` differ every time; drop them in `build_dataset` with `dataset.attrs.pop("history", None)` before returning. Keep attributes that describe the whole dataset. |
 | Starting another append writer for the same group | Keep appends to one group serialized. |
-| Opening the target store from a hook while workers are writing | Wrap the access in `with self.write_lock:` so it waits for the current batch write. |
+| Opening the target store from a hook while workers are writing | Wrap the access in `with self.write_lock:` so it waits for the current batch write. Ctrl-C and SIGTERM do not wait for a write that [`on_batch_success`][firecube.plugin_sdk.BaseIngestor.on_batch_success] or a thread of your plugin makes. Such a write can land after the run is recorded `failed`. |
 
 A configuration error from `build_dataset` ends the run as a failed batch. The
 CLI reports that batch. In Python, `Product.ingest` raises
