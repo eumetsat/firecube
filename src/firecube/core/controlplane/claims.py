@@ -642,11 +642,20 @@ class FilesystemClaimService:
         self._stale_threshold_s = int(stale_threshold_s)
         self._log = log
 
-    def acquire(self, *, product: str, domain: WriteDomain, owner_id: str) -> ClaimHandle:
+    def acquire(
+        self,
+        *,
+        product: str,
+        domain: WriteDomain,
+        owner_id: str,
+        incarnation: str | None = None,
+    ) -> ClaimHandle:
         """Create the claim record, or take over a released one; refuse a held one.
 
         The handle reports its loss to the latch that `reporting_claim_loss` installed, if any.
         A store without a label stamp gets one for `product` before the claims directory.
+        The record gets `incarnation`, which the caller keeps unique, or a new one when it is
+        `None`. A takeover writes the same record.
 
         Raises:
             ClaimConflictError: A held record exists, stale or not, or another writer won
@@ -673,7 +682,7 @@ class FilesystemClaimService:
             last_heartbeat_at=now,
             heartbeat_interval_s=self._heartbeat_interval_s,
             stale_threshold_s=self._stale_threshold_s,
-            incarnation=uuid.uuid4().hex,
+            incarnation=uuid.uuid4().hex if incarnation is None else incarnation,
             revision=uuid.uuid4().hex,
         )
         data = _encode(info, state=CLAIM_STATE_HELD, revision=cast(str, info.revision), at=now)

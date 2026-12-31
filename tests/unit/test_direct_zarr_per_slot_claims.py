@@ -838,3 +838,23 @@ def test_verify_promotion_raises_when_draining_batch_loses_claim() -> None:
     )
     assert document["attributes"] == {"title": "successor"}
     session.close()
+
+
+def test_resume_session_asks_once_per_batch_range_and_answers_exactly_the_written_slots() -> None:
+    committed = ((0, 2), (5, 6), (50, 60))  # slot 50 and up lie outside the declared window
+    asked: list[tuple[str, int, int]] = []
+
+    def written(group: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
+        asked.append((group, start, end))
+        return tuple((max(a, start), min(b, end)) for a, b in committed if a < end and b > start)
+
+    session = _session([], window=(0, 10), written_slots=written)
+
+    session.load_written_slots("G", 4, 6)
+    session.load_written_slots("G", 4, 6)
+
+    assert [session.slot_written("G", slot) for slot in (4, 5)] == [False, True]
+    assert asked == [("G", 4, 6)], "a range already loaded was asked again"
+    assert session.slot_written("G", 50) is True
+    assert session.slot_written("G", 3) is False
+    assert asked == [("G", 4, 6), ("G", 50, 51), ("G", 3, 4)]

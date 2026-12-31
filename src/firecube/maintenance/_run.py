@@ -22,21 +22,20 @@ The block then releases every claim and re-raises.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from firecube.core.controlplane._ledger import ATTEMPT_STALE_S
 from firecube.core.controlplane._run_state import RunState, describe_damage
 from firecube.core.controlplane.claims import ClaimLossLatch, reporting_claim_loss
 from firecube.core.controlplane.product_label import by_hand_recovery
 from firecube.core.controlplane.types import (
-    EXCLUSIVE_MAINTENANCE_NAME,
-    MAINTENANCE_OPS,
+    ADMISSION_CLAIM_DOMAINS,
     RUNS_DIRNAME,
     WriteDomain,
+    admission_domain_ids,
     exclusive_maintenance_domain,
 )
 from firecube.core.errors import (
@@ -59,55 +58,6 @@ if TYPE_CHECKING:
 # The attempts at the release of a run's claims: two interrupts during the release are
 # absorbed, a third ends the command with the claims left to go stale.
 _RELEASE_ATTEMPTS = 3
-
-# A name of `ADMISSION_CLAIM_DOMAINS` with this field is read once per stored group.
-_GROUP_FIELD = "{group}"
-
-# The root group, as writers spell it in a per-group claim name.
-_ROOT_GROUPS = ("", "/")
-
-ADMISSION_CLAIM_DOMAINS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
-    {
-        # The exclusive claim, each per-operation claim of a maintenance run, and the claims of
-        # `chunks delete` and scrub (deletion.py names them by operation).
-        "maintenance": (
-            EXCLUSIVE_MAINTENANCE_NAME,
-            *sorted(MAINTENANCE_OPS),
-            "delete_chunks",
-            "delete_spans",
-        ),
-        "fresh_output": ("product",),
-        "resolved_index": ("current",),
-        "coord_materialization": ("all",),
-        "zarr_schema_global": ("{group}:setup",),
-        "zarr_append": ("{group}",),
-    }
-)
-"""The claims the admission reads by key: category to claim names, `{group}` per stored group."""
-
-MARKER_COVERED_CATEGORIES: Final = frozenset(
-    {"zarr_region", "parquet_path", "zarr_append", "zarr_schema_global"}
-)
-"""Claim categories an attempt takes only while it holds a marker; the marker check covers them.
-
-Acquisition refuses such a claim once the attempt's marker is a tombstone or gone, so a claim
-on a group the store does not hold yet needs no read by key. `zarr_append` and
-`zarr_schema_global` are also read by key per stored group.
-"""
-
-
-def admission_domain_ids(product: str, groups: Sequence[str]) -> tuple[str, ...]:
-    """Return the domain id of every claim the admission reads for `product` and its `groups`.
-
-    The root group is always read, in both its spellings.
-    """
-    every = (*_ROOT_GROUPS, *groups)
-    return tuple(
-        WriteDomain(product=product, category=category, name=name.format(group=group)).identifier
-        for category, names in ADMISSION_CLAIM_DOMAINS.items()
-        for name in names
-        for group in (every if _GROUP_FIELD in name else ("",))
-    )
 
 
 def _ignore_line(line: str) -> None:

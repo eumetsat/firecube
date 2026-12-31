@@ -186,7 +186,8 @@ def preallocate_product(
     Raises:
         SlotWindowError: The slot window or slot group does not fit the resolved index.
         ConfigurationError: The plugin's index, schema or template configuration is
-            unusable, or engine-owned arrays have no input data.
+            unusable, engine-owned arrays have no input data, or an unfinished run of the
+            product conflicts with this one.
         SchemaDriftError: An existing array disagrees with the plan or its ownership
             marker, or the target holds a legacy slot-index record without a
             resolved-index record.
@@ -415,13 +416,15 @@ def preallocate_product(
             # No materialization claim admits this run, so its start record does,
             # before the first write: the run stays non-terminal until the finally
             # below, and a refused start (recorded failed) is never started again.
+            # The run records no range and no group, so every unfinished run refuses
+            # it first, as the claim refuses a serial peer. The run admission claim is
+            # held from that comparison to the start record.
             try:
-                chunk_manager.record_run_started(
+                _start_unscoped_run(
+                    chunk_manager,
                     product=identity.product_name,
                     run_id=run_id,
                     output_path=plugin_target,
-                    output_format="zarr",
-                    size=0,
                     meta=_run_meta(ingestor, plugin_ctx, producer),
                 )
             except BaseException:
@@ -784,6 +787,44 @@ def preallocate_product(
                 _preallocate_claim_handle = None
         if _terminal_exc is not None:
             raise _terminal_exc
+
+
+def _start_unscoped_run(
+    chunk_manager: ChunkManager,
+    *,
+    product: str,
+    run_id: str,
+    output_path: str,
+    meta: dict[str, Any],
+) -> None:
+    """Record the start of a run with no range and no group under the run admission claim.
+
+    The claim is held from the peer comparison to the start record, then released.
+
+    Raises:
+        ConfigurationError: Another run is unfinished; no run is recorded.
+        ClaimConflictError: The run admission claim stays held by another start.
+        ClaimReleaseError: The claim was not released; the run is recorded failed with no
+            ledger number.
+        ClaimLostError: Another writer took the claim; the run is recorded failed with no
+            ledger number.
+    """
+    start: dict[str, Any] = {
+        "product": product,
+        "run_id": run_id,
+        "output_path": output_path,
+        "output_format": "zarr",
+        "size": 0,
+        "meta": meta,
+    }
+    with chunk_manager.run_admission(product=product, owner_id=run_id) as admission:
+        admission.acquire()
+        chunk_manager.refuse_unscoped_start(product=product, run_id=run_id)
+        chunk_manager.record_run_started(**start)
+        # No payload is written yet: a start that fails from here ends with no ledger number.
+        admission.started(
+            lambda error: chunk_manager.record_run_failed(**start, error=error, numbered=False)
+        )
 
 
 def _run_meta(

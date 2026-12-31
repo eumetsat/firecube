@@ -49,6 +49,7 @@ from firecube.core.controlplane.types import (
     DeletionPlan,
     SpanInfo,
     WriteDomain,
+    admission_domain_ids,
 )
 from firecube.core.errors import (
     ClaimConflictError,
@@ -916,10 +917,13 @@ class DeletionEngine:
         *,
         products: Iterable[str],
         operation: str,
+        run_id: str,
         holder_run_id: str | None = None,
         dry_run: bool = False,
     ) -> list[tuple[str, WriteDomain, Any]]:
         """Acquire the maintenance claim of every product, refusing while a writer may hold one.
+
+        Each claim's owner is `<run_id>:<operation>`, so abandoning the run releases it.
 
         A dry run's claim upgrades no store written before the ledger. Each product is
         admitted first, as a maintenance run is: every attempt marker refuses. Then the
@@ -952,7 +956,7 @@ class DeletionEngine:
             maintenance_refusal_message,
         )
 
-        owner_id = f"maintenance:{operation}:{uuid.uuid4()}"
+        owner_id = f"{run_id}:{operation}"
         acquired: list[tuple[str, WriteDomain, Any]] = []
         acquiring = product_list[0]
         try:
@@ -1034,8 +1038,6 @@ class DeletionEngine:
 
         One listing of the product root names the stored groups, then one read per key.
         """
-        from firecube.core.controlplane.manager import admission_domain_ids
-
         groups = self.manager.top_level_directories(product=product)
         domain_ids = admission_domain_ids(product, groups)
         return list(self.manager.find_claims(product=product, domain_ids=domain_ids))
@@ -1196,13 +1198,13 @@ class DeletionEngine:
             {p for p in plan.products_affected if p}
             or {chunk.product for chunk in plan.chunks if chunk.product}
         )
+        run_id = f"maintenance-delete-{uuid.uuid4().hex}"
         claims = self._acquire_maintenance_claims(
             products=affected_products,
             operation="delete_chunks",
+            run_id=run_id,
             holder_run_id=holder_run_id,
         )
-
-        run_id = f"maintenance-delete-{uuid.uuid4().hex}"
 
         def _scope_for(product: str) -> dict[str, Any]:
             product_chunks = [c for c in plan.chunks if c.product == product]
@@ -2075,14 +2077,14 @@ class DeletionEngine:
                     )
                 )
 
+        run_id = f"maintenance-delete-spans-{uuid.uuid4().hex}"
         claims = self._acquire_maintenance_claims(
             products=[product],
             operation="delete_spans",
+            run_id=run_id,
             holder_run_id=holder_run_id,
             dry_run=dry_run,
         )
-
-        run_id = f"maintenance-delete-spans-{uuid.uuid4().hex}"
 
         def _scope_for(_product: str) -> dict[str, Any]:
             scope: dict[str, Any] = {

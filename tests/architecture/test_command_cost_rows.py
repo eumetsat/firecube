@@ -112,10 +112,13 @@ COST_TESTED: dict[str, tuple[str, ...]] = {
     ),
     "zarr slots": (_cost("zarr_slots"),),
     "chunks list": (_cost("chunks_list"),),
+    "chunks runs list": (
+        f"{_COST_FILE}::test_runs_list_requests_stay_under_a_ceiling_that_ignores_history_length[fsspec-tail20]",
+    ),
     "chunks delete": (_cost("chunks_delete"),),
 }
 PERMANENT = frozenset(
-    {"archive create", "chunks runs list", "release list", "snapshot list"}
+    {"archive create", "release list", "snapshot list"}
     # They walk the store by their job; the cost grows with the payload, not with the runs.
     | {"catalog intake", "parquet validate", "release export", "release verify"}
     | {"zarr compare", "zarr preallocate", "zarr validate"}
@@ -634,7 +637,10 @@ _UPGRADING_COMMANDS = frozenset(
     {"zarr consolidate-time-coord", "zarr index rebuild", "zarr metadata consolidate"}
     | {"zarr multires"}
 )
-_CONTROL = "chunks runs list"  # reads the history by its job: proves that the recorder sees it
+# A control that proves the recorder sees a whole-history read. The status filter ``damaged``
+# is answered by reading every run record, so it calls ``list_runs`` on any store whatever the
+# default listing reads (the default listing answers from the checkpoint summary).
+_CONTROL = "chunks runs list --status damaged"
 
 
 def _prepare(command: str, tmp: Path, cube: Path) -> tuple[list[str], int, str]:
@@ -722,7 +728,7 @@ def _prepare(command: str, tmp: Path, cube: Path) -> tuple[list[str], int, str]:
         dataset.to_zarr(str(cube), group="data", mode="w", zarr_format=3, consolidated=False)
         return ["zarr", "multires", *target, "-g", "data", "-r", "1.0"], 0, "multires/1.0deg"
     assert command == _CONTROL, command
-    return ["chunks", "runs", "list", *target], 0, "prior-0000"
+    return ["chunks", "runs", "list", "--status", "damaged", *target], 0, "No runs found"
 
 
 @pytest.mark.parametrize("layout", ["ledger", "old"])

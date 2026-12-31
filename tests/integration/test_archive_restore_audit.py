@@ -294,16 +294,19 @@ def test_failed_restore_records_status_failed(tmp_path: Path, monkeypatch) -> No
     assert "injected restore failure" in failed_restore.output
 
     archive_runs = _list_archive_restore_runs(workspace, tmp_path, "restored.zarr")
-    failed_runs = [r for r in archive_runs if r.status == "failed"]
-    assert len(failed_runs) == 1, (
-        f"expected exactly one failed archive_restore run; got {[r.status for r in archive_runs]}"
+    # A restore that fails has no ledger outcome, so no listing shows it; its run.json keeps it.
+    assert archive_runs == []
+    records = sorted((restored / ".firecube" / "runs").glob("archive-restore-*/run.json"))
+    failed_ids = [p.parent.name for p in records if json.loads(p.read_text())["status"] == "failed"]
+    assert len(failed_ids) == 1, (
+        f"expected exactly one failed archive_restore run.json; got {[p.parent.name for p in records]}"
     )
 
-    failed_meta = _read_run_meta(restored, failed_runs[0].run_id)
+    failed_meta = _read_run_meta(restored, failed_ids[0])
     assert failed_meta["status"] == "failed"
     assert failed_meta.get("error")
 
-    events = _read_run_events(restored, failed_runs[0].run_id)
+    events = _read_run_events(restored, failed_ids[0])
     failed_events = [e for e in events if e["event_type"] == "run_failed"]
     assert failed_events, "expected run_failed event"
     failed_event_meta = failed_events[0]["meta"]

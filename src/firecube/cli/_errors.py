@@ -16,15 +16,19 @@
 
 The root group runs every command through `invoke_with_boundary`. A Click exception
 passes unchanged; any other exception prints one `Error:` line and exits with the code
-`classify` gives it.
+`classify` gives it. `sigterm_interrupts` turns a SIGTERM into `Terminated`, which exits 143.
 """
 
 from __future__ import annotations
 
 import errno
 import os
+import signal
+import threading
 import traceback
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from types import FrameType
 from typing import NoReturn
 
 import click
@@ -98,6 +102,31 @@ def exit_with_error(text: str, code: ExitCode) -> NoReturn:
     raise click.exceptions.Exit(code)
 
 
+class Terminated(KeyboardInterrupt):
+    """A SIGTERM interrupted the command; code that handles an interrupt handles it too."""
+
+
+def _raise_terminated(signum: int, frame: FrameType | None) -> None:
+    raise Terminated("terminated by SIGTERM")
+
+
+@contextmanager
+def sigterm_interrupts() -> Iterator[None]:
+    """Raise `Terminated` on SIGTERM inside the block, then restore the previous handler.
+
+    Only the main thread may set a handler, so in any other thread it changes nothing.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.signal(signal.SIGTERM, _raise_terminated)
+    try:
+        yield
+    finally:
+        # None means a handler set outside Python; the default action replaces it.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+
+
 def _chain(exc: BaseException) -> Iterator[BaseException]:
     """Yield `exc` and each explicit cause set by `raise ... from`; implicit context is skipped."""
     seen: set[int] = set()
@@ -155,6 +184,7 @@ def classify(exc: BaseException) -> ExitCode:
 
     The first matching rung wins:
 
+    - 143: a SIGTERM, raised as `Terminated`.
     - 130: an interrupt or `click.Abort`.
     - 2: a `ConfigurationError`, anywhere in the chain or in the first failed batch's error.
     - 4: an `OptionalExtraMissingError`, a botocore error, an obstore storage error or a
@@ -166,6 +196,8 @@ def classify(exc: BaseException) -> ExitCode:
     """
     from firecube.ingestor.runtime.preflight import StoragePreflightError
 
+    if isinstance(exc, Terminated):
+        return ExitCode.TERMINATED
     if isinstance(exc, click.Abort | KeyboardInterrupt):
         return ExitCode.INTERRUPTED
     chain = list(_chain(exc))

@@ -37,11 +37,14 @@ from click.testing import CliRunner
 
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
-from firecube.core.controlplane.types import WriteDomain
+from firecube.core.controlplane.types import EVENT_RECORD_UPSERT, SCHEMA_VERSION, WriteDomain
 from firecube.core.product.open import open_product
 from firecube.maintenance._run import MaintenanceRun
-from tests.helpers.kill import KILLED, WINDOWS, run_command
+from tests.helpers.kill import KILLED, REPOSITORY, WINDOWS, run_command
 from tests.helpers.runs import write_intact_run
+from tests.helpers.storage import make_test_binding
+from tests.integration.test_delete_span_region_nan_fill import PRODUCT as DELETE_LABEL
+from tests.integration.test_delete_span_region_nan_fill import _seed_append_store
 
 pytestmark = [pytest.mark.integration, pytest.mark.contract]
 
@@ -435,6 +438,103 @@ def test_killed_command_shows_its_true_state_refuses_a_rerun_and_converges_after
         assert "started" not in {r["status"] for r in _metadata_rows(world.control)}
 
 
+def _seed_chunk_records(base: Path) -> tuple[Path, Callable[[], None]]:
+    """A store with two chunk records, each with its stored object; no `ROWS` world holds one."""
+    store, keys = base / DELETE_LABEL, ["G/FWI/c/0/0/0", "G/FWI/c/0/0/1"]
+    for key in keys:
+        (store / key).parent.mkdir(parents=True, exist_ok=True)
+        (store / key).write_bytes(b"payload")
+    manager = ChunkManager(binding=make_test_binding(base, product=DELETE_LABEL), workspace=base)
+    run = {
+        "product": DELETE_LABEL, "run_id": "run-001", "output_path": store.as_uri(),
+        "output_format": "zarr", "meta": {"plugin": "test"},
+    }  # fmt: skip
+    try:
+        manager.record_run_started(**run, size=0)
+        for key in keys:  # chunk-type records have no producer in the facade
+            manager.repo._writer(DELETE_LABEL, "run-001", resume_existing=True).append(
+                EVENT_RECORD_UPSERT,
+                {"type": "chunk", "key": key, "size": 7, "timestamp": 1.0,
+                 "schema_version": SCHEMA_VERSION},
+                meta={}, flush=True,
+            )  # fmt: skip
+        manager.record_run_terminal(**run, size=14, status="complete")
+    finally:
+        manager.close()
+
+    def objects_gone() -> None:
+        assert [key for key in keys if (store / key).exists()] == []
+
+    return store, objects_gone
+
+
+def _seed_spans(base: Path) -> tuple[Path, Callable[[], None]]:
+    """An append store with two spans that `chunks delete-span` fills by region."""
+    _seed_append_store(base)
+
+    def regions_read_as_fill() -> None:
+        values = np.asarray(
+            zarr.open_array(base / DELETE_LABEL, path="default/precipitation", mode="r")[:]
+        )
+        assert np.isnan(values).all(), "a span region still holds data"
+
+    return base / DELETE_LABEL, regions_read_as_fill
+
+
+DELETIONS = {
+    # name: seed, the call that removes one object or fills one region, nothing-left message
+    "chunks delete": (
+        _seed_chunk_records, "fsspec.implementations.local:LocalFileSystem.rm_file",
+        "No chunks found matching the given criteria.", ["delete", "--yes-i-really-mean-it"],
+    ),
+    "chunks delete-span": (
+        _seed_spans, "firecube.core.controlplane.deletion:delete_span_via_region_nan_fill",
+        "No span records found matching criteria.", ["delete-span", "--force", "--yes-i-really-mean-it"],
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", list(DELETIONS))
+def test_a_killed_deletion_is_released_by_abandon_and_completed_by_a_rerun(
+    tmp_path, monkeypatch, name
+):
+    monkeypatch.setenv("FIRECUBE_STORAGE_TYPE", "local")
+    monkeypatch.setenv("FIRECUBE_STORAGE_DRIVER", "fsspec")
+    seed, removal, nothing_left, words = DELETIONS[name]
+    store, finished = seed(tmp_path)
+    target = ["--target", store.as_uri()]
+    deletion = ["chunks", "--workspace", str(tmp_path), words[0], *target, *words[1:]]
+    before = _runs(store)
+
+    # The second object removal, or the second region fill, is never made.
+    child = run_command(
+        deletion, window="mid_write", writes=[removal], mid_write=2, plane=REPOSITORY,
+        control_uri=store.as_uri(), label=DELETE_LABEL,
+    )  # fmt: skip
+
+    assert child.returncode == KILLED, f"window never reached: {child.stderr[-1500:]}"
+    (run_id,) = [run for run, status in _runs(store).items() if run not in before]
+    assert _runs(store)[run_id] == "started"
+    assert _claim_domains(store), "the killed deletion holds no claim"
+    _fc(*deletion, code=1)  # a rerun is refused while the killed run is unfinished
+
+    _fc("chunks", "runs", "abandon", *target, "--run-id", run_id, "--reason", "killed", *CONFIRM)
+
+    assert _runs(store)[run_id] == "abandoned"
+    assert _claim_domains(store) == [], "the abandon left the deletion's claim held"
+    for marker in _markers(store):  # the abandon leaves a tombstone until its heartbeat is stale
+        marker.write_text(json.dumps({**json.loads(marker.read_text()), "hb": 1.0}))
+        sweep = ["chunks", "runs", "abandon", *target, "--all-stale", "--reason", "killed"]
+        _fc(*sweep, *CONFIRM)
+    _fc(*deletion)
+
+    finished()
+    preview = _fc("chunks", "--workspace", str(tmp_path), words[0], *target, "--dry-run")
+    assert nothing_left in preview.output  # no record of the deletion is left
+    assert "started" not in _runs(store).values()
+    assert _claim_domains(store) == []
+
+
 def _stage_refusal(store: Path, label: str, state: str, stack) -> None:
     """Make `store` refuse admission: a held writer claim, a started run or a damaged run."""
     if state == "damaged_run":
@@ -531,7 +631,13 @@ def test_ctrl_c_records_the_run_failed_releases_the_claim_and_exits_130(tmp_path
     )
 
     assert child.returncode == 130, child.stderr[-1500:]
-    assert _new_statuses(world, before) == ["failed"]
+    if name == "archive_restore":
+        # A restore ends without a ledger number, so no listing shows it; its run.json says failed.
+        records = (world.control / ".firecube" / "runs").glob("archive-restore-*/run.json")
+        assert _new_statuses(world, before) == []
+        assert [json.loads(p.read_text())["status"] for p in records] == ["failed"]
+    else:
+        assert _new_statuses(world, before) == ["failed"]
     assert _claims_left(world) == {}
 
 

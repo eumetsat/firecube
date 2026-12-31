@@ -18,6 +18,7 @@ import contextlib
 import gzip
 import hashlib
 import json
+import re
 import shutil
 import time
 from types import SimpleNamespace
@@ -327,8 +328,27 @@ def test_parallel_replay_propagates_corrupt_run_error(temp_workspace):
     payload[0] = "{not-json}"
     event_file.write_text("\n".join(payload) + "\n", encoding="utf-8")
 
-    with pytest.raises(ControlPlaneCorruptionError, match="Corrupt WAL event"):
+    with pytest.raises(ControlPlaneCorruptionError, match=re.escape(event_file.name)):
         repo.list_chunks(product=product)
+
+
+def test_digestless_entry_with_unparseable_segment_line_raises_corrupt_wal_event(temp_workspace):
+    """A run whose entry records no segment digests is refused on a non-JSON line, naming the event."""
+    product = "product"
+    repo = ManifestRepository(binding=make_test_binding(temp_workspace), workspace=temp_workspace)
+    _record_completed_span(repo, product=product, run_id="run-001", group="F024", batch_id="b001")
+    control_root = temp_workspace / product / ".firecube"
+    (entry,) = control_root.glob("ledger/*/*.json")
+    document = json.loads(entry.read_text(encoding="utf-8"))
+    assert document["run"].pop("segment_digests", None) is not None
+    entry.write_text(json.dumps(document), encoding="utf-8")
+    segment = sorted((control_root / "runs" / "run-001").glob("events-*.jsonl"))[0]
+    lines = segment.read_text(encoding="utf-8").splitlines()
+    lines[0] = "{not-json}"
+    segment.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    with pytest.raises(ControlPlaneCorruptionError, match="Corrupt WAL event"):
+        repo.list_chunks(product=product, include_replaced=True)
 
 
 def _set_completed_at(temp_workspace, product: str, run_id: str, completed_at: float) -> None:

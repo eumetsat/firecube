@@ -1029,6 +1029,20 @@ def _drop_written_slots(
     """
     if not session.skips_written_slots:
         return list(intents), 0
+    extents: dict[str, tuple[int, int]] = {}
+    for intent in intents:
+        slot = intent.ts_index
+        if intent.kind == "static" or slot is None:
+            continue
+        if slot < 0:
+            # No slot is judged against the written ones when none is written: nothing to skip.
+            if not session.holds_written_slots():
+                return list(intents), 0
+            continue
+        first, stop = extents.get(intent.group, (slot, slot + 1))
+        extents[intent.group] = (min(first, slot), max(stop, slot + 1))
+    for group, (first, stop) in extents.items():
+        session.load_written_slots(group, first, stop)
     kept: list[WriteIntent] = []
     skipped: set[tuple[str, int]] = set()
     for intent in intents:
@@ -1535,12 +1549,15 @@ class DirectZarrIngestor(BaseIngestor):
                 )
 
     def _verify_schema_at_pod_startup(self, ctx: PluginContext) -> None:
-        """Verify global direct-Zarr schema once per pod process before batches run."""
+        """Verify the global direct-Zarr schema once per run, before any batch.
+
+        Runs on the engine's owned startup thread, not on the main thread.
+        """
         from firecube.ingestor.runtime.zarr.strategies.indexed_region import IndexedRegionStrategy
 
-        # Called once per run, on the main thread before any batch: every run
-        # kind gets its own session here (empty ledger, ownership unchecked),
-        # serial runs included.
+        # Called once per run, on the engine's owned startup thread before any
+        # batch: every run kind gets its own session here (empty ledger,
+        # ownership unchecked), serial runs included.
         session = self._begin_write_session(ctx)
 
         if self._parallel_execution_state is None:
@@ -1619,7 +1636,8 @@ class DirectZarrIngestor(BaseIngestor):
     def _begin_write_session(self, ctx: PluginContext) -> ZarrWriteSession:
         """Build this run's write session, closing any earlier run's.
 
-        Called on the main thread before any batch or worker. Window, slot
+        Called once per run on the engine's owned startup thread, before any
+        batch and not on the main thread. Window, slot
         group and write mode come from ``ctx.execution``; a staged session
         also gets the workspace URI, for its seeding authority, and the final
         target, opened at promotion for the authority promoted metadata is
@@ -1658,6 +1676,7 @@ class DirectZarrIngestor(BaseIngestor):
             open_final_store=lambda: self._final_store(ctx),
             claim_latch=self._run_claim_latch,
             written_slots=self._slots_a_resume_skips(ctx, product),
+            all_written_slots=lambda: self._chunk_manager.slot_coverage(product=product),
             open_final_filesystem=lambda: _output_filesystem(ctx),
             write_empty_chunks=self._zarr_write_empty_chunks(ctx),
         )
@@ -1675,10 +1694,11 @@ class DirectZarrIngestor(BaseIngestor):
 
     def _slots_a_resume_skips(
         self, ctx: PluginContext, product: str
-    ) -> Mapping[str, tuple[tuple[int, int], ...]] | None:
-        """Return the slots complete runs wrote, by group, when this run resumes; else ``None``.
+    ) -> Callable[[str, int, int], tuple[tuple[int, int], ...]] | None:
+        """Return the lookup of slots complete runs wrote when this run resumes; else ``None``.
 
-        Only the spans of complete runs are in effect, so a slot that only a
+        The lookup takes a group and a half-open slot range and reads the control plane for
+        that range only. Only the spans of complete runs are in effect, so a slot that only a
         failed or abandoned run touched is written again.
         """
         resume_existing = bool(ctx.option("resume_existing", False))
@@ -1687,12 +1707,15 @@ class DirectZarrIngestor(BaseIngestor):
         )
         if not resume_existing or force_reingest:
             return None
-        written = self._chunk_manager.slot_coverage(product=product)
-        self._log.info(
-            "resume_existing: slots complete runs wrote, which this run skips, per group: %s",
-            {group: sum(end - begin for begin, end in ranges) for group, ranges in written.items()},
-        )
-        return written
+        self._log.info("resume_existing: slots complete runs wrote are skipped, read per batch")
+
+        def written_in(group: str, start: int, end: int) -> tuple[tuple[int, int], ...]:
+            covered = self._chunk_manager.slot_coverage(
+                product=product, group=group, slot_range=(start, end)
+            )
+            return covered.get(group, ())
+
+        return written_in
 
     def _final_store(self, ctx: PluginContext) -> tuple[str, Any]:
         """The final target's URI and a writable zarr Store over it; no I/O."""

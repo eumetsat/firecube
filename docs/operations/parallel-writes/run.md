@@ -131,11 +131,11 @@ List the runs after the workers end. Each range has one run with the status `com
     ```
 
     ```text
-    Run ID                               Status     State    Parts Events
-    --------------------------------------------------------------------------------
-    my_plugin-host-a228207a3da24865bf7d73ffd400e1fa__group=data__slot=0-100 complete   active   2     14    
-    my_plugin-host-2b4bc97e7aec48ccae8fa8db7adbc186__group=data__slot=100-200 complete   active   2     14    
-    preallocate:db43b073ead24090         complete   active   2     3     
+    Run ID                               Status     State    Parts Events Scope
+    --------------------------------------------------------------------------------------
+    my_plugin-host-5d8a1511f336485bb43bd6d7f60a0d9d__group=data__slot=0-100 complete   active   2     14     data:[0,100)
+    my_plugin-host-d717c21fdfd84d168b2e582aa803b528__group=data__slot=100-200 complete   active   2     14     data:[100,200)
+    preallocate:61cffd5809c04956         complete   active   2     3      [0,1000)
     ```
 
 === "Python"

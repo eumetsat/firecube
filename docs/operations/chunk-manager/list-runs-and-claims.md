@@ -12,6 +12,15 @@ The commands read the records and leave the product unchanged. The examples run 
 
 The `Status` column shows `started`, `complete`, `failed`, `abandoned` or `damaged`. The `State` column shows `stale` for a stale run, `-` for a damaged run and `active` for every other run. The `Skipped` column appears when a run skipped timestamps.
 
+The `Scope` column is the last column. It appears when at least one listed run has a slot range or a slot group. A cell holds one token:
+
+- `[<start>,<end>)` for a run with a slot range and no group.
+- `<group>` for a run with a group and no slot range.
+- `<group>:[<start>,<end>)` for a run with both.
+- `-` for a run without a scope.
+
+The command writes a group name as one token. It percent-encodes whitespace and the characters `%`, `:`, `,`, `[`, `]`, `(` and `)` as in a URL. A space becomes `%20`. A group named `-` appears as `%2D`. An empty group appears as `%00`.
+
 === "CLI"
 
     ```bash

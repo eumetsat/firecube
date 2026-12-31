@@ -42,11 +42,21 @@ The state of the earlier run decides what a plain retry meets.
 | Complete, same data | Refused: the store holds entries for the product. | 1 |
 | Failed, with a stored batch | Refused: spans of a failed run exist. | 1 |
 | Failed, with no stored batch | Starts a new run. | 0 if the run succeeds |
-| Started, process killed | Refused: an unfinished run exists. | 1 |
+| Started, process killed | Refused, also after its marker is stale: an unfinished run exists. The refusal names the abandon command. | 1 |
 
 A refusal repeats until the state or the command changes. The options `resume_existing` and `force_reingest` lift the first two refusals. [Re-Running A Product](../output-formats/zarr/rerun.md) states what each option keeps and writes.
 
-The option `force_reingest` lifts the fourth refusal too. The fourth refusal persists under `resume_existing`. An abandon ends a killed run. [The Marker After An Abandon](../staleness.md#the-marker-after-an-abandon) states when the refusal then lifts. [Concurrent Runs](../parallel-writes/concurrent-runs.md) states every case.
+The option `force_reingest` lifts the fourth refusal once the marker of the killed run is stale. Before that, it refuses too. The refusal names the run, the time its marker turns stale and `firecube chunks runs abandon --all-stale`. The fourth refusal persists under `resume_existing` and under a plain retry, also after the marker is stale. It lifts when an abandon ends the run, or when `force_reingest` skips the stale run. A damaged run refuses the retry under every option. [The Marker After An Abandon](../staleness.md#the-marker-after-an-abandon) states when the marker of an abandoned run goes. [Concurrent Runs](../parallel-writes/concurrent-runs.md) states every case.
+
+## Interrupt And Termination
+
+Ctrl-C ends `firecube ingest` with exit 130. SIGTERM ends it with exit 143. In both cases Firecube waits for the batches in flight and for the writes that those batches started. Firecube also waits for the writes of the run start and the output completion. So Ctrl-C on a long batch exits when that batch ends.
+
+Then Firecube records the run as `failed`, releases its claims and removes its marker. A retry with `resume_existing` starts at once.
+
+Firecube does not wait for a write that the hook [`on_batch_success`][firecube.plugin_sdk.BaseIngestor.on_batch_success] makes. It does not wait for a thread that a plugin starts. Such a write can land after the run is `failed` and after a later start is admitted.
+
+A hard kill leaves the run `started`. A scheduler can send a hard kill after its grace period, such as `terminationGracePeriodSeconds` in Kubernetes. The kill ends the wait for the batches in flight. The run then stays `started`, and the stale sweep clears it.
 
 !!! note "Limits"
     [`GenericParquetIngestor`][firecube.plugin_sdk.GenericParquetIngestor] refuses a target that holds an earlier run. The refusal persists under both options. Write the retry to a new target.

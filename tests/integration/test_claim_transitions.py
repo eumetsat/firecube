@@ -21,6 +21,7 @@ The ``claim_env`` tests marked shared are re-collected on S3 by ``test_obstore_c
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import threading
@@ -54,6 +55,7 @@ from firecube.core.storage.binding import StorageBinding
 from firecube.core.storage.uri import StorageUri
 from firecube.ingestor.runtime.zarr import append as append_module
 from firecube.ingestor.runtime.zarr.append import append_time_groups
+from firecube.ingestor.runtime.zarr.strategies.indexed_region import IndexedRegionStrategy
 from firecube.ingestor.runtime.zarr.write_session import ZarrWriteSession
 from firecube.plugin_sdk import (
     DirectZarrIngestor,
@@ -588,6 +590,114 @@ def test_run_loss_of_startup_or_output_claim_records_run_failed(
     else:
         assert "ClaimLostError" in names and statuses == ["failed"]
         assert not (case == "resolved_index" and written), "a batch was admitted after the loss"
+
+
+class FourBatchProbe(IndexedProbe):
+    PRODUCT_NAME = "run_loss_four_batches"
+
+    def discover_source_files(self, ctx: PluginContext) -> list[str]:
+        return ["0", "1", "2", "3"]
+
+
+def run_four_batches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workers: int,
+    on_slot: Callable[[ClaimHandle, bool], None],
+) -> tuple[list[str], list[str], list[bool], list[Any]]:
+    """Run four one-slot DirectZarr batches; ``on_slot(claim, leaving)`` wraps each payload write.
+
+    Returns the exception names, the run statuses, which slots hold payload, and the claims the
+    run recorded as lost.
+    """
+    product, real_write_groups = "output.zarr", IndexedRegionStrategy.write_groups
+
+    def write_groups(self: Any, *args: Any, **kwargs: Any) -> Any:
+        real_slot_claim = kwargs.pop("claim_for_slot")
+
+        @contextlib.contextmanager
+        def slot_claim(group: str, slot: int) -> Iterator[Any]:
+            claim = real_slot_claim(group, slot)
+            with claim as held:
+                on_slot(claim, False)
+                yield held
+                on_slot(claim, True)
+
+        return real_write_groups(self, *args, claim_for_slot=slot_claim, **kwargs)
+
+    monkeypatch.setattr(IndexedRegionStrategy, "write_groups", write_groups)
+    binding = make_test_binding(tmp_path, product=product)
+    host = FourBatchProbe(chunk_manager=ChunkManager(binding=binding, workspace=tmp_path / "cm"))
+    options = {"pipeline_workers": workers, "pipeline_batch_size": 1}
+    execution = ExecutionParams(write_mode="direct")
+    ctx = make_test_context(
+        tmp_path, source=str(tmp_path), product=product, options=options, execution=execution
+    )
+    names = raised_names(lambda: host.run(ctx))
+
+    statuses = sorted(r.status for r in host._chunk_manager.list_runs(product=product))
+    group = cast(Any, zarr.open_group(str(tmp_path / product), mode="r", use_consolidated=False))
+    values = group["G"]["value"][:].tolist()
+    wals = (tmp_path / product / ".firecube").rglob("events-*.jsonl")
+    events = [json.loads(line) for wal in wals for line in wal.read_text().splitlines()]
+    lost = [e["meta"].get("lost_claim") for e in events if e["event_type"] == "run_failed"]
+    return names, statuses, [i < len(values) and values[i] == 10.0 for i in range(4)], lost
+
+
+def test_a_writer_whose_loss_is_detected_writes_at_most_the_batch_in_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lose_and_detect_in_second_batch(claim: ClaimHandle, leaving: bool) -> None:
+        if claim.info.domain.endswith("slot=1") and not leaving:
+            with claim._call_lock:
+                usurp(claim)
+
+    names, statuses, written, lost = run_four_batches(
+        tmp_path, monkeypatch, 1, lose_and_detect_in_second_batch
+    )
+
+    assert written == [True, True, False, False]
+    assert "ClaimLostError" in names and statuses == ["failed"]
+    assert lost == ["output.zarr:zarr_region:G:slot=1"]
+
+
+def test_a_writer_admits_batches_until_its_heartbeat_finds_the_loss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, admissions, gate = [], [], contextlib.ExitStack()
+    lost, detected = threading.Event(), threading.Event()
+    real_admit = ZarrWriteSession.admit_write
+
+    @contextlib.contextmanager
+    def admit_write(self: ZarrWriteSession) -> Iterator[None]:
+        admissions.append(None)
+        if len(admissions) > 1:  # every later batch is admitted only after the claim is lost
+            assert lost.wait(WAIT_S), "the first claim was never lost"
+        with real_admit(self):
+            yield
+
+    def lose_first_claim_detect_after_second_batch(claim: ClaimHandle, leaving: bool) -> None:
+        if not leaving and not first:  # taken over; its automatic heartbeat waits at the gate
+            first.append(claim)
+            gate.enter_context(claim._call_lock)
+            usurp(claim, beat=False)
+            lost.set()
+        elif leaving and claim is first[0]:
+            assert detected.wait(WAIT_S), "the heartbeat never found the loss"
+        elif leaving:  # the second batch has written: the heartbeat runs once, under the gate
+            with gate:
+                assert first[0]._beat() is False and first[0].lost
+            detected.set()
+
+    monkeypatch.setattr(ZarrWriteSession, "admit_write", admit_write)
+    with gate:  # opens the gate on every path, so a failure never leaves a heartbeat blocked
+        names, statuses, written, lost_claims = run_four_batches(
+            tmp_path, monkeypatch, 2, lose_first_claim_detect_after_second_batch
+        )
+
+    assert sum(written) == 2, "the batch after the loss is admitted; the one after detection is not"
+    assert "ClaimLostError" in names and statuses == ["failed"]
+    assert lost_claims == [first[0].info.domain]
 
 
 @pytest.mark.parametrize("fail_batch", [False, True], ids=["final_batch", "failing_batch"])

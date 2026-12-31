@@ -25,8 +25,10 @@ functions raise for no content of a record.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -394,6 +396,38 @@ _KIND_STATES: Final[Mapping[LedgerKind, RunState]] = {
 _SPAN_EFFECT_KINDS: Final = frozenset(
     {LedgerKind.COMPLETE, LedgerKind.MAINTENANCE, LedgerKind.DELETE, LedgerKind.REPLACE}
 )
+_SHA256_HEX: Final = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentDigest:
+    """The length and sha256 of one event segment, as the writer that created it gave them.
+
+    Attributes:
+        size: The length of the segment in bytes.
+        sha256: The sha256 of the segment's bytes, in lowercase hex.
+    """
+
+    size: int
+    sha256: str
+
+    @classmethod
+    def of(cls, data: bytes) -> SegmentDigest:
+        """Return the digest of the bytes `data`."""
+        return cls(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+
+    def document(self) -> dict[str, Any]:
+        """Return the item a ledger entry stores: `{"bytes": <int>, "sha256": "<hex>"}`."""
+        return {"bytes": self.size, "sha256": self.sha256}
+
+    def mismatch(self, data: bytes) -> str | None:
+        """Say how `data` differs from this digest; None when length and digest match."""
+        if len(data) != self.size:
+            return f"it holds {len(data)} bytes, the entry records {self.size}"
+        found = hashlib.sha256(data).hexdigest()
+        if found != self.sha256:
+            return f"its sha256 is {found}, the entry records {self.sha256}"
+        return None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -414,6 +448,8 @@ class LedgerEntry:
         replans: How often the entry was planned again; information only.
         other: Whether those segments hold a keyed record that is neither a run record nor
             a span; None means unknown.
+        segment_digests: The digest of each segment the entry's own writer created, by
+            name; a segment without one is read unchecked.
     """
 
     n: int
@@ -428,6 +464,7 @@ class LedgerEntry:
     segments: tuple[str, ...] = ()
     replans: int = 0
     other: bool | None = None
+    segment_digests: Mapping[str, SegmentDigest] = field(default_factory=dict)
 
     @property
     def state(self) -> RunState | None:
@@ -499,7 +536,35 @@ def parse_ledger_entry(data: bytes, *, n: int) -> LedgerEntry:
         segments=tuple(str(name) for name in names),
         replans=_optional_int(payload.get("replans")) or 0,
         other=payload.get("other") if isinstance(payload.get("other"), bool) else None,
+        segment_digests=_segment_digests(run, n=n),
     )
+
+
+def _segment_digests(run: Mapping[str, Any], *, n: int) -> dict[str, SegmentDigest]:
+    """Parse the `segment_digests` of the `run` object of entry `n`; an absent key holds none.
+
+    Raises:
+        ValueError: The key is not an object, null included, or an item is not a length
+            and a sha256.
+    """
+    if "segment_digests" not in run:
+        return {}
+    value = run["segment_digests"]
+    if not isinstance(value, dict):
+        raise ValueError(f"ledger entry {n} records segment digests that are not an object")
+    found: dict[str, SegmentDigest] = {}
+    for name, item in value.items():
+        size = _optional_int(item.get("bytes")) if isinstance(item, dict) else None
+        digest = item.get("sha256") if isinstance(item, dict) else None
+        if (
+            size is None
+            or size < 0
+            or not isinstance(digest, str)
+            or _SHA256_HEX.fullmatch(digest) is None
+        ):
+            raise ValueError(f"ledger entry {n} records a malformed digest of segment {name}")
+        found[str(name)] = SegmentDigest(size=size, sha256=digest)
+    return found
 
 
 def first_terminal_entries(
@@ -529,10 +594,11 @@ def ledger_run_state(
 ) -> RunState:
     """Return the state of a run of the ledger layout, its `run.json` judged as `record`.
 
-    The winning terminal entry of the attempt that `run.json` names decides; without one,
-    `run.json` decides, except that a recorded completion without an entry is no completion.
-    A damaged `run.json` takes the newest winning entry of the run. A record that names no
-    attempt was written before the ledger, and `run.json` decides.
+    The winning terminal entry of the attempt that `run.json` names decides. When `run.json`
+    records that attempt as failed without a winning entry, the run's newest winning entry
+    decides; a damaged `run.json` takes it too. Without a deciding entry, `run.json` decides,
+    except that a recorded completion without an entry is no completion. A record that names
+    no attempt was written before the ledger, and `run.json` decides.
     """
     if not isinstance(attempt, str) and not record.is_damaged:
         return record.state
@@ -553,16 +619,37 @@ def deciding_entry(
 ) -> LedgerEntry | None:
     """Return the winning ledger entry that numbers the run, or None when none does.
 
-    It is the entry of the attempt `run.json` names, or the run's newest for a damaged
-    `run.json`. For a record without an attempt it is the entry the upgrade numbered.
+    It is the winning entry of the attempt that `run.json` names. A damaged `run.json` takes
+    the run's newest winning entry, and so does a failed attempt without a winning entry (see
+    `defers_to_the_run`). For a record without an attempt it is the entry the upgrade numbered.
     """
     if record.is_damaged:
-        own = [entry for (rid, _), entry in winners.items() if rid == run_id]
-        newest = max(own, key=lambda entry: entry.n) if own else None
-        return newest if newest is not None and newest.state is not None else None
+        return newest_winner(winners, run_id=run_id)
     key = attempt if isinstance(attempt, str) else None
     found = winners.get((run_id, key))
-    return found if found is not None and found.state is not None else None
+    if found is not None and found.state is not None:
+        return found
+    if defers_to_the_run(record, attempt, has_own_winner=found is not None):
+        return newest_winner(winners, run_id=run_id)
+    return None
+
+
+def defers_to_the_run(record: RunRecord, attempt: object, *, has_own_winner: bool) -> bool:
+    """Tell whether the newest winning entry of the run decides instead of this record.
+
+    It does when `run.json` records its attempt as failed and that attempt has no winning
+    entry. Only a refusal before the first payload write and a failed archive restore end so.
+    """
+    return isinstance(attempt, str) and record.state is RunState.FAILED and not has_own_winner
+
+
+def newest_winner(
+    winners: Mapping[tuple[str, str | None], LedgerEntry], *, run_id: str
+) -> LedgerEntry | None:
+    """Return the winning terminal entry of `run_id` with the highest number, or None."""
+    own = [entry for (rid, _), entry in winners.items() if rid == run_id]
+    newest = max(own, key=lambda entry: entry.n) if own else None
+    return newest if newest is not None and newest.state is not None else None
 
 
 def _optional_int(value: object) -> int | None:

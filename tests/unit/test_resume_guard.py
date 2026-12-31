@@ -29,7 +29,9 @@ now exercised end-to-end against a real WAL.
 
 from __future__ import annotations
 
+import json
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,6 +43,7 @@ from firecube.core.controlplane import ChunkManager, SpanCoverage
 from firecube.ingestor.errors import ResumeConflictError
 from firecube.ingestor.runtime.resume_guard import ResumeGuard
 from tests.helpers.cli_hints import run_hint
+from tests.helpers.runs import damage_run, run_dir_of, write_intact_run
 from tests.helpers.storage import make_test_binding
 
 pytestmark = pytest.mark.unit
@@ -93,6 +96,19 @@ def _record_running_run(manager: ChunkManager, *, run_id: str) -> None:
         size=0,
         meta={"plugin": _PLUGIN},
     )
+
+
+def _age_marker(root: Path, run_id: str) -> None:
+    """Make the writer of ``run_id`` look dead: its attempt marker's heartbeat is an hour old."""
+    markers = list(root.rglob(f"attempts/{run_id}~*.json"))
+    assert markers, f"run {run_id} has no attempt marker under {root}"
+    for marker in markers:
+        marker.write_text(
+            json.dumps(
+                {**json.loads(marker.read_text(encoding="utf-8")), "hb": time.time() - 3600}
+            ),
+            encoding="utf-8",
+        )
 
 
 def _record_span_run(
@@ -195,12 +211,41 @@ def test_resume_existing_does_not_bypass_non_terminal_run(tmp_path: Path) -> Non
         guard.enforce(ctx=_GuardCtx(options={"resume_existing": True}), product=_PRODUCT)
 
 
-def test_force_reingest_bypasses_non_terminal_run(tmp_path: Path) -> None:
+def test_force_reingest_is_refused_beside_a_damaged_run(tmp_path: Path) -> None:
+    """A damaged run's scope is unreadable and owns everything, so force_reingest does not skip it."""
+    write_intact_run(tmp_path / _PRODUCT, label=_PRODUCT, run_id="run-broken", status="started")
+    _age_marker(tmp_path, "run-broken")
+    damage_run(run_dir_of(tmp_path / _PRODUCT, "run-broken"), "run_json_status_unknown")
+    guard = _make_guard(_fresh_manager(tmp_path))
+
+    with pytest.raises(ResumeConflictError, match="run-broken") as excinfo:
+        guard.enforce(ctx=_GuardCtx(force_reingest=True), product=_PRODUCT)
+
+    assert "damaged" in str(excinfo.value)
+
+
+def test_force_reingest_is_refused_beside_a_live_run_and_admitted_once_its_marker_is_stale(
+    tmp_path: Path,
+) -> None:
     manager = _fresh_manager(tmp_path)
-    _record_running_run(manager, run_id="run-alive")
+    _record_running_run(manager, run_id="run-a")
     guard = _make_guard(manager)
 
-    guard.enforce(ctx=_GuardCtx(force_reingest=True), product=_PRODUCT)
+    with pytest.raises(ResumeConflictError) as excinfo:
+        guard.enforce(ctx=_GuardCtx(force_reingest=True), product=_PRODUCT)
+
+    root = manager.get_product_root(_PRODUCT)
+    assert "run-a" in str(excinfo.value)
+    assert f"firecube chunks runs abandon --target {root} --all-stale" in render(excinfo.value)
+
+    # Closing the seeding manager stops its heartbeat, so nothing renews the aged marker.
+    manager.close()
+    _age_marker(tmp_path, "run-a")
+    reader = _fresh_manager(tmp_path)
+    try:
+        _make_guard(reader).enforce(ctx=_GuardCtx(force_reingest=True), product=_PRODUCT)
+    finally:
+        reader.close()
 
 
 def test_fresh_product_proceeds(tmp_path: Path) -> None:

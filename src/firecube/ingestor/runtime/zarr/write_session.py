@@ -109,6 +109,23 @@ if TYPE_CHECKING:
     from firecube.core.storage.uri import StorageUri
 
 
+def _merged(ranges: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return the half-open `ranges` sorted, with overlapping and touching ones joined."""
+    joined: list[tuple[int, int]] = []
+    for first, stop in sorted(ranges):
+        if joined and first <= joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], stop))
+        else:
+            joined.append((first, stop))
+    return joined
+
+
+def _inside(ranges: Sequence[tuple[int, int]], start: int, end: int) -> bool:
+    """Tell whether one of the merged, sorted `ranges` holds all of `[start, end)`."""
+    at = bisect.bisect_right(ranges, start, key=lambda found: found[0]) - 1
+    return at >= 0 and ranges[at][0] <= start and end <= ranges[at][1]
+
+
 def _target_array_document(store: Any, path: str) -> dict[str, Any] | None:
     """The target's ``<path>/zarr.json`` as a dict; ``None`` when it holds no array document."""
     stored = sync(store.get(f"{path}/zarr.json", prototype=default_buffer_prototype()))
@@ -313,7 +330,8 @@ class ZarrWriteSession:
         workspace_uri: str | None = None,
         open_final_store: Callable[[], tuple[str, Any]] | None = None,
         claim_latch: ClaimLossLatch | None = None,
-        written_slots: Mapping[str, Sequence[tuple[int, int]]] | None = None,
+        written_slots: Callable[[str, int, int], Sequence[tuple[int, int]]] | None = None,
+        all_written_slots: Callable[[], Mapping[str, Sequence[tuple[int, int]]]] | None = None,
         open_final_filesystem: Callable[[], tuple[StorageUri, Any] | None] | None = None,
         write_empty_chunks: bool = False,
     ) -> None:
@@ -327,8 +345,14 @@ class ZarrWriteSession:
 
         ``claim_latch`` is the run's claim loss latch; without it the session makes its own.
 
-        ``written_slots`` maps each group to the merged half-open slot ranges complete runs
-        wrote. A resume skips those slots; ``None`` skips none.
+        ``written_slots(group, start, end)`` returns the merged half-open slot ranges of
+        ``group`` that complete runs wrote, at least those inside ``[start, end)``. A resume
+        passes it and skips those slots; ``None`` skips none. The session asks for the range
+        of each batch, from the thread of that batch, and keeps the answers; concurrent
+        batches that ask the same range may each ask once.
+
+        ``all_written_slots()`` returns those ranges for every group, without a range. The
+        session calls it once, only for a batch whose slot cannot be placed in a range.
 
         ``open_final_filesystem`` returns the target product root and its storage
         filesystem, or ``None`` when no output storage is bound. A staged run
@@ -366,12 +390,15 @@ class ZarrWriteSession:
         self._written_units: dict[str, dict[str, set[Unit]]] = {}
         self._absent_units: dict[str, dict[str, set[Unit]]] = {}
         self._seeded_coordinates: dict[str, set[str]] = {}
-        # Read-only after construction: ranges by group, sorted, for the bisect of slot_written.
-        self._written_slots: dict[str, tuple[tuple[int, int], ...]] = {
-            group: tuple(sorted((int(start), int(end)) for start, end in ranges))
-            for group, ranges in (written_slots or {}).items()
-            if ranges
-        }
+        self._written_slots_of = written_slots
+        self._all_written_slots_of = all_written_slots
+        # Per group, merged and sorted: the ranges asked about, and the written ranges found in
+        # them. A leaf lock: held for a dict access only, never across a lookup, a claim or
+        # another lock.
+        self._loaded_slots: dict[str, list[tuple[int, int]]] = {}
+        self._written_slots: dict[str, list[tuple[int, int]]] = {}
+        self._holds_written_slots: bool | None = None
+        self._written_slots_lock = threading.Lock()
         # Store-wide, so seeding may write the workspace root document too.
         self._seeding_authority = (
             MetadataAuthority.process_local(RegionZarrWriter(workspace_uri).metadata_scope())
@@ -396,16 +423,53 @@ class ZarrWriteSession:
 
     @property
     def skips_written_slots(self) -> bool:
-        """True when this run skips slots, because a complete run wrote some."""
-        return bool(self._written_slots)
+        """True when this run is a resume that skips the slots complete runs wrote."""
+        return self._written_slots_of is not None
+
+    def holds_written_slots(self) -> bool:
+        """Tell whether complete runs wrote any slot of any group; the first call reads them all.
+
+        A resume asks this only for a batch whose slot cannot be placed in a range, which is
+        rare. The answer is read once without a range and kept.
+        """
+        with self._written_slots_lock:
+            known = self._holds_written_slots
+        if known is None:
+            lookup = self._all_written_slots_of
+            found = {} if lookup is None else lookup()
+            known = any(len(ranges) > 0 for ranges in found.values())
+            with self._written_slots_lock:
+                self._holds_written_slots = known
+        return known
+
+    def load_written_slots(self, group: str, start: int, end: int) -> None:
+        """Read which slots of `group` in `[start, end)` complete runs wrote.
+
+        A range already inside the loaded ones is not read again. Two threads that miss the
+        same range may both read it; the answers agree and the second is merged in. The read
+        happens outside every lock of the session.
+        """
+        with self._written_slots_lock:
+            if _inside(self._loaded_slots.get(group, ()), start, end):
+                return
+        lookup = self._written_slots_of
+        found = () if lookup is None else lookup(group, start, end)
+        ranges = [(int(first), int(stop)) for first, stop in found]
+        with self._written_slots_lock:
+            self._loaded_slots[group] = _merged([*self._loaded_slots.get(group, ()), (start, end)])
+            self._written_slots[group] = _merged([*self._written_slots.get(group, ()), *ranges])
 
     def slot_written(self, group: str, slot: int) -> bool:
-        """Tell whether a complete run wrote `slot` of `group`, so this resume skips it. No I/O."""
-        ranges = self._written_slots.get(group)
-        if not ranges:
-            return False
-        at = bisect.bisect_right(ranges, slot, key=lambda found: found[0]) - 1
-        return at >= 0 and ranges[at][0] <= slot < ranges[at][1]
+        """Tell whether a complete run wrote `slot` of `group`, so this resume skips it.
+
+        Reads the control plane when no loaded range of `group` holds `slot`.
+        """
+        with self._written_slots_lock:
+            loaded = _inside(self._loaded_slots.get(group, ()), slot, slot + 1)
+        if not loaded:
+            self.load_written_slots(group, slot, slot + 1)
+        with self._written_slots_lock:
+            return _inside(self._written_slots.get(group, ()), slot, slot + 1)
 
     @contextlib.contextmanager
     def admit_write(self) -> Iterator[None]:

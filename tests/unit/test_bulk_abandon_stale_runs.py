@@ -32,6 +32,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from contextlib import ExitStack
@@ -41,6 +42,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from firecube.cli._recovery import render
 from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
@@ -50,6 +52,8 @@ from firecube.core.controlplane.types import (
 )
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.storage.uri import StorageUri
+from firecube.ingestor.errors import ResumeConflictError
+from firecube.ingestor.runtime.resume_guard import ResumeGuard
 from tests.helpers.ledger import attempt_markers, ledger_entries
 from tests.helpers.maintenance import hold_exclusive_maintenance
 from tests.helpers.runs import write_intact_run
@@ -1324,3 +1328,84 @@ def test_sweep_live_restart_does_not_report_a_run_live_under_a_newer_attempt(
         second.close()
     assert run_kinds() == ["abandon", "complete"]
     assert _run_status(tmp_path, "r") == "complete"
+
+
+def _guard_refusal(manager: ChunkManager) -> str:
+    """The text with which the resume guard refuses a new ingest of the product."""
+    guard = ResumeGuard(
+        plugin_name="t", chunk_manager=manager, log=logging.getLogger(), slice_meta_keys=()
+    )
+    with pytest.raises(ResumeConflictError) as raised:
+        guard._check_non_terminal_runs(product=_P, force_reingest=False)
+    return render(raised.value)
+
+
+def test_guard_refuses_a_restarted_run_with_its_own_refusal_not_the_sweep_of_an_abandoned_one(
+    tmp_path: Path,
+) -> None:
+    """The restart abandons the old attempt, whose marker holds a winning token; the fresh one has none.
+
+    The run is live under the fresh attempt, so the refusal is the one for an unfinished run and
+    does not tell the operator to sweep it as if it were abandoned.
+    """
+    common: dict[str, Any] = {"product": _P, "run_id": "r", "output_path": "file:///tmp/x"}
+    common |= {"output_format": "zarr", "size": 1, "meta": {}}
+    first, second = _manager(tmp_path), _manager(tmp_path)
+    try:
+        first.record_run_started(**common)
+        second.record_run_started(**common)
+        assert [m["tomb"] for m in attempt_markers(tmp_path / _P)].count(True) == 1
+
+        assert second.marked_attempt(product=_P, run_id="r") is None
+        text = _guard_refusal(second)
+
+        assert "Non-terminal" in text
+        assert "abandoned as ledger entry" not in text and "--all-stale" not in text
+        second.record_run_terminal(**common, status="complete")
+    finally:
+        first.close()
+        second.close()
+    assert _run_status(tmp_path, "r") == "complete"
+
+
+@pytest.mark.parametrize("token_entry", ["won_abandon", "lost_completion"])
+def test_marked_attempt_names_the_entry_that_won_the_attempt_not_one_that_lost_it(
+    tmp_path: Path, token_entry: str
+) -> None:
+    """A marker token found in the ledger names the sweep only when its entry decided the attempt.
+
+    The attempt was abandoned as entry 1. When the marker's token is that abandon, the guard
+    names it. When the token belongs to a completion that the same attempt wrote after the
+    abandon (entry 2), that completion lost, so nothing names the run complete or abandoned
+    and the guard keeps its refusal for an unfinished run.
+    """
+    manager = _manager(tmp_path)
+    store = tmp_path / _P
+    common: dict[str, Any] = {"product": _P, "run_id": "r", "output_path": str(store)}
+    common |= {"output_format": "zarr", "size": 1, "meta": {}}
+    try:
+        manager.record_run_started(**common)
+        manager.abandon_run(product=_P, run_id="r", reason="gone")
+        (abandon,) = ledger_entries(store)
+        token = abandon["op"]
+        if token_entry == "lost_completion":
+            token = f"complete:{abandon['attempt']}"
+            late = {**abandon, "kind": "complete", "n": 2, "op": token}
+            manager.repo.ledger(_P).append(late, first=2)
+        (marker,) = (store / ".firecube/attempts").glob("r~*.json")
+        document = json.loads(marker.read_text(encoding="utf-8"))
+        marker.write_text(json.dumps({**document, "op": token, "seen": 0}), encoding="utf-8")
+
+        marked = manager.marked_attempt(product=_P, run_id="r")
+        text = _guard_refusal(manager)
+    finally:
+        manager.close()
+
+    if token_entry == "won_abandon":
+        assert marked is not None and (marked.state, marked.entry) == ("abandoned", 1)
+        assert "abandoned as ledger entry 1" in text
+        assert "chunks runs abandon" in text and "--all-stale" in text
+    else:
+        assert marked is None
+        assert "Non-terminal" in text
+        assert "ledger entry" not in text and "--all-stale" not in text

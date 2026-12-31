@@ -34,12 +34,13 @@ import re
 import shlex
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import CliRunner, Result
 
 from firecube.cli.main import cli
-from firecube.core.controlplane import ChunkManager
+from firecube.core.controlplane import ChunkManager, SpanCoverage
 from tests.helpers.runs import (
     DAMAGE_CASES,
     RUN_JSON_DAMAGE_CASES,
@@ -165,10 +166,12 @@ def test_runs_list_shows_a_damaged_run_as_damaged(tmp_path: Path, case: str) -> 
 
 @pytest.mark.parametrize("with_checkpoint", [False, True], ids=["no_checkpoint", "checkpoint"])
 @pytest.mark.parametrize("run_json_bytes", [b"", b"{"], ids=["zero_bytes", "open_brace"])
-def test_runs_list_shows_the_damage_reason_of_a_complete_run_and_status_damaged_matches_it(
+def test_status_damaged_shows_the_damage_of_a_complete_run_record(
     tmp_path: Path, run_json_bytes: bytes, with_checkpoint: bool
 ) -> None:
-    """The ledger entry keeps the run ``complete``; the damaged ``run.json`` is shown beside it."""
+    """The ledger entry keeps the run ``complete``. The default listing reads the summary of the
+    run and lists it as complete with no damage line; ``--status damaged`` reads every
+    ``run.json`` and shows the damage and its reason."""
     assert _ingest(tmp_path).exit_code == 0
     store = tmp_path / "t.zarr"
     run_dir = write_intact_run(store, label=LABEL, run_id=RUN_ID)
@@ -193,14 +196,117 @@ def test_runs_list_shows_the_damage_reason_of_a_complete_run_and_status_damaged_
     assert listed.exit_code == 0, (listed.exit_code, listed.output)
     (row,) = [r for r in json.loads(listed.stdout) if r["run_id"] == RUN_ID]
     assert row["status"] == "complete", row
-    assert row["error"], f"the damaged run.json of a complete run shows no reason: {row}"
+    assert not row["error"], f"the default JSON listing shows the damage of a complete run: {row}"
     table = _invoke("chunks", "runs", "list", *target).output.splitlines()
-    (at,) = [i for i, line in enumerate(table) if line.startswith(RUN_ID)]
-    reason_line = table[at + 1].strip() if at + 1 < len(table) else ""
-    assert reason_line.startswith("damaged:"), f"no damage reason under the run row: {table}"
+    assert any(line.startswith(RUN_ID) and "complete" in line for line in table), table
+    assert not [line for line in table if line.strip().startswith("damaged:")], (
+        f"the default listing shows the damage of a complete run: {table}"
+    )
     only_damaged = _invoke("chunks", "runs", "list", *target, "--status", "damaged", "-f", "json")
     assert only_damaged.exit_code == 0, (only_damaged.exit_code, only_damaged.output)
-    assert [r["run_id"] for r in json.loads(only_damaged.stdout)] == [RUN_ID]
+    (damaged,) = json.loads(only_damaged.stdout)
+    assert damaged["run_id"] == RUN_ID, damaged
+    assert damaged["error"], f"--status damaged shows no reason for the damaged run.json: {damaged}"
+    damaged_table = _invoke("chunks", "runs", "list", *target, "--status", "damaged").output
+    lines = damaged_table.splitlines()
+    (at,) = [i for i, line in enumerate(lines) if line.startswith(RUN_ID)]
+    assert lines[at + 1].strip().startswith("damaged:"), damaged_table
+
+
+def test_runs_list_from_the_checkpoint_prints_what_the_run_records_say(
+    tmp_path: Path, subtests: Any
+) -> None:
+    """Runs in every state are recorded before and after a checkpoint. The table and the JSON of
+    the listing hold, for each run, what its ``run.json`` holds."""
+    assert _ingest(tmp_path).exit_code == 0
+    store = tmp_path / "t.zarr"
+    manager = ChunkManager(
+        binding=make_test_binding(store.parent, product=store.name, label=LABEL),
+        workspace=tmp_path / "records-workspace",
+    )
+
+    def record(run_id: str, end: str, *, slots: tuple[int, int], group: str, skipped: int) -> None:
+        run = {
+            "product": LABEL,
+            "run_id": run_id,
+            "output_path": str(store),
+            "output_format": "zarr",
+            "size": 0,
+        }
+        manager.record_run_started(**run, meta={"plugin": "p"}, slot_range=slots, slot_group=group)
+        for part in range(2):  # two spans: a run with more than one part and more events
+            manager.record_span(
+                LABEL, run_id, f"{run_id}-{part}", group, "active",
+                coverage=SpanCoverage(
+                    group=group, arrays=[f"{group}/x"], time_index_ranges=[[part, part + 1]],
+                    time_min="2024-01-01T00:00:00Z", time_max="2024-01-01T01:00:00Z",
+                ),
+                meta={"plugin": "p", "group": group},
+            )  # fmt: skip
+        if end in ("complete", "failed"):
+            manager.record_run_terminal(
+                **run, meta={"plugin": "p", "timestamps_skipped": skipped}, status=end,
+                error="disk full" if end == "failed" else None, slot_range=slots, slot_group=group,
+            )  # fmt: skip
+        elif end == "abandoned":
+            manager.abandon_run(product=LABEL, run_id=run_id, reason="operator stopped it")
+
+    try:
+        record("before-complete", "complete", slots=(0, 10), group="g0", skipped=3)
+        record("before-failed", "failed", slots=(10, 20), group="g1", skipped=0)
+        record("before-abandoned", "abandoned", slots=(20, 30), group="g2", skipped=0)
+        manager.write_checkpoint(LABEL)  # refused while a run is started, so none is before it
+        record("after-complete", "complete", slots=(40, 50), group="g4", skipped=7)
+        record("after-failed", "failed", slots=(50, 60), group="g5", skipped=0)
+        record("after-abandoned", "abandoned", slots=(60, 70), group="g6", skipped=0)
+        record("after-started", "started", slots=(70, 80), group="g7", skipped=0)
+    finally:
+        manager.close()
+    held = {
+        path.parent.name: json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((store / ".firecube" / "runs").glob("*/run.json"))
+    }
+    target = ("--target", store.as_uri())
+
+    listed = _invoke("chunks", "runs", "list", *target, "-f", "json")
+
+    assert listed.exit_code == 0, (listed.exit_code, listed.output)
+    rows = {row["run_id"]: row for row in json.loads(listed.stdout)}
+    assert set(rows) == set(held), sorted(set(rows) ^ set(held))
+    for run_id, doc in held.items():
+        with subtests.test(msg=f"json {run_id}"):
+            if doc["status"] == "started":
+                # The listing gives a started run the heartbeat of its attempt marker as updated_at.
+                assert rows[run_id]["updated_at"] >= doc["started_at"], run_id
+            expected = {
+                "status": doc["status"],
+                "started_at": doc["started_at"],
+                **({} if doc["status"] == "started" else {"updated_at": doc["updated_at"]}),
+                "completed_at": doc.get("completed_at"),
+                "events": doc["events"],
+                "parts": doc["parts"],
+                "slot_range": doc.get("slot_range"),
+                "slot_group": doc.get("slot_group"),
+                "timestamps_skipped": doc.get("timestamps_skipped", 0),
+                "error": doc.get("error"),
+            }
+            assert {key: rows[run_id][key] for key in expected} == expected, run_id
+    table = _invoke("chunks", "runs", "list", *target).output.splitlines()
+    printed = {line.split()[0]: line.split() for line in table[2:] if not line.startswith(" ")}
+    assert set(printed) == set(held), sorted(set(printed) ^ set(held))
+    for run_id, doc in held.items():
+        with subtests.test(msg=f"table {run_id}"):
+            _, status, state, parts, events, skipped, scope = printed[run_id]
+            assert (status, parts, events, skipped) == (
+                doc["status"], str(doc["parts"]), str(doc["events"]), str(doc.get("timestamps_skipped", 0))
+            ), run_id  # fmt: skip
+            assert state == "active", (run_id, state)
+            if doc.get("slot_range") is None and doc.get("slot_group") is None:
+                assert scope == "-", (run_id, scope)  # the run of the first ingest has no scope
+            else:
+                start, end = doc["slot_range"]
+                assert scope == f"{doc['slot_group']}:[{start},{end})", (run_id, scope)
+    assert not [line for line in table if line.strip().startswith("damaged:")], table
 
 
 @pytest.mark.parametrize(
@@ -520,6 +626,119 @@ def test_plain_append_refuses_a_damaged_segment_of_a_complete_run_and_leaves_the
         if p.is_file() and ".firecube" not in p.relative_to(store).parts
     }
     assert after == payload, "the refused append changed the payload"
+
+
+def test_resume_refuses_a_damaged_tail_segment_beyond_the_checkpoint_and_leaves_the_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resume asks for the slots of its own range only, yet a damaged segment of a run recorded
+    after the checkpoint is refused even when that run's slots lie outside the range."""
+    from firecube.ingestor.registry.loader import discover_ingestors
+
+    store = tmp_path / "t.zarr"
+    runs_dir = store / ".firecube" / "runs"
+    plugin = discover_ingestors()[PLUGIN]
+
+    def ingest_slots(slots: list[int], *extra: str) -> Result:
+        monkeypatch.setattr(plugin, "discover_source_files", lambda self, ctx: slots)
+        return _ingest(tmp_path, *extra)
+
+    assert ingest_slots([0]).exit_code == 0
+    manager = ChunkManager(
+        binding=make_test_binding(store.parent, product=store.name, label=LABEL),
+        workspace=tmp_path / "checkpoint-workspace",
+    )
+    try:
+        manager.write_checkpoint(LABEL)
+    finally:
+        manager.close()
+    before_tail = set(runs_dir.iterdir())
+    assert ingest_slots([100, 101], "--option", "resume_existing=true").exit_code == 0
+    (tail_run,) = set(runs_dir.iterdir()) - before_tail
+    segment = sorted(tail_run.glob("events-*.jsonl"))[-1]
+    with segment.open("a", encoding="utf-8") as handle:
+        handle.write("this line is not an event\n")
+    payload = {
+        p: p.read_bytes()
+        for p in sorted(store.rglob("*"))
+        if p.is_file() and ".firecube" not in p.relative_to(store).parts
+    }
+
+    result = ingest_slots([10], "--option", "resume_existing=true")
+
+    assert result.exit_code == 1, (result.exit_code, result.output)
+    assert "ControlPlaneCorruptionError" in result.output, result.output
+    assert "chunks runs abandon" in result.output, result.output
+    after = {
+        p: p.read_bytes()
+        for p in sorted(store.rglob("*"))
+        if p.is_file() and ".firecube" not in p.relative_to(store).parts
+    }
+    assert after == payload, "the refused resume changed the payload"
+
+
+@pytest.mark.parametrize(
+    "void_kind", ["second_terminal_entry", "completion_past_the_ledger_window"]
+)
+def test_ranged_coverage_ignores_a_void_tail_entry_that_names_a_damaged_segment(
+    tmp_path: Path, void_kind: str
+) -> None:
+    """A ledger entry after the checkpoint that never took effect (a second terminal entry of an
+    attempt, or a completion created more than the ledger window after its ``seen``) adds no
+    span, so its segments are not read. The ranged question answers as the whole-product
+    question does on the same store."""
+    product = "store.zarr"
+
+    def completed_run(manager: ChunkManager, run_id: str, first: int) -> None:
+        run = {
+            "product": product,
+            "run_id": run_id,
+            "output_path": "file:///tmp/x",
+            "output_format": "zarr",
+            "size": 1,
+            "meta": {"plugin": "t"},
+        }
+        manager.record_run_started(**run)
+        manager.record_span(
+            product, run_id, "b", "g", "active",
+            coverage=SpanCoverage(
+                group="g", arrays=["g/v"], time_index_ranges=[[first, first + 9]],
+                time_min="2024-01-01T00:00:00", time_max="2024-01-02T00:00:00",
+            ),
+            meta={"plugin": "t", "group": "g"},
+        )  # fmt: skip
+        manager.record_run_terminal(**run, status="complete")
+
+    binding = make_test_binding(tmp_path, product=product)
+    manager = ChunkManager(binding=binding, workspace=tmp_path)
+    try:
+        for index in range(10):
+            completed_run(manager, f"r{index}", index * 10)
+        manager.write_checkpoint(product)
+        completed_run(manager, "r10", 100)
+    finally:
+        manager.close()
+    ledger = tmp_path / product / ".firecube" / "ledger"
+    last = sorted(ledger.glob("*/*.json"))[-1]
+    entry = json.loads(last.read_text(encoding="utf-8"))
+    void = {**entry, "n": entry["n"] + 1, "op": "void-terminal-entry"}
+    if void_kind == "completion_past_the_ledger_window":
+        void.update(attempt="f" * 32, seen=void["n"] - 1001)
+    segment = f"events-{void['attempt']}-99999.jsonl"
+    void["run"] = {**void["run"], "segments": [segment], "segment_digests": {}}
+    run_dir = tmp_path / product / ".firecube" / "runs" / entry["run_id"]
+    (run_dir / segment).write_bytes(b"not-json\n")
+    (last.parent / f"{void['n']:020d}.json").write_text(json.dumps(void), encoding="utf-8")
+    manager = ChunkManager(binding=binding, workspace=tmp_path)
+    try:
+        whole = manager.slot_coverage(product=product, group="g")
+
+        ranged = manager.slot_coverage(product=product, group="g", slot_range=(100, 110))
+
+        assert whole == {"g": ((0, 110),)}
+        assert ranged == {"g": ((100, 110),)}
+    finally:
+        manager.close()
 
 
 @pytest.mark.parametrize("recorded_run_id", ["other-run", None])

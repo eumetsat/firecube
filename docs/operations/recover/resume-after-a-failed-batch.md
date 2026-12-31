@@ -98,7 +98,7 @@ List the runs. The new run has the status `complete`. The column `Skipped` count
 |---|---|---|
 | The ingest refuses with `A plain re-run is refused while spans from a failed run exist.` (exit 1) | The command has neither `resume_existing` nor `force_reingest`. | Add `--option resume_existing=true`. |
 | The new run ends `failed` again | A source file still holds the error, or a new error occurred. | Read the error. Fix the cause. Run step 2 again. |
-| The ingest refuses with `Non-terminal run(s) … exist for product` | A `started` or `damaged` run blocks the product. | See [Abandon A Stuck Run](abandon-a-stuck-run.md) or [Abandon A Damaged Run](abandon-a-damaged-run.md). |
+| The ingest refuses with `Non-terminal run(s) … exist for product` | A `started` or `damaged` run blocks the product. A `started` run blocks `resume_existing` and a plain retry, also when its marker is stale. `force_reingest` skips it once the marker is stale. A `damaged` run blocks every option. | See [Abandon A Stuck Run](abandon-a-stuck-run.md) or [Abandon A Damaged Run](abandon-a-damaged-run.md). |
 
 ## What's Next
 

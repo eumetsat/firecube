@@ -27,6 +27,7 @@ Each mechanism has a specific purpose. Use the right one, and always supply a re
 - **Hardware-specific**: requires GPU, specific CPU features, or a particular filesystem.
 - **External service unavailable**: live S3 or network endpoint not reachable in the current environment.
 - **Operator opt-in to an external endpoint**: `FIRECUBE_OBJSTORE_URL` names the endpoint the operator chose. A test that needs that endpoint skips when the variable is unset, for example `test_remote_open_time` in `tests/integration/test_open_time_default_reader.py`. When the variable is set, `tests/conftest.py` leaves `AWS_ENDPOINT_URL` untouched, and `test_suite_runs_with_a_dead_ambient_aws_endpoint` skips because it asserts the dead endpoint.
+- **Operator opt-in to recording golden results**: `FIRECUBE_RECAPTURE_GOLDEN=<commit>` records the expected results of `tests/integration/test_run_record_backward_compat.py`. The tree must have a `src/` equal to that commit. A run without the variable skips the recording test. A run with the variable skips the comparison tests.
 
 **Missing optional Python packages is NOT a legitimate skip reason.** Install them via `uv sync --extra test` and run with `--strict-deps` in CI. A silent skip on a missing dep is a hidden regression.
 

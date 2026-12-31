@@ -103,7 +103,7 @@ Plan again. The plan leaves out the range that the worker wrote.
 |---|---|---|
 | `cannot emit executable slots` | A recorded run holds coverage that blocks a range. | Inspect the run that recorded the coverage. Delete a span only when no worker is active. |
 | Coverage cannot be read. | The storage, the credentials or the control plane failed. | Fix the failure. Do not use `--no-resume` as a shortcut. |
-| An overlapping range is active. | Another worker holds a run on the range. | Wait for the worker. |
+| An overlapping range is active. | Another worker holds a run on the range. | Wait for the worker. `resume_existing` and `force_reingest` do not admit a range beside a live run. |
 | The process of an overlapping run no longer exists. | A kill left the run in the status `started`. | Run `firecube chunks runs abandon --target <product-uri> --run-id <id> --reason <text> --yes-i-really-mean-it`. Run it only when the process is gone. |
 
 ### Refusals Of A Worker

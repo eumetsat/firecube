@@ -21,6 +21,8 @@ from collections.abc import Callable
 from firecube.core.controlplane.types import RUNS_DIRNAME
 from firecube.core.storage.uri import StorageUri
 
+RUN_JSON_NAME = "run.json"
+
 
 def _validate_run_id(run_id: str) -> str:
     candidate = str(run_id)
@@ -32,6 +34,8 @@ def _validate_run_id(run_id: str) -> str:
         raise ValueError("run_id must be a single path segment")
     if any(segment in {".", ".."} for segment in segments):
         raise ValueError("run_id must not contain path traversal segments")
+    if RUN_JSON_NAME in segments:
+        raise ValueError(f"run_id must not contain a path segment named {RUN_JSON_NAME!r}")
     return candidate
 
 
@@ -42,8 +46,10 @@ def run_dir_for(
 ) -> tuple[StorageUri, str]:
     """Return the run directory and run URI for ``product`` and ``run_id``.
 
-    The derivation is pure. It performs no filesystem I/O. ``run_id`` must be a
-    single path segment, so ``/``, ``.`` and ``..`` path components are rejected.
+    The derivation is pure. It performs no filesystem I/O. ``run_id`` may hold several
+    ``/``-separated segments. It raises ``ValueError`` for an empty ``run_id``, an empty
+    segment, a ``.`` or ``..`` segment, and a segment named ``run.json``, which collides
+    with the run record.
     """
 
     control_path, control_uri = resolver(product)

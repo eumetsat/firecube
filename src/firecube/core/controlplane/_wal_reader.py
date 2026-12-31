@@ -30,6 +30,10 @@ Torn tail recovery:
   - A torn tail in a non-terminal segment with valid later segments is acceptable
     only if all later events are terminal (run_completed/failed/abandoned).
 
+Frozen segments:
+  - A ledger entry records the length and sha256 of each segment its writer created.
+    A segment whose bytes differ is damage, whatever its lines parse to.
+
 Thread safety:
   - All read operations are safe for concurrent use (no mutable state modified).
   - Multiple WalReader instances can read the same product simultaneously.
@@ -47,6 +51,7 @@ from firecube.core.controlplane._run_state import (
     RunRecord,
     RunSegmentJudge,
     RunState,
+    SegmentDigest,
     SegmentParse,
     classify_run_json,
     is_terminal_status,
@@ -587,11 +592,13 @@ class WalReader:
         run_id: str,
         allow_torn_tail: bool,
         by_key: bool = False,
+        digest: SegmentDigest | None = None,
     ) -> SegmentParse:
         """Read one segment's bytes and parse them; a read error raises ControlPlaneCorruptionError.
 
         Bytes that do not decode are segment damage, judged by `parse_run_segment`. With
-        `by_key` the bytes come from one GET, for a segment no listing has named.
+        `by_key` the bytes come from one GET, for a segment no listing has named. Bytes that
+        differ from `digest` are damage, found before the parse.
         """
         try:
             if by_key:
@@ -602,6 +609,15 @@ class WalReader:
         except Exception as exc:
             msg = self._corruption(f"Failed to read WAL segment {path.to_str()}: {exc}")
             raise ControlPlaneCorruptionError(msg) from exc
+        mismatch = digest.mismatch(bytes(payload)) if digest is not None else None
+        if mismatch is not None:
+            return SegmentParse(
+                [],
+                damage=(
+                    f"WAL segment {path.to_str()} changed after its ledger entry froze it: "
+                    f"{mismatch}"
+                ),
+            )
         parsed = parse_run_segment(
             bytes(payload),
             location=path.to_str(),
@@ -637,11 +653,16 @@ class WalReader:
     ) -> tuple[list[dict[str, Any]], str | None]:
         """Return a run's events and the damage message of its segments, or None.
 
+        A segment named in `run_entry["segment_digests"]` must match its digest; one that
+        does not is damage.
+
         Raises:
             ControlPlaneCorruptionError: A segment cannot be listed or read.
         """
         run_dir = StorageUri.parse(str(run_entry["run_dir"]))
         run_id = str(run_entry.get("run_id", "unknown"))
+        found_digests = run_entry.get("segment_digests")
+        digests: Mapping[str, Any] = found_digests if isinstance(found_digests, Mapping) else {}
         frozen = run_entry.get("segments")
         if isinstance(frozen, list):
             # A ledger entry names the segments it put in effect; no listing is needed.
@@ -664,12 +685,14 @@ class WalReader:
         )
         events: list[dict[str, Any]] = []
         for path in event_paths:
+            digest = digests.get(path.path.rstrip("/").rsplit("/", 1)[-1])
             parsed = self._parse_segment(
                 path=path,
                 product=product,
                 run_id=run_id,
                 allow_torn_tail=True,
                 by_key=isinstance(frozen, list),
+                digest=digest if isinstance(digest, SegmentDigest) else None,
             )
             damage = judge.add(parsed)
             if damage is not None:

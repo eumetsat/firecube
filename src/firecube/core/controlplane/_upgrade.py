@@ -184,6 +184,8 @@ class LegacyUpgrade:
         self._threshold = int(run_stale_threshold_s)
         self._events: dict[tuple[str, tuple[str, ...]], list[dict[str, Any]]] = {}
         self._by_op: dict[str, LedgerEntry] = {}
+        # The run entry of each ended run of the old layout, as the scan read it.
+        self._records: dict[str, Mapping[str, Any]] = {}
         self._validator: str | None = None
         self._fence_run = FENCE_RUN_ID
 
@@ -224,6 +226,7 @@ class LegacyUpgrade:
             key=lambda run: (run.record.completed_at or 0.0, run.run_id),
         )
         ledger = Ledger(self._fs, self._control)
+        self._records.update((run.run_id, run.entry) for run in ended)
         numbered = self._number(ledger, ended)
         if numbered is None or self._finished_elsewhere():
             return
@@ -615,6 +618,9 @@ class LegacyUpgrade:
     def _checkpoint(self, ledger: Ledger, numbered: list[LedgerEntry]) -> None:
         """Write the checkpoint at the head, folded from no base, and make sure it alone stands.
 
+        The fold builds run summaries from the records of the ended runs that the scan read,
+        and reads nothing more. So every upgrader of the same runs folds the same bytes. The
+        fence run gets no summary: an upgrader that finds the fence numbered holds no record of it.
         A store of the old layout holds no checkpoint of its own. A manifest of another number
         is removed; one at the head with other bytes is replaced by compare-and-swap, and one
         with the same bytes, as a crashed upgrader of the same runs leaves it, is kept. A fold
@@ -631,7 +637,12 @@ class LegacyUpgrade:
         store = CheckpointStore(self._fs, self._control)
         manifest: bytes | None = None
         try:
-            fold = Fold(store, None, read_entry={entry.n: entry for entry in numbered}.get)
+            fold = Fold(
+                store,
+                None,
+                read_entry={entry.n: entry for entry in numbered}.get,
+                read_run=self._records.get,
+            )
             fold.fold(numbered, self._entry_events)
             manifest, objects = fold.result()
             for key, data in sorted(objects.items()):

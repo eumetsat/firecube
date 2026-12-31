@@ -42,3 +42,6 @@ class ExitCode(IntEnum):
 
     INTERRUPTED = 130
     """The operator interrupted or declined the command."""
+
+    TERMINATED = 143
+    """A SIGTERM ended the command."""

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -33,6 +34,29 @@ def runs_group() -> None:
     """manage ingestion run records
 
     inspect and manage tracked chunk runs."""
+
+
+_GROUP_UNSAFE = re.compile(r"[\s%:,\[\]()]")
+
+
+def _scope_cell(run: RunInfo) -> str:
+    """Return the scope of a run as one token: ``[s,e)``, ``group``, ``group:[s,e)`` or ``-``.
+
+    The group is percent-encoded for whitespace and ``% : , [ ] ( )``. A group named ``-`` is
+    written ``%2D`` so it never reads as the empty scope. An empty group is written ``%00``,
+    which no encoded group produces because every ``%`` of a group becomes ``%25``.
+    """
+    group = run.slot_group
+    if group is not None:
+        group = _GROUP_UNSAFE.sub(lambda m: "".join(f"%{b:02X}" for b in m[0].encode()), group)
+        if group == "":
+            group = "%00"
+        elif group == "-":
+            group = "%2D"
+    span = f"[{run.slot_range[0]},{run.slot_range[1]})" if run.slot_range is not None else None
+    if group is None:
+        return span or "-"
+    return group if span is None else f"{group}:{span}"
 
 
 def _echo_claims(
@@ -198,28 +222,28 @@ def list_cmd(
         return
 
     show_skipped = any(run.timestamps_skipped > 0 for run in runs)
+    show_scope = any(run.slot_range is not None or run.slot_group is not None for run in runs)
     header = f"{'Run ID':<36} {'Status':<10} {'State':<8} {'Parts':<5} {'Events':<6}"
     if show_skipped:
         header = f"{header} {'Skipped':<7}"
+    if show_scope:
+        header = f"{header} Scope"
     click.echo(header)
-    click.echo("-" * (87 if show_skipped else 80))
+    click.echo("-" * (87 if show_skipped else 80) + "-" * (6 if show_scope else 0))
 
-    # The ledger keeps a complete run complete when its run.json is damaged. The damaged
-    # filter names those runs; a complete run with a diagnostic error is not one of them.
-    damaged_complete: set[str] = set()
-    if any(run.error and not run.is_damaged for run in runs):
-        damaged_complete = {
-            run.run_id for run in product.records.list_runs(status="damaged", order="listing")
-        }
-
+    # The ledger keeps a finished run finished when its run.json is damaged. Only the damaged
+    # filter reads every run.json, so only its rows of such runs carry the damage.
+    every_row_damaged = status == "damaged"
     for run in runs:
         # A damaged run's age cannot be trusted, so it is neither stale nor active.
         state = "-" if run.is_damaged else "stale" if run.stale else "active"
         row = f"{run.run_id:<36} {run.status:<10} {state:<8} {run.parts:<5} {run.events:<6}"
         if show_skipped:
             row = f"{row} {run.timestamps_skipped:<7}"
+        if show_scope:
+            row = f"{row} {_scope_cell(run)}"
         click.echo(row)
-        if run.is_damaged or run.run_id in damaged_complete:
+        if run.is_damaged or every_row_damaged:
             click.echo(f"  damaged: {run.error}")
 
 

@@ -30,7 +30,7 @@ import click
 from firecube import StorageDriverConfig, open_product
 from firecube.cli._command_schemas import IngestCommandConfig, resolve_product_name
 from firecube.cli._ctx import get_storage_config
-from firecube.cli._errors import enable_debug, render
+from firecube.cli._errors import enable_debug, render, sigterm_interrupts
 from firecube.cli._exit_codes import ExitCode
 from firecube.cli._formatter import (
     COMMAND_GROUPS,
@@ -766,20 +766,17 @@ def ingest(
         # storage_driver flows through unresolved; build_storage_config handles
         # env > config > default precedence downstream.
 
-        try:
-            ingest_cfg = IngestCommandConfig(
-                plugin=plugin,
-                input_data=input_data,
-                target=target or "",
-                write_mode=write_mode,
-                storage_type=storage_type_resolved,
-                storage_driver=storage_driver,
-                product_name=product_name,
-                in_memory=in_memory,
-                options=dict(extra_options),
-            )
-        except click.UsageError:
-            raise
+        ingest_cfg = IngestCommandConfig(
+            plugin=plugin,
+            input_data=input_data,
+            target=target or "",
+            write_mode=write_mode,
+            storage_type=storage_type_resolved,
+            storage_driver=storage_driver,
+            product_name=product_name,
+            in_memory=in_memory,
+            options=dict(extra_options),
+        )
 
     if not show_options and target is None:
         raise click.ClickException("Missing option '--target'.")
@@ -872,23 +869,24 @@ def ingest(
             storage_config.storage_type,
         )
         try:
-            result = product.ingest(
-                plugin,
-                sources=sources,
-                write_mode=str(ingest_cfg.write_mode),
-                options=options,
-                upload_workers=upload_workers,
-                in_memory=ingest_cfg.in_memory,
-                slot_window=None
-                if resolved_slot_start is None or resolved_slot_end is None
-                else (resolved_slot_start, resolved_slot_end),
-                slot_group=resolved_slot_group,
-                slot_size=slot_size,
-                suppress_static_emission_for_non_owner=suppress_static_emission_for_non_owner,
-                static_owner_slot_start=static_owner_slot_start,
-                dry_run=dry_run,
-                **run_settings,
-            )
+            with sigterm_interrupts():
+                result = product.ingest(
+                    plugin,
+                    sources=sources,
+                    write_mode=str(ingest_cfg.write_mode),
+                    options=options,
+                    upload_workers=upload_workers,
+                    in_memory=ingest_cfg.in_memory,
+                    slot_window=None
+                    if resolved_slot_start is None or resolved_slot_end is None
+                    else (resolved_slot_start, resolved_slot_end),
+                    slot_group=resolved_slot_group,
+                    slot_size=slot_size,
+                    suppress_static_emission_for_non_owner=suppress_static_emission_for_non_owner,
+                    static_owner_slot_start=static_owner_slot_start,
+                    dry_run=dry_run,
+                    **run_settings,
+                )
         except (ConfigurationError, ValueError, FileNotFoundError) as exc:
             _map_ingest_rule(exc, plugin, ingestor_cls, given_options)
             raise

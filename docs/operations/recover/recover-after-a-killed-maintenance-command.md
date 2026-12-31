@@ -141,6 +141,8 @@ Run the killed command with the same arguments. The table names what each comman
 | `archive create` | The claim `<label>:maintenance:archive_create`. No run. | [Create A Full Archive](../archive/create-a-full-archive.md) |
 | `archive restore` | The claim `<label>:maintenance:exclusive`. A `started` run `archive-restore-…`. | [Recover From An Interrupted Restore](../archive/recover-from-an-interrupted-restore.md) |
 | `release create` | The claim `<label>:maintenance:exclusive`. A `started` run `release-…`. | [Recover A Killed Release](../releases/recover-a-killed-release.md) |
+| `chunks delete` | A `started` run `maintenance-delete-…`, its attempt marker and the claim that the run owns. | [Delete Span Records](../chunk-manager/delete-data-and-records.md) |
+| `chunks delete-span` | A `started` run `maintenance-delete-spans-…`, its attempt marker and the claim that the run owns. | [Delete The Data Of A Span](../chunk-manager/delete-the-data-of-a-span.md) |
 | `snapshot restore` | The claim `<label>:maintenance:exclusive`. A `started` run `snapshot-restore-…`. | [Restore A Snapshot](../snapshots/restore.md) |
 | `zarr metadata set`, `zarr metadata apply` | The claim `<label>:maintenance:exclusive`. A `started` run `zarr-metadata-revision-…`. | [Recover An Interrupted Metadata Change](../zarr/recover-an-interrupted-metadata-change.md) |
 | `zarr rechunk` | The exclusive claim on the source and on the output. A `started` run `rechunk-…` on the output. | [Resume A Rechunk](../zarr/rechunk/resume.md) |
@@ -153,6 +155,8 @@ Run the killed command with the same arguments. The table names what each comman
 | `Cannot run release_create for product …: active write claim(s) exist` (exit 1) | The kill left the claim and the attempt marker. | Run steps 1 to 3. |
 | `No stale runs found.` | The last heartbeat is less than 120 seconds old. | Wait. Run the sweep again. |
 | The rerun refuses after you abandoned the run by `--run-id` | The abandon leaves the attempt marker until the sweep removes it. | Run steps 2 and 3. |
+| A killed `chunks delete` or `chunks delete-span` leaves records or data | The deletion changes the data before it changes any record. A reader can see a span whose data reads as fill values. | Run steps 1 to 3. Plan the deletion again and run it. The second run deletes what the killed run left. |
+| A claim of a deletion that an earlier version killed stays after the sweep | The earlier version gave the claim another owner id, so the abandon does not release it. | Run `firecube chunks claims clear --target "file://${PWD}/out/killed.zarr" --all-stale --yes-i-really-mean-it`. See [Clear A Blocking Claim](clear-a-blocking-claim.md). |
 | A `Left claim` line | The claim is fresh, more than one run can own it, or another writer replaced it. | Stop its writer. Then follow [Clear A Blocking Claim](clear-a-blocking-claim.md). |
 | The `chunks runs list` output shows a `damaged` run | The sweep skips a damaged run. | See [Abandon A Damaged Run](abandon-a-damaged-run.md). |
 

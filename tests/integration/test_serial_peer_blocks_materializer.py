@@ -28,9 +28,13 @@ the requested window still lets the claim succeed.
 
 from __future__ import annotations
 
+import time
+
 import pytest
+from click.testing import CliRunner
 
 from firecube.cli._errors import render
+from firecube.cli.main import cli
 from firecube.core.controlplane import ChunkManager
 from firecube.core.index_resolve import resolve_index_spec
 from firecube.core.index_spec import IndexSpec, RegularTimeAxis
@@ -38,6 +42,7 @@ from firecube.core.zarr.planning import coord_chunk_sizes_by_group
 from firecube.ingestor.errors import ConfigurationError
 from firecube.plugin_sdk import ZarrArraySpec, ZarrGroupSpec
 from tests.helpers.cli_hints import run_hint
+from tests.helpers.ledger import attempt_markers
 from tests.helpers.storage import make_test_binding
 
 pytestmark = [pytest.mark.integration, pytest.mark.gate]
@@ -166,6 +171,56 @@ def test_serial_ingest_first_blocks_windowed_materializer(tmp_path) -> None:
             "serial-peer message must not borrow the ranged-peer chunk-overlap phrasing; "
             f"got: {message!r}"
         )
+    finally:
+        manager.close()
+
+
+def test_irregular_axis_preallocate_is_refused_while_an_ingest_is_live(tmp_path) -> None:
+    """A product whose only time axis is irregular is refused beside a live ingest, as a regular one is."""
+    pytest.importorskip("irregular_axis_test_plugin")
+    product = "irregular_axis_safe"
+    target = tmp_path / "out.zarr"
+    manager = ChunkManager(binding=make_test_binding(tmp_path, product=target.name, label=product))
+    try:
+        manager.record_run_started(
+            product=target.name,
+            run_id=_SERIAL_RUN_ID,
+            output_path=target.as_uri(),
+            output_format="zarr",
+            size=0,
+            meta={"plugin": product},
+            slot_range=None,
+            slot_group=None,
+        )
+        markers = attempt_markers(target)
+        assert [m["run_id"] for m in markers] == [_SERIAL_RUN_ID], markers
+        assert markers[0]["hb"] > time.time() - 60, markers
+        runs_before = sorted(p.name for p in (target / ".firecube/runs").iterdir())
+
+        result = CliRunner().invoke(
+            cli,
+            [
+                "zarr",
+                "preallocate",
+                product,
+                "--target",
+                target.as_uri(),
+                "--product-name",
+                target.name,
+                "--storage-type",
+                "local",
+                "--storage-driver",
+                "fsspec",
+                "--write-mode",
+                "direct",
+                "--option",
+                "no_progress=true",
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert _SERIAL_RUN_ID in result.output, result.output
+        assert sorted(p.name for p in (target / ".firecube/runs").iterdir()) == runs_before
     finally:
         manager.close()
 

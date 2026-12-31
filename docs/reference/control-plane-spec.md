@@ -8,20 +8,26 @@ normative.
 
 Each document type has its own format version. Every JSON document carries its
 own `schema_version` field, with these exceptions. The archive create journal
-carries no version field. The attempt marker, the ledger entry, the checkpoint
-hint, the checkpoint manifest and the checkpoint block carry none either. The
-layout version in `schema.json` covers these five.
+carries no version field. The claim record and `product.json` carry none
+either. The attempt marker, the ledger entry, the checkpoint hint, the
+checkpoint manifest and the checkpoint block carry none. The layout version in
+`schema.json` covers these five.
+
+Each record type below names its writer and its remover. The entry says
+`nothing removes it` when no Firecube command deletes the record.
 
 | Surface | Version |
 |---|---|
 | Layout descriptor: `schema.json` | `"v3"`, with the layout `"ledger-v1"` |
 | Run records | `"v2"` |
 | WAL events | `v3` written, `v2` and `v3` read |
-| Index records: `index/current.json`, `slot_index/current.json` | `v1` |
+| Index records: `index/current.json`, and the legacy `slot_index/current.json` | `v1` |
 | Metadata snapshots: manifests, records and `metadata/refs/latest.json` | `v1` |
 | Release records and the release ref `releases/refs/current.json` | `v2` |
 | Inventories: `releases/inventories/<hash>.json` | `v1` |
 | Zarr metadata revision journal: `runs/<run_id>/plan.json` | `v1` |
+| Upgrade plan journal: `runs/upgrade-<id>/plan.json` | `v1` |
+| Rechunk plan journal: `runs/rechunk-<uuid>/plan.json` | `v1` |
 | Rechunk completeness record: `runs/rechunked-<uuid>/plan.json` | `v1` |
 | Snapshot restore journal: `runs/<run_id>/plan.json` | `v1` |
 | Archive create journal: `runs/<run_id>/plan.json` | None |
@@ -42,15 +48,19 @@ The control plane lives inside the product root, in a directory named
     attempts/<run>~<attempt>.json   Attempt marker, one file per attempt that has not ended
     runs/<run_id>/run.json       Run record, one directory per run
     runs/<run_id>/events-<attempt>-NNNNN.jsonl   WAL segments of one attempt, NNNNN from 00000
+    runs/<run_id>/events-<attempt>-abandon.jsonl   Last WAL segment of an abandoned attempt
+    runs/<run_id>/events-NNNNN.jsonl   Legacy WAL segment of a run written before the ledger
     runs/<run_id>/plan.json      Journal of a Zarr metadata revision run, an archive create run or a snapshot restore run
+    runs/upgrade-<id>/plan.json  Upgrade plan journal
+    runs/rechunk-<uuid>/plan.json    Rechunk plan journal
     runs/rechunked-<uuid>/plan.json    Completeness record of a rechunk run
     claims/<digest>.json         Write claims, one file per claimed write domain
     index/current.json           Resolved-index record
-    slot_index/current.json      Slot-index model record
+    slot_index/current.json      Slot-index model record, legacy
     metadata/blobs/sha256/<aa>/<hex>   Bytes of one metadata document, <aa> the first two digits of <hex>
     metadata/manifests/<hash>.json     Path-sorted list of the documents of one snapshot
     metadata/records/<hash>.json       One snapshot event
-    metadata/refs/latest.json          Pointer to the newest snapshot record
+    metadata/refs/latest.json          Pointer to the snapshot record that sorts last
     releases/<key>.json          Release record, one file per release version
     releases/refs/current.json   Pointer to the current release
     releases/inventories/<hash>.json   Inventory of the objects of the product at one cut
@@ -58,8 +68,11 @@ The control plane lives inside the product root, in a directory named
 
 The first control-plane write of a store creates `product.json`, and nothing
 rewrites it. The key `product` holds the label. The key `stamped_at` holds the
-time of the stamp in seconds since the epoch. See
-[Product Label](../concepts/product-label.md).
+time of the stamp in seconds since the epoch. The file carries no
+`schema_version`. See [Product Label](../concepts/product-label.md).
+
+`product.json` has one writer and no remover. Writer: the first control-plane
+write of a store. Remover: nothing deletes it.
 
 Only the directories a product has used exist. A serial ingest without a
 declared index has no `index/` directory. A product with no checkpoint has no
@@ -74,14 +87,34 @@ does not remove it.
 Earlier releases wrote `snapshots/snapshot-<generation>.jsonl`,
 `snapshots/snapshot-<generation>.meta.json` and a `LATEST.json` at the root of
 `.firecube/`. Firecube writes none of them now. Firecube ignores them on read.
-A reader MUST NOT use them. An operator MAY delete them.
+A reader MUST NOT use them. An operator MAY delete `snapshots/` and the root
+`LATEST.json`. An archive restore with `--overwrite` also removes them. No
+other Firecube command deletes them.
 
 A store of the layout before the ledger also holds `active/` and `compact/`.
 The first writer of this version removes both. See [Upgrade](#upgrade).
 
+The file `slot_index/current.json` is legacy. No current writer creates it. A
+reader still reads it in a store that holds it. If the persisted legacy hash
+differs from the declared hash, `firecube zarr index rebuild` refuses and names
+the file. Deleting the file and removing the root attribute clears the refusal. See
+[Slot Index](#slot-index-slot_indexcurrentjson).
+
 A local conditional write leaves the guard file `.firecube-claims.lock` in the
-directory of its key. Firecube never removes or replaces a guard file. A reader
-MUST ignore it.
+directory of its key. A reader MUST ignore it.
+
+The guard file `.firecube-claims.lock` has one writer and no remover. Writer:
+every local conditional write. Remover: nothing removes a guard file that a write
+created, except the recovery below. Firecube never replaces it.
+
+If `run.json` is a directory, `chunks runs abandon` deletes every file below that
+directory. A run start refuses a run id with a path segment named `run.json`. A
+resumed write refuses it for an id with no record. They create no file below a
+`run.json` path. The replay of an archive does not check the run id. See [Run Records](#run-records).
+
+A local write leaves a temporary file `.firecube-publish-<hex>.tmp` beside its
+key while the write runs. Firecube removes the temporary file if the write
+fails. A listing of Firecube leaves the temporary file out.
 
 ## Atomicity
 
@@ -90,20 +123,37 @@ see a file MUST be able to parse it as complete JSON. Writers publish through
 a temporary object followed by an atomic rename (local filesystems) or a
 conditional put (object stores).
 
-Some writes create a file and never replace it. Ledger entries,
-`index/current.json`, `slot_index/current.json` and release records
-fail when the file already exists. The journal `plan.json` fails too, unless the existing
-file holds the same bytes.
+Each file below is created, and some are replaced later:
 
-Other files start as a create-if-absent and change later by compare-and-swap.
-`schema.json` is one: only the upgrade replaces it. Attempt markers and claim
-files are others. A writer replaces a checkpoint manifest only when the stored
-one is damaged or has an older summary version.
+| File | Create | Replacement |
+|---|---|---|
+| Ledger entry | Fails when the file already exists | Never |
+| `index/current.json` | Fails when the file already exists | Never |
+| Release record | Fails when the file already exists | Never |
+| Journal `plan.json` | Fails when the file already exists, unless the existing file holds the same bytes | Never |
+| `schema.json` | Create-if-absent | By compare-and-swap, by the upgrade and by an archive restore |
+| Attempt marker | Create-if-absent | By compare-and-swap |
+| Claim file | Create-if-absent | By compare-and-swap |
+| Checkpoint manifest | Created if absent | Only if the stored one is damaged or has an older summary version. Also when the writer folds from entry 1 after a damaged block fails to rebuild. |
 
 A conditional write that an object store refuses with HTTP 409 counts as
 refused, the same as HTTP 412. The fsspec driver and the obstore driver both
 apply this. An unconditional part of a multipart upload is not a conditional
 write, so a 409 on it is an error.
+
+A local conditional write holds the guard file `.firecube-claims.lock` of its directory.
+
+| Write | Wait for the guard | Outcome when the guard stays held |
+|---|---|---|
+| A write of the claims or of the attempts | At most 30 s | The write fails and writes nothing. |
+| A ledger append | At most 30 s for each try. The append tries up to five times when the outcome of a create is unknown. | With the guard held throughout, it can wait 150 s before it fails with the same error. |
+
+If other writers take the candidate entry number first, the ledger append moves
+to the next number without using up a try. Such contention can lengthen the wait.
+
+The error is a `TimeoutError` with the error number `ETIMEDOUT`.
+Its message names the guard file. Where the system reports it, the message also names the pid of the holder.
+A command that ends with this error exits with code 4.
 
 The blobs, manifests and records under `metadata/` are content-addressed. A
 writer that finds one present leaves it as it is and does not fail. Two
@@ -116,15 +166,20 @@ absent.
 
 `run.json` is replaced atomically in place because peer processes read it while
 the run is live. A writer replaces it only by compare-and-swap, and only while
-it names the attempt of that writer. The pointers `metadata/refs/latest.json`,
-`releases/refs/current.json` and `checkpoint/_hint.json` are replaced atomically
-in place. The hint moves forward only, by compare-and-swap.
+it names the attempt of that writer. The pointers `releases/refs/current.json`
+and `checkpoint/_hint.json` are replaced atomically in place. The hint moves
+forward only, by compare-and-swap. The pointer `metadata/refs/latest.json`
+moves forward only too. See [Metadata snapshots](#metadata-snapshots-metadata).
 
 ## `schema.json`
 
 A writer creates it if absent, before any marker or run directory, when the
 store is fresh. The upgrade replaces `v2` with `v3` by compare-and-swap.
+An archive restore also replaces it, see [Restore and the layout](#restore-and-the-layout).
 No other writer rewrites it.
+
+The file `schema.json` has these owners. Writer: the first writer of a fresh
+store, the upgrade and an archive restore. Remover: nothing removes it.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -157,6 +212,19 @@ not upgrade. A dry run writes nothing and refuses an unknown layout the same
 way. A question method reads `schema.json` once for each manager. It answers by
 a full scan of `runs/` on a store written before the ledger.
 
+A read of the current state makes the same check. It refuses a layout that this
+version does not know, and a `schema.json` that does not parse. It changes nothing
+and exits with code 1, as a writer does. The run listing, the questions about
+unfinished and stale runs, and the questions about spans are reads of the current state.
+So are `firecube chunks compact status`, `firecube chunks claims list` and the read of the held claims.
+
+Some reads of the run history do not make this check:
+
+- The span listing with `include_replaced`.
+- The read of the producer of the latest run.
+- The read of the resolved index record.
+- The read of the applied metadata revisions.
+
 ## Run Records
 
 Each run owns the directory `runs/<run_id>/`. Its `run.json` is the run's
@@ -166,7 +234,7 @@ resume record. It follows the ledger entry of the run and holds information only
 |---|---|---|
 | `schema_version` | string | `"v2"` |
 | `product` | string | Logical product name |
-| `run_id` | string | Run identifier, equals the directory name |
+| `run_id` | string | Run identifier, equals the directory name. See the rule below the table. |
 | `attempt` | string | Present in the ledger layout: the attempt that owns the record |
 | `ledger_number` | integer | Present once the entry that ends the run is numbered. The reader reports the number of the entry that decides the run as `RunInfo.ledger_number`, and `None` when no entry decides it. |
 | `status` | string | Run status. It follows the ledger entry that takes effect, see [Run states](#run-states). |
@@ -180,6 +248,26 @@ resume record. It follows the ledger entry of the run and holds information only
 | `completed_at` | number | Present only after completion |
 | `slot_range` | array | Present only for slot-range parallel runs: `[start, end)` |
 | `slot_group` | string | Present only for slot-range parallel runs |
+
+A run id can hold several segments that `/` separates. A run id has no empty
+segment, no segment `.` or `..`, and no segment named `run.json`. Every run start
+refuses such a run id before its first write. A resumed write for an id with no
+record refuses it too. A read of a run whose id has a segment named `run.json`
+fails with the same error.
+
+An earlier version accepted such run ids. A store that it wrote can therefore hold
+a run below a `run.json` path. The replay of an archive builds the run writer
+without the check. A restore of an archive from an earlier version that holds such
+a run writes the records and the guard file of that run. The run above it is
+damaged, because its `run.json` is a directory. The abandon of that run deletes
+the records and the guard file of the run below it. The listing leaves out the run
+below the `run.json` path, and a read of its exact id refuses.
+
+The record `runs/<run_id>/run.json` has these owners. Writer: the attempt that
+owns the run. The abandon of a run and the stale sweep also write it. Remover:
+an archive restore that clears the target. `chunks runs abandon` also removes a
+damaged `run.json` that is a directory. It replaces a damaged `run.json` that is
+a file.
 
 In the ledger layout, the heartbeat of the attempt marker decides whether a
 run is stale. See [Attempt markers](#attempt-markers). A run record written
@@ -234,7 +322,7 @@ none, the reader treats the file as old. The run is then damaged at once.
 A `damaged` run has these effects:
 
 - It blocks writers, as a `started` run does.
-- `firecube chunks runs list` lists it with the state `damaged` and a reason.
+- `firecube chunks runs list --status damaged` lists it. A run with no ledger entry that decides its state shows the state `damaged` and a reason. A run whose state the ledger decides keeps that state and shows the reason. See [Run summaries](#run-summaries).
 - The sweep `firecube chunks runs abandon --all-stale` never abandons it on age alone. The sweep lists it as skipped.
 - `firecube chunks runs abandon --run-id` abandons it. If the run entry is a file or `run.json` is a directory, the command removes that file or directory first.
 - A reader of the spans refuses a `damaged` run that has event segments. The refusal names the run and prints the `chunks runs abandon` command. The command exits 1.
@@ -259,6 +347,7 @@ Firecube judges segment damage only where it reads segments: replay, abandon and
 the fold of a checkpoint. `firecube chunks runs list` and the admission of a writer judge
 `run.json` only. Segment damage has these causes:
 
+- Its length or its SHA-256 digest differs from the digest that its ledger entry records. See [Segment digests](#segment-digests).
 - Its bytes are not UTF-8.
 - A line does not parse as JSON.
 - A line is JSON but not an object.
@@ -370,6 +459,16 @@ Only the version of the event envelope is `v3`. The `schema_version` of
 `run.json` stays `"v2"`. The `schema_version` of a chunk record inside
 `record` stays `"v2"`.
 
+Three kinds of segment exist:
+
+- `runs/<run_id>/events-<attempt>-NNNNN.jsonl`. Writer: the run writer of the attempt. Remover: an archive restore that clears the target.
+- `runs/<run_id>/events-<attempt>-abandon.jsonl`. Writer: `chunks runs abandon --run-id`, once, when it abandons an intact attempt of the ledger layout. The stale sweep `--all-stale` writes none. Remover: an archive restore that clears the target.
+- `runs/<run_id>/events-NNNNN.jsonl`. Writer: the run writer of a store that keeps the layout before the ledger. Remover: an archive restore that clears the target.
+
+The abandon segment sorts after the numbered segments of its attempt. A run
+holds at most one abandon segment for each attempt. If the segment exists, the
+abandon writes nothing more.
+
 Event types:
 
 | `event_type` | Emitted when |
@@ -390,8 +489,8 @@ Event types:
 | `maintenance_failed` | A maintenance operation fails |
 | `schema_verification` | A store schema check is recorded |
 | `index_ensured` | A resolved index is written, matched, rebuilt, or refused |
-| `slot_index_model_recorded` | A slot-index model record is first written |
-| `slot_index_model_verified` | An existing slot-index model record is verified |
+| `slot_index_model_recorded` | A slot-index model record was first written. No current writer emits it. |
+| `slot_index_model_verified` | Firecube verified an existing slot-index model record. No current writer emits it. |
 | `consolidated_time_coord` | A time-coordinate consolidation rewrites an array |
 
 The `index_ensured` payload records `run_id`, `product`, `identity_hash`, the
@@ -429,6 +528,12 @@ The marker is a JSON object with no `schema_version`:
 A writer creates a marker if absent. A writer replaces it only by
 compare-and-swap.
 
+The marker `attempts/<run>~<attempt>.json` has these owners. Writer: the
+attempt that it names. The abandon of the attempt and the stale sweep also
+replace it. Remover: the attempt, when it exits, and the stale sweep. An
+archive restore that clears the target removes every marker except those of its
+own run.
+
 ### Heartbeat
 
 The attempt renews `hb` every 30 seconds. One thread of the attempt does this,
@@ -454,6 +559,11 @@ record. A crash therefore leaves one of these states:
 | After the marker removal, before the claim release | A claim and no marker | The claim goes stale. See [Claims](#claims). |
 
 A crash MAY leave a false refusal. A crash never leaves a missed conflict.
+
+An interrupted `firecube ingest` is not a crash. Ctrl-C exits with code 130 and
+SIGTERM exits with code 143. The command waits until the batches in flight stop.
+It then records its run `failed` and removes its marker. A hard kill records
+nothing, so the run stays `started` until the stale sweep ends it.
 
 ### The question
 
@@ -486,6 +596,10 @@ number by create-if-absent. Firecube never rewrites an entry. An entry holds no
 span record. It points to the run directory and names the segments that it puts
 in effect.
 
+The entry `ledger/<shard>/<number>.json` has these owners. Writer: the run
+writer that takes the number, the abandon and the upgrade. Remover: an archive
+restore that clears the target.
+
 An entry is a JSON object with no `schema_version`:
 
 | Key | Type | Meaning |
@@ -498,7 +612,7 @@ An entry is a JSON object with no `schema_version`:
 | `seen` | integer or null | The ledger head that the writer saw before it created the entry |
 | `base` | integer or null | The ledger position on which the entry was planned |
 | `footprint` | object or null | The merged inclusive slot ranges of every span that the entry adds, replaces or trims, by group. The whole extent of each span counts. The value `null` means unknown. |
-| `run` | object | `dir`, the run directory relative to `.firecube/`, and `segments`, the names of the segments that the entry puts in effect |
+| `run` | object | `dir`, the run directory relative to `.firecube/`, and `segments`, the names of the segments that the entry puts in effect. The key `segment_digests` is optional, see [Segment digests](#segment-digests). |
 | `producer` | object or null | The producer record of the run, for a completion |
 | `replans` | integer | How often the writer planned the entry again. It is information only. |
 | `other` | boolean or null | Whether the segments hold a keyed record that is neither a run record nor a span. The value `null` means unknown. |
@@ -518,6 +632,34 @@ applies to the abandon of the legacy attempt of an upgraded run. Every upgraded
 run shares the legacy attempt. That abandon therefore uses the token
 `abandon:<attempt>:<run id>`. The abandons of two different upgraded runs have different tokens.
 Every other kind keeps the token `<kind>:<attempt>`.
+
+### Segment digests
+
+The key `run.segment_digests` of an entry is optional. It maps the name of a
+segment to an object with two keys. The key `bytes` is the length of the segment
+as a non-negative integer. The key `sha256` is the SHA-256 digest of the segment
+as 64 lowercase hex digits.
+
+The map holds only segments that the attempt of the entry created itself. A
+segment that a writer wrote before another writer joined its attempt has no
+item. A segment of a run written before the ledger has none either.
+
+A reader that reads a named segment compares its length and its digest with the
+item before it parses the segment. A reader reads a segment with no item as before.
+A difference is segment damage. See [Segment damage](#segment-damage).
+
+Two kinds of reader take the digests from different places:
+
+- A reader that works from the ledger entry checks the segments of that entry. The question about the tail and the fold of the checkpoint are such readers.
+- A reader that works from `run.json` checks the segments of the attempt that the run record names. The listing of spans with `include_replaced`, the read of the latest producer, the time-coordinate consolidations and the deduplication of replacements are such readers. They leave the segments of other committed attempts unchecked.
+They also leave unchecked the segments of a run record that names no ledger entry.
+
+A reader refuses an entry in which `segment_digests` is not a map. A `null` value
+is not a map. A reader also refuses an entry in which an item is not an object
+with a valid `bytes` and a valid `sha256`. Such an entry is damaged.
+An entry without the key reads as before.
+
+The writer of a checkpoint writes no checkpoint from a segment that fails the check.
 
 ### Fold
 
@@ -542,7 +684,7 @@ number before the first gap.
 10. A question MUST locate the blocks of every span that an entry touches from the footprint of that entry alone. A question reads no other block. An entry with the footprint `null` is read by every question.
 11. Recovery MUST NOT complete a run for another process. Recovery of an attempt that has an `op` searches the entries `seen + 1` to `seen + 1000` for that token. If it finds the entry, the entry finishes the attempt. Otherwise recovery abandons the attempt.
 12. Each create MUST carry a token. After an unknown outcome or a refusal, the writer reads the entry back. An entry with the own token is the own entry. After 5 failed reads, the writer stops with an error that says the outcome is unknown.
-13. A reader MUST trust a block only if its digest matches the manifest. A reader MUST trust a manifest only if its digest matches the hint. If the hint or the manifest is damaged or missing, the reader uses the newest manifest that verifies. It searches only the manifest shard of the head and the shard before it. If neither holds a usable manifest, the reader replays the ledger. A reader MUST NOT rebuild a block. The next checkpoint writer rebuilds a damaged or missing block from its predecessor and the entries between. The rebuilt block MUST reproduce the recorded digest.
+13. A reader MUST trust a block only if its digest matches the manifest. A reader MUST trust a manifest only if its digest matches the hint. If the hint or the manifest is damaged or missing, the reader uses the newest manifest that verifies. It searches only the manifest shard of the head and the shard before it. If neither holds a usable manifest, the reader replays the ledger. A reader MUST NOT rebuild a block. The next checkpoint writer rebuilds a damaged or missing block from its predecessor and the entries between. The rebuilt block MUST reproduce the recorded digest. If it does not, the writer folds from entry 1 once and replaces the manifest of that checkpoint. A reader never uses a damaged block and replays the ledger instead.
 14. A block version is named by its digest. A manifest is created if absent. Two writers of one checkpoint therefore cannot damage it. A writer MAY repeat a block write or a hint swap after an unknown outcome.
 15. The hint MUST move forward only. The writer that takes every 10th number attempts a checkpoint after its own commit. A writer that sees more than 20 entries after the hint reads the hint again. It attempts a checkpoint if the tail is still longer than 20. A failed attempt gives a warning, and the entry stands. No checkpoint is then guaranteed. No read path writes.
 16. A question about a slice of one group MUST fold an entry whose footprint misses the slice without reading its run. An entry that can move a span that the question holds is the exception.
@@ -557,6 +699,8 @@ number before the first gap.
 25. After the entry of a completion takes effect, an error in a later step MUST NOT record a failure. The command exits with code 0 and prints a warning that names the step. The next writer or the stale sweep finishes the step.
 26. A run that is refused before its first payload write MUST take no ledger number. Its `run.json` records the failure and its marker is removed.
 27. Markers MUST be flat names in one directory. The listing of `attempts/` therefore does not grow with the runs that ever started.
+28. A writer MUST read back a segment create whose outcome is unknown before it repeats the create. If the segment holds the bytes of the create, the create took effect. Otherwise the error stands. A create that finds the segment present counts as the own create only if the bytes are the same.
+29. A writer MUST read back a marker update whose outcome is unknown before it repeats the update. If the marker holds every attempted value, the update took effect. Otherwise the error stands.
 
 ## Upgrade
 
@@ -606,6 +750,7 @@ hold for a ZIP archive, an incremental ZIP chain and a Tensogram archive:
 - A ZIP restore copies the payload first, then the other control files, then the ledger entries. It copies the entries from the highest number down, and entry 1 last. An incremental chain restore does the same over the final map of its keys. A killed restore leaves data without coverage. It never leaves coverage without data.
 - A ZIP restore refuses an archive whose ledger is damaged. It refuses a checkpoint key with no ledger entry, an entry outside its shard, and a manifest number above the first gap of the ledger. It refuses before it writes. A dry run refuses the same way.
 - An ingest that starts during the restore is refused and takes no ledger number.
+- A restore with `--overwrite` first clears the target. It removes every control-plane record of the target except the claims, `schema.json`, `product.json` and the records of its own run. It keeps every guard file.
 
 An archive that holds `ledger/` sets `schema.json` to `"v3"`. An archive taken
 before the ledger holds no `ledger/`. The restore then writes `schema.json`
@@ -627,6 +772,12 @@ by the string `product:category:name`. The claim file name is the SHA-256 hex
 digest of that identifier, so claim lookup never requires listing:
 `claims/<sha256(product:category:name)>.json`.
 
+The record `claims/<digest>.json` carries no `schema_version`. It has these
+owners. Writer: the owner of the claim, by acquisition, heartbeat and release.
+Remover: the owner, when it releases the claim, and
+`firecube chunks claims clear`. The abandon of a run also releases the claims of that run. An archive
+restore keeps every claim.
+
 | Key | Type | Meaning |
 |---|---|---|
 | `product` | string | Logical product name |
@@ -642,6 +793,8 @@ digest of that identifier, so claim lookup never requires listing:
 | `revision` | string | One id per write of the record. It is not a Zarr metadata revision. |
 
 A record without `state` reads as `held`.
+
+A write to a claim file waits at most 30 s for the claims guard. A ledger append can wait 150 s with the guard held throughout, and longer under contention. A write that exhausts the wait fails with exit code 4. See [Atomicity](#atomicity).
 
 Semantics:
 
@@ -704,6 +857,33 @@ file. Its `owner_id` is the id of the maintenance run.
   of the holder in the key `holder_run_id`. The key is in the `meta` object of
   the maintenance event record and in `maintenance.scope`.
 
+### Run admission claim
+
+The domain `<product>:run_admission:all` is the run admission claim of a product.
+It is a claim like any other, and the rules above apply to its file. Its
+`owner_id` is the id of the run that starts. It serializes the start records of
+the runs of one product.
+
+- Writer: every run start of `firecube ingest` and of `firecube zarr preallocate`.
+- Remover: the starter, by the release right after the start record.
+- After a kill, the stale sweep removes it when the run exists. See [Stale sweep](#stale-sweep).
+- After a kill, `firecube chunks claims clear` removes it when the claim is stale and no run exists.
+
+An `ingest` start takes the claim before the second pass of the resume guard. A
+`zarr preallocate` start takes it before it checks for other unfinished runs.
+Both starts hold it until right after the start record. The maintenance admission
+reads this claim by key. A maintenance run is therefore refused while a start
+holds it. See [Maintenance admission](#maintenance-admission).
+
+If another start holds the claim, the starter retries after a short wait. The
+retry ends with a claim conflict in two cases. The holder is stale, or the same
+holder keeps the claim for more than 120 s. The message names the holder and
+the command that clears the claim.
+
+A deadline watchdog bounds every hold. If one start keeps the claim for more than
+120 s, the watchdog releases it. The start then fails at its release, before any
+payload write.
+
 ### Maintenance admission
 
 A maintenance run checks the store before it takes its claims. The check reads
@@ -716,7 +896,7 @@ no listing of `claims/`. It takes these steps in this order:
 The table holds these domains:
 
 - `maintenance`: the exclusive claim, the claim of each maintenance operation, `delete_chunks` and `delete_spans`.
-- `fresh_output:product`, `resolved_index:current` and `coord_materialization:all`.
+- `fresh_output:product`, `resolved_index:current`, `coord_materialization:all` and `run_admission:all`.
 - `zarr_schema_global:<group>:setup` and `zarr_append:<group>`, for each stored group.
 
 The claim categories `zarr_region`, `parquet_path`, `zarr_append` and
@@ -762,9 +942,21 @@ ledger layout. It follows these rules:
 
 The commands `chunks delete`, `chunks delete-span` and the scrub admit like a
 maintenance run. Each marker refuses. The admission lists the root once and reads
-the claims by computed key. It does not list `claims/`. The command then takes its
+the claims by computed key. It reads `run_admission:all` too. It does not list `claims/`. The command then takes its
 own claims. If a holder run is named, that run MUST own the exclusive
 maintenance claim.
+
+The maintenance run of the deletion owns the claims of `chunks delete` and
+`chunks delete-span`. The owner id is `<run id>:<operation>`. The operation is
+`delete_chunks` for `chunks delete` and `delete_spans` for `chunks delete-span`.
+`firecube chunks runs abandon` and the stale sweep therefore release these claims.
+A delete claim that an earlier version left has another owner id.
+`firecube chunks claims clear` still clears such a claim.
+
+While a deletion runs, its maintenance run is `started`. The deletion removes
+the storage objects before any record changes. A reader can therefore list a
+span whose data reads as fill values until the record removal commits. After a
+kill, the reader sees the same state until the deletion runs again.
 
 A delete whose payload removal fails records nothing. This holds for its
 target and for its collateral spans. Only a delete whose payload change
@@ -796,11 +988,14 @@ The hint names the newest checkpoint. It is a JSON object with these keys:
 
 A hint counts only while the ledger holds its entry N.
 
+The record `checkpoint/_hint.json` has these owners. Writer: the writer of a
+checkpoint. Remover: an archive restore that clears the target.
+
 ### Manifest: `checkpoint/manifests/<shard>/<N>.json`
 
 `<N>` is the checkpoint number in 20 digits. `<shard>` is `N` divided by 10000,
 rounded down, in 8 digits. A writer creates the manifest if absent. Its bytes
-follow from the ledger alone. A listed span is a span whose status is neither
+follow from the ledger and from the run records that the fold observed. A listed span is a span whose status is neither
 `replaced` nor `deleted`. The manifest has these keys:
 
 | Key | Type | Meaning |
@@ -811,13 +1006,24 @@ follow from the ledger alone. A listed span is a span whose status is neither
 | `active_spans` | integer | The total of the counts in `plugins` |
 | `records` | object | For the families `~runs` and `~other`, each bucket with `key`, `sha256` and `records` |
 | `failed` | integer | The count of winning entries that can leave a failed run with spans |
-| `summary` | integer | The version of the meaning of the counts, the cover and `failed`. The value is `3`. |
+| `summary` | integer | The version of the meaning of the counts, the cover and `failed`. The value is `5`. |
 | `self` | string | The SHA-256 hex digest of the other keys |
 
 A reader MUST NOT trust the counts of a manifest whose `summary` is lower than
-`3`. It reads the blocks instead. The next writer folds from entry 1 once.
+`5`. It does not load the blocks of that manifest. A question replays the
+ledger instead. The next writer folds from entry 1 once.
+
+The record `checkpoint/manifests/<shard>/<number>.json` has these owners.
+Writer: the writer of a checkpoint. Remover: the upgrade removes every manifest
+except the one at the head. If the fold or a block write of the upgrade fails,
+the upgrade removes every manifest. An archive restore that clears the target
+removes every manifest.
 
 ### Blocks: `checkpoint/blocks/<family>/<block>/<version>-<digest>.json.gz`
+
+The record `checkpoint/blocks/<family>/<block>/<version>-<digest>.json.gz` has
+these owners. Writer: the writer of a checkpoint. Remover: an archive restore
+that clears the target.
 
 A block holds the records of one family in one range. `<version>` is the number
 of the entry that last changed the block, in 20 digits. `<digest>` is the first
@@ -834,6 +1040,7 @@ A block has these keys:
 | `records` | array | One `[entry number, event index, key, record]` array for each record. The first two values say where the key was first inserted. |
 | `where` | object | Optional. In a `~runs` bucket: for each run id, the blocks that hold the group records of the run |
 | `winners` | object | Optional. In a `~runs` bucket: for each run id, the number of the winning terminal entry of each attempt. The key `~` stands for an entry with no attempt. |
+| `summaries` | object | Optional. In a `~runs` bucket: for each run id, the summary of a finished run, see [Run summaries](#run-summaries) |
 
 The families are:
 
@@ -846,6 +1053,65 @@ In a group family, `<block>` is the slot number divided by 256, rounded down, in
 slots meet. A record of a group without slots sits in the block `unslotted`. In
 `~runs` and `~other`, `<block>` is a bucket. The bucket is the first 8 hex digits
 of the SHA-256 digest of the key, taken modulo 256, in 8 digits.
+
+### Run summaries
+
+A `~runs` bucket keeps the summary of a finished run. A summary exists only if a
+winning terminal entry ended the run. The `run.json` of the run must record the
+same end for the same attempt. A run that fails this test has no summary.
+The key `summaries` of the block maps the run id to an object with these keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `n` | integer | The number of the winning entry that decides the state of the run |
+| `status` | string | `complete`, `failed` or `abandoned` |
+| `started_at` | number | Unix timestamp (seconds) of the start |
+| `updated_at` | number | Unix timestamp of the last write of `run.json` |
+| `completed_at` | number or null | Unix timestamp of the completion |
+| `events` | integer | The count of recorded events |
+| `parts` | integer | The count of event segments |
+| `error` | string or null | The recorded error |
+| `slot_range` | array or null | The recorded half-open slot range `[start, end)` |
+| `slot_group` | string or null | The recorded slot group |
+| `timestamps_skipped` | integer | The count of timestamps that the run skipped as already present |
+| `stale_threshold_s` | integer or null | The stale threshold that the run records, `null` when it records none |
+
+The fields hold what `run.json` recorded when the fold read it. A terminal entry
+that does not win removes the summary of its run.
+
+A fold can find that `run.json` has not caught up with the winning entry, and it
+writes no summary then. A later fold that rewrites the `~runs` bucket of the run
+tries again. So does `firecube chunks compact rebuild`, for every such run, even
+when the head of the ledger has not moved. Until then the listing reads the
+`run.json` of that run and one ledger entry for each winning attempt of the run.
+A run with a single winning attempt costs two reads. The upgrade from the layout before
+the ledger writes a checkpoint with the summaries of the runs that it holds. The
+fence run that the upgrade records gets its summary from the first fold or rebuild
+that reaches it.
+
+A checkpoint whose manifest has a `summary` lower than `5` reads as stale. A reader
+does not use it and answers from the ledger. The next writer folds from entry 1. A writer of an
+earlier release drops the key `summaries` from a block that it rewrites. It stamps its
+own `summary` version, so readers of this release treat that checkpoint as stale.
+
+`firecube chunks runs list` gives each run the outcome that its ledger holds. A
+later attempt of a run id can end without a ledger number. The newest winning
+entry of the run then decides the status and the ledger number. A refused later
+attempt does not change the status.
+
+The command reads the summaries, the ledger tail and the attempt
+markers. It reads `run.json` only for a run that has a tail entry, a marker or no
+summary. The ledger decides the state of such a run. From the checkpoint, the rows come in
+run-id order.
+
+The default listing does not show the damage of a finished run's `run.json`.
+`--status damaged` reads every run record and shows that damage.
+A failed run with no ledger outcome and no attempt marker is listed on no path, with or
+without a checkpoint. Such a run is one that the writer refused before its first
+write, or one whose archive restore failed. Its `run.json` keeps the record and
+says that it failed. A run with another status and no ledger number stays listed
+before a checkpoint exists, such as a stray record that an abandon wrote. Without a current checkpoint, the listing reads
+every run record. It does the same if a required run bucket is missing or damaged.
 
 ### Commands
 
@@ -866,32 +1132,56 @@ command fails and tells the operator to rebuild the checkpoint.
 
 The storage calls of a cost-tested command do not depend on the number of prior
 runs. The commands `ingest`, `zarr slots`, `chunks list` and `chunks delete` are
-cost-tested. A test counts the driver calls and the listed names of each command
+cost-tested. A test counts the driver calls and the listed names of each of them
 at 1010 and at 2010 prior runs, on both storage drivers. The counts MUST be equal.
-A listing of one ledger shard returns at most 1000 names.
 
-The cost grows with the number of entries after the newest checkpoint. A writer
-writes a checkpoint at every 10th number, so that tail stays short. The cost of
-`chunks list` also grows with the number of stored slots divided by 256. The
-cost of a question about the spans of one run grows with the tail.
+| Command or question | Storage cost | Grows with |
+|---|---|---|
+| `ingest`, `zarr slots` and `chunks delete` | Does not depend on the number of prior runs | The entries after the newest checkpoint |
+| `chunks list` | Does not depend on the number of prior runs | The entries after the newest checkpoint, and the number of stored slots divided by 256 |
+| `chunks runs list` | A test holds it to the same count at every history length. It makes no request for each run. | The entries after the newest checkpoint, one read for each `~runs` bucket that the checkpoint holds, and one listing for each ledger shard |
+| A question about the spans of one run | — | The entries after the newest checkpoint |
+| Any question | One checkpoint block read for each 256 stored slots. It does not depend on the number of runs. | The number of stored slots |
 
-The request count of a question depends on the number of stored slots. A
-question reads one checkpoint block for each 256 stored slots. It does not
-depend on the number of runs.
+A writer writes a checkpoint at every 10th number, so the tail of entries after
+the newest checkpoint stays short. A listing of one ledger shard returns at most
+1000 names. On local disk, a listing never pages. On S3, a listing pages above
+1,000 names.
 
-On local disk, a listing never pages. On S3, a listing pages above 1,000 names.
+A DirectZarr ingest with `resume_existing` and without `force_reingest` asks for
+the coverage of the slots of each batch. Every such lookup also reads the ledger
+tail. The reader checks the segments of the tail entries that it reads, so it
+refuses a damaged tail run. The block reads differ by case:
+
+| Case | Reads |
+|---|---|
+| A batch whose slots can be placed in a range | The checkpoint blocks that meet those slots |
+| A batch whose slots cannot be placed in a range | The coverage of every group, once |
+| A store with no usable checkpoint | The whole history |
 
 These exceptions hold:
 
-- A refused plain rerun reads the run history when the checkpoint count `failed` is above 0. It also reads it when the tail adds a failed entry that may hold spans. The count never decreases. It counts each winning entry that may leave a failed run with spans. After a failed attempt wrote a span, the lookup therefore reads the history from then on, even when the same run id later completes.
-- The first write after an upgrade costs at most 5R + 512 requests. See [Upgrade](#upgrade).
-- Some commands read the whole history by their job. These are `chunks runs list`, `release list` and `snapshot list`, and `archive create` without `--since`.
-- Some commands read the history through a full scan until a later release. These are:
-    - `zarr upgrade`, `zarr rechunk`, `zarr metadata apply`, `zarr metadata set` and `zarr metadata list`.
-    - `snapshot restore`, `snapshot take`, `release create` and `release diff`.
-    - `chunks claims list`, `chunks claims clear` and `chunks runs abandon`.
-    - `chunks compact rebuild`, `chunks compact status`, `chunks snapshots rebuild` and `chunks snapshots status`.
-    - `chunks delete-span` and `adopt`.
+| Case | Cost |
+|---|---|
+| A refused plain rerun, when the checkpoint count `failed` is above 0, or when the tail adds a failed entry that may hold spans | Reads the run history |
+| The first write after an upgrade | At most 5R + 512 requests. See [Upgrade](#upgrade). |
+| `release list`, `snapshot list`, and `archive create` without `--since` | Read the whole history, by their job |
+| `chunks runs list` with `--status damaged` | Reads the whole history |
+| `chunks runs list` without a usable checkpoint and readable run buckets | Reads the whole history |
+| `chunks runs list`, for a run whose summary a fold could not write | One `run.json` read for each listing, and one ledger entry read for each winning attempt of the run. See [Run summaries](#run-summaries). |
+
+The count `failed` never decreases. It counts each winning entry that may leave a
+failed run with spans. After a failed attempt wrote a span, the lookup of a
+refused plain rerun therefore reads the history from then on. This holds even if
+the same run id later completes.
+
+Some commands read the history through a full scan until a later release. These are:
+
+- `zarr upgrade`, `zarr rechunk`, `zarr metadata apply`, `zarr metadata set` and `zarr metadata list`.
+- `snapshot restore`, `snapshot take`, `release create` and `release diff`.
+- `chunks claims list`, `chunks claims clear` and `chunks runs abandon`.
+- `chunks compact rebuild`, `chunks compact status`, `chunks snapshots rebuild` and `chunks snapshots status`.
+- `chunks delete-span` and `adopt`.
 
 ## Resolved Index: `index/current.json`
 
@@ -902,6 +1192,10 @@ declaration on every later run. Inspect it with `firecube zarr index show`;
 regenerate it with `firecube zarr index rebuild`. The rendered API reference
 for the record type is
 [`ResolvedIndexRecord`](index-specification.md#firecube.plugin_sdk.ResolvedIndexRecord).
+
+The record `index/current.json` has these owners. Writer: the first run that
+resolves the index, and `firecube zarr index rebuild`. Remover: an archive
+restore that clears the target.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -959,12 +1253,22 @@ record. `rebuild` refuses both states while the attrs remain.
 
 ## Slot Index: `slot_index/current.json`
 
-Products using slot-index models carry a parallel record with the same
-envelope discipline: `schema_version` (`"v1"`), `recorded_at`,
-`recorded_by_run_id`, `identity_hash`, and `model`. The model's canonical
-bytes cover `name`, `epoch`, `time_unit`, and the per-group axes (cadence and
-mode) with sorted keys; the identity hash is the SHA-256 of those bytes and is
-mirrored to store attributes the same way as the resolved index.
+The file `slot_index/current.json` is legacy. A store written by an earlier
+release can hold it. It has the keys `schema_version` (`"v1"`), `recorded_at`,
+`recorded_by_run_id`, `identity_hash` and `model`. The canonical bytes of the
+model cover `name`, `epoch`, `time_unit` and the per-group axes (cadence and
+mode) with sorted keys. The identity hash is the SHA-256 of those bytes. The
+root attribute `firecube_slot_index_model_identity_hash` can hold the same hash.
+
+No current writer creates the file. A reader still reads it in a store that
+holds it. If this file exists and `index/current.json` does not, the start of an
+ingest refuses with a legacy record error. Run `firecube zarr index rebuild` to
+write `index/current.json`.
+
+If the persisted legacy hash differs from the declared hash, `rebuild` refuses.
+The refusal names the root attribute `firecube_slot_index_model_identity_hash` and
+the file `slot_index/current.json`. Removing the attribute and deleting the file
+clears the refusal. An archive restore that clears the target also removes the file.
 
 ## Maintenance operations
 
@@ -1065,9 +1369,16 @@ JSON: sorted keys, no spaces, UTF-8. Each carries `schema_version` `"v1"`.
 | `blobs/sha256/<aa>/<hex>` | The bytes of one document, as read | `<hex>` is the SHA-256 of the bytes. `<aa>` is its first two digits. |
 | `manifests/<hash>.json` | The list of the documents of one snapshot | `<hash>` is the SHA-256 of the file. |
 | `records/<hash>.json` | One snapshot event | `<hash>` is the SHA-256 of the file. It is the snapshot id. |
-| `refs/latest.json` | The newest snapshot | Not content-addressed. A writer replaces it in place. |
+| `refs/latest.json` | The snapshot that sorts last | Not content-addressed. A writer moves it forward only, see below. |
 
 A reader MUST check that the bytes of a file hash to its id.
+
+The files have these owners. A snapshot writer is `snapshot take` or a maintenance run that takes a snapshot.
+
+- `metadata/blobs/sha256/<aa>/<hex>`. Writer: a snapshot writer, and the writer of a Zarr metadata revision journal. Remover: an archive restore that clears the target.
+- `metadata/manifests/<hash>.json`. Writer: a snapshot writer. Remover: an archive restore that clears the target.
+- `metadata/records/<hash>.json`. Writer: a snapshot writer. Remover: an archive restore that clears the target.
+- `metadata/refs/latest.json`. Writer: a snapshot writer, by compare-and-swap. Remover: an archive restore that clears the target.
 
 A writer MUST NOT rewrite a blob, a manifest or a record. A writer MUST NOT
 delete one, because snapshots share these objects. A writer publishes a snapshot
@@ -1120,11 +1431,32 @@ maintenance claim. It reads the claim before and after the capture. If the owner
 changed or the claim is gone, the writer refuses and writes nothing.
 
 `refs/latest.json` has the keys `schema_version` and `snapshot`. The value of
-`snapshot` is the id of the newest record.
+`snapshot` is the id of the snapshot that sorts last, by `taken_at` and then by
+snapshot id.
+
+A writer publishes the ref by compare-and-swap after it writes the record.
+The ref moves forward only. If the ref names a snapshot that sorts after the new
+record, the writer leaves the ref as it is. The writer tries the swap at most 8 times.
+If the ref still changes under it, the take fails after the record exists.
+
+Three cases make the writer replace the ref and log a warning. The record that the ref
+names is missing, does not hash to its id, or does not parse. Any other error while the
+writer reads that record fails the take after the record exists. The ref stays as it was.
+If the ref does not parse at the first read, the take fails before it writes a blob, a manifest or a record.
+On a store with no `product.json`, the take stamps the product label before that read, so the stamp stays.
+A ref that stops parsing before the writer publishes fails the take and leaves its record.
+
+On a store without conditional writes, the writer replaces the ref in place.
+On a local store, the directory `metadata/refs/` holds a permanent guard file.
 
 ## Releases: `releases/`
 
 `releases/` holds one record per release version and one pointer.
+
+The files have these owners:
+
+- `releases/<key>.json`. Writer: `release create`. Remover: an archive restore that clears the target.
+- `releases/refs/current.json`. Writer: `release create`, by replacement in place. Remover: an archive restore that clears the target.
 
 The file name of a record is `<key>.json`. `<key>` is the version with these
 changes, applied in this order:
@@ -1245,7 +1577,9 @@ holds an object already.
 ### Inventories: `releases/inventories/`
 
 An inventory lists the objects of the product at one cut. A release, an archive
-create run and a `snapshot take --inventory` run each write one. The file name
+create run and a `snapshot take --inventory` run each write one. The file
+`releases/inventories/<hash>.json` has these owners. Writer: those three runs.
+Remover: an archive restore that clears the target. The file name
 is `<hash>.json`. `<hash>` is the SHA-256 hex digest of the file. A release
 record, a snapshot record and the marker of an archive name it. The file is
 canonical JSON: sorted keys, no spaces, UTF-8. A writer MUST NOT rewrite or
@@ -1314,7 +1648,9 @@ process. Firecube does not enforce the stop.
 A completed `archive_create` run of a product with a ZIP archive journals the
 archive that it wrote. A later `archive create --since` reads the journal to
 find the archive that its predecessor inventory belongs to. A writer creates the
-file once, before it records the run as completed. The file is canonical JSON
+file once, before it records the run as completed. The file `runs/<run_id>/plan.json`
+has these owners. Writer: `archive create`. Remover: an archive restore that
+clears the target. The file is canonical JSON
 with exactly these keys. It has no `schema_version`:
 
 | Key | Type | Meaning |
@@ -1337,7 +1673,9 @@ store have no journal.
 ## Zarr metadata revision journal: `runs/<run_id>/plan.json`
 
 A writer creates the journal once, before the run writes to the store. A writer
-MUST NOT change it afterwards. The file is canonical JSON with these keys:
+MUST NOT change it afterwards. The file `runs/<run_id>/plan.json` has these
+owners. Writer: `zarr metadata apply` and `zarr metadata set`. Remover: an
+archive restore that clears the target. The file is canonical JSON with these keys:
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -1410,7 +1748,9 @@ A completed `snapshot_restore` run journals the attribute keys that it rewrote.
 The run id starts with `snapshot-restore-`. The writer creates the file once,
 just before it records the run as completed. A restore that does not complete
 leaves no journal that counts, because a reader skips the journal of a run that
-is not completed. The file is canonical JSON with these keys:
+is not completed. The file `runs/<run_id>/plan.json` has these owners. Writer:
+`snapshot restore`. Remover: an archive restore that clears the target. The
+file is canonical JSON with these keys:
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -1432,14 +1772,53 @@ order have the same digest. A `NaN` equals a `NaN`. A boolean differs from an
 integer. A key that a write removes has the digest `removed`, which no value
 shares.
 
+## Upgrade plan journal: `runs/upgrade-<id>/plan.json`
+
+A `zarr upgrade` run `upgrade-<id>` journals its plan once, before it writes to
+the store. A writer MUST NOT change the file afterwards. The file
+`runs/upgrade-<id>/plan.json` has these owners. Writer: `zarr upgrade`. Remover:
+an archive restore that clears the target. The file is canonical JSON with these
+keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `schema_version` | string | `"v1"` |
+| `plan_kind` | string | `"zarr-upgrade"` |
+| `run_id` | string | Id of the run, equal to the directory name |
+| `resumed_from` | string or null | Id of the earlier run whose plan this run carries on |
+| `before_snapshot` | string | Id of the coherent snapshot that the plan uses as its base |
+| `create` | array of objects | One `{"path", "after"}` object for each document that the run writes. `after` is the `sha256:` digest of the planned bytes. |
+| `delete` | array of objects | One `{"path", "before"}` object for each document that the run removes. `before` is the `sha256:` digest of the document. |
+
+The writer stores each planned document as a blob under `metadata/blobs/`
+before it creates the journal.
+
+## Rechunk plan journal: `runs/rechunk-<uuid>/plan.json`
+
+A `zarr rechunk` run `rechunk-<uuid>` journals its plan once, before it copies
+data. A writer MUST NOT change the file afterwards. The file
+`runs/rechunk-<uuid>/plan.json` has these owners. Writer: `zarr rechunk`.
+Remover: an archive restore that clears the target. The file is canonical JSON.
+It has these envelope keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `schema_version` | string | `"v1"` |
+| `plan_kind` | string | `"zarr-rechunk"` |
+| `run_id` | string | Id of the run, equal to the directory name |
+| `resumed_from` | string or null | Id of the earlier run whose plan this run carries on |
+
+The other keys describe the source, the target, the layout, the worker count,
+the memory budget, the scratch location and the planned documents. This page
+does not specify them.
+
 ## Rechunk completeness record: `runs/rechunked-<uuid>/plan.json`
 
-A `zarr rechunk` run `rechunk-<uuid>` journals its plan at
-`runs/rechunk-<uuid>/plan.json`. The journals of `rechunk-` and `upgrade-` runs
-have keys of their own, which this page does not specify. After the copy equals
-its source, the run writes the completeness record to the slot
-`runs/rechunked-<uuid>/plan.json`, last of all its writes. The file is canonical
-JSON with these keys:
+After the copy equals its source, the run `rechunk-<uuid>` writes the
+completeness record to the slot
+`runs/rechunked-<uuid>/plan.json`, last of all its writes. The file has these
+owners. Writer: `zarr rechunk`. Remover: an archive restore that clears the
+target. The file is canonical JSON with these keys:
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -1521,8 +1900,11 @@ each documented file names its version explicitly. The compatibility rule:
 - The ledger layout changes the layout descriptor. The `schema_version` of
   `schema.json` moves from `"v2"` to `"v3"`, and the layout is `"ledger-v1"`. A
   writer MUST refuse a layout that it does not know.
+- The key `run.segment_digests` of a ledger entry is additive. An entry without it
+  reads as before. The key `summaries` of a `~runs` block comes with `summary` `5`.
 - The ledger entry, the attempt marker and the checkpoint documents carry no
-  version field. The layout version covers them.
+  version field. The layout version covers them. The claim record and
+  `product.json` carry none either.
 - The directories `metadata/` and `releases/` and the file `plan.json` change
   no `schema_version` of an earlier document. The maintenance operations
   `zarr_metadata_revision`, `zarr_upgrade`, `zarr_rechunk`, `adopt`,

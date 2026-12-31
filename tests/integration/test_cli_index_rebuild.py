@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -29,6 +30,7 @@ from firecube.core.controlplane import ChunkManager
 from firecube.core.controlplane.types import (
     INDEX_CURRENT_FILENAME,
     INDEX_DIRNAME,
+    RESOLVED_INDEX_ATTR,
     RESOLVED_INDEX_IDENTITY_HASH_ATTR,
     SLOT_INDEX_CURRENT_FILENAME,
     SLOT_INDEX_DIRNAME,
@@ -655,3 +657,50 @@ def test_repro_rebuild_attrs_conflict_exits_with_error_line_not_traceback(
     result = CliRunner().invoke(cli, _args(cube))
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert result.stderr.startswith("Error: "), result.stderr
+
+
+def test_deleting_the_index_record_and_rebuilding_restores_it(tmp_path: Path) -> None:
+    """A deleted record whose root attributes are removed is rebuilt to the same record and answers."""
+    cube = tmp_path / "indexed_cube"
+    ingested = CliRunner().invoke(
+        cli,
+        [
+            "ingest",
+            "indexed_write_single",
+            "--target",
+            f"file://{cube}",
+            "--product-name",
+            "indexed_write_single",
+            "--storage-type",
+            "local",
+            "--storage-driver",
+            "fsspec",
+            "--write-mode",
+            "direct",
+            "--option",
+            "no_progress=true",
+        ],
+    )
+    assert ingested.exit_code == 0, ingested.output
+    current_json = cube / ".firecube" / INDEX_DIRNAME / INDEX_CURRENT_FILENAME
+    list_args = ["chunks", "list", "--target", f"file://{cube}", "--format", "json"]
+    listed_before = CliRunner().invoke(cli, list_args)
+    assert listed_before.exit_code == 0, listed_before.output
+    record_before = _current_record(cube)
+    assert json.loads(listed_before.stdout), "the ingest must leave chunk records to compare"
+
+    current_json.unlink()
+    root_attrs = zarr.open(str(cube), mode="a").attrs
+    del root_attrs[RESOLVED_INDEX_IDENTITY_HASH_ATTR]
+    del root_attrs[RESOLVED_INDEX_ATTR]
+    rebuilt = CliRunner().invoke(
+        cli, _rebuild_args(cube, plugin="indexed_write_single", product_name="indexed_write_single")
+    )
+
+    assert rebuilt.exit_code == 0, f"stdout={rebuilt.stdout!r} stderr={rebuilt.stderr!r}"
+    record_after = _current_record(cube)
+    assert record_after.identity_hash == record_before.identity_hash
+    assert record_after.index == record_before.index
+    listed_after = CliRunner().invoke(cli, list_args)
+    assert listed_after.exit_code == 0, listed_after.output
+    assert json.loads(listed_after.stdout) == json.loads(listed_before.stdout)

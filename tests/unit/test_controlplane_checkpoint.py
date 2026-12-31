@@ -38,6 +38,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, cast
 
@@ -464,6 +465,110 @@ def test_the_writer_of_number_20_repairs_the_damaged_block_it_reads(
 
     assert _verified_checkpoint(tmp_path, active) == 20, "the hint stayed on the damaged checkpoint"
     assert _answers(tmp_path, active) == _expected(active)
+
+
+def _damage_runs_bucket(tmp_path: Path, run_id: str, *, altered: bool = False) -> Path:
+    """Damage the stored `~runs` bucket of `run_id` that the newest manifest names: unreadable, or valid JSON that says `events` 7 for every run in it."""
+    manifest = json.loads(_manifest_path(tmp_path, _verified_checkpoint(tmp_path)).read_text())
+    from firecube.core.controlplane._checkpoint import bucket_of
+
+    block = _control(tmp_path) / manifest["records"]["~runs"][bucket_of(f"run_{run_id}")]["key"]
+    if altered:
+        doc = json.loads(gzip.decompress(block.read_bytes()))
+        for summary in doc["summaries"].values():
+            summary["events"] = 7
+        block.write_bytes(gzip.compress(json.dumps(doc).encode(), mtime=0))
+    else:
+        block.write_bytes(b"\x00damaged")
+    return block
+
+
+def _ten_runs_with_a_changed_record_and_a_damaged_bucket(tmp_path: Path, *, altered: bool = False) -> Path:  # fmt: skip
+    """Ten runs and their checkpoint; `run.json` of r003 changes after the fold; its bucket is damaged."""
+    _grow(tmp_path, {}, 10)
+    run_json = _control(tmp_path) / "runs" / "r003" / "run.json"
+    run_json.write_text(json.dumps(json.loads(run_json.read_text()) | {"events": 99}))
+    return _damage_runs_bucket(tmp_path, "r003", altered=altered)
+
+
+def _hint_number(tmp_path: Path) -> int:
+    return int(json.loads((_control(tmp_path) / "checkpoint" / "_hint.json").read_text())["N"])
+
+
+def test_a_damaged_run_bucket_of_a_retried_run_does_not_stop_later_checkpoint_writes(
+    tmp_path: Path,
+) -> None:
+    """Run r fails, is checkpointed, then completes in a new attempt; its bucket is damaged. The writers of numbers 2 and 3 succeed, and the listing is the full read's."""
+    _run(tmp_path, "r", _span("g0", 80), status="failed")
+    _checkpoint_at_head(tmp_path)
+    _run(tmp_path, "r", _span("g0", 41))
+    _damage_runs_bucket(tmp_path, "r")
+
+    _checkpoint_at_head(tmp_path)
+    assert _hint_number(tmp_path) == 2
+    _run(tmp_path, "s", _span("g0", 3))
+    _checkpoint_at_head(tmp_path)
+
+    assert _hint_number(tmp_path) == _head(tmp_path) == 3
+    rows = _run_rows(tmp_path)
+    assert [(row[0], row[1]) for row in rows] == [("r", "complete"), ("s", "complete")]
+    assert rows == _run_rows_by_the_full_read(tmp_path)
+
+
+def test_a_damaged_run_bucket_of_a_run_changed_after_the_fold_does_not_stop_later_checkpoint_writes(
+    tmp_path: Path,
+) -> None:
+    """After `run.json` of a3 changes, the bucket of a3 cannot be rebuilt to its digest; the writers of numbers 10, 11 and 12 still succeed."""
+    _ten_runs_with_a_changed_record_and_a_damaged_bucket(tmp_path)
+
+    _checkpoint_at_head(tmp_path)
+    assert _hint_number(tmp_path) == 10
+    for number in (11, 12):
+        _grow(tmp_path, {}, 1, start=number - 1)
+        _checkpoint_at_head(tmp_path)
+        assert _hint_number(tmp_path) == number
+
+    rows = _run_rows(tmp_path)
+    assert [row[5] for row in rows if row[0] == "r003"] == [99]
+    assert rows == _run_rows_by_the_full_read(tmp_path)
+
+
+def test_the_repair_of_a_damaged_run_bucket_folds_from_entry_1_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The writer that repairs the bucket folds every entry once; the next writer starts from the repaired checkpoint."""
+    _ten_runs_with_a_changed_record_and_a_damaged_bucket(tmp_path)
+    caplog.set_level(logging.INFO)
+
+    def folds_from_entry_1() -> int:
+        return sum("folding from entry 1" in r.getMessage() for r in caplog.records)
+
+    _checkpoint_at_head(tmp_path)
+    repair = folds_from_entry_1()
+    _grow(tmp_path, {}, 1, start=10)
+    _checkpoint_at_head(tmp_path)
+
+    assert (repair, folds_from_entry_1() - repair, _hint_number(tmp_path)) == (1, 0, 11)
+
+
+@pytest.mark.parametrize("altered", [False, True], ids=["unreadable", "altered_but_valid_json"])
+def test_a_reader_of_a_damaged_run_bucket_answers_by_replay_and_leaves_the_bucket_to_a_writer(
+    tmp_path: Path, altered: bool
+) -> None:
+    """Listing runs reads the damaged bucket, refuses it by its digest, answers as the full read and writes nothing; the next writer publishes a bucket that reads."""
+    block = _ten_runs_with_a_changed_record_and_a_damaged_bucket(tmp_path, altered=altered)
+    damaged = block.read_bytes()
+
+    rows = _run_rows(tmp_path)
+
+    assert block.read_bytes() == damaged
+    assert [row[5] for row in rows if row[0] == "r003"] == [99]
+    assert rows == _run_rows_by_the_full_read(tmp_path)
+    _checkpoint_at_head(tmp_path)
+    manifest = json.loads(_manifest_path(tmp_path, 10).read_text())
+    keys = [_control(tmp_path) / b["key"] for b in manifest["records"]["~runs"].values()]
+    assert all(gzip.decompress(key.read_bytes()) for key in keys)
+    assert _run_rows(tmp_path) == rows
 
 
 def test_two_writers_of_one_checkpoint_and_a_repeated_put_leave_one_valid_checkpoint(
@@ -1212,3 +1317,102 @@ def test_a_manifest_of_summary_2_is_not_trusted_and_the_next_writer_rebuilds_it(
     assert (current["summary"], current["failed"] > 0) == (SUMMARY_VERSION, True)
     with closing(_manager(tmp_path)) as m:
         assert m.failed_runs_may_hold_spans(product=PRODUCT) is True
+
+
+def _run_rows(parent: Path) -> list[tuple[Any, ...]]:
+    """What `list_runs` says of each run, by run id; `run_dir` names the copy, so it stays out."""
+    with closing(_manager(parent)) as m:
+        row = attrgetter(
+            "run_id", "status", "started_at", "updated_at", "completed_at", "events", "parts",
+            "error", "slot_range", "slot_group", "timestamps_skipped",
+        )  # fmt: skip
+        return sorted(row(r) for r in m.list_runs(product=PRODUCT))
+
+
+def _run_rows_by_the_full_read(tmp_path: Path) -> list[tuple[Any, ...]]:
+    """The same rows from a copy of the store that has no checkpoint, so every `run.json` is read."""
+    shutil.copytree(tmp_path / PRODUCT, tmp_path / "fold" / PRODUCT)
+    shutil.rmtree(_control(tmp_path / "fold") / "checkpoint")
+    return _run_rows(tmp_path / "fold")
+
+
+def test_the_run_listing_from_summaries_has_the_rows_of_the_full_read_for_every_run_state(
+    tmp_path: Path,
+) -> None:
+    """Complete, failed, abandoned, replaced and started runs, before and after a checkpoint, list as the full read lists them."""
+    _run(tmp_path, "r0", _span("g0", 0))
+    _run(tmp_path, "r1", _span("g0", 1), status="failed")
+    with closing(_manager(tmp_path)) as m:
+        _start(m, tmp_path, "r2")
+        m.record_span(PRODUCT, "r2", "b0", **_span("g0", 2))
+        m.abandon_run(product=PRODUCT, run_id="r2", reason="stopped")
+    for marker in (_control(tmp_path) / "attempts").glob("r2~*.json"):
+        marker.unlink()  # the sweep has retired the abandoned attempt
+    _checkpoint_at_head(tmp_path)
+    _whole(tmp_path, "r3", 0, 1, force=True)  # replaces the span of r0
+    _run(tmp_path, "r4", _span("g0", 3), status="failed")
+    with closing(_manager(tmp_path)) as m:
+        _start(m, tmp_path, "r5")  # no terminal entry
+
+    rows = _run_rows(tmp_path)
+
+    states = {row[0]: row[1] for row in rows}
+    ended = {"r0": "complete", "r1": "failed", "r2": "abandoned", "r3": "complete", "r4": "failed"}
+    assert states == {**ended, "r5": "started"}
+    assert rows == _run_rows_by_the_full_read(tmp_path)
+
+
+def test_a_manifest_of_summary_4_lists_runs_by_the_full_read_and_the_next_writer_rebuilds_it(
+    tmp_path: Path,
+) -> None:
+    """A version-4 writer keeps no run summaries, so the stored ones may be stale; the listing reads `run.json`, and the next checkpoint holds summaries again."""
+    from firecube.core.controlplane._checkpoint import SUMMARY_VERSION
+
+    _run(tmp_path, "r0", _span("g0", 80))
+    _run(tmp_path, "r1", _span("g0", 41))
+    _checkpoint_at_head(tmp_path)
+    path = _manifest_path(tmp_path, _head(tmp_path))
+    doc = json.loads(path.read_text())
+    doc.pop("self")
+    doc["summary"] = 4
+    doc["self"] = hashlib.sha256(json.dumps(doc, separators=(",", ":")).encode()).hexdigest()
+    path.write_text(json.dumps(doc, separators=(",", ":")))
+    hint_path = _control(tmp_path) / "checkpoint" / "_hint.json"
+    hint = json.loads(hint_path.read_text()) | {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}  # fmt: skip
+    hint_path.write_text(json.dumps(hint, separators=(",", ":")))
+    run_json = _control(tmp_path) / "runs" / "r0" / "run.json"
+    run_json.write_text(json.dumps(json.loads(run_json.read_text()) | {"events": 99}))
+
+    old = _run_rows(tmp_path)
+
+    assert [row[5] for row in old if row[0] == "r0"] == [99]
+    assert old == _run_rows_by_the_full_read(tmp_path)
+    _grow(tmp_path, {}, 10 - _head(tmp_path), start=2)
+    current = json.loads(_manifest_path(tmp_path, _verified_checkpoint(tmp_path)).read_text())
+    assert current["summary"] == SUMMARY_VERSION
+    expected = [row for row in _run_rows(tmp_path) if row[0] in ("r0", "r1")]
+    run_json.unlink()  # a summarized run no longer needs its record to be listed
+    assert [row for row in _run_rows(tmp_path) if row[0] in ("r0", "r1")] == expected
+    assert [row[5] for row in expected if row[0] == "r0"] == [99]
+
+
+def test_a_run_whose_run_json_lags_its_entry_is_listed_from_run_json_once_it_catches_up(
+    tmp_path: Path,
+) -> None:
+    """A checkpoint written while `run.json` still says less than the entry does keeps no summary of that run, so the listing shows `run.json` as it is read, before and after it catches up."""
+    _run(tmp_path, "r0", _span("g0", 80))
+    _run(tmp_path, "r1", _span("g0", 41))
+    run_json = _control(tmp_path) / "runs" / "r1" / "run.json"
+    caught_up = run_json.read_text()
+    lagging = {k: v for k, v in json.loads(caught_up).items() if k != "completed_at"}
+    run_json.write_text(json.dumps(lagging | {"status": "started", "events": 0}))
+    _checkpoint_at_head(tmp_path)
+
+    before = _run_rows(tmp_path)
+    run_json.write_text(caught_up)
+    after = _run_rows(tmp_path)
+
+    assert [row[5] for row in before if row[0] == "r1"] == [0]
+    (r1,) = (row for row in after if row[0] == "r1")
+    assert (r1[1], r1[4] is not None, r1[5]) == ("complete", True, 3)
+    assert after == _run_rows_by_the_full_read(tmp_path)

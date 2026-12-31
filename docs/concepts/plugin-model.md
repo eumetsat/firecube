@@ -59,7 +59,7 @@ Firecube calls the hooks of a run in the order of the figure.
 <figure markdown="span">
   ![Firecube calls the hooks of a plugin in order. Planning hooks run first on the main thread. Each batch runs its five batch hooks on a worker thread. The main thread then calls on_batch_success or on_batch_failure.](../assets/images/firecube-plugin-hook-order-light.svg#only-light){ width="900" }
   ![Firecube calls the hooks of a plugin in order. Planning hooks run first on the main thread. Each batch runs its five batch hooks on a worker thread. The main thread then calls on_batch_success or on_batch_failure.](../assets/images/firecube-plugin-hook-order-dark.svg#only-dark){ width="900" }
-  <figcaption markdown="span">The hooks of one run in call order. Only the batch hooks can run on a worker thread.</figcaption>
+  <figcaption markdown="span">The hooks of one run in call order. Only the batch hooks run on a worker thread.</figcaption>
 </figure>
 
 Firecube validates the options before it writes anything. A [`DirectZarrIngestor`][firecube.plugin_sdk.DirectZarrIngestor] also binds the index that [`index_spec`][firecube.plugin_sdk.DirectZarrIngestor.index_spec] declares and validates the schema.
@@ -72,9 +72,13 @@ A dry run stops after planning.
 
 ## Where The Hooks Run
 
-The batch step can run in worker threads when `pipeline_workers` is 2 or more. The hooks [`on_pipeline_start`][firecube.plugin_sdk.BaseIngestor.on_pipeline_start], [`on_batch_success`][firecube.plugin_sdk.BaseIngestor.on_batch_success] and [`on_batch_failure`][firecube.plugin_sdk.BaseIngestor.on_batch_failure] always run on the main thread.
+Every batch runs on a worker thread. When `pipeline_workers` is 1, one batch runs at a time. When it is 2 or more, batches run in parallel. The hooks [`on_pipeline_start`][firecube.plugin_sdk.BaseIngestor.on_pipeline_start], [`on_batch_success`][firecube.plugin_sdk.BaseIngestor.on_batch_success] and [`on_batch_failure`][firecube.plugin_sdk.BaseIngestor.on_batch_failure] always run on the main thread.
 
 A [`GenericZarrIngestor`][firecube.plugin_sdk.GenericZarrIngestor] commits its appends in the order of the batches, even with several workers. The workers run [`prepare_batch_data`][firecube.plugin_sdk.BaseIngestor.prepare_batch_data] in parallel. The host stops at the first failed batch. No append lands past it.
+
+Do not keep thread-affine state in a batch that discovery or [`on_pipeline_start`][firecube.plugin_sdk.BaseIngestor.on_pipeline_start] created. A batch runs on another thread than those hooks. Do not install a signal handler in a batch. Firecube relies on the main thread to receive Ctrl-C and SIGTERM.
+
+On Ctrl-C and SIGTERM, Firecube waits for the batches in flight and the writes they started. It does not wait for a write that [`on_batch_success`][firecube.plugin_sdk.BaseIngestor.on_batch_success] makes, or for a thread that a plugin starts. Such a write can land after the run is recorded `failed` and after a later start is admitted. [Retries](orchestration/retries.md#interrupt-and-termination) states the full wait.
 
 Inside the batch step, [`cleanup_batch_data`][firecube.plugin_sdk.BaseIngestor.cleanup_batch_data] and [`batch_teardown`][firecube.plugin_sdk.BaseIngestor.batch_teardown] run in a `finally` block, so they also run after a failure.
 

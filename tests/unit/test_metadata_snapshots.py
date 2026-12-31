@@ -323,6 +323,66 @@ def test_snapshot_takes_both_inventory_callables_or_neither(tmp_path, only):
     assert _tree(root) == before
 
 
+def _take_nested_in_the_inventory_of_a_take(monkeypatch, manager, *, after=lambda record: None):
+    """Make the next take with an inventory run a second, later take before it publishes.
+
+    The second take starts after the first and finishes before it, so the first publishes last.
+    Returns the list that receives the second take's record.
+    """
+    original, nested = ChunkManager.take_digest_inventory, []
+
+    def injected(self, *args, **kwargs):
+        monkeypatch.setattr(ChunkManager, "take_digest_inventory", original)
+        nested.append(_snap(manager))
+        after(nested[0])
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(ChunkManager, "take_digest_inventory", injected)
+    return nested
+
+
+def _latest_ref(root):
+    return json.loads((root / ".firecube/metadata/refs/latest.json").read_bytes())["snapshot"]
+
+
+def test_latest_ref_names_the_last_snapshot_of_two_concurrent_takes(store, monkeypatch):
+    _, root, manager = store
+    nested = _take_nested_in_the_inventory_of_a_take(monkeypatch, manager)
+    manager.take_snapshot(PRODUCT, run_id=None, trigger="t", consistency="observation", inventory=True)  # fmt: skip
+
+    last = manager.list_snapshots(PRODUCT)[-1]
+    assert last.snapshot_id == nested[0].snapshot_id  # the later start sorts last
+    assert _latest_ref(root) == last.snapshot_id
+    assert manager.read_snapshot(PRODUCT, "latest").record == last
+
+
+def test_a_take_replaces_a_ref_whose_record_is_missing(store):
+    _, root, manager = store
+    stale = _snap(manager)
+    (root / f".firecube/metadata/records/{stale.snapshot_id}.json").unlink()
+
+    taken = _snap(manager)
+
+    assert _latest_ref(root) == taken.snapshot_id
+    assert manager.read_snapshot(PRODUCT, "latest").record == taken
+
+
+def test_a_take_keeps_a_newer_ref_whose_record_cannot_be_read(store, monkeypatch):
+    _, root, manager = store
+    records = root / ".firecube/metadata/records"
+
+    def make_unreadable(newer):
+        (records / f"{newer.snapshot_id}.json").unlink()
+        (records / f"{newer.snapshot_id}.json").mkdir()  # reading it raises IsADirectoryError
+
+    nested = _take_nested_in_the_inventory_of_a_take(monkeypatch, manager, after=make_unreadable)
+    with pytest.raises(OSError):
+        manager.take_snapshot(PRODUCT, run_id=None, trigger="t", consistency="observation", inventory=True)  # fmt: skip
+
+    assert _latest_ref(root) == nested[0].snapshot_id
+    assert len([p for p in records.iterdir() if p.is_file()]) == 1  # the older take wrote its record  # fmt: skip
+
+
 @pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "take"])
 def test_metadata_created_and_removed_around_hashing_is_refused_and_writes_nothing(
     tmp_path, monkeypatch, dry_run

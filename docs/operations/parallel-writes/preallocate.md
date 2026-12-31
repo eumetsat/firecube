@@ -82,9 +82,9 @@ List the runs of the product. The run `preallocate:<id>` must have the status `c
     ```
 
     ```text
-    Run ID                               Status     State    Parts Events
-    --------------------------------------------------------------------------------
-    preallocate:b786bbaafc674de9         complete   active   2     3     
+    Run ID                               Status     State    Parts Events Scope
+    --------------------------------------------------------------------------------------
+    preallocate:e01d4740c08d400f         complete   active   2     3      [0,1000)
     ```
 
 === "Python"

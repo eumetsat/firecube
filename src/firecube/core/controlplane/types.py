@@ -332,6 +332,63 @@ def exclusive_maintenance_domain(product: str) -> WriteDomain:
     return WriteDomain(product=product, category="maintenance", name=EXCLUSIVE_MAINTENANCE_NAME)
 
 
+def run_admission_domain(product: str) -> WriteDomain:
+    """Return the domain every run start holds from its peer comparison to its start record."""
+    return WriteDomain(product=product, category="run_admission", name="all")
+
+
+ADMISSION_CLAIM_DOMAINS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        # The exclusive claim, each per-operation claim of a maintenance run, and the claims of
+        # `chunks delete` and scrub (deletion.py names them by operation).
+        "maintenance": (
+            EXCLUSIVE_MAINTENANCE_NAME,
+            *sorted(MAINTENANCE_OPS),
+            "delete_chunks",
+            "delete_spans",
+        ),
+        "fresh_output": ("product",),
+        "resolved_index": ("current",),
+        "coord_materialization": ("all",),
+        # A run start takes it before its attempt marker exists, so no marker covers it.
+        "run_admission": ("all",),
+        "zarr_schema_global": ("{group}:setup",),
+        "zarr_append": ("{group}",),
+    }
+)
+"""The claims the admission reads by key: category to claim names, `{group}` per stored group."""
+
+MARKER_COVERED_CATEGORIES: Final = frozenset(
+    {"zarr_region", "parquet_path", "zarr_append", "zarr_schema_global"}
+)
+"""Claim categories an attempt takes only while it holds a marker; the marker check covers them.
+
+Acquisition refuses such a claim once the attempt's marker is a tombstone or gone, so a claim
+on a group the store does not hold yet needs no read by key. `zarr_append` and
+`zarr_schema_global` are also read by key per stored group.
+"""
+
+_GROUP_FIELD: Final = "{group}"
+"""The field of a claim name in `ADMISSION_CLAIM_DOMAINS` that stands for a stored group."""
+
+_ROOT_GROUPS: Final = ("", "/")
+"""The root group, as writers spell it in a per-group claim name."""
+
+
+def admission_domain_ids(product: str, groups: Sequence[str]) -> tuple[str, ...]:
+    """Return the domain id of every claim the admission reads for `product` and its `groups`.
+
+    The root group is always read, in both its spellings.
+    """
+    every = (*_ROOT_GROUPS, *groups)
+    return tuple(
+        WriteDomain(product=product, category=category, name=name.format(group=group)).identifier
+        for category, names in ADMISSION_CLAIM_DOMAINS.items()
+        for name in names
+        for group in (every if _GROUP_FIELD in name else ("",))
+    )
+
+
 @dataclass(slots=True)
 class ChunkEvent:
     """Authoritative immutable event stored in the product WAL."""
@@ -559,6 +616,25 @@ class RunInfo:
     def is_damaged(self) -> bool:
         """True if the run record cannot be read as a valid record; `error` says why."""
         return is_damaged_status(self.status)
+
+
+def scopes_meet(
+    range_a: tuple[int, int] | None,
+    group_a: str | None,
+    range_b: tuple[int, int] | None,
+    group_b: str | None,
+) -> bool:
+    """Tell whether two run scopes, a half-open slot range and a slot group each, meet.
+
+    Two set groups that differ never meet. Otherwise an absent range meets everything,
+    and two ranges meet when they share a slot: `(0, 3)` and `(3, 5)` do not.
+    Staleness and damage are the caller's.
+    """
+    if group_a is not None and group_b is not None and group_a != group_b:
+        return False
+    if range_a is None or range_b is None:
+        return True
+    return range_a[0] < range_b[1] and range_b[0] < range_a[1]
 
 
 @dataclass(frozen=True, slots=True)

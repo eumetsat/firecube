@@ -21,7 +21,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -68,10 +68,12 @@ from firecube.core.controlplane._ledger import (
 from firecube.core.controlplane._paths import run_dir_for
 from firecube.core.controlplane._projection import ManifestProjection
 from firecube.core.controlplane._run_state import (
+    LEDGER_WINDOW,
     RUN_ENTRY_NOT_A_DIRECTORY,
     UNREADABLE_RUN_SEGMENT,
     LedgerEntry,
     RunState,
+    SegmentDigest,
     classify_entry,
     describe_damage,
 )
@@ -96,6 +98,7 @@ from firecube.core.controlplane.types import (
     CONTROL_DIRNAME,
     DEFAULT_RUN_STALE_THRESHOLD_S,
     EVENT_CONSOLIDATED_TIME_COORD,
+    MARKER_COVERED_CATEGORIES,
     RUNS_DIRNAME,
     SCHEMA_FILENAME,
     TIME_COORD_CONSOLIDATION_RUN_ID,
@@ -121,14 +124,6 @@ from firecube.core.storage.session import _literal_delete
 from firecube.core.storage.uri import StorageUri
 
 log = logging.getLogger(__name__)
-
-# The claim categories an attempt takes only after its run start, so while it holds a marker
-# (the maintenance admission refuses on every marker); `acquire_claim` refuses such a claim
-# once that marker is a tombstone or gone. The set equals `MARKER_COVERED_CATEGORIES` of
-# `firecube.maintenance._run`.
-_MARKER_COVERED_CATEGORIES = frozenset(
-    {"zarr_region", "parquet_path", "zarr_append", "zarr_schema_global"}
-)
 
 
 class UnparseableSpanBoundsError(ManifestError):
@@ -159,6 +154,23 @@ class UnparseableSpanBoundsError(ManifestError):
             f"that do not parse as dates in the proleptic Gregorian calendar: {rendered}. "
             "Nothing was filtered or deleted."
         )
+
+
+@dataclass(frozen=True, slots=True)
+class MarkedAttempt:
+    """The terminal ledger entry of an attempt whose marker is still in place.
+
+    Attributes:
+        state: The state the entry gives the attempt: `complete`, `failed` or `abandoned`.
+        entry: The number of that ledger entry.
+        stale_after: Epoch seconds at which the marker goes stale: its last `hb` plus 120 s.
+        stale_after_s: Seconds after its last `hb` that a marker goes stale.
+    """
+
+    state: str
+    entry: int
+    stale_after: float
+    stale_after_s: int
 
 
 @dataclass(slots=True)
@@ -718,11 +730,53 @@ class ManifestRepository:
         fs, control = self._control_fs(product)
         return view_markers(fs, control)
 
+    def marked_attempt(self, product: str, run_id: str) -> MarkedAttempt | None:
+        """Find the terminal entry that decided an attempt of `run_id` whose marker remains.
+
+        It reads the markers of the product and, for a marker that carries a commit token, the
+        ledger entries after its `seen`; it reads no run record. Every marker of the run must
+        carry a token whose entry won its attempt; the newest marker's entry is returned.
+        Returns None for a store of another layout, when any marker lacks such an entry, or
+        when a read fails (the failure is logged).
+        """
+        try:
+            if self._layout(product) is not LayoutMode.LEDGER:
+                return None
+            ledger = self.ledger(product)
+            views = [view for view in self.attempt_markers(product) if view.run_id == run_id]
+            decided: list[tuple[MarkerView, str, int]] = []
+            for view in sorted(views, key=lambda item: item.heartbeat, reverse=True):
+                if view.op is None or view.seen is None:
+                    return None
+                found = ledger.find(view.op, view.seen + 1, view.seen + LEDGER_WINDOW)
+                if found is None:
+                    return None
+                window = ledger.read_range(view.seen + 1, found.n)
+                winner = winners(window).get((run_id, view.attempt))
+                if winner is None or winner.n != found.n or winner.state is None:
+                    return None
+                decided.append((view, winner.state.value, winner.n))
+            if decided:
+                view, state, entry = decided[0]
+                return MarkedAttempt(
+                    state=state,
+                    entry=entry,
+                    stale_after=view.heartbeat + ATTEMPT_STALE_S,
+                    stale_after_s=int(ATTEMPT_STALE_S),
+                )
+        except Exception as exc:  # the caller refuses with its own text when nothing is found
+            self.log.warning("Markers of run %s of %s not read: %s", run_id, product, exc)
+        return None
+
     def _layout(self, product: str) -> LayoutMode:
         """The layout of the product's control plane; read once it names one.
 
         A store an open read scope found fresh stays fresh for that scope, so its questions
         answer at one state.
+
+        Raises:
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or
+                does not parse.
         """
         found = self._layouts.get(product)
         if found is not None:
@@ -732,6 +786,8 @@ class ManifestRepository:
             return LayoutMode.FRESH
         fs, control = self._control_fs(product)
         found = read_layout(fs, control)
+        if found is LayoutMode.UNKNOWN:
+            found = self._read_known_layout(product)[1]  # raises unless a writer fixed it meanwhile
         if found is not LayoutMode.FRESH:
             self._layouts[product] = found
         elif cache is not None:
@@ -807,8 +863,8 @@ class ManifestRepository:
             raise LayoutUnknownError(
                 Message(
                     "The control plane of {product} names {layout} in .firecube/schema.json, "
-                    "a layout this release does not write, so nothing is written. Write to "
-                    "the store with the release that wrote it.",
+                    "a layout this release does not read or write, so it returns no records "
+                    "and writes nothing. Use the release that wrote the store.",
                     product=product,
                     layout=describe_layout(first),
                 )
@@ -865,14 +921,34 @@ class ManifestRepository:
             self._checkpoint_store(product),
             read_entry=ledger.read,
             read_events=lambda entry: self._read_entry_events(product, entry),
+            read_run=lambda run_id: self._summarized_run_entry(product, run_id),
         )
+
+    def _summarized_run_entry(self, product: str, run_id: str) -> dict[str, Any] | None:
+        """Read the run entry a checkpoint summarizes; None when it cannot be read.
+
+        The summary is optional: without it a reader reads the run's `run.json`, so a read
+        that fails only logs a warning.
+        """
+        self._ensure_bound()
+        assert self._wal_reader is not None and self._resolver is not None
+        try:
+            run_dir, run_uri = run_dir_for(self._resolver, product, run_id)
+            return self._wal_reader.read_run_entry(
+                product=product, run_dir=run_dir, run_uri=run_uri, run_id=run_id
+            )
+        except Exception as exc:  # any failure leaves the summary out, which is never wrong
+            self.log.warning(
+                "Run %s of %s not summarized in the checkpoint: %s", run_id, product, exc
+            )
+            return None
 
     def _read_entry_events(self, product: str, entry: LedgerEntry) -> list[dict[str, Any]]:
         """The events ledger entry `entry` puts in effect: those of its frozen segments."""
         return self._read_run_events(product, self._entry_run_entry(product, entry))
 
     def _entry_run_entry(self, product: str, entry: LedgerEntry) -> dict[str, Any]:
-        """The run entry of a ledger entry that took effect, naming only its frozen segments."""
+        """The run entry of a ledger entry that took effect: its frozen segments and their digests."""
         self._ensure_bound()
         assert self._resolver is not None
         control_path, _control_uri = self._resolver(product)
@@ -883,6 +959,7 @@ class ManifestRepository:
             "status": RunState.COMPLETE.value,
             "run_dir": control_path.join(RUNS_DIRNAME, entry.run_id).to_str(),
             "segments": list(entry.segments),
+            "segment_digests": dict(entry.segment_digests),
             "ledger_number": entry.n,
         }
 
@@ -1128,7 +1205,13 @@ class ManifestRepository:
         }
 
     def acquire_claim(
-        self, *, product: str, domain: WriteDomain, owner_id: str, upgrade: bool = True
+        self,
+        *,
+        product: str,
+        domain: WriteDomain,
+        owner_id: str,
+        upgrade: bool = True,
+        incarnation: str | None = None,
     ):
         """Acquire a claim; a marker-covered claim of an ended attempt is let go.
 
@@ -1137,7 +1220,7 @@ class ManifestRepository:
         attempt this process writes, its marker is read after the claim exists, so a sweep
         that tombstoned the marker before listing claims is never outrun. A claim of a dry
         run passes `upgrade=False`: a store written before the ledger is left as it is, and
-        an unknown layout is still refused.
+        an unknown layout is still refused. `incarnation` goes to the claim service as is.
 
         Raises:
             LayoutUnknownError: `schema.json` names a layout this version does not write.
@@ -1151,8 +1234,10 @@ class ManifestRepository:
             self.open_for_writing(product)
         else:
             self.refuse_unknown_layout(product)
-        handle = self.claims.acquire(product=product, domain=domain, owner_id=owner_id)
-        if domain.category not in _MARKER_COVERED_CATEGORIES:
+        handle = self.claims.acquire(
+            product=product, domain=domain, owner_id=owner_id, incarnation=incarnation
+        )
+        if domain.category not in MARKER_COVERED_CATEGORIES:
             return handle
         for (writer_product, run_id), writer in list(self._writers.items()):
             covered = owner_id == run_id or owner_id.startswith(f"{run_id}:")
@@ -1188,7 +1273,12 @@ class ManifestRepository:
         """List one product's claims from a fresh listing; raise when the listing fails.
 
         See `FilesystemClaimService.list_product_claims`.
+
+        Raises:
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or
+                does not parse. No claim is listed.
         """
+        self._layout(product)
         if self.claims is None:
             self._ensure_bound()
         assert self.claims is not None
@@ -1230,13 +1320,16 @@ class ManifestRepository:
     def write_checkpoint(self, product: str) -> dict[str, Any]:
         """Write the checkpoint at the ledger head, reading and repairing every block it names.
 
+        It reads the `run.json` of every run that has a winning entry and no run summary, at
+        an unmoved head too. A summary it stores replaces the manifest at the head.
         Refuses while claims or unfinished runs exist, as the checkpoint did. Returns the
         checkpoint number, the head, the manifest and the repaired blocks. A store written
         before the ledger has nothing to checkpoint: it returns checkpoint 0 and writes nothing.
 
         Raises:
             ManifestError: Claims or unfinished runs exist; nothing is written.
-            CheckpointDamageError: A damaged block cannot be rebuilt to its recorded digest.
+            CheckpointDamageError: A block of the fold from entry 1, which replaces a block
+                that does not rebuild to its digest, is damaged as soon as it is stored.
         """
         started = time.time()
         self._ensure_product_control_root(product)
@@ -1281,9 +1374,12 @@ class ManifestRepository:
         """Report the checkpoint the hint names: its number, the head, the tail and its age.
 
         Raises:
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or
+                does not parse.
             ManifestError: The hint does not parse, or the manifest it names is missing or
                 does not match it.
         """
+        self._layout(product)
         fs, control = self._control_fs(product)
         hint_at = hint_uri(control)
         try:
@@ -1580,18 +1676,53 @@ class ManifestRepository:
     def _read_run_events(self, product: str, run_entry: dict[str, Any]) -> list[dict[str, Any]]:
         """Return the events of one run.
 
+        A run entry built from `run.json` takes the digests of the ledger entry that its
+        record names (`_recorded_digests`); one built from a ledger entry carries them.
+
         Raises:
-            ControlPlaneCorruptionError: A segment cannot be listed or read, or does not
-                parse; for the last, the message names the run and its abandon.
+            ControlPlaneCorruptionError: A segment cannot be listed or read, does not parse,
+                or differs from its digest; for the last two, the message names the run and
+                its abandon. The ledger entry that the record names does not parse.
         """
         self._ensure_bound()
         assert self._wal_reader is not None
+        if "segment_digests" not in run_entry:
+            run_entry = {**run_entry, "segment_digests": self._recorded_digests(product, run_entry)}
         events, damage = self._wal_reader.replay_run(product, run_entry)
         if damage is not None:
             raise self._damaged_run_refusal(
                 product, str(run_entry.get("run_id", "")), damage=damage
             )
         return events
+
+    def _recorded_digests(
+        self, product: str, run_entry: Mapping[str, Any]
+    ) -> dict[str, SegmentDigest]:
+        """Return the segment digests of the ledger entry that a run record names.
+
+        Only a record of the ledger layout names an attempt and a ledger number. That entry
+        is read by key: one GET, none when the open read scope's ledger holds it. An entry
+        that is absent, or of another run or attempt, gives no digest, so the segments of an
+        unfinished attempt, of another attempt and of the old layout are read unchecked.
+
+        Raises:
+            ControlPlaneCorruptionError: The named ledger entry does not parse.
+        """
+        n, attempt = run_entry.get("ledger_number"), run_entry.get("attempt")
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1 or not isinstance(attempt, str):
+            return {}
+        cache = self._run_entries_cache
+        view = cache.ledger_views.get(product) if cache is not None else None
+        ledger = view.ledger if view is not None else self.ledger(product)
+        entry = ledger.read(n)
+        if (
+            entry is None
+            or not entry.is_terminal
+            or entry.run_id != run_entry.get("run_id")
+            or entry.attempt != attempt
+        ):
+            return {}
+        return dict(entry.segment_digests)
 
     def _damaged_run_refusal(
         self, product: str, run_id: str, *, damage: str
@@ -1715,10 +1846,12 @@ class ManifestRepository:
         return entry
 
     def _read_run(self, *, product: str, run_id: str) -> tuple[RunInfo, dict[str, Any]]:
-        """Read one run by id, and its segments too when run.json records it terminal.
+        """Read one run by id, and its segments too when its state is terminal.
 
-        A terminal run whose segments do not parse is damaged, with the reason
-        `unreadable_run_segment`. Returns the run and its entry.
+        In the ledger layout the state and number are those `ledger_run_state` and
+        `deciding_entry` give, as in the run listing. A terminal run whose segments do not
+        parse, or do not match the digests of the entry that numbers it, is damaged, with the
+        reason `unreadable_run_segment`. Returns the run and its entry.
 
         Raises:
             ManifestError: The run is not recorded for the product.
@@ -1730,8 +1863,16 @@ class ManifestRepository:
         )
         info = self._run_info_from_entry(product, entry, winning=winning)
         assert self._wal_reader is not None
-        if info.is_terminal and self._wal_reader.segment_damage(product, entry) is not None:
-            info = replace(info, status=RunState.DAMAGED.value, error=UNREADABLE_RUN_SEGMENT)
+        if info.is_terminal:
+            deciding = next(
+                (won for won in (winning or {}).values() if won.n == info.ledger_number), None
+            )
+            checked = {
+                **entry,
+                "segment_digests": dict(deciding.segment_digests) if deciding is not None else {},
+            }
+            if self._wal_reader.segment_damage(product, checked) is not None:
+                info = replace(info, status=RunState.DAMAGED.value, error=UNREADABLE_RUN_SEGMENT)
         return info, entry
 
     def _assert_compaction_allowed(self, product: str) -> None:

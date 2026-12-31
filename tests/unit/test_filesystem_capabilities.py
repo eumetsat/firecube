@@ -30,6 +30,7 @@ from botocore.exceptions import ClientError
 
 from firecube.core.controlplane import _content_addressed as content_addressed
 from firecube.core.credentials import Credentials
+from firecube.core.filesystem import conditional
 from firecube.core.filesystem.conditional import GUARD_FILE_NAME
 from firecube.core.filesystem.fsspec_backend import FsspecFilesystem
 from firecube.core.filesystem.obstore_backend import ObstoreFilesystem
@@ -237,6 +238,91 @@ def test_conditional_write_has_one_winner_among_processes(cond, tmp_path, seeded
     assert sorted(out[0] for out in outs) == ["lost", "won"]
     me, won = next((m, out[1]) for m, out in zip("ab", outs, strict=True) if out[0] == "won")
     assert fs.read_snapshot(uri) == (me.encode(), won)
+
+
+_WAITER = """
+import sys
+from firecube.core.filesystem import conditional
+from firecube.core.storage.uri import StorageUri
+conditional.GUARD_WAIT_S = 1.0
+try:
+    conditional.create_if_absent(StorageUri.from_local_path(sys.argv[1]), b"x")
+except BaseException as exc:
+    print(type(exc).__name__, exc)
+else:
+    print("written")
+"""
+
+
+@pytest.mark.integration
+@pytest.mark.concurrency
+def test_a_conditional_write_stops_waiting_for_a_held_guard_file(tmp_path):
+    target = tmp_path / "claims" / "held.json"
+    target.parent.mkdir()
+    guard = os.open(target.parent / GUARD_FILE_NAME, os.O_RDONLY | os.O_CREAT, 0o644)
+    child = None
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        child = subprocess.Popen(
+            [sys.executable, "-c", _WAITER, str(target)],
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            out = child.communicate(timeout=10)[0]
+        except subprocess.TimeoutExpired:
+            pytest.fail("the write was still waiting for the held guard file after 10 s")
+    finally:
+        if child is not None:
+            child.kill()
+            child.communicate()
+        os.close(guard)
+    assert out.startswith("TimeoutError"), out
+    assert GUARD_FILE_NAME in out
+    assert not target.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.concurrency
+def test_a_conditional_write_stops_waiting_for_a_held_guard_in_its_own_process(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conditional, "GUARD_WAIT_S", 1.0, raising=False)
+    directory = tmp_path / "claims"
+    directory.mkdir()
+    uri = StorageUri.from_local_path(directory / "held.json")
+    held, release = threading.Event(), threading.Event()
+    errors: list[BaseException] = []
+
+    def holder() -> None:
+        with conditional._hold_guard(str(directory), uri):
+            held.set()
+            release.wait(timeout=60)
+
+    def writer() -> None:
+        try:
+            conditional.create_if_absent(uri, b"x")
+        except BaseException as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=holder, daemon=True)
+    second = threading.Thread(target=writer, daemon=True)
+    first.start()
+    try:
+        assert held.wait(timeout=10)
+        second.start()
+        second.join(timeout=10)
+        still_waiting = second.is_alive()
+    finally:
+        release.set()
+        first.join(timeout=10)
+        if second.ident is not None:
+            second.join(timeout=10)
+    assert not still_waiting, "the write was still waiting for the held guard after 10 s"
+    assert [type(e) for e in errors] == [TimeoutError]
+    assert GUARD_FILE_NAME in str(errors[0])
+    assert not (directory / "held.json").exists()
 
 
 @pytest.mark.integration

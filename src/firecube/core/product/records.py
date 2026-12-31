@@ -157,10 +157,14 @@ class ProductRecords:
     ) -> tuple[RunInfo, ...]:
         """Return the runs of the product, of one `status` when it is given.
 
+        On a store with a ledger, each run has the outcome that the ledger holds. A later
+        attempt that failed without a ledger entry keeps the run's earlier outcome. A failed run
+        with no ledger entry and no unfinished attempt is not listed; `read_run` returns it.
+
         `order="listing"` keeps the store's own enumeration; the default sorts by start time.
 
         Args:
-            status: Keep only runs of this status, such as `"complete"`. `None` keeps every run.
+            status: Keep only runs of this status, such as `"complete"`. `None` keeps every listed run.
             order: `"oldest_first"` sorts by start time; `"listing"` keeps the store's order.
 
         Returns:
@@ -168,6 +172,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
 
         Examples:
             ```python
@@ -704,6 +709,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
             ManifestError: The run is not recorded for the product.
             ControlPlaneCorruptionError: Storage cannot read the run.
 
@@ -726,6 +732,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
 
         Examples:
             ```python
@@ -752,6 +759,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
             ControlPlaneCorruptionError: A run of the product cannot be read.
 
         Examples:
@@ -774,6 +782,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
 
         Examples:
             ```python
@@ -842,6 +851,9 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: A read of the current state meets a `schema.json` that names an
+                unknown layout or does not parse. `include_replaced=True` reads the run history
+                and does not check the layout.
             UnparseableSpanBoundsError: `refuse_unparseable` is set and a time filter meets
                 span bounds that do not parse.
 
@@ -1096,6 +1108,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
 
         Examples:
             ```python
@@ -1122,6 +1135,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
 
         Examples:
             ```python
@@ -1174,6 +1188,9 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: A read of the current state meets a `schema.json` that names an
+                unknown layout or does not parse. `include_replaced=True` reads the run history
+                and does not check the layout.
             UnparseableSpanBoundsError: `refuse_unparseable` is set and a time filter meets
                 span bounds that do not parse.
 
@@ -1225,6 +1242,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
 
         Examples:
             ```python
@@ -1247,6 +1265,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
 
         Examples:
             ```python
@@ -1274,6 +1293,7 @@ class ProductRecords:
 
         Raises:
             RuntimeError: The block of `open_product` has ended.
+            LayoutUnknownError: `schema.json` names a layout this version does not know, or does not parse.
             ControlPlaneCorruptionError: A claim file cannot be read or parsed.
 
         Examples:

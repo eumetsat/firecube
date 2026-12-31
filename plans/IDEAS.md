@@ -46,7 +46,6 @@ Speculative ideas only. Items here are not accepted scope. Promote to [TODO.md](
 
 - **Verify the real failure mode first.** Add an integration-style process check that verifies three cases explicitly: the `ClickException` path exits non-zero, the uncaught-exception path exits non-zero, and `SIGTERM` during an active ingest eventually terminates the process. Capture stdout, stderr and the process exit code so the failure mode is observable instead of inferred. Do not assume Firecube itself prints structured JSON errors on unhandled exceptions until that path is located and verified.
 - **Secondary checks.** Verify that pipeline worker threads are always unwound by executor context managers during exceptions. Treat this as a lower-priority audit item, not the primary suspect. The only `threading.Thread` creations in `src/firecube` are the claim heartbeat in `src/firecube/core/controlplane/claims.py` and the attempt-marker heartbeat in `src/firecube/core/controlplane/_ledger.py`, and both use `daemon=True`.
-- **SIGTERM handling, only if the diagnosis proves it necessary.** Verify the current SIGTERM behavior of the running process before adding a custom handler. The behavior observed without one is recorded in `plans/TODO.md`, "Interrupted ingest leaves the run started". Only add a Firecube-level SIGTERM handler if default Python/Click shutdown is proven insufficient for flushing logs and telemetry, for releasing resources promptly, or for returning a correct non-zero termination signal to the orchestrator. Avoid a handler that bypasses normal cleanup or introduces new shutdown races.
 - **Last-resort safeguard.** Consider a process-level forced-exit watchdog only if the real root cause is understood, cleaner shutdown paths are still insufficient, and the process can otherwise hang indefinitely. If added, document clearly that it is an emergency fallback because it bypasses normal finalizers.
 
 ### Upstream tensogram feature requests (optional, not blockers)
@@ -163,7 +162,7 @@ File upstream at `https://github.com/ecmwf/tensogram` if the restore-fidelity wo
 
 - UNDECIDED
 
-- **Context:** Ingest and `zarr preallocate` make no attribute-ownership check (`plans/DESIGN.md`, Control-Plane Model).
+- **Context:** Ingest and `zarr preallocate` make no attribute-ownership check (`plans/CONTROL_PLANE.md`, Ingest And Archive).
 - **Goal:** After an ingest, someone can change an attribute of the cube. A Zarr metadata revision or `zarr metadata set` does it. The plugin keeps emitting its own value. The plugin author should learn that the plugin and the store now disagree.
 - **Not the goal:** A refusal of the ingest. The first design refused, and the maintainer withdrew it. A signal that leaves the ingest running is the open question.
 - **Questions a design must answer:**

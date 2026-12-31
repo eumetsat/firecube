@@ -27,6 +27,10 @@ the permanent file ``.firecube-claims.lock`` in that directory, held with
 guard's resolved path. No code here removes the guard file, and both drivers
 leave it out of ``ls`` and ``find``.
 
+Wait: a call waits at most ``GUARD_WAIT_S`` seconds in total for both locks.
+It then raises ``TimeoutError`` naming the guard file and, where Linux reports
+it in ``/proc/locks``, the pid of the holder, and writes nothing.
+
 Writes: a create or replace writes a reserved publication temporary beside the
 file, fsyncs it, and links or renames it onto the file. A reader therefore sees
 the old or the new bytes in full. ``read_snapshot`` takes no guard: one read of
@@ -40,11 +44,14 @@ not trusted, so an NFS target is not supported.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
+import itertools
 import os
 import stat
 import threading
+import time
 from collections.abc import Iterator
 
 from firecube.core.filesystem import publication
@@ -53,6 +60,13 @@ from firecube.core.storage.uri import StorageUri
 
 GUARD_FILE_NAME = ".firecube-claims.lock"
 """Name of the permanent guard file in each directory that holds conditionally written files."""
+
+GUARD_WAIT_S = 30.0
+"""Seconds a conditional write waits in total for the guard before it raises ``TimeoutError``."""
+
+_GUARD_RETRY_S = 0.05
+_PROC_LOCKS = "/proc/locks"
+_PROC_LOCKS_MAX_LINES = 10_000
 
 _VALIDATOR_PREFIX = "sha256:"
 
@@ -154,21 +168,102 @@ def _local_path(uri: StorageUri) -> str:
 def _hold_guard(directory: str, uri: StorageUri) -> Iterator[None]:
     """Hold the process lock and the flock of the guard of ``directory``.
 
+    Both locks together wait at most ``GUARD_WAIT_S`` seconds, read at call time.
+
     Raises:
         PreconditionFailed: ``directory`` does not exist, so no file of ``uri`` exists.
+        TimeoutError: The guard stayed held for the whole wait.
     """
     guard_path = os.path.join(os.path.realpath(directory), GUARD_FILE_NAME)
-    with _process_lock(guard_path):
+    wait_s = max(0.0, float(GUARD_WAIT_S))
+    deadline = time.monotonic() + wait_s
+    lock = _process_lock(guard_path)
+    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        raise _guard_timeout(guard_path, wait_s, held_in_process=True)
+    try:
         try:
             fd = os.open(guard_path, os.O_RDONLY | os.O_CREAT | os.O_CLOEXEC, 0o644)
         except FileNotFoundError as exc:
             raise PreconditionFailed(uri.to_str(), "its directory does not exist") from exc
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            _flock_until(fd, deadline, guard_path, wait_s)
             yield
         finally:
             # Closing the only descriptor of this open file releases the flock.
             os.close(fd)
+    finally:
+        lock.release()
+
+
+def _flock_until(fd: int, deadline: float, guard_path: str, wait_s: float) -> None:
+    """Take the exclusive flock of ``fd`` and return only while ``deadline`` has not passed.
+
+    A flock taken after the deadline is released before the error is raised.
+
+    Raises:
+        TimeoutError: The deadline passed before or while the flock was taken.
+    """
+    attempted = False
+    while time.monotonic() <= deadline:
+        attempted = True
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            time.sleep(min(_GUARD_RETRY_S, max(0.0, deadline - time.monotonic())))
+            continue
+        if time.monotonic() <= deadline:
+            return
+        # Taken too late: unlock first, so the message does not name this process.
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        break
+    # With no flock attempt, the wait went on the process lock.
+    raise _guard_timeout(guard_path, wait_s, held_in_process=not attempted)
+
+
+def _guard_timeout(guard_path: str, wait_s: float, *, held_in_process: bool) -> TimeoutError:
+    """Return the ``TimeoutError`` with ``errno.ETIMEDOUT`` that names the guard file, the wait and the holder."""
+    pids = _flock_holders(guard_path)
+    if pids:
+        holder = "held by pid " + ", ".join(str(pid) for pid in pids)
+    elif held_in_process:
+        holder = f"held by another thread of this process, pid {os.getpid()}"
+    else:
+        holder = "the holder is unknown"
+    return TimeoutError(
+        errno.ETIMEDOUT,
+        f"waited {wait_s:g} s for the guard file {guard_path} and wrote nothing; {holder}",
+    )
+
+
+def _flock_holders(guard_path: str) -> list[int]:
+    """Return the pids that ``/proc/locks`` reports holding a flock on ``guard_path``.
+
+    The lookup is best effort: any failure, or a system without ``/proc/locks``, gives an empty list.
+    It reads at most ``_PROC_LOCKS_MAX_LINES`` lines.
+    """
+    try:
+        info = os.stat(guard_path)
+        wanted = (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino)
+        with open(_PROC_LOCKS, encoding="ascii", errors="replace") as handle:
+            lines = list(itertools.islice(handle, _PROC_LOCKS_MAX_LINES))
+    except (OSError, ValueError):
+        return []
+    pids: list[int] = []
+    for line in lines:
+        # "1: FLOCK  ADVISORY  WRITE 4242 fd:01:1234 0 EOF"; a waiter has "->" after the id.
+        fields = line.split()
+        if len(fields) < 6 or fields[1] != "FLOCK":
+            continue
+        try:
+            pid = int(fields[4])
+            major, minor, inode = fields[5].split(":")
+            key = (int(major, 16), int(minor, 16), int(inode))
+        except ValueError:
+            continue
+        # A pid outside this pid namespace, or of an ended process, reads as 0.
+        if key == wanted and pid > 0 and pid not in pids:
+            pids.append(pid)
+    return pids
 
 
 def _process_lock(guard_path: str) -> threading.Lock:

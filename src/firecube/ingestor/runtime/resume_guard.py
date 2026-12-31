@@ -19,9 +19,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from firecube.core.controlplane._run_state import RunState, describe_damage
+from firecube.core.controlplane.repo import MarkedAttempt
+from firecube.core.controlplane.types import scopes_meet
 from firecube.core.errors import (
     ControlPlaneCorruptionError,
     Message,
@@ -39,14 +42,6 @@ from firecube.ingestor.runtime.resume_types import ResumeDecision, ResumeVerdict
 _RESUME_EXISTING = PluginOption("resume_existing", "true")
 _FORCE_REINGEST = PluginOption("force_reingest", "true")
 _VALIDATE_ZARR = PluginOption("validate_zarr", "true")
-
-
-def _ranges_overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
-    """Return True if half-open ranges [start, end) overlap.
-
-    Back-to-back ranges like [0,100) and [100,200) are disjoint.
-    """
-    return a[0] < b[1] and b[0] < a[1]
 
 
 def _ranges_overlap_inclusive_vs_halfopen(
@@ -91,12 +86,23 @@ class ResumeGuard:
     ┌──────────────────────────┬─────────────────┬───────────────┬─────────────────────┐
     │ non-terminal run exists  │ force_reingest  │ resume_exist. │ outcome             │
     ├──────────────────────────┼─────────────────┼───────────────┼─────────────────────┤
-    │ True                     │ False           │ any           │ BLOCK_STALE_RUN     │
-    │ True                     │ True            │ any           │ continue (overwrite)│
+    │ True, live or damaged    │ any             │ any           │ BLOCK_STALE_RUN     │
+    │ (its scope meets ours)   │                 │               │                     │
+    │ True, all stale          │ True            │ any           │ continue (overwrite)│
+    │ True, stale, same range  │ False           │ True          │ continue (resume)   │
+    │ True, stale, overlapping │ False           │ any           │ BLOCK_STALE_RUN     │
+    │ (except a ranged request │                 │               │                     │
+    │ beside a stale run       │                 │               │                     │
+    │ without a range)         │                 │               │                     │
     │ False                    │ False           │ False         │ RuntimeError(conf.) │
     │ False                    │ False           │ True          │ continue (resume)   │
     │ False                    │ True            │ any           │ continue (overwrite)│
     └──────────────────────────┴─────────────────┴───────────────┴─────────────────────┘
+
+    A run is live when its attempt marker is fresh. Force skips a stale run, never a live or
+    damaged one. The refusal names the run and the time its marker turns stale. A slot-range
+    run is also admitted beside runs with another group or a disjoint range, and beside a stale
+    non-range run. ``resume_existing`` admits a same-range run only when that run is stale.
 
     With a slot range, a completed span inside it refuses the run unless
     ``force_reingest`` or ``resume_existing`` is set; a resume skips those slots.
@@ -104,7 +110,8 @@ class ResumeGuard:
     When ``validate_zarr=true`` is also set, ``_run_optional_validation`` is
     called to check whether the Zarr store actually contains chunks matching
     the manifest.  This can be slow on large stores and should be reserved for
-    debugging or post-incident analysis.
+    debugging or post-incident analysis. A call with ``inspect_storage=False``
+    skips that inspection and makes the same decisions.
 
     Slice matching: if a plugin declares ``slice_meta_keys`` (e.g.
     ``["msg_region", "forecast_horizons"]``), the guard compares those values
@@ -132,7 +139,28 @@ class ResumeGuard:
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
         validation_group: str | None = None,
+        inspect_storage: bool = True,
     ) -> None:
+        """Refuse the run, or let it proceed, from a fresh read of the control plane.
+
+        Each call opens its own read scope, so a second call answers from the store, not
+        from the first call's reads.
+
+        Args:
+            ctx: The run's context; its options name `resume_existing`, `force_reingest`
+                and `validate_zarr`.
+            product: The product name.
+            slice_meta: The run's slice values, compared with the slice keys of span records.
+            slot_range: The run's half-open slot range, or None.
+            slot_group: The run's slot group, or None.
+            validation_group: The group that `validate_zarr` inspects when no option names one.
+            inspect_storage: False skips the `validate_zarr` inspection of the data store;
+                every decision stays the same.
+
+        Raises:
+            ResumeConflictError: The run conflicts with an unfinished run or recorded spans.
+            ControlPlaneCorruptionError: A run of the product cannot be read.
+        """
         with resume_guard_span() as metrics:
             try:
                 with self.chunk_manager.history_read_scope():
@@ -143,6 +171,7 @@ class ResumeGuard:
                         slot_range=slot_range,
                         slot_group=slot_group,
                         validation_group=validation_group,
+                        inspect_storage=inspect_storage,
                         metrics=metrics,
                     )
             finally:
@@ -181,10 +210,12 @@ class ResumeGuard:
         slot_range: tuple[int, int] | None = None,
         slot_group: str | None = None,
         validation_group: str | None = None,
+        inspect_storage: bool = True,
         metrics: ResumeGuardMetrics,
     ) -> None:
         resume_existing = bool(ctx.option("resume_existing", False))
-        validate_zarr = bool(ctx.option("validate_zarr", False))
+        # Without the inspection a refusal keeps its decision and gives the plain text.
+        validate_zarr = inspect_storage and bool(ctx.option("validate_zarr", False))
         force_reingest = bool(getattr(ctx, "force_reingest", False)) or bool(
             ctx.option("force_reingest", False)
         )
@@ -192,27 +223,26 @@ class ResumeGuard:
         slice_meta = dict(slice_meta or {})
         self._check_time_coord_seal(product=product, slot_group=slot_group)
 
-        if not force_reingest:
-            try:
-                self._check_non_terminal_runs(
-                    product=product,
-                    force_reingest=force_reingest,
-                    resume_existing=resume_existing,
-                    slot_range=slot_range,
-                    new_slot_group=slot_group,
-                    upgrade=getattr(getattr(ctx, "execution", None), "dry_run", False) is not True,
-                    metrics=metrics,
+        try:
+            self._check_non_terminal_runs(
+                product=product,
+                force_reingest=force_reingest,
+                resume_existing=resume_existing,
+                slot_range=slot_range,
+                new_slot_group=slot_group,
+                upgrade=getattr(getattr(ctx, "execution", None), "dry_run", False) is not True,
+                metrics=metrics,
+            )
+        except ResumeConflictError:
+            self._log_decision(
+                ResumeDecision(
+                    verdict=ResumeVerdict.BLOCK_STALE_RUN,
+                    reason="Non-terminal run(s) exist",
                 )
-            except ResumeConflictError:
-                self._log_decision(
-                    ResumeDecision(
-                        verdict=ResumeVerdict.BLOCK_STALE_RUN,
-                        reason="Non-terminal run(s) exist",
-                    )
-                )
-                raise
-            finally:
-                self._record_runs_enumerated(product=product, metrics=metrics)
+            )
+            raise
+        finally:
+            self._record_runs_enumerated(product=product, metrics=metrics)
 
         # Slot-range-aware completed-span check (split bypass).
         # When slot_range is set, the new pod uses group+range-aware overlap instead of
@@ -594,28 +624,94 @@ class ResumeGuard:
             metrics.runs_enumerated += len(non_terminal)
         if not non_terminal:
             return
-        # Note: ResumeGuard._enforce no longer reaches this branch under force_reingest.
-        # Kept for direct callers.
-        if force_reingest:
-            self.log.warning(
-                "Non-terminal run(s) exist for product=%s but force_reingest=true, proceeding.",
-                product,
-            )
-            return
-
         product_uri = self.chunk_manager.get_product_root(product)
+        overrides = force_reingest or resume_existing
 
-        def abandon_cmd_for(run_id: str) -> Message:
+        def abandon_cmd_for(run: Any, *, stale_lifts: bool = False) -> Message:
+            """Return the abandon command; under an option, add the sweep and the stale time.
+
+            `stale_lifts` is True when the refusing branch admits the run once it is stale.
+            """
+            if not overrides or run.is_damaged:
+                return Message(
+                    "{abandon}\nAbandoning the run also releases the write claims it alone owns.",
+                    abandon=Operation(
+                        "abandon_run",
+                        target=product_uri,
+                        run_id=run.run_id,
+                        reason=Placeholder('"<reason>"'),
+                        yes_i_really_mean_it=True,
+                    ),
+                    product_uri=product_uri,
+                )
+            when = datetime.fromtimestamp(run.updated_at + run.stale_threshold_s, UTC).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+            template = "{abandon}, or {sweep}"
+            if not run.stale:
+                template += " once the marker is stale"
+            template += "\nAbandoning the run also releases the write claims it alone owns."
+            if not run.stale:
+                template += (
+                    "\nRun {run_id!r} is live: its marker turns stale {stale_s} s after its last "
+                    "heartbeat, at {when} UTC."
+                )
+                if stale_lifts:
+                    template += " A stale run no longer blocks this option."
             return Message(
-                "{abandon}\nAbandoning the run also releases the write claims it alone owns.",
+                template,
                 abandon=Operation(
                     "abandon_run",
                     target=product_uri,
-                    run_id=run_id,
+                    run_id=run.run_id,
+                    reason=Placeholder('"<reason>"'),
+                    yes_i_really_mean_it=True,
+                ),
+                run_id=run.run_id,
+                stale_s=run.stale_threshold_s,
+                when=when,
+                sweep=Operation(
+                    "abandon_run",
+                    target=product_uri,
+                    all_stale=True,
                     reason=Placeholder('"<reason>"'),
                     yes_i_really_mean_it=True,
                 ),
                 product_uri=product_uri,
+            )
+
+        def blocked(run: Any, error: ResumeConflictError) -> ResumeConflictError:
+            """Return `error`, or the refusal that names the entry that ended the run's attempt."""
+            marked = self.chunk_manager.marked_attempt(product=product, run_id=run.run_id)
+            if not isinstance(marked, MarkedAttempt):
+                return error
+            when = datetime.fromtimestamp(marked.stale_after, UTC).strftime("%Y-%m-%d %H:%M:%S")
+            return type(error)(
+                Message(
+                    "Run {run_id!r} of product '{product}' is {state} as ledger entry {entry}. "
+                    "Its attempt marker has not been removed: the process that wrote the entry "
+                    "has not finished its cleanup, or stopped before it. The marker is stale "
+                    "{stale_s} s after its last heartbeat, at {when} UTC. From then on, this "
+                    "command finishes the run's records, removes the marker and releases the "
+                    "claims the run alone owns:\n  {sweep}\nThen run the ingest again.",
+                    run_id=run.run_id,
+                    product=product,
+                    state=marked.state,
+                    entry=marked.entry,
+                    stale_s=marked.stale_after_s,
+                    when=when,
+                    sweep=Operation(
+                        "abandon_run",
+                        target=product_uri,
+                        all_stale=True,
+                        reason=Placeholder('"<reason>"'),
+                        yes_i_really_mean_it=True,
+                    ),
+                    product_uri=product_uri,
+                    plugin=self.plugin_name,
+                    group=new_slot_group,
+                    slot_window=slot_range,
+                )
             )
 
         for run in non_terminal:
@@ -628,13 +724,22 @@ class ResumeGuard:
                         run_id=run.run_id,
                         product=product,
                         damage=describe_damage(run.error),
-                        abandon=abandon_cmd_for(run.run_id),
+                        abandon=abandon_cmd_for(run),
                         product_uri=product_uri,
                         plugin=self.plugin_name,
                         group=new_slot_group,
                         slot_window=slot_range,
                     )
                 )
+
+            # Force overrides history, never a live owner: it skips only a stale run.
+            if force_reingest and run.stale:
+                self.log.warning(
+                    "Run %s for product=%s is stale; force_reingest=true skips it.",
+                    run.run_id,
+                    product,
+                )
+                continue
 
             existing_slot_range = run.slot_range
 
@@ -646,96 +751,107 @@ class ResumeGuard:
                         product,
                     )
                     continue
-                raise ResumeConflictError(
-                    Message(
-                        "Non-range run {run_id!r} is active for product '{product}'. "
-                        "Abandon it first to start a slot-range parallel run:\n  {abandon}",
-                        run_id=run.run_id,
-                        product=product,
-                        abandon=abandon_cmd_for(run.run_id),
-                        product_uri=product_uri,
-                        plugin=self.plugin_name,
-                        group=new_slot_group,
-                        slot_window=slot_range,
-                    )
+                raise blocked(
+                    run,
+                    ResumeConflictError(
+                        Message(
+                            "Non-range run {run_id!r} is active for product '{product}'. "
+                            "Abandon it first to start a slot-range parallel run:\n  {abandon}",
+                            run_id=run.run_id,
+                            product=product,
+                            abandon=abandon_cmd_for(run, stale_lifts=True),
+                            product_uri=product_uri,
+                            plugin=self.plugin_name,
+                            group=new_slot_group,
+                            slot_window=slot_range,
+                        )
+                    ),
                 )
 
             if slot_range is not None and existing_slot_range is not None:
                 existing_slot_group = getattr(run, "slot_group", None)
-                if (
-                    new_slot_group is not None
-                    and existing_slot_group is not None
-                    and new_slot_group != existing_slot_group
+                if not scopes_meet(
+                    existing_slot_range, existing_slot_group, slot_range, new_slot_group
                 ):
                     self.log.info(
-                        "Active run %s (slot_group=%s) targets different group than new run "
-                        "(slot_group=%s); allowing.",
+                        "Active run %s (slot_group=%s, slot_range=%s) does not meet new run "
+                        "(slot_group=%s, slot_range=%s); allowing.",
                         run.run_id,
                         existing_slot_group,
-                        new_slot_group,
-                    )
-                    continue
-                if not _ranges_overlap(existing_slot_range, slot_range):
-                    self.log.info(
-                        "Active run %s (slot_range=%s) is disjoint from new range %s; allowing.",
-                        run.run_id,
                         existing_slot_range,
+                        new_slot_group,
                         slot_range,
                     )
                     continue
                 if existing_slot_range == slot_range:
-                    if resume_existing:
+                    if resume_existing and run.stale:
                         self.log.warning(
-                            "Resuming active run %s with same slot_range=%s for product=%s.",
+                            "Resuming stale run %s with same slot_range=%s for product=%s.",
                             run.run_id,
                             slot_range,
                             product,
                         )
                         continue
-                    raise ResumeConflictError(
+                    raise blocked(
+                        run,
+                        ResumeConflictError(
+                            Message(
+                                "Run {run_id!r} with same slot_range={slot_window} is active "
+                                "for product '{product}'. "
+                                + (
+                                    "A live run cannot be resumed or overwritten. Abandon it:"
+                                    if overrides
+                                    else "Resume with {resume} or abandon:"
+                                    if run.stale
+                                    else "Wait for it to end, or abandon it:"
+                                )
+                                + "\n  {abandon}",
+                                run_id=run.run_id,
+                                slot_window=slot_range,
+                                product=product,
+                                resume=_RESUME_EXISTING,
+                                abandon=abandon_cmd_for(run, stale_lifts=True),
+                                product_uri=product_uri,
+                                plugin=self.plugin_name,
+                                group=new_slot_group,
+                            )
+                        ),
+                    )
+                raise blocked(
+                    run,
+                    RangeOverlapError(
                         Message(
-                            "Run {run_id!r} with same slot_range={slot_window} is active "
-                            "for product '{product}'. Resume with {resume} or "
-                            "abandon:\n  {abandon}",
+                            "Run {run_id!r} with slot_range={existing} overlaps "
+                            "new slot_range={slot_window} for product '{product}'. "
+                            "Overlapping ranges risk Zarr chunk corruption. "
+                            "Abandon the conflicting run first:\n  {abandon}",
                             run_id=run.run_id,
+                            existing=existing_slot_range,
                             slot_window=slot_range,
                             product=product,
-                            resume=_RESUME_EXISTING,
-                            abandon=abandon_cmd_for(run.run_id),
+                            abandon=abandon_cmd_for(run, stale_lifts=force_reingest),
                             product_uri=product_uri,
                             plugin=self.plugin_name,
                             group=new_slot_group,
                         )
-                    )
-                raise RangeOverlapError(
+                    ),
+                )
+
+            raise blocked(
+                run,
+                ResumeConflictError(
                     Message(
-                        "Run {run_id!r} with slot_range={existing} overlaps "
-                        "new slot_range={slot_window} for product '{product}'. "
-                        "Overlapping ranges risk Zarr chunk corruption. "
-                        "Abandon the conflicting run first:\n  {abandon}",
+                        "Non-terminal run(s) [{run_id}] exist for product '{product}'. "
+                        "Abandon them first:\n  {abandon}",
                         run_id=run.run_id,
-                        existing=existing_slot_range,
-                        slot_window=slot_range,
                         product=product,
-                        abandon=abandon_cmd_for(run.run_id),
+                        abandon=abandon_cmd_for(run, stale_lifts=force_reingest),
                         product_uri=product_uri,
                         plugin=self.plugin_name,
                         group=new_slot_group,
+                        slot_window=slot_range,
                     )
-                )
-
-            raise ResumeConflictError(
-                Message(
-                    "Non-terminal run(s) [{run_id}] exist for product '{product}'. "
-                    "Abandon them first:\n  {abandon}",
-                    run_id=run.run_id,
-                    product=product,
-                    abandon=abandon_cmd_for(run.run_id),
-                    product_uri=product_uri,
-                    plugin=self.plugin_name,
-                    group=new_slot_group,
-                    slot_window=slot_range,
-                )
+                ),
             )
 
     def _check_completed_spans_for_slot_overlap(

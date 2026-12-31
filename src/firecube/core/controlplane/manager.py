@@ -24,23 +24,33 @@ import json
 import logging
 import random
 import shutil
+import threading
 import time
+import uuid
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, TracebackType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from firecube.core.config import StorageConfig
-from firecube.core.controlplane._checkpoint import Scope, group_cover, group_family
+from firecube.core.controlplane._checkpoint import (
+    CheckpointDamageError,
+    Scope,
+    entry_needed,
+    group_cover,
+    group_family,
+    may_move,
+)
 from firecube.core.controlplane._ledger import (
     ATTEMPT_STALE_S,
     AbandonOutcome,
     EntryPlan,
     LayoutMode,
     MarkerView,
+    after_abandon,
     attempt_record_change,
     list_markers,
     marker_uri,
@@ -49,15 +59,16 @@ from firecube.core.controlplane._ledger import (
     rewrite_attempt_record,
     settle_attempt,
 )
-from firecube.core.controlplane._paths import run_dir_for
+from firecube.core.controlplane._paths import _validate_run_id, run_dir_for
 from firecube.core.controlplane._run_state import (
+    LEDGER_WINDOW,
     RunState,
     classify_entry,
     describe_damage,
     is_damaged_status,
 )
 from firecube.core.controlplane._wal_reader import RunReadError
-from firecube.core.controlplane.claims import ClaimHandle
+from firecube.core.controlplane.claims import ClaimHandle, ClaimLossLatch, reporting_claim_loss
 from firecube.core.controlplane.deletion import DeletionEngine
 from firecube.core.controlplane.events import ConsolidatedTimeCoord
 from firecube.core.controlplane.product_label import (
@@ -66,15 +77,18 @@ from firecube.core.controlplane.product_label import (
     stamp_product_label,
 )
 from firecube.core.controlplane.ranges import merge_index_ranges
-from firecube.core.controlplane.repo import ClaimOwner, ManifestRepository, _owner_candidates
+from firecube.core.controlplane.repo import (
+    ClaimOwner,
+    ManifestRepository,
+    MarkedAttempt,
+    _owner_candidates,
+)
 from firecube.core.controlplane.types import (
     ARCHIVE_CREATE_JOURNAL_KIND,
     ARCHIVE_CREATE_RUN_PREFIX,
     CONTROL_DIRNAME,
-    EXCLUSIVE_MAINTENANCE_NAME,
     INDEX_CURRENT_FILENAME,
     INDEX_DIRNAME,
-    MAINTENANCE_OPS,
     METADATA_REVISION_RUN_PREFIX,
     RESOLVED_INDEX_ATTR,
     RESOLVED_INDEX_IDENTITY_HASH_ATTR,
@@ -103,11 +117,15 @@ from firecube.core.controlplane.types import (
     WriteDomain,
     canonical_index_bytes,
     exclusive_maintenance_domain,
+    run_admission_domain,
+    scopes_meet,
 )
 from firecube.core.errors import (
     ClaimConflictError,
+    ClaimLostError,
     ConfigurationError,
     ControlPlaneCorruptionError,
+    FirecubeError,
     LegacyIndexRecordError,
     ManifestError,
     Message,
@@ -151,6 +169,16 @@ if TYPE_CHECKING:
     from firecube.core.zarr.metadata_documents import MetadataDocument
 
 log = logging.getLogger(__name__)
+
+RUN_ADMISSION_HOLDER_LIMIT_S = 120.0
+"""How long one holder may keep the run admission claim before a waiting start gives up."""
+
+RUN_ADMISSION_LEAK_DEADLINE_S = 120.0
+"""How long the watchdog of one admission record create lets that record stand before it ends it."""
+
+_RUN_ADMISSION_FIRST_BACKOFF_S = 0.05
+_RUN_ADMISSION_MAX_BACKOFF_S = 1.0
+_RUN_ADMISSION_RETIRE_TRIES = 5
 
 # The claim a winner holds while it mirrors; unset for the Row-1 losers.
 _HELD_CLAIM: contextvars.ContextVar[HeldClaim | None] = contextvars.ContextVar(
@@ -484,6 +512,365 @@ class BlockingRuns:
     marked: bool = False
 
 
+@dataclass(slots=True)
+class _AdmissionAttempt:
+    """One create of the admission record: the incarnation it writes, and its watchdog.
+
+    Attributes:
+        incarnation: The incarnation this create writes into the record, chosen before it.
+        deadline_s: The watchdog's delay, `RUN_ADMISSION_LEAK_DEADLINE_S` when it was armed.
+        returned_at: Monotonic time when `acquire_claim` returned the handle, or None.
+        refused: True when the create was refused, so it wrote no record.
+        expired: True once the watchdog fired, also when it found no record or handle yet.
+        refusal_raised: True once the start was refused for the expiry.
+        timer: The watchdog, armed before the create.
+    """
+
+    incarnation: str
+    deadline_s: float
+    returned_at: float | None = None
+    refused: bool = False
+    expired: bool = False
+    refusal_raised: bool = False
+    timer: threading.Timer | None = None
+
+    def cancel(self) -> None:
+        """Stop the watchdog; no record of this create is left to end."""
+        if self.timer is not None:
+            self.timer.cancel()
+
+
+class _AdmissionLatch(ClaimLossLatch):
+    """Hands the admission handle to its scope while the handle is built, before its heartbeat.
+
+    It reports a claim loss to the run's own latch too, when the start has one.
+    """
+
+    def __init__(self, admission: RunAdmission, outer: ClaimLossLatch | None) -> None:
+        super().__init__()
+        self._admission = admission
+        self._outer = outer
+
+    def track(self, handle: ClaimHandle) -> None:
+        """Store `handle` on the scope first, so its cleanup can reach it.
+
+        A handle whose create outlived the watchdog deadline is released here, before its
+        heartbeat starts; the start is then refused.
+        """
+        admission = self._admission
+        with admission._expiry_lock:
+            admission.handle = handle
+            attempt = admission._attempt
+            expired = attempt is not None and attempt.expired
+        super().track(handle)
+        if self._outer is not None:
+            self._outer.track(handle)
+        if expired:
+            admission._release_late(handle)
+
+    def set(self, domain: str) -> None:
+        """Record the loss here and in the run's latch."""
+        super().set(domain)
+        if self._outer is not None:
+            self._outer.set(domain)
+
+
+class RunAdmission:
+    """One start's hold of the product's run admission claim, `<product>:run_admission:all`.
+
+    Use it as a context manager. In the block, call `acquire`, compare the peers, record the
+    start, then call `started`. In ordinary cleanup, leaving the block releases the claim and
+    logs the hold time as `admission_hold_s`. An interrupt that stops the release gets one
+    more release before it propagates. After `started`, a failed release, an error or an
+    interrupt in the block records the run failed with no ledger number.
+
+    An interrupt that arrives as the block exits, before the cleanup begins, skips both the
+    release and `record_failed`. The watchdog below then retires the claim at its deadline.
+
+    A watchdog bounds every hold. A daemon timer of `RUN_ADMISSION_LEAK_DEADLINE_S`, read when
+    it is armed, starts before each create of the record; the release cancels it. When it
+    fires, it releases this start's handle, or retires a record this create left without one.
+    A start that still holds the claim then fails at its release, before any payload write.
+    A create that outlives the deadline is refused: its handle is released as it registers,
+    before its heartbeat starts.
+
+    The hold runs on the monotonic clock, from the return of `ChunkManager.acquire_claim` to
+    the end of the handle's release. A wait inside the create is not part of it. A create
+    whose handle never returned logs no hold.
+
+    Each create chooses its incarnation before it starts and writes it into the record. A
+    record left without a handle is this create's only while it holds this start's owner id
+    and that incarnation. The release and the watchdog retire no other record.
+
+    Attributes:
+        handle: The claim handle, stored while the claim service builds it, before its
+            heartbeat starts.
+    """
+
+    def __init__(
+        self,
+        manager: ChunkManager,
+        *,
+        product: str,
+        owner_id: str,
+        latch: ClaimLossLatch | None = None,
+    ) -> None:
+        self._manager = manager
+        self._product = product
+        self._owner_id = owner_id
+        self._domain = run_admission_domain(product)
+        self.handle: ClaimHandle | None = None
+        self._latch = _AdmissionLatch(self, latch)
+        self._attempt: _AdmissionAttempt | None = None
+        # Orders the watchdog's expiry against a late handle's registration.
+        self._expiry_lock = threading.Lock()
+        self._record_failed: Callable[[str], None] | None = None
+
+    def __enter__(self) -> RunAdmission:
+        return self
+
+    def acquire(self) -> None:
+        """Take the claim; while another start holds it, read it once per retry.
+
+        Each retry follows a jittered backoff and continues while the claim changes hands. It
+        ends when the claim is stale, or when one holder (owner and incarnation) has kept it
+        longer than `RUN_ADMISSION_HOLDER_LIMIT_S`.
+
+        Raises:
+            ClaimConflictError: The retry ended; the message names the holder and the clear
+                command.
+        """
+        manager, domain = self._manager, self._domain
+        backoff = _RUN_ADMISSION_FIRST_BACKOFF_S
+        holder: tuple[str, str | None] | None = None
+        held_since = 0.0
+        while True:
+            attempt = self._arm()
+            try:
+                with reporting_claim_loss(self._latch):
+                    handle = manager.acquire_claim(
+                        product=self._product,
+                        domain=domain,
+                        owner_id=self._owner_id,
+                        describe_conflict=False,
+                        incarnation=attempt.incarnation,
+                    )
+                    attempt.returned_at = time.monotonic()
+            except FirecubeError as exc:
+                # A refused create writes no record: a conflict, or a label or layout refusal.
+                attempt.refused = True
+                attempt.cancel()
+                if not isinstance(exc, ClaimConflictError):
+                    raise
+                conflict = exc
+            else:
+                self.handle = handle
+                if attempt.expired:
+                    # The create outlived its deadline; its handle was released as it registered.
+                    attempt.refusal_raised = True
+                    raise self._expiry_refusal(attempt)
+                return
+            # Poll the held claim until it is free; the next acquire may meet another holder.
+            while True:
+                time.sleep(backoff * (0.5 + random.random()))
+                backoff = min(backoff * 2, _RUN_ADMISSION_MAX_BACKOFF_S)
+                claim = manager.find_claim(product=self._product, domain_id=domain.identifier)
+                if claim is None:
+                    break
+                now = time.monotonic()
+                if (claim.owner_id, claim.incarnation) != holder:
+                    holder, held_since = (claim.owner_id, claim.incarnation), now
+                # A stale holder stopped its heartbeat and cannot release the claim.
+                if claim.stale or now - held_since > RUN_ADMISSION_HOLDER_LIMIT_S:
+                    raise manager._described_conflict(
+                        product=self._product, domain=domain, conflict=conflict
+                    ) from conflict
+
+    def started(self, record_failed: Callable[[str], None]) -> None:
+        """Note that the start record is durable; `record_failed(error)` ends the run failed."""
+        self._record_failed = record_failed
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        try:
+            self._release()
+        except BaseException as error:
+            if not isinstance(error, Exception):
+                # An interrupt stopped the release: release once more before it propagates.
+                try:
+                    self._release()
+                except Exception as again:
+                    self._warn_held(again)
+            self._fail_start(exc or error)
+            if exc is None or not isinstance(error, Exception):
+                raise
+            self._warn_held(error)
+            return False
+        if exc is not None:
+            self._fail_start(exc)
+        return False
+
+    def _arm(self) -> _AdmissionAttempt:
+        """Arm the watchdog of the next create, before that create can write a record."""
+        attempt = _AdmissionAttempt(
+            incarnation=uuid.uuid4().hex, deadline_s=float(RUN_ADMISSION_LEAK_DEADLINE_S)
+        )
+        timer = threading.Timer(attempt.deadline_s, self._expire, args=(attempt,))
+        timer.daemon = True
+        timer.name = f"firecube-admission-watchdog-{self._owner_id}"
+        attempt.timer = timer
+        self._attempt = attempt
+        timer.start()
+        return attempt
+
+    def _expire(self, attempt: _AdmissionAttempt) -> None:
+        """End a hold that outlived its deadline; the start then fails at its release.
+
+        It marks the create expired first, also when no record or handle exists yet, so a
+        handle that registers later is released as it registers. Then it releases this start's
+        handle, which stops its heartbeat, or retires a record the create left without a
+        handle. It never raises.
+        """
+        try:
+            with self._expiry_lock:
+                if attempt is not self._attempt or attempt.refused:
+                    return  # a later create replaced this one, or this one wrote nothing
+                handle = self.handle
+                if handle is not None and handle.released:
+                    return
+                attempt.expired = True
+            if handle is not None:
+                handle.release()
+                self._manager.log.warning(
+                    "The run admission claim of %s was held longer than %s s; its watchdog "
+                    "released it, and the start fails at its release.",
+                    self._owner_id,
+                    attempt.deadline_s,
+                )
+            elif not attempt.refused and not self._retire_unreturned(attempt):
+                self._warn_held(RuntimeError("its record kept changing while it was retired"))
+        except Exception as exc:
+            self._warn_held(exc)
+
+    def _release(self) -> None:
+        """Release the claim this start holds, also a record its create left without a handle.
+
+        Raises:
+            ClaimReleaseError: A heartbeat write was still in flight; the claim stays held.
+            ClaimLostError: Another writer changed the claim record while this start held it,
+                or the watchdog released it after its deadline.
+        """
+        handle, attempt = self.handle, self._attempt
+        if handle is None:
+            # A refused create wrote nothing; any other end of a create may have.
+            if attempt is not None and not attempt.refused and self._retire_unreturned(attempt):
+                attempt.cancel()
+            return
+        if not handle.released:
+            handle.release()
+            if attempt is not None and attempt.returned_at is not None:
+                hold_s = max(time.monotonic() - attempt.returned_at, 0.0)
+                self._manager.log.info(
+                    "run admission: admission_hold_s=%.4f owner=%s product=%s",
+                    hold_s,
+                    self._owner_id,
+                    self._product,
+                    extra={"admission_hold_s": hold_s},
+                )
+        if attempt is None:
+            return
+        attempt.cancel()
+        if attempt.expired:
+            if not attempt.refusal_raised:
+                attempt.refusal_raised = True
+                raise self._expiry_refusal(attempt)
+            return
+        if handle.lost:
+            raise ClaimLostError(
+                Message(
+                    "Claim {claim_domain} was taken over by another writer while run "
+                    "{claim_owner} compared its peers and recorded its start.",
+                    claim_domain=handle.info.domain,
+                    claim_owner=self._owner_id,
+                    product=self._product,
+                ),
+                domain=handle.info.domain,
+            )
+
+    def _release_late(self, handle: ClaimHandle) -> None:
+        """Release a handle whose create outlived the deadline, as it registers; never raise.
+
+        `release` sets the heartbeat's stop event first, so the heartbeat it is about to start
+        ends at once, also when the retire of the record fails.
+        """
+        try:
+            handle.release()
+        except Exception as exc:
+            self._warn_held(exc)
+        else:
+            self._manager.log.warning(
+                "The run admission claim of %s was taken after its watchdog deadline; it was "
+                "released at once, and the start is refused.",
+                self._owner_id,
+            )
+
+    def _expiry_refusal(self, attempt: _AdmissionAttempt) -> ClaimLostError:
+        """Return the refusal of a start whose claim outlived its watchdog deadline."""
+        return ClaimLostError(
+            Message(
+                "Claim {claim_domain} of run {claim_owner} outlived its watchdog deadline of "
+                "{deadline_s} s, so the watchdog ended it and this start is refused.",
+                claim_domain=self._domain.identifier,
+                claim_owner=self._owner_id,
+                deadline_s=attempt.deadline_s,
+                product=self._product,
+            ),
+            domain=self._domain.identifier,
+        )
+
+    def _retire_unreturned(self, attempt: _AdmissionAttempt) -> bool:
+        """Retire the record `attempt` wrote without a handle; True when no such record is left.
+
+        Such a record has no heartbeat. It is this create's when it holds this start's owner id
+        and the create's incarnation. A retire that a change raced is tried again.
+        """
+        manager = self._manager
+        for _ in range(_RUN_ADMISSION_RETIRE_TRIES):
+            claim = manager.find_claim(product=self._product, domain_id=self._domain.identifier)
+            if claim is None or not self._written_by(claim, attempt):
+                return True
+            service = manager.repo.claims
+            if service is None:
+                return False
+            outcome = service.release_claim_if_unchanged(product=self._product, claim=claim)
+            if outcome != "changed":
+                return True
+        return False
+
+    def _written_by(self, claim: ClaimInfo, attempt: _AdmissionAttempt) -> bool:
+        """Whether `claim` is the record `attempt` created: this owner and its incarnation."""
+        return claim.owner_id == self._owner_id and claim.incarnation == attempt.incarnation
+
+    def _fail_start(self, error: BaseException) -> None:
+        """Record the run failed once, when its start record is durable; never raise."""
+        record_failed, self._record_failed = self._record_failed, None
+        if record_failed is None:
+            return
+        try:
+            record_failed(str(error) or type(error).__name__)
+        except Exception as exc:
+            self._manager.log.warning("Run %s was not recorded failed: %s", self._owner_id, exc)
+
+    def _warn_held(self, error: BaseException) -> None:
+        self._manager.log.warning(
+            "The run admission claim of %s was not released: %s", self._owner_id, error
+        )
+
+
 class ChunkManager:
     """Facade over the control plane of one product's chunk state."""
 
@@ -574,11 +961,14 @@ class ChunkManager:
         """Record the start of a new run, then check the product's exclusive maintenance claim.
 
         Raises:
+            ValueError: `run_id` is empty, has an empty or traversal segment, or has a
+                segment named `run.json`; nothing is written.
             ProductUnderMaintenanceError: Another owner holds that claim, or it cannot be
                 read. The run is recorded failed with the refusal text before the raise.
             ProductLabelMismatchError: The store records another product label; no run
                 is recorded.
         """
+        _validate_run_id(run_id)
         self.repo.record_run_started(
             product=product,
             run_id=run_id,
@@ -722,9 +1112,12 @@ class ChunkManager:
         """Record informational replacement intent for a run, then check exclusive maintenance.
 
         Raises:
+            ValueError: `run_id` is empty, has an empty or traversal segment, or has a
+                segment named `run.json`; nothing is written.
             ProductUnderMaintenanceError: Another owner holds the product's exclusive
                 maintenance claim, or it cannot be read. The run is recorded failed first.
         """
+        _validate_run_id(run_id)
         self.repo.record_run_started_with_replacement(
             product=product,
             run_id=run_id,
@@ -861,7 +1254,8 @@ class ChunkManager:
     ) -> None:
         """Record a failed run; it raises what `record_run_terminal` raises.
 
-        `numbered` False ends the attempt without a ledger number, for a store not yet a ledger.
+        `numbered` False ends the attempt without a ledger number: for a store not yet a ledger,
+        or for a run refused before its first payload write.
         """
         self.repo._wal_writer.record_run_terminal(
             product=product,
@@ -1184,13 +1578,47 @@ class ChunkManager:
         )
 
     def slot_coverage(
-        self, *, product: str, group: str | None = None
+        self,
+        *,
+        product: str,
+        group: str | None = None,
+        slot_range: tuple[int, int] | None = None,
     ) -> dict[str, tuple[tuple[int, int], ...]]:
         """Return, per group, the merged half-open slot ranges that active spans store.
 
         With `group`, only that group is reported. A group without a span is absent. On a
         ledger store the checkpoint's cover answers while no later entry can change it.
+
+        `slot_range`, half-open and used with `group`, limits the answer to the slots in it, and
+        the store reads only the spans that meet it. A store with no usable checkpoint has
+        no block to read by range, so it answers as it does without a range: the history is
+        read whole, and a damaged run record in it is refused.
         """
+        ranged = slot_range is not None and group is not None
+        if ranged:
+            assert slot_range is not None and group is not None
+            with self.repo.read_scope():
+                summary = self.repo.checkpoint_summary(product, Scope(group=group, spans_only=True))
+                ranged = summary is not None
+                if summary is not None and summary.needed:
+                    slots = Scope(
+                        touching=(group, slot_range[0], slot_range[1]), spans_only=True, runs=False
+                    )
+                    self._read_tail_events(product, Scope(group=group, spans_only=True), slots)
+        if ranged:
+            assert slot_range is not None and group is not None
+            spans = self.spans_overlapping(
+                product=product, group=group, start=slot_range[0], end=slot_range[1]
+            )
+            clipped = [
+                [max(first, slot_range[0]), min(stop, slot_range[1]) - 1]
+                for span in spans
+                for first, stop in span.slot_ranges
+                if first < slot_range[1] and stop > slot_range[0]
+            ]
+            if not clipped:
+                return {}
+            return {group: tuple((a, b + 1) for a, b in merge_index_ranges(clipped))}
         with self.repo.read_scope():
             summary = self.repo.checkpoint_summary(product, Scope(group=group, spans_only=True))
             if summary is not None and not summary.needed:
@@ -1216,6 +1644,44 @@ class ChunkManager:
             name: tuple((first, last + 1) for first, last in merge_index_ranges(found))
             for name, found in ranges.items()
         }
+
+    def _read_tail_events(self, product: str, scope: Scope, slots: Scope) -> None:
+        """Read the events of the tail entries that `scope` needs and that take effect.
+
+        A ranged question skips the entries outside its slots and calls this to refuse a damaged
+        run record as the whole-product question does. The walk follows the tail only, no
+        block of the group. It skips a completion created more than the ledger window after its
+        `seen`, a second terminal entry of an attempt, and an entry whose attempt won in the
+        checkpoint. An entry that may move under the question is read unless one of these rules
+        it out. `slots` is the ranged scope: it loads the blocks of the question's slots, whose
+        winners answer the last rule. When the checkpoint cannot say, nothing is read here and the
+        entry is left to the history read that follows, which replays the ledger only when its
+        own blocks are unreadable.
+
+        Raises:
+            ControlPlaneCorruptionError: A segment of a needed tail entry is damaged.
+        """
+        state = self.repo.checkpoint_state(product, slots)
+        if state is None or state.prior is None:
+            return
+        view = self.repo.ledger_view(product)
+        won: set[tuple[str, str | None]] = set()
+        for n in range(state.n + 1, view.head + 1):
+            entry = view.ledger.read(n)
+            if entry is None or not entry.is_terminal or entry.key in won:
+                continue
+            if entry.seen is not None and entry.n - entry.seen > LEDGER_WINDOW:
+                continue
+            won.add(entry.key)
+            if entry.puts_spans_in_effect and (
+                entry_needed(entry, scope) or may_move(entry, scope)
+            ):
+                try:
+                    if state.prior.won(entry):
+                        continue
+                except CheckpointDamageError:
+                    return
+                self.repo._read_entry_events(product, entry)
 
     def mark_chunks_replaced(
         self,
@@ -1278,7 +1744,8 @@ class ChunkManager:
         group against active peer runs using that group's own coordinate
         chunk geometry, rejects any window that touches a peer-owned
         coordinate chunk, then records this run as started while the claim is
-        still held.
+        still held. The run admission claim is held from the comparison to the
+        start record, as every run start holds it.
 
         ``whole_extent_groups`` maps a group to its slot count when this run
         writes the group's engine-owned arrays whole: every live ranged peer
@@ -1287,15 +1754,12 @@ class ChunkManager:
 
         If this method raises, the claim is released and no terminalization is
         needed: a peer refusal registers no run, and an exclusive maintenance
-        refusal (`ProductUnderMaintenanceError`) has already recorded the run
-        failed. If it returns normally, the caller must release the returned
+        refusal (`ProductUnderMaintenanceError`) and a failed release of the
+        admission claim have already recorded the run failed with no ledger
+        number. If it returns normally, the caller must release the returned
         handle after materialization and record a terminal run state on every
         exit path.
         """
-
-        # Function-scope import: avoid module-level cycle with core.zarr.
-        from firecube.core.zarr.guard.chunk_geometry import chunk_axis_range
-
         domain = WriteDomain(
             product=product,
             category="coord_materialization",
@@ -1304,113 +1768,184 @@ class ChunkManager:
 
         handle = self.acquire_claim(product=product, domain=domain, owner_id=run_id)
         try:
-            unfinished = self.repo.unfinished_runs_strict(product=product, upgrade=True)
-            all_peers = [peer for peer in unfinished if peer.run_id != run_id]
-            serial_peers = [peer for peer in all_peers if peer.slot_range is None]
-            ranged_peers = [peer for peer in all_peers if peer.slot_range is not None]
-            # Serial (non-range) runs own the full extent by convention; keep
-            # symmetric with resume_guard._check_non_terminal_runs (reverse leg).
-            if serial_peers:
-                serial_peer = serial_peers[0]
-                elapsed = "unknown"
-                if serial_peer.started_at:
-                    elapsed_s = datetime.now(tz=UTC).timestamp() - float(serial_peer.started_at)
-                    elapsed = f"{elapsed_s:.0f}s"
-                product_uri = self.get_product_root(product)
-                raise ConfigurationError(
-                    Message(
-                        "conflicting serial ingest run {run_id} is live "
-                        "(holds full extent; state: {status}, running for {elapsed}); "
-                        "if this run is confirmed dead, abandon it explicitly, then re-run "
-                        "preallocate. Automatic timeout is not implemented.\n  {abandon}",
-                        run_id=serial_peer.run_id,
-                        status=serial_peer.status,
-                        elapsed=elapsed,
-                        abandon=_abandon_operation(product_uri, serial_peer.run_id),
-                        product=product,
-                        product_uri=product_uri,
-                    )
+            # Held from the peer comparison to the start record, as every run start holds it.
+            with self.run_admission(product=product, owner_id=run_id) as admission:
+                admission.acquire()
+                whole = dict(whole_extent_groups or {})
+                self._refuse_coord_peers(
+                    product=product,
+                    run_id=run_id,
+                    windows_by_group=windows_by_group,
+                    coord_chunk_sizes=coord_chunk_sizes,
+                    whole_extent_groups=whole,
                 )
-            for group, window in windows_by_group.items():
-                chunk_size = coord_chunk_sizes.get(group)
-                if chunk_size is None:
-                    continue
-                proposed_chunks = set(chunk_axis_range(window[0], window[1], chunk_size))
-                for peer in ranged_peers:
-                    peer_range = peer.slot_range
-                    assert peer_range is not None
-                    if peer.slot_group is not None and peer.slot_group != group:
-                        continue
-                    peer_chunks = set(chunk_axis_range(peer_range[0], peer_range[1], chunk_size))
-                    overlap = sorted(proposed_chunks & peer_chunks)
-                    if overlap:
-                        elapsed = "unknown"
-                        if peer.started_at:
-                            elapsed_s = datetime.now(tz=UTC).timestamp() - float(peer.started_at)
-                            elapsed = f"{elapsed_s:.0f}s"
-                        product_uri = self.get_product_root(product)
-                        raise ConfigurationError(
-                            Message(
-                                "group {group!r} window [{slot_window[0]}, {slot_window[1]}) "
-                                "touches coordinate chunk(s) {overlap} owned by run {run_id} "
-                                "(state: {status}, materializing for {elapsed}); "
-                                "if this run is confirmed dead, abandon it explicitly, then "
-                                "re-run preallocate. Automatic timeout is not implemented.\n"
-                                "  {abandon}",
-                                group=group,
-                                slot_window=(window[0], window[1]),
-                                overlap=overlap,
-                                run_id=peer.run_id,
-                                status=peer.status,
-                                elapsed=elapsed,
-                                abandon=_abandon_operation(product_uri, peer.run_id),
-                                product=product,
-                                product_uri=product_uri,
-                            )
-                        )
-            whole = dict(whole_extent_groups or {})
-            for group in whole:
-                for peer in ranged_peers:
-                    if peer.slot_group is not None and peer.slot_group != group:
-                        continue
-                    peer_range = peer.slot_range
-                    assert peer_range is not None
-                    product_uri = self.get_product_root(product)
-                    raise ConfigurationError(
-                        Message(
-                            "group {group!r} has engine-owned arrays, which preallocate writes "
-                            "whole, but run {run_id} is live on window "
-                            "[{slot_window[0]}, {slot_window[1]}) (state: {status}); wait for "
-                            "it to finish, or if it is confirmed dead abandon it explicitly, "
-                            "then re-run preallocate. Automatic timeout is not implemented.\n"
-                            "  {abandon}",
-                            group=group,
-                            run_id=peer.run_id,
-                            slot_window=(peer_range[0], peer_range[1]),
-                            status=peer.status,
-                            abandon=_abandon_operation(product_uri, peer.run_id),
-                            product=product,
-                            product_uri=product_uri,
-                        )
-                    )
-
-            claimed = [*windows_by_group.values(), *((0, extent) for extent in whole.values())]
-            hull_start = min(window[0] for window in claimed)
-            hull_end = max(window[1] for window in claimed)
-            self.record_run_started(
-                product=product,
-                run_id=run_id,
-                output_path=output_path,
-                output_format=output_format,
-                size=hull_end - hull_start,
-                meta=meta or {},
-                slot_range=(hull_start, hull_end),
-                slot_group=slot_group,
-            )
+                claimed = [*windows_by_group.values(), *((0, extent) for extent in whole.values())]
+                hull = (min(window[0] for window in claimed), max(window[1] for window in claimed))
+                start: dict[str, Any] = {
+                    "product": product,
+                    "run_id": run_id,
+                    "output_path": output_path,
+                    "output_format": output_format,
+                    "size": hull[1] - hull[0],
+                    "meta": meta or {},
+                    "slot_range": hull,
+                    "slot_group": slot_group,
+                }
+                self.record_run_started(**start)
+                admission.started(lambda error: self._record_refused_start(**start, error=error))
         except BaseException:
             handle.release()
             raise
         return handle
+
+    def _refuse_coord_peers(
+        self,
+        *,
+        product: str,
+        run_id: str,
+        windows_by_group: dict[str, tuple[int, int]],
+        coord_chunk_sizes: dict[str, int],
+        whole_extent_groups: Mapping[str, int],
+    ) -> None:
+        """Refuse a materialization window that meets an unfinished peer run.
+
+        Raises:
+            ConfigurationError: A serial peer is unfinished, a window touches a coordinate chunk
+                of a ranged peer, or a ranged peer is live on a group written whole.
+        """
+        # Function-scope import: avoid module-level cycle with core.zarr.
+        from firecube.core.zarr.guard.chunk_geometry import chunk_axis_range
+
+        unfinished = self.repo.unfinished_runs_strict(product=product, upgrade=True)
+        all_peers = [peer for peer in unfinished if peer.run_id != run_id]
+        serial_peers = [peer for peer in all_peers if peer.slot_range is None]
+        ranged_peers = [peer for peer in all_peers if peer.slot_range is not None]
+        # Serial (non-range) runs own the full extent by convention; keep
+        # symmetric with resume_guard._check_non_terminal_runs (reverse leg).
+        if serial_peers:
+            raise self._peer_refusal(product, serial_peers[0])
+        for group, window in windows_by_group.items():
+            chunk_size = coord_chunk_sizes.get(group)
+            if chunk_size is None:
+                continue
+            proposed_chunks = chunk_axis_range(window[0], window[1], chunk_size)
+            if not proposed_chunks:
+                continue  # An empty window touches no coordinate chunk.
+            for peer in ranged_peers:
+                peer_range = peer.slot_range
+                assert peer_range is not None
+                peer_chunks = chunk_axis_range(peer_range[0], peer_range[1], chunk_size)
+                # Both windows widen to the coordinate chunks they touch before the comparison.
+                if not peer_chunks or not scopes_meet(
+                    _chunk_bounds(proposed_chunks, chunk_size),
+                    group,
+                    _chunk_bounds(peer_chunks, chunk_size),
+                    peer.slot_group,
+                ):
+                    continue
+                overlap = sorted(set(proposed_chunks) & set(peer_chunks))
+                elapsed = "unknown"
+                if peer.started_at:
+                    elapsed_s = datetime.now(tz=UTC).timestamp() - float(peer.started_at)
+                    elapsed = f"{elapsed_s:.0f}s"
+                product_uri = self.get_product_root(product)
+                raise ConfigurationError(
+                    Message(
+                        "group {group!r} window [{slot_window[0]}, {slot_window[1]}) "
+                        "touches coordinate chunk(s) {overlap} owned by run {run_id} "
+                        "(state: {status}, materializing for {elapsed}); "
+                        "if this run is confirmed dead, abandon it explicitly, then "
+                        "re-run preallocate. Automatic timeout is not implemented.\n"
+                        "  {abandon}",
+                        group=group,
+                        slot_window=(window[0], window[1]),
+                        overlap=overlap,
+                        run_id=peer.run_id,
+                        status=peer.status,
+                        elapsed=elapsed,
+                        abandon=_abandon_operation(product_uri, peer.run_id),
+                        product=product,
+                        product_uri=product_uri,
+                    )
+                )
+        for group in whole_extent_groups:
+            for peer in ranged_peers:
+                # Preallocate writes the group's engine-owned arrays whole: no range of its own.
+                if not scopes_meet(None, group, peer.slot_range, peer.slot_group):
+                    continue
+                peer_range = peer.slot_range
+                assert peer_range is not None
+                product_uri = self.get_product_root(product)
+                raise ConfigurationError(
+                    Message(
+                        "group {group!r} has engine-owned arrays, which preallocate writes "
+                        "whole, but run {run_id} is live on window "
+                        "[{slot_window[0]}, {slot_window[1]}) (state: {status}); wait for "
+                        "it to finish, or if it is confirmed dead abandon it explicitly, "
+                        "then re-run preallocate. Automatic timeout is not implemented.\n"
+                        "  {abandon}",
+                        group=group,
+                        run_id=peer.run_id,
+                        slot_window=(peer_range[0], peer_range[1]),
+                        status=peer.status,
+                        abandon=_abandon_operation(product_uri, peer.run_id),
+                        product=product,
+                        product_uri=product_uri,
+                    )
+                )
+
+    def refuse_unscoped_start(self, *, product: str, run_id: str) -> None:
+        """Refuse a run that records no slot range and no group while another run is unfinished.
+
+        Such a run's scope meets every unfinished run, stale or not. Call it under the run
+        admission claim, before the start record.
+
+        Raises:
+            ConfigurationError: Another run is unfinished; the refusal names it and its abandon.
+            ControlPlaneCorruptionError: A run of the product cannot be read.
+        """
+        for peer in self.repo.unfinished_runs_strict(product=product, upgrade=True):
+            if peer.run_id != run_id and scopes_meet(None, None, peer.slot_range, peer.slot_group):
+                raise self._peer_refusal(product, peer)
+
+    def _peer_refusal(self, product: str, peer: RunInfo) -> ConfigurationError:
+        """Return the refusal of a full-extent preallocate beside the unfinished run `peer`."""
+        elapsed = "unknown"
+        if peer.started_at:
+            elapsed_s = datetime.now(tz=UTC).timestamp() - float(peer.started_at)
+            elapsed = f"{elapsed_s:.0f}s"
+        product_uri = self.get_product_root(product)
+        if peer.slot_range is None:
+            return ConfigurationError(
+                Message(
+                    "conflicting serial ingest run {run_id} is live "
+                    "(holds full extent; state: {status}, running for {elapsed}); "
+                    "if this run is confirmed dead, abandon it explicitly, then re-run "
+                    "preallocate. Automatic timeout is not implemented.\n  {abandon}",
+                    run_id=peer.run_id,
+                    status=peer.status,
+                    elapsed=elapsed,
+                    abandon=_abandon_operation(product_uri, peer.run_id),
+                    product=product,
+                    product_uri=product_uri,
+                )
+            )
+        return ConfigurationError(
+            Message(
+                "conflicting ingest run {run_id} is live on window "
+                "[{slot_window[0]}, {slot_window[1]}) (state: {status}, running for {elapsed}), "
+                "and preallocate writes the full extent; if that run is confirmed dead, abandon "
+                "it explicitly, then re-run preallocate. Automatic timeout is not implemented.\n"
+                "  {abandon}",
+                run_id=peer.run_id,
+                slot_window=(peer.slot_range[0], peer.slot_range[1]),
+                status=peer.status,
+                elapsed=elapsed,
+                abandon=_abandon_operation(product_uri, peer.run_id),
+                product=product,
+                product_uri=product_uri,
+            )
+        )
 
     def time_coverage_summary(
         self, product: str, *, meta: dict[str, Any] | None = None
@@ -1731,6 +2266,8 @@ class ChunkManager:
     def write_checkpoint(self, product: str) -> dict[str, Any]:
         """Write the checkpoint at the head of the product's ledger; repair a damaged block.
 
+        It also reads the `run.json` of every run that has a winning entry and no run summary,
+        at an unmoved head too, and stores the summary that a final record allows.
         Returns the checkpoint number, the ledger head, the manifest and the repaired blocks.
 
         Raises:
@@ -1758,28 +2295,54 @@ class ChunkManager:
         return status
 
     def acquire_claim(
-        self, *, product: str, domain: WriteDomain, owner_id: str, describe_conflict: bool = True
+        self,
+        *,
+        product: str,
+        domain: WriteDomain,
+        owner_id: str,
+        describe_conflict: bool = True,
+        incarnation: str | None = None,
     ):
         """Acquire an exclusive write claim for a domain.
 
         Pass ``describe_conflict=False`` when the caller catches the conflict and retries.
+        Pass a fresh ``incarnation`` to know the record's incarnation before the create;
+        without one, the claim service generates it.
 
         Raises:
             ClaimConflictError: Another owner holds the claim. With ``describe_conflict`` the
                 message names that owner's run and status, then the commands that release it.
         """
         try:
-            return self.repo.acquire_claim(product=product, domain=domain, owner_id=owner_id)
+            return self.repo.acquire_claim(
+                product=product, domain=domain, owner_id=owner_id, incarnation=incarnation
+            )
         except ClaimConflictError as exc:
             if not describe_conflict:
                 raise
-            raise ClaimConflictError(
-                Message(
-                    "{conflict}\n{detail}",
-                    conflict=str(exc) if exc.message is None else exc.message,
-                    detail=self._claim_conflict_detail(product=product, domain=domain),
-                )
-            ) from exc
+            raise self._described_conflict(product=product, domain=domain, conflict=exc) from exc
+
+    def run_admission(
+        self, *, product: str, owner_id: str, latch: ClaimLossLatch | None = None
+    ) -> RunAdmission:
+        """Return the scope of one start's hold of `<product>:run_admission:all`; it takes nothing yet.
+
+        Pass the run's `latch` so that a loss of the claim reaches it. See `RunAdmission` for
+        the order of the calls in its block.
+        """
+        return RunAdmission(self, product=product, owner_id=owner_id, latch=latch)
+
+    def _described_conflict(
+        self, *, product: str, domain: WriteDomain, conflict: ClaimConflictError
+    ) -> ClaimConflictError:
+        """Return `conflict` with the holder of the claim and the commands that release it."""
+        return ClaimConflictError(
+            Message(
+                "{conflict}\n{detail}",
+                conflict=str(conflict) if conflict.message is None else conflict.message,
+                detail=self._claim_conflict_detail(product=product, domain=domain),
+            )
+        )
 
     def _claim_conflict_detail(self, *, product: str, domain: WriteDomain) -> str:
         """Describe who holds a conflicting claim and how to release it; never raises.
@@ -2533,6 +3096,7 @@ class ChunkManager:
                             else None,
                         ),
                     )
+                after_abandon(ledger, settled)
                 abandoned = abandoned or settled.outcome is AbandonOutcome.ABANDONED
             # A run whose listing holds a marker that is no tombstone, not done and not ended by
             # this sweep has a live attempt. The listing is the one the sweep already holds.
@@ -2976,8 +3540,15 @@ class ChunkManager:
             ValueError: `run_id` does not fit `consistency`, or `trigger` is empty.
             ManifestError: A coherent snapshot's claim is absent, unreadable or owned by
                 another run. Or the inventory refuses a listed key or a missing object,
-                or a metadata document changed while it was taken. Nothing is written.
-            ControlPlaneCorruptionError: `refs/latest.json` does not parse. Nothing is written.
+                or a metadata document changed while it was taken. Once the stamp is
+                written, a refusal leaves the product label stamp and any layout-upgrade
+                writes. An observation stamps first; a coherent snapshot stamps once its
+                first claim check passes. A refused stamp, such as an unreadable run
+                record, leaves nothing.
+            ControlPlaneCorruptionError: `refs/latest.json` does not parse. At the start of
+                the take, only the stamp and any layout-upgrade writes are left. At
+                publication, they and the blobs, the manifest, the snapshot record and,
+                when `inventory` is true and written, the inventory are left; the ref is kept.
             ProductLabelMismatchError: The store records another label. Nothing is written.
         """
         from firecube.core.controlplane import metadata_snapshots
@@ -3354,6 +3925,13 @@ class ChunkManager:
         runs, unreadable = self.repo.unfinished_runs(product=product, upgrade=upgrade)
         return UnfinishedRuns(runs=tuple(runs), unreadable=tuple(unreadable))
 
+    def marked_attempt(self, *, product: str, run_id: str) -> MarkedAttempt | None:
+        """Return the terminal entry of a run whose attempt marker remains, or None.
+
+        It reads the run's markers and the ledger entries after their `seen`, never the run history.
+        """
+        return self.repo.marked_attempt(product, run_id)
+
     def open_for_writing(self, *, product: str) -> None:
         """Read `schema.json` before a command's first write; upgrade a store of the old layout.
 
@@ -3645,6 +4223,11 @@ class ChunkManager:
         return inventories.read_inventory(fs, root, inventory_id)
 
 
+def _chunk_bounds(chunks: range, chunk_size: int) -> tuple[int, int]:
+    """Return the half-open slot range that the coordinate chunks `chunks` cover."""
+    return (chunks.start * chunk_size, chunks.stop * chunk_size)
+
+
 def _abandon_operation(product_uri: str, run_id: str) -> Operation:
     """Name the abandon of one run, its reason left as a placeholder; the CLI prints the confirmation."""
     return Operation(
@@ -3716,43 +4299,6 @@ def maintenance_refusal_message(
             )
         )
     return Message.join("", lines)
-
-
-# The root group, as writers spell it in a per-group claim name.
-_ADMISSION_ROOT_GROUPS = ("", "/")
-
-# The claims an admission reads by key: category to claim names, `{group}` per stored group.
-# It equals `ADMISSION_CLAIM_DOMAINS` of `firecube.maintenance._run`; `core` may not import
-# `maintenance`, so the table is written twice, as the marker-covered set is in `repo.py`.
-_ADMISSION_CLAIM_DOMAINS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {
-        "maintenance": (
-            EXCLUSIVE_MAINTENANCE_NAME,
-            *sorted(MAINTENANCE_OPS),
-            "delete_chunks",
-            "delete_spans",
-        ),
-        "fresh_output": ("product",),
-        "resolved_index": ("current",),
-        "coord_materialization": ("all",),
-        "zarr_schema_global": ("{group}:setup",),
-        "zarr_append": ("{group}",),
-    }
-)
-
-
-def admission_domain_ids(product: str, groups: Sequence[str]) -> tuple[str, ...]:
-    """Return the domain id of every claim an admission reads for `product` and its `groups`.
-
-    The root group is always read, in both its spellings.
-    """
-    every = (*_ADMISSION_ROOT_GROUPS, *groups)
-    return tuple(
-        WriteDomain(product=product, category=category, name=name.format(group=group)).identifier
-        for category, names in _ADMISSION_CLAIM_DOMAINS.items()
-        for name in names
-        for group in (every if "{group}" in name else ("",))
-    )
 
 
 def admission_refusal_message(

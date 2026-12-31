@@ -78,8 +78,8 @@ def test_non_terminal_allows(subtests, tmp_path):
             {},
         ),
         (
-            "test_non_terminal_same_group_same_range_resume_allows",
-            {"slot_group": "A"},
+            "test_non_terminal_same_group_same_range_stale_resume_allows",
+            {"slot_group": "A", "stale": True},
             "A",
             {"resume_existing": True},
         ),
@@ -102,6 +102,18 @@ def test_non_terminal_overlap_blocks(subtests, tmp_path):
             _make_guard([_make_run(slot_range=(0, 100), slot_group=run_group)]).enforce(
                 ctx=_make_ctx(), product="P", slot_range=(50, 150), slot_group=slot_group
             )
+
+
+@pytest.mark.unit
+def test_non_terminal_same_group_same_range_live_resume_blocks():
+    guard = _make_guard([_make_run(slot_range=(0, 100), slot_group="A", stale=False)])
+    with pytest.raises(ResumeConflictError):
+        guard.enforce(
+            ctx=_make_ctx(resume_existing=True),
+            product="P",
+            slot_range=(0, 100),
+            slot_group="A",
+        )
 
 
 @pytest.mark.unit

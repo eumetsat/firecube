@@ -1,5 +1,309 @@
 # Done
 
+## 2026-12-23 — `admission_hold_s` leaves out the wait for the guard during the create
+
+**Decision.** The maintainer decided on 2026-12-23 that `admission_hold_s` is the time from the return of the claim create to the end of the release.
+
+- The value leaves out the wait for the claims guard during the create.
+- The release, with its own wait for the claims guard, is part of the value.
+- The values of two starts that hold the claim in turn add up to at most their wall time.
+
+**Why.** A start that waits for the guard during the create does not yet hold the claim. Counting that wait made the logged hold longer than the claim existed.
+
+**Evidence.** Tests in `tests/integration/test_concurrent_same_product.py`: `test_the_logged_admission_hold_leaves_out_the_wait_for_the_claims_guard` and `test_the_logged_admission_holds_of_two_starts_add_up_to_at_most_their_wall_time`.
+
+---
+
+## 2026-12-23 — A same-range refusal advises waiting or abandoning beside a live run
+
+**Decision.** The maintainer decided on 2026-12-23 the advice of a refusal by the state of the other run. The refusal is that of a start with the same slot range as an unfinished run.
+
+- Beside a live run, the refusal advises waiting for the run or abandoning it. It does not advise `resume_existing`.
+- Beside a stale run, the refusal advises `resume_existing`.
+
+**Why.** The guard refuses `resume_existing` beside a live run with the same range. The old advice sent the operator to a second refusal.
+
+**Evidence.** Tests in `tests/unit/test_resume_guard_slot_ranges.py`: `test_a_plain_same_range_start_beside_a_live_run_is_not_told_to_resume` and `test_a_plain_same_range_start_beside_a_stale_run_is_told_to_resume`.
+
+---
+
+## 2026-12-23 — `chunks runs list` shows the scope of a run
+
+**Decision.** The maintainer decided on 2026-12-23 that `firecube chunks runs list` shows a Scope column when a listed run has a slot range or a slot group.
+
+- The cell holds `<group>:[<start>,<end>)`, `[<start>,<end>)` or `<group>`. A run with no scope shows `-`.
+- A group name that would break the cell is percent-encoded. The cases are a space, a colon, a name that is `-` and an empty name.
+- If no listed run has a scope, the table has no Scope column.
+
+**Why.** The refusal of a start names the scope of the run that blocks it. The operator needs the same scope in the listing to find that run.
+
+**Evidence.** Tests in `tests/cli/test_runs_list_slot_fields.py`: `test_runs_list_table_shows_scope_as_last_column`, `test_runs_list_scope_cell_encodes_group_and_range` and `test_runs_list_table_without_scoped_runs_has_no_scope_column`.
+
+---
+
+## 2026-12-23 — The cleanup of a start with no handle retires only its own claim
+
+**Decision.** The maintainer decided on 2026-12-23 the cleanup of a start whose admission-claim create ends without a handle. The start retires only a record that holds the incarnation of that create.
+
+- A start of the same run id for another scope keeps its claim.
+- A start whose create succeeds and whose later step fails still retires its own claim.
+- The watchdog still retires the claim of a start whose handle returns too late.
+
+**Why.** The cleanup matched the owner id and the time of the create. A caller-chosen run id shared by two scopes could retire the claim of the other scope.
+
+**Evidence.** Tests in `tests/integration/test_concurrent_same_product.py`: `test_a_start_that_fails_before_its_claim_exists_leaves_the_claim_of_its_run_id_held`, with the controls `test_a_start_that_fails_after_its_claim_exists_retires_its_own_claim` and `test_the_watchdog_retires_the_claim_of_a_start_whose_handle_returns_too_late`.
+
+---
+
+## 2026-12-23 — An interrupted ingest waits for its batches, its startup writes and its completion writes
+
+**Decision.** The maintainer decided on 2026-12-23 that the interrupt guarantee of `firecube ingest` covers the batches, the startup writes and the completion writes of the run.
+
+- The run records `failed` only after those writes end.
+- The guarantee does not cover a write that `on_batch_success` makes or a thread that a plugin starts.
+
+**Why.** A failure record that precedes a write of the run lets a later start be admitted while the old run still writes.
+
+**Evidence.** Tests in `tests/integration/test_active_run_markers.py`: `test_an_interrupted_ingest_records_its_run_failed_and_frees_the_next_start`, `test_an_interrupted_ingest_records_failed_only_after_its_batches_in_flight_stop`, `test_an_interrupted_sequential_ingest_records_failed_only_after_its_payload_write_lands` and `test_an_interrupted_ingest_records_failed_only_after_its_startup_write_lands`.
+
+**Coverage.** No test holds a completion write. `plans/TODO.md` lists the write of `on_batch_success`.
+
+---
+
+## 2026-12-22 — `force_reingest` yields to a live run
+
+**Decision.** The maintainer decided on 2026-12-22 that `force_reingest` overrides the history of a product and never a live run.
+
+- The resume guard refuses a run with `force_reingest` beside an unfinished run. The other run must have a fresh attempt marker. Its scope must meet the scope of the new run.
+- A stale run does not block `force_reingest`. A damaged run blocks it.
+- The refusal names the run and the time at which its marker turns stale. That time is 120 s after the last heartbeat. The refusal gives the command `chunks runs abandon --all-stale`.
+- A `resume_existing` run with the same slot range as a live run is refused when the groups meet. The groups meet when they are the same, or when at most one of the two runs names a group. Two different named groups never meet. If the groups meet and the marker of the other run is stale, the guard admits the run.
+- `scopes_meet` in `src/firecube/core/controlplane/types.py` compares the scopes. Two scopes do not meet when both groups are set and differ. Otherwise they meet if either range is absent or the half-open ranges intersect.
+- The guard applies this comparison where both runs carry a slot range. A pair with one range-less run keeps the older rule.
+
+**Why.**
+
+- A live run writes its slots. A forced run that replaces them gives two writers one set of slots.
+- Firecube cannot prove that a process is dead. It judges a run by the age of its last heartbeat, so a paused process can look stale. The decision accepts that risk for a stale run, which the operator can abandon at any time. A live run is never overridden.
+- A damaged run has an unreadable scope, so it owns everything.
+
+**Evidence.** Tests that hold each rule:
+
+- `tests/unit/test_resume_guard.py`: `test_force_reingest_is_refused_beside_a_live_run_and_admitted_once_its_marker_is_stale`, `test_force_reingest_is_refused_beside_a_damaged_run` and `test_resume_existing_does_not_bypass_non_terminal_run`.
+- `tests/unit/test_resume_guard_slot_ranges.py`: `test_same_range_with_force_reingest_is_refused_beside_a_live_run`, `test_same_range_with_resume_is_refused_beside_a_live_run` and `test_resume_existing_same_range_is_refused_beside_a_live_run_and_admitted_once_its_marker_is_stale`.
+- `tests/unit/test_resume_guard_group_aware.py`: `test_non_terminal_allows`, `test_non_terminal_overlap_blocks`, `test_non_terminal_same_group_same_range_live_resume_blocks` and `test_non_terminal_same_group_same_range_no_resume_blocks`.
+- `tests/unit/test_ranges_overlap_helper.py`: `test_scopes_meet_rows`.
+
+**Coverage.** The guard does not compare groups where one run has no range. `plans/TODO.md` lists this limit.
+
+---
+
+## 2026-12-22 — A run start takes an admission claim and reads the history a second time
+
+**Decision.** The maintainer decided on 2026-12-22 that an ingest and a `zarr preallocate` start under one admission claim, `<product>:run_admission:all`.
+
+- An ingest start runs in this order:
+
+    1. Run the resume guard.
+    2. Discover the source files.
+    3. If the template needs a fresh target, take the fresh-output claim.
+    4. Take the admission claim.
+    5. Run the resume guard again on a fresh read.
+    6. Write the start record.
+    7. Release the admission claim.
+- A start holds the admission claim from before the second guard pass until right after the start record. No start holds it through discovery, materialization or the run.
+- A start that meets a held claim retries while the claim changes hands. It gives up when the claim is stale or when one holder keeps it longer than `RUN_ADMISSION_HOLDER_LIMIT_S` (120 s). The refusal names the holder and the clear command, and the command exits with code 1.
+- A deadline watchdog bounds the hold. If one start keeps the claim longer than `RUN_ADMISSION_LEAK_DEADLINE_S` (120 s), the watchdog releases the claim and that start is refused.
+- If the release of the claim fails after the start record, the start fails before any write.
+- If an interrupt arrives while the start holds the claim, the start releases the claim before the interrupt propagates. If that cleanup is bypassed, the watchdog releases the claim after its deadline.
+- A crash after any step leaves a false refusal at worst. Each case has a recovery in `plans/CONTROL_PLANE.md`, Resume And Admission.
+- A start adds the create and the release of the claim, the claim reads of its retries and the second guard pass. The run logs `admission_hold_s`, the time that the start held the claim.
+
+**Why.**
+
+- Two starts with conflicting scopes that read the history at the same time each saw no peer. Both wrote. Starts with disjoint ranges, or with other groups, still start together.
+- A start that passed the guard before a peer completed missed the completed spans of that peer.
+- The second pass under the claim closes both gaps.
+- The watchdog and the stale rule keep a stalled or killed start from blocking every conflicting start for good.
+
+**Evidence.** Tests that hold each rule:
+
+- `tests/integration/test_concurrent_same_product.py`: `test_two_overlapping_starts_released_together_admit_exactly_one_writer`, `test_a_start_whose_overlapping_peer_completes_during_its_discovery_is_refused`, `test_two_disjoint_starts_released_together_are_both_admitted`, `test_sixteen_disjoint_starts_released_together_are_all_admitted` and `test_an_ingest_and_a_preallocate_released_together_admit_exactly_one`.
+- The recovery after each step: `test_a_start_killed_at_each_step_leaves_a_refusal_that_its_recovery_clears`.
+- The retry and the limit: `test_a_held_admission_claim_is_retried_then_refused_naming_its_holder`.
+- The release: `test_a_failed_release_of_the_admission_claim_fails_the_start_before_any_write` and `test_an_interrupt_while_the_admission_claim_is_held_releases_it`.
+- The cost: `test_one_ranged_ingest_start_makes_the_stated_requests`, `test_guard_with_time_bounds_reads_each_prior_run_record_once` and `test_force_reingest_reads_each_prior_run_record_once` in `tests/unit/test_resume_guard_enforce_op_counts.py`.
+
+**Coverage.** A colliding create costs two claim reads, and the goal is one. `plans/TODO.md` lists the two claim reads of a colliding create.
+
+---
+
+## 2026-12-22 — The ingest command records SIGTERM and Ctrl-C as failed
+
+**Decision.** The maintainer decided on 2026-12-22 that `firecube ingest` ends an interrupted run `failed`.
+
+- On Ctrl-C the command exits with code 130. On SIGTERM it exits with code 143, the code `TERMINATED` of the exit-code tables.
+- The command stops the batches in flight and starts no queued batch. It then records the run `failed`, releases its claims and removes its attempt marker.
+- Until the last batch in flight ends, the run stays `started`. Every start with a conflicting scope stays refused.
+- A hard kill still leaves a `started` run. If a scheduler sends a hard kill after its grace period, the wait for the batches ends and the run stays `started`.
+- Every batch of an ingest runs on a worker thread, also with `pipeline_workers` 1.
+
+**Why.**
+
+- A run that stays `started` after an interrupt refuses the next ingest until the stale sweep. The operator then recovers by hand.
+- A run recorded `failed` while a batch still writes would free the product for a second writer.
+- Code 143 lets an orchestrator tell a SIGTERM from a failure.
+
+**Evidence.** Tests in `tests/integration/test_active_run_markers.py`:
+
+- `test_an_interrupted_ingest_records_its_run_failed_and_frees_the_next_start` runs Ctrl-C (exit 130) and SIGTERM (exit 143).
+- `test_an_interrupted_ingest_records_failed_only_after_its_batches_in_flight_stop` holds two batches and queues eight.
+- `test_an_interrupted_sequential_ingest_records_failed_only_after_its_payload_write_lands` holds a chunk write on the IO thread, for both signals.
+
+**Coverage.** The exit code is in the table of `plans/DESIGN.md`, "What are the exit codes?". `plans/TODO.md` lists the gap between the start record and the flag that marks the start. `docs/concepts/plugin-model.md` and `CHANGELOG.md` state the effect of the worker thread on thread-affine plugin state.
+
+---
+
+## 2026-12-22 — `zarr preallocate` is refused beside an unfinished run
+
+**Decision.** The maintainer decided on 2026-12-22 that `zarr preallocate` takes the admission claim and refuses beside an unfinished run. Both branches refuse with a `ConfigurationError`, which exits with code 2. The refusal names the run and the abandon command.
+
+- The claimed branch runs when the command has coordinate chunk sizes or whole-extent groups. It records the hull of its windows as its range and does not compare the recorded scopes. It refuses in three cases. A peer has no range. A peer window touches a coordinate chunk of a group that this run materializes. A ranged peer is unfinished on a group whose engine-owned arrays this run writes whole.
+- The unscoped branch runs when the coordinate chunk sizes are empty and no group has engine-owned arrays. A product whose only time axis is irregular takes this branch when it has no engine-owned arrays. The branch records no range and no group, so every unfinished run refuses it, stale or not.
+- `scopes_meet` is the one comparison of scopes for the guard and for these branches where both sides carry a range.
+
+**Why.**
+
+- A full-extent preallocate of a regular axis was refused beside a live ranged ingest, and the same call on an irregular axis was not.
+- The group setup claim covers the coordinate write, so no data hazard was found. The refusal makes the two axes agree.
+
+**Evidence.** Tests that hold each rule:
+
+- `tests/integration/test_serial_peer_blocks_materializer.py`: `test_serial_ingest_first_blocks_windowed_materializer`, `test_irregular_axis_preallocate_is_refused_while_an_ingest_is_live` and `test_ranged_peer_chunk_disjoint_window_still_succeeds`.
+- `tests/unit/test_ranges_overlap_helper.py`: `test_scopes_meet_rows` and `test_ranges_overlap_inclusive_vs_halfopen`.
+- `test_an_ingest_and_a_preallocate_released_together_admit_exactly_one` in `tests/integration/test_concurrent_same_product.py`.
+
+**Coverage.** The claimed branch compares no irregular group that is absent from both comparison sets, the coordinate chunk sizes and `whole_extent_groups`. An irregular group in `whole_extent_groups` is compared. `plans/TODO.md` lists the case.
+
+---
+
+## 2026-12-22 — The admission tables live in `src/firecube/core/controlplane/types.py`
+
+**Decision.** The maintainer decided on 2026-12-22 that `ADMISSION_CLAIM_DOMAINS` and `MARKER_COVERED_CATEGORIES` are defined once, in `src/firecube/core/controlplane/types.py`. `src/firecube/core/controlplane/repo.py` imports `MARKER_COVERED_CATEGORIES`. `src/firecube/maintenance/_run.py` imports `ADMISSION_CLAIM_DOMAINS` and `admission_domain_ids`. No other module defines the tables.
+
+**Why.** Four definitions of two tables could drift from one another. One definition cannot.
+
+**Evidence.** Two tests in `tests/architecture/test_cli_boundary.py` hold the tables. `test_every_write_domain_category_is_admitted_or_marker_covered` parses both tables from the source of `types.py` and checks every `WriteDomain` category. `test_every_maintenance_claim_name_taken_in_src_is_admitted` imports `ADMISSION_CLAIM_DOMAINS` and checks every maintenance claim name.
+
+---
+
+## 2026-12-22 — The old-layout fixture `tests/fixtures/stores/branch-layout` is tracked
+
+**Decision.** The maintainer decided on 2026-12-22 that the store `tests/fixtures/stores/branch-layout` is a tracked fixture. Its `.firecube/` holds the layout that had active-run markers and no ledger. `tests/fixtures/stores/README.md` gives the build steps.
+
+**Why.** The fixture existed in one checkout only, so the tests that read it failed in a clean clone.
+
+**Evidence.** These tests read the fixture:
+
+- `test_failed_listing_of_a_marker_prefix_never_leaves_the_store_upgraded` in `tests/integration/test_active_run_markers.py`, with two cases.
+- `test_compact_rebuild_on_a_store_of_the_old_layout_upgrades_it_and_changes_nothing_else` in `tests/unit/test_cli_chunks_snapshots.py`.
+- `test_first_ingest_of_a_branch_store_numbers_ended_runs_once_and_removes_the_old_layout_directories` and `test_documents_before_and_after_an_upgrade_skip_schema_json` in `tests/unit/test_controlplane_ledger.py`.
+
+---
+
+## 2026-12-22 — A run lists the outcome that its ledger holds, and six rules of the control plane are settled
+
+**Decision.** The maintainer decided on 2026-12-22 that these rules hold.
+
+- The status of a run in `chunks runs list` is the outcome that the ledger holds. A run id can have a first attempt that took effect and a later attempt that was refused before its first write. The listing gives that run the earlier outcome. The refused attempt is information and not the status. Earlier versions print `failed` for such a run, so this changes what the listing prints. `read_run` gives the same state and reports no damage.
+- A run without a ledger outcome and without an attempt marker is listed on no path, with or without a checkpoint. A run refused before its first write and a failed archive restore are such runs. The `run.json` of the run keeps the record.
+- Nothing removes a guard file that a claim write or a run start of this version created. A run id may not have a path segment named `run.json`. Run ids can contain `/`, so the id `parent/run.json/child` would make `run.json` of `parent` a directory with a guard file of its own. The abandon of `parent` would then remove that guard file with the records of the run. The maintainer decided to refuse such an id at every run start. Every run start and every resumed write for an id with no record now refuses it before it writes. An earlier version accepted such ids. The abandon of a damaged run above one still removes the records and the guard file below it.
+- The wait on the guard of the ledger is documented as it is, with no code change. A ledger append tries up to five times when the outcome of a create is unknown. Each try waits at most 30 s for the guard. With the guard held throughout, the append can wait 150 s before it fails and exits with code 4. This is the calculated case and not a deadline. If other writers take the candidate entry number first, the append moves to the next number. That move uses no try, so contention can lengthen the wait.
+- `chunks compact status`, `chunks claims list` and the read of held claims refuse a layout that this version does not know, with exit 1. They are reads of the current state, as `chunks runs list` is.
+- A run summary that a fold missed is written later, with no change to the stored format. A fold that rewrites a `~runs` block writes the summary of each run in that block that has none. `chunks compact rebuild` does the same for every run, even when the ledger head has not moved. The upgrade from the layout before the ledger builds the summaries from the run records that it holds. Each path that numbers an abandon publishes the checkpoint, when the number calls for one, after it rewrites `run.json`. A run without a summary costs the listing one read of its `run.json` and one read of the ledger entry of each winning attempt. A run with one winning attempt costs two reads. The reads cease only when the record qualifies for a summary and one of these writes stores it.
+
+**Why.**
+
+- The ledger is the authority of a run. A listing that follows `run.json` shows `failed` for a run that took effect.
+- A run that took no number has no ledger outcome to list. The listing was different with and without a checkpoint for the same store.
+- A guard file below a directory-shaped `run.json` is removed by the recovery of the run above it. Refusing the id at a run start keeps those writes away from that path.
+- The ledger append has a calculated wait of 150 s with the guard held throughout. The operator needs to know it before a command seems stuck.
+- A reader that judges a store of an unknown layout gives a wrong answer.
+- A missed summary costs at least two reads in every listing. The bounded cost of `chunks runs list` then depends on the history.
+
+**Evidence.** Tests that hold each rule:
+
+- Listing status: `test_a_refused_retry_keeps_the_ledger_outcome_in_a_listing_without_a_checkpoint`, `test_a_refused_retry_keeps_the_ledger_outcome_when_the_first_checkpoint_follows_it`, `test_the_status_filter_agrees_with_the_ledger_outcome_of_a_refused_retry` and `test_a_refused_retry_reads_back_with_the_ledger_outcome_and_no_damage` in `tests/unit/test_controlplane_ledger.py`.
+- No ledger outcome, no listing: `test_a_run_refused_before_its_first_write_takes_no_number` and `test_a_run_refused_after_a_checkpoint_is_left_out_of_the_listing_but_its_record_says_failed` in `tests/unit/test_controlplane_ledger.py`. The failed restore is in `test_failed_restore_records_status_failed` in `tests/integration/test_archive_restore_audit.py`, `test_archive_restore_failure_emits_maintenance_failed` in `tests/integration/test_maintenance_audit.py`, `test_interrupted_overwrite_restore_records_the_run_failed_and_frees_the_claim` and `test_restore_archive_interrupt_records_the_run_failed_and_frees_claim` in `tests/integration/test_maintenance_claims.py`, and `test_ctrl_c_records_the_run_failed_releases_the_claim_and_exits_130` in `tests/integration/test_maintenance_lifecycle_matrix.py`.
+- Run id with a `run.json` segment: `test_a_run_id_with_a_run_json_segment_is_refused_and_writes_nothing` and `test_a_listing_survives_a_run_json_segment_id_held_by_the_checkpoint` in `tests/unit/test_controlplane_ledger.py`, and `test_run_dir_for_unsafe_run_id` in `tests/unit/test_run_dir_for.py`.
+- Layout refusal: `test_a_checkpoint_or_claims_read_refuses_a_layout_it_does_not_know` in `tests/unit/test_controlplane_ledger.py`. It has one row for each of the three reads.
+- Missed summaries: four tests in `tests/unit/test_resume_guard_enforce_op_counts.py` hold them. They are `test_missed_summary_is_written_when_a_later_fold_rewrites_the_block_of_the_run`, `test_missed_summary_is_written_by_compact_rebuild_at_an_unmoved_head`, `test_missed_summary_of_an_abandoned_run_is_written_when_its_abandon_is_a_multiple_of_ten` and `test_missed_summary_of_an_upgraded_run_is_built_by_the_upgrade`. The abandon test has three rows, one for each path that numbers an abandon. The paths are the abandon by run id, the stale sweep and a completion that loses to an abandon.
+
+**Coverage.** The omission from the listing applies to a run whose `run.json` says `failed`. A stray record that an abandon wrote without a ledger number is still listed before a checkpoint. The restart abandonment is the exception to the publication order. It numbers the old attempt and publishes before the successor record starts. That record cannot summarize the old attempt (`_abandon_previous` in `src/firecube/core/controlplane/_ledger.py`). The replay of an archive does not check the run id. `src/firecube/core/archive/tensogram/controlplane_codec.py` builds the run writer directly. Take an archive from an earlier version that holds a run below a `run.json` path. Its restore still writes the records and the guard file of that run. The abandon of the damaged run above it removes them. The rule on run ids does not cover that case. No test holds the wait of 150 s: the decision changes no code, and `_UNKNOWN_OUTCOME_RETRIES` in `src/firecube/core/controlplane/_ledger.py` sets the five tries. The wait of 30 s has the two tests of `tests/unit/test_filesystem_capabilities.py` that the entry of 2026-12-21 names. `test_abandon_by_id_clears_a_run_entry_that_is_not_a_run_directory` in `tests/integration/test_damaged_run_records.py` holds the abandon of a directory-shaped `run.json`. No test holds the guard file below such a directory. `plans/TODO.md` lists the open work of the control plane.
+
+---
+
+## 2026-12-21 — The control-plane rules live in `plans/CONTROL_PLANE.md`, and two reads of the run history have a bounded request cost
+
+**Decision.** The rules of the control plane moved from `plans/DESIGN.md` to `plans/CONTROL_PLANE.md`. `plans/DESIGN.md` and `AGENTS.md` route to it. The following rules hold.
+
+- A run with a slot range is admitted beside an unfinished run that has no slot range and a stale attempt marker. This is a stated exception to the rule that unfinished runs block resume. The maintainer decided it.
+- The newest snapshot is the one that sorts last by `taken_at` and then by snapshot id. On a store that supports conditional writes, `metadata/refs/latest.json` moves forward only, by compare-and-swap. A store without conditional writes replaces the ref in place. The maintainer decided it.
+- The claims of `chunks delete` and `chunks delete-span` belong to the maintenance run of the deletion. The maintainer decided it. The owner id is `<run id>:<operation>`.
+- A ledger entry records the length and the sha256 digest of each segment that its attempt wrote. A reader that works from an entry verifies them. A reader that works from `run.json` verifies the attempt that the run record names. The other committed attempts stay unchecked.
+- A writer reads back a segment create or a marker update of unknown outcome before it repeats it.
+- A local writer waits at most 30 s for the claims guard. The error is a `TimeoutError` with `ETIMEDOUT`, and the CLI exits 4.
+- A read of the current state refuses a layout that this version does not know, with exit 1, as a writer does. The maintainer decided it. A read of the history stays exempt.
+- `chunks runs list` answers from a summary in the checkpoint, the ledger tail and the attempt markers. The summary version is 5. The maintainer decided both. With a usable checkpoint and readable run buckets, the default listing omits a run that was refused before its first write. Without them, the listing reads every run record.
+- A DirectZarr resume asks the coverage for the slots of each batch and verifies the tail segments that the question reads. The maintainer decided it.
+- A checkpoint block that cannot be rebuilt to its digest is replaced by a fold from entry 1.
+- If a run has a ledger entry and its attempt marker remains, the refusal names the state of the run. It also names the number of the entry and the stale sweep that ends the run.
+- If an unfinished staged promotion left data objects of an array without its array document, the refusal names the array and the key prefix. It lists at most 10 of the objects with their total. It advises removing the whole prefix only when the prefix holds no other document.
+- The rule on `.firecube/snapshots/` and the root `.firecube/LATEST.json` of v0.1.8 changed meaning in the move, with no code change. The old text said that no code removes them. `archive restore --overwrite` removes them, as the earlier versions did, because the restore empties the target except for the entries that it keeps. The rule now says so.
+- The rule on a writer that loses its claim changed meaning in the move, with no code change. The old text said that it can finish the chunk write in progress. It finishes the batch in progress, and the rule now says so.
+- A span removal that collected a record-removal error is decided in the paragraph "Deletion record failure" below. The text is the decision as it stood in `plans/TODO.md`.
+
+**Why.**
+
+- The stale-serial exception keeps a restarted serial run from waiting for the sweep of a dead run.
+- The ordering and the compare-and-swap keep `latest` on the newest snapshot when two takes run at once.
+- A deletion claim with an owner that resolves to its run is released by the abandon and by the stale sweep. It no longer needs `chunks claims clear`.
+- A digest finds a segment that changed or was cut after its entry froze it, instead of reading it as history.
+- A read-back stops a lost response from repeating a create that took effect.
+- The wait of 30 s ends a write behind a guard that a stalled process keeps held.
+- The layout refusal stops a reader from judging a store whose layout it cannot read.
+- With a usable checkpoint, the summary bounds the requests of `chunks runs list` independently of the number of runs.
+- The coverage by batch bounds the requests of a resume independently of the length of the history. This holds if the slots of each batch fall in a range.
+- The fold from entry 1 lets a writer repair a damaged block, so later checkpoint writes continue.
+- The refusal that names the state and the entry tells the operator that the run took effect. The operator then runs the stale sweep and does not look for a failure.
+- The refusal that names the array and the key prefix gives the operator the objects to remove. A staged run can then be promoted again.
+
+**Evidence.** Tests that hold each rule:
+
+- Admission exception: `test_range_invocation_allowed[stale_non_range_allows_range]` in `tests/unit/test_resume_guard_slot_ranges.py`.
+- Newest snapshot: `test_latest_ref_names_the_last_snapshot_of_two_concurrent_takes`, `test_a_take_replaces_a_ref_whose_record_is_missing` and `test_a_take_keeps_a_newer_ref_whose_record_cannot_be_read` in `tests/unit/test_metadata_snapshots.py`.
+- Deletion claims: `test_a_killed_deletion_is_released_by_abandon_and_completed_by_a_rerun` in `tests/integration/test_maintenance_lifecycle_matrix.py`.
+- Segment digests: `test_a_frozen_segment_that_changed_is_refused`, `test_an_entry_without_segment_digests_reads_as_before`, `test_a_run_whose_segment_was_cut_at_a_line_boundary_reads_as_damaged` and `test_every_reader_of_a_frozen_segment_checks_its_digest` in `tests/unit/test_controlplane_ledger.py`.
+- Read-back: `test_a_lost_segment_create_is_read_back` and `test_a_lost_marker_update_is_read_back` in `tests/unit/test_controlplane_ledger.py`.
+- Wait for the guard: `test_a_conditional_write_stops_waiting_for_a_held_guard_file` and `test_a_conditional_write_stops_waiting_for_a_held_guard_in_its_own_process` in `tests/unit/test_filesystem_capabilities.py`.
+- Layout refusal: `test_a_reader_refuses_a_layout_it_does_not_know` and `test_a_reader_reads_known_and_fresh_layouts_as_before` in `tests/unit/test_controlplane_ledger.py`.
+- Listing from the summary: `test_the_run_listing_from_summaries_has_the_rows_of_the_full_read_for_every_run_state`, `test_a_manifest_of_summary_4_lists_runs_by_the_full_read_and_the_next_writer_rebuilds_it` and `test_a_run_refused_after_a_checkpoint_is_left_out_of_the_listing_but_its_record_says_failed`. The first two are in `tests/unit/test_controlplane_checkpoint.py` and the third is in `tests/unit/test_controlplane_ledger.py`. The request ceiling is `test_runs_list_requests_stay_under_a_ceiling_that_ignores_history_length` in `tests/unit/test_resume_guard_enforce_op_counts.py`. `test_the_spec_states_the_checkpoint_summary_version` in `tests/sdk/test_control_plane_spec_consistency.py` pins the version.
+- Resume by batch: `test_resume_session_asks_once_per_batch_range_and_answers_exactly_the_written_slots` in `tests/unit/test_direct_zarr_per_slot_claims.py`, `test_resume_over_several_batches_skips_exactly_the_committed_slots` in `tests/integration/test_slot_index_non_parallel.py`, `test_resume_ingest_reads_only_the_blocks_of_its_own_slots` in `tests/unit/test_resume_guard_enforce_op_counts.py` and `test_resume_refuses_a_damaged_tail_segment_beyond_the_checkpoint_and_leaves_the_payload` in `tests/integration/test_damaged_run_records.py`.
+- Fold from entry 1: `test_the_repair_of_a_damaged_run_bucket_folds_from_entry_1_once` in `tests/unit/test_controlplane_checkpoint.py`.
+- Refusal of a run with an entry and a marker: `test_a_committed_run_whose_marker_remains_names_its_recovery` in `tests/integration/test_active_run_markers.py`, and `test_marked_attempt_names_the_entry_that_won_the_attempt_not_one_that_lost_it` in `tests/unit/test_bulk_abandon_stale_runs.py`.
+- Refusal after an unfinished promotion: `test_a_staged_run_killed_inside_its_promotion_has_a_named_way_back` in `tests/integration/test_active_run_markers.py`. It checks the prefix, the cap of `LISTED_KEYS` and the resume after the objects are gone.
+- The two rules of the move have no test of their own. `docs/reference/control-plane-spec.md`, Layout, states the removal of the snapshots. `clear_target` in `src/firecube/core/archive/_common.py` holds the list of kept entries.
+
+**AGENTS.md routing.** Two lines of `AGENTS.md` changed. The section "Architectural invariants" routes to `plans/CONTROL_PLANE.md` as well as to `plans/DESIGN.md`. The claims line in "Where things live" cites `plans/CONTROL_PLANE.md`, Claims. The three questions of "Maintaining this file" have these answers.
+
+1. The change prevents an agent from looking for the control-plane rules in `plans/DESIGN.md` after they moved.
+2. Routing is the job of `AGENTS.md`. No test or canonical document routes an agent to a file.
+3. The change rewrites two lines. It adds no line and removes none.
+
+**Deletion record failure.** A deletion that collected a record-removal error ends the run `failed` and exits 1 (`CHECK_FAILED`). Four strict expected-failure tests hold the failure contract. `test_chunks_delete_with_a_failed_record_removal_exits_1` is the evidence for the exit code. The tests are: `test_execute_deletion_record_removal_failure_records_the_run_failed`, `test_execute_deletion_start_record_failure_deletes_nothing` and `test_delete_spans_record_removal_failure_records_the_run_failed` in `tests/integration/test_maintenance_audit.py`, and `test_chunks_delete_with_a_failed_record_removal_exits_1` in `tests/unit/test_cli_chunks_delete.py`.
+
+---
+
 ## 2026-12-15 — The Parquet output writes a part whole or not at all, and its commands read what they say
 
 **Decision.** Six rules hold for the Parquet output.
@@ -771,7 +1075,7 @@ The operator barrier stays open too. The inventory is exact only while the opera
 
 **Test budget (measured).** The tests grew by +1203 lines against a budget of 900 on 2026-10-26. An earlier measurement read +1199. The budget is missed by 303. The miss is open for a ruling. The pins that review demanded account for much of the overshoot. No test was deleted to reach the number.
 
-**Exception to the rule of `plans/DESIGN.md`, "Control-Plane Model".** The rule requires every caller, tests included, to use the `ChunkManager` facade. The facade has no producer of chunk-type records, because they exist only in legacy manifests. Two test setups therefore call `manager.repo._writer(...)` to write such records.
+**Exception to the rule of `plans/CONTROL_PLANE.md`, "The Door".** The rule requires every caller, tests included, to use the `ChunkManager` facade. The facade has no producer of chunk-type records, because they exist only in legacy manifests. Two test setups therefore call `manager.repo._writer(...)` to write such records.
 
 - `tests/unit/test_cli_chunks_delete.py`, in the helper `_seed_legacy_chunk_record`.
 - `tests/unit/test_driver_parity_deletion.py`, inline in `test_filesystem_deletion_refuses_chunk_key_outside_product`.
