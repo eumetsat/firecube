@@ -1,5 +1,15 @@
 # Done
 
+## 2026-12-23 — A sharded array is compared with the codecs inside its shard
+
+**Decision.** On a spec that declares `shards`, `RegionZarrWriter.verify_array_spec` compares the declared codecs (filters, serializer, compressors) with the codecs inside the stored shard. It does this through `stored_chunk_codecs` in `src/firecube/core/zarr/codec_pipeline.py`, by the same rules as for an unsharded array. `stored_chunk_codecs` reads the codec objects of an opened array, not a `zarr.json` document. A stored chain with codecs after `sharding_indexed` is not unwrapped and comes back unchanged. The comparison reads such a chain as stored, so a declared serializer does not match it.
+
+**Why.** A slot-range ingest (`--slot-start`, `--slot-end`) on a sharded store with declared codecs stopped with a false drift on `serializer`. A real compressor drift on a sharded array was reported as drift on `serializer`.
+
+**Evidence.** The rows `sharded_array_declared_inner_codecs_do_not_drift` and `sharded_array_inner_compressor_drift_raises` in `tests/unit/test_verify_array_spec_codec_drift.py`. The test `test_slot_range_ingest_into_sharded_store_checks_inner_compressor_level` in `tests/integration/test_engine_owned_arrays.py`.
+
+---
+
 ## 2026-12-23 — `admission_hold_s` leaves out the wait for the guard during the create
 
 **Decision.** The maintainer decided on 2026-12-23 that `admission_hold_s` is the time from the return of the claim create to the end of the release.

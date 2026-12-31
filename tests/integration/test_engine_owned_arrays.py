@@ -23,6 +23,7 @@ import pytest
 import zarr
 from click.testing import CliRunner
 
+from firecube.cli._exit_codes import ExitCode
 from firecube.cli.main import cli
 from firecube.core.zarr.guard.engine_owned import (
     materialize_engine_owned_array,
@@ -55,6 +56,8 @@ def budget_plugin(monkeypatch):
         axis="integer",
         unit=None,
         shards=None,
+        serializer=None,
+        compressors=None,
         pod_offset=0,
         bias=0,
         static=False,
@@ -104,7 +107,15 @@ def budget_plugin(monkeypatch):
                 chunks = None if state.unit is None else (state.unit, *shape)
                 shards = None if state.shards is None else (state.shards, *shape)
                 arrays.append(
-                    array(name, (4, *shape), chunks=chunks, shards=shards, fill_value=np.nan)
+                    array(
+                        name,
+                        (4, *shape),
+                        chunks=chunks,
+                        shards=shards,
+                        serializer=state.serializer,
+                        compressors=state.compressors,
+                        fill_value=np.nan,
+                    )
                 )
             if state.owned:
                 arrays.append(
@@ -270,6 +281,31 @@ def test_pod_refuses_partial_stored_unit_then_whole_owner_writes(tmp_path, budge
     assert payload_snapshot(target) == before
     result = cli_run(target, "ingest", "direct", "--slot-start", "0", "--slot-end", "4")
     assert result.exit_code == 0, result.output
+    np.testing.assert_array_equal(root(target)["data/vec"][:], [1, 2, 3, 4])
+
+
+def test_slot_range_ingest_into_sharded_store_checks_inner_compressor_level(
+    tmp_path, budget_plugin
+):
+    def blosc(level):
+        return ({"name": "blosc", "configuration": {"cname": "zstd", "clevel": level}},)
+
+    budget_plugin.unit, budget_plugin.shards = 1, 4
+    budget_plugin.serializer = {"name": "bytes", "configuration": {"endian": "little"}}
+    budget_plugin.compressors = blosc(5)
+    target = tmp_path / "cube.zarr"
+    assert cli_run(target, "zarr preallocate").exit_code == 0
+    slots = ("--slot-start", "0", "--slot-end", "4")
+
+    budget_plugin.compressors = blosc(9)
+    refused = cli_run(target, "ingest", "direct", *slots)
+    assert refused.exit_code == ExitCode.CHECK_FAILED
+    assert "field='compressors'" in refused.output + str(refused.exception)
+    assert np.isnan(root(target)["data/vec"][:]).all()
+
+    budget_plugin.compressors = blosc(5)
+    result = cli_run(target, "ingest", "direct", *slots)
+    assert result.exit_code == 0, result.output + str(result.exception)
     np.testing.assert_array_equal(root(target)["data/vec"][:], [1, 2, 3, 4])
 
 

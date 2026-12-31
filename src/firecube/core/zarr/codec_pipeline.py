@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Final, cast
 
 from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec
+from zarr.codecs import ShardingCodec
 from zarr.registry import get_codec_class
 
 __all__ = [
@@ -30,6 +31,7 @@ __all__ = [
     "normalize_pipeline",
     "read_codec_chain",
     "split_zarr_codecs",
+    "stored_chunk_codecs",
 ]
 
 _SHARDING: Final = "sharding_indexed"
@@ -144,6 +146,28 @@ def read_codec_chain(codecs: Any, chunk_grid: Any) -> CodecChainFacts:
         },
         codecs_after_sharding=chain[1:],
     )
+
+
+def stored_chunk_codecs(codecs: tuple) -> tuple:
+    """Return the codecs that encode one stored chunk of an opened array.
+
+    A chain of exactly one ``sharding_indexed`` codec yields that codec's inner codecs.
+    Any other chain comes back unchanged, including one with codecs after ``sharding_indexed``.
+    The comparison reads such a chain as stored, so a declared serializer does not match it.
+
+    This function reads codec objects of an opened array, because ``compare_pipelines``
+    compares codec objects. ``read_codec_chain`` instead reads a ``zarr.json`` document and
+    returns dicts.
+
+    Args:
+        codecs: Codec instances from ``arr.metadata.codecs``.
+
+    Returns:
+        The inner codecs of a lone sharding codec, else *codecs* as a tuple.
+    """
+    if len(codecs) == 1 and isinstance(codecs[0], ShardingCodec):
+        return tuple(codecs[0].codecs)
+    return tuple(codecs)
 
 
 def compare_pipelines(

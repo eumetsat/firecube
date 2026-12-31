@@ -1091,7 +1091,11 @@ class RegionZarrWriter:
         spec_compressors = getattr(spec, "compressors", None)
 
         if spec_filters is not None or spec_serializer is not None or spec_compressors is not None:
-            from firecube.core.zarr.codec_pipeline import CodecPipeline, compare_pipelines
+            from firecube.core.zarr.codec_pipeline import (
+                CodecPipeline,
+                compare_pipelines,
+                stored_chunk_codecs,
+            )
 
             declared = CodecPipeline(
                 filters=spec_filters,
@@ -1099,6 +1103,9 @@ class RegionZarrWriter:
                 compressors=spec_compressors,
             )
             on_disk_codecs = getattr(getattr(arr, "metadata", None), "codecs", ())
+            if spec.shards is not None:
+                # A sharded spec declares the codecs inside each shard; creation puts them there.
+                on_disk_codecs = stored_chunk_codecs(on_disk_codecs)
             mismatches = compare_pipelines(declared, on_disk_codecs)
             for field_name, declared_val, on_disk_val in mismatches:
                 _fail(

@@ -132,6 +132,11 @@ and Firecube package versions follow PEP 440-compatible Semantic Versioning.
 - On a store that supports conditional writes, `metadata/refs/latest.json`
   moves forward only. Two simultaneous snapshot takes leave `latest` on the
   newest snapshot. It could name the older one.
+- `firecube ingest` with `--slot-start` and `--slot-end` accepts a plugin codec
+  declaration that matches the codecs inside each shard of a preallocated
+  store. It stopped before it wrote anything, with a schema drift error on
+  `serializer`. A compressor that differs on a sharded array is now reported as
+  drift on `compressors`, not on `serializer`.
 
 ## [0.1.9] - 2026-12-07
 
